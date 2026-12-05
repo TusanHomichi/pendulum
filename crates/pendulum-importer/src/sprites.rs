@@ -363,32 +363,54 @@ fn build_sprite_frame(
     sheet_w: u32,
     sheet_h: u32,
 ) -> Result<SpriteFrame, ImportError> {
-    let frame_w = 16u16.min(sheet_w as u16);
-    let frame_h = 24u16.min(sheet_h as u16);
-    let max_x = (sheet_w as u16).saturating_sub(frame_w);
-    let max_y = (sheet_h as u16).saturating_sub(frame_h);
+    let sheet_w_u16 = u16::try_from(sheet_w).unwrap_or(u16::MAX);
+    let sheet_h_u16 = u16::try_from(sheet_h).unwrap_or(u16::MAX);
 
     if let Some(base) = asm_base {
         let rec_off = base + usize::from(frame_id) * 40;
         if rec_off + 40 <= rom.bytes().len() {
             let rec = rom.slice(rec_off, 40)?;
+            let mut bounds: Option<(u16, u16, u16, u16, bool, bool)> = None;
+
             for slot in 0..16 {
                 let word = u16::from_le_bytes([rec[slot * 2], rec[slot * 2 + 1]]);
-                if word == 0 {
+                let tile = word & 0x0FFF;
+                if tile == 0 {
                     continue;
                 }
-                let tile = word & 0x0FFF;
                 let col = (tile % 16) * 8;
                 let row = (tile / 16) * 8;
+                if col.saturating_add(8) > sheet_w_u16 || row.saturating_add(8) > sheet_h_u16 {
+                    continue;
+                }
+                let end_x = col + 8;
+                let end_y = row + 8;
+                let flip_x = (word & 0x4000) != 0;
+                let flip_y = (word & 0x8000) != 0;
+
+                bounds = Some(match bounds {
+                    Some((min_x, min_y, max_x, max_y, first_fx, first_fy)) => (
+                        min_x.min(col),
+                        min_y.min(row),
+                        max_x.max(end_x),
+                        max_y.max(end_y),
+                        first_fx,
+                        first_fy,
+                    ),
+                    None => (col, row, end_x, end_y, flip_x, flip_y),
+                });
+            }
+
+            if let Some((min_x, min_y, max_x, max_y, flip_x, flip_y)) = bounds {
                 return Ok(SpriteFrame {
-                    x: col.min(max_x),
-                    y: row.min(max_y),
-                    width: frame_w,
-                    height: frame_h,
+                    x: min_x,
+                    y: min_y,
+                    width: max_x - min_x,
+                    height: max_y - min_y,
                     offset_x: i16::from(rec[32] as i8),
                     offset_y: i16::from(rec[33] as i8),
-                    flip_x: (word & 0x4000) != 0,
-                    flip_y: (word & 0x8000) != 0,
+                    flip_x,
+                    flip_y,
                     duration_ticks,
                 });
             }
@@ -398,8 +420,8 @@ fn build_sprite_frame(
     Ok(SpriteFrame {
         x: 0,
         y: 0,
-        width: 16u16.min(sheet_w as u16),
-        height: 16u16.min(sheet_h as u16),
+        width: 16u16.min(sheet_w_u16),
+        height: 16u16.min(sheet_h_u16),
         offset_x: 0,
         offset_y: 0,
         flip_x: false,
@@ -470,6 +492,8 @@ mod tests {
         assert_eq!(idle.frames.len(), 1);
         assert_eq!(idle.frames[0].x, 64);
         assert_eq!(idle.frames[0].y, 0);
+        assert_eq!(idle.frames[0].width, 8);
+        assert_eq!(idle.frames[0].height, 8);
         assert!(idle.frames[0].flip_x);
         assert_eq!(idle.frames[0].offset_x, -8);
         assert_eq!(idle.frames[0].offset_y, -16);
@@ -493,19 +517,24 @@ mod tests {
             .copy_from_slice(&[0xC0, 0x72, 0xD2]);
         bytes[0x12_72C0] = 0xAA;
 
-        // NPC/enemy sheet slot 79 (spr_079) LZSS 4bpp tile at 0x290000 (SNES 0xE90000).
-        let mut tile = [0u8; 32];
-        tile[0] = 0x55;
-        let lz = wrap_lzss_literals(&tile);
+        // NPC/enemy sheet slot 79 (spr_079) LZSS 64x 4bpp tiles (128x32) at 0x290000 (SNES 0xE90000).
+        let mut sheet_tiles = vec![0u8; 64 * 32];
+        sheet_tiles[0] = 0x55;
+        let lz = wrap_lzss_literals(&sheet_tiles);
         bytes[0x29_0000..0x29_0000 + lz.len()].copy_from_slice(&lz);
         bytes[SPRITE_GFX_PTRS_OFFSET + 79 * 3..SPRITE_GFX_PTRS_OFFSET + 79 * 3 + 3]
             .copy_from_slice(&[0x00, 0x00, 0xE9]);
 
-        // Distinct frame assembly slot 34 at 0x1C3000 (SNES 0xDC3000).
+        // Distinct frame assembly slot 34 at 0x1C3000 (SNES 0xDC3000): flipped-empty slot 0 plus
+        // a 4x4-tile span (tiles 0x02..0x35 -> 32x32 crop at x=16, y=0).
         bytes[SPRITE_ASM_PTRS_OFFSET + 34 * 3..SPRITE_ASM_PTRS_OFFSET + 34 * 3 + 3]
             .copy_from_slice(&[0x00, 0x30, 0xDC]);
         let f2 = 0x1C_3000 + 2 * 40;
-        bytes[f2..f2 + 2].copy_from_slice(&0x8003u16.to_le_bytes());
+        bytes[f2..f2 + 2].copy_from_slice(&0x4000u16.to_le_bytes());
+        bytes[f2 + 2..f2 + 4].copy_from_slice(&0x8002u16.to_le_bytes());
+        bytes[f2 + 4..f2 + 6].copy_from_slice(&0x0005u16.to_le_bytes());
+        bytes[f2 + 6..f2 + 8].copy_from_slice(&0x0032u16.to_le_bytes());
+        bytes[f2 + 8..f2 + 10].copy_from_slice(&0x0035u16.to_le_bytes());
         bytes[f2 + 32] = (-4i8) as u8;
         bytes[f2 + 33] = (-10i8) as u8;
 
@@ -546,7 +575,11 @@ mod tests {
         assert_eq!(e0.sheet, "assets/sprites/spr_079.png");
         assert_eq!(e0.palette.as_deref(), Some("spr_016"));
         let frame = &e0.clips["idle_down"].frames[0];
-        assert_eq!(frame.x, 24);
+        assert_eq!(frame.x, 16);
+        assert_eq!(frame.y, 0);
+        assert_eq!(frame.width, 32);
+        assert_eq!(frame.height, 32);
+        assert!(!frame.flip_x);
         assert!(frame.flip_y);
         assert_eq!(frame.offset_x, -4);
         assert_eq!(frame.offset_y, -10);
