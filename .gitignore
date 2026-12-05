@@ -1,0 +1,29 @@
+# Nix build results.
+result
+result-*
+.direnv/
+
+# Machine-local agent notes, model choices included. The house style keeps
+# model names out of tracked files; CLAUDE.md imports AGENTS.md only.
+CLAUDE.local.md
+
+# Cargo build output.
+/target
+
+# User-supplied ROMs and locally extracted base packs (never commit).
+*.sfc
+*.smc
+*.spc
+/packs/base/
+/roms/
+
+# Local user settings and saves.
+settings.json
+/saves/
+
+# Editor files.
+.idea/
+.vscode/
+*.swp
+*~
+.DS_Store

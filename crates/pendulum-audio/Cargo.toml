@@ -1,0 +1,15 @@
+[package]
+name = "pendulum-audio"
+description = "Pure-Rust audio router bridging authentic SPC700/S-DSP playback and mod OGG/FLAC/WAV overrides"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+pendulum-core.workspace = true
+pendulum-schema.workspace = true
+
+[lints]
+workspace = true

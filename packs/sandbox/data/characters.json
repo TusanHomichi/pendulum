@@ -1,0 +1,16 @@
+{
+  "hero.traveler": {
+    "name": "Rowan",
+    "sprite": "sprites/traveler",
+    "base_stats": {
+      "hp": 96,
+      "mp": 14,
+      "power": 12,
+      "speed": 12,
+      "magic": 8,
+      "defense": 10,
+      "magic_defense": 8
+    },
+    "starting_techs": ["tech.whirlwind"]
+  }
+}

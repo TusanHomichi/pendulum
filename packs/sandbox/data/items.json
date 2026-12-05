@@ -1,0 +1,16 @@
+{
+  "item.tonic": {
+    "name": "Herbal Tonic",
+    "kind": "consumable",
+    "price": 10,
+    "power": 50,
+    "description": "Restores 50 HP to one ally."
+  },
+  "item.brass_key": {
+    "name": "Brass Winding Key",
+    "kind": "key_item",
+    "price": 0,
+    "power": 0,
+    "description": "An ornate brass key etched with pendulum markings."
+  }
+}

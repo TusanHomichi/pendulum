@@ -1,0 +1,25 @@
+# Pendulum Sandbox scene script
+# Demonstrates readable event handlers, story flags, branching dialogue, and items.
+
+handler init("clockwork_square") {
+  play_music("square_theme")
+}
+
+handler activate("clockmaker") {
+  if flag("met_clockmaker") {
+    say("clockmaker.again")
+  } else {
+    say("clockmaker.greeting")
+    set_flag("met_clockmaker", true)
+    give_item("item.brass_key", 1)
+  }
+}
+
+handler activate("pendulum_monument") {
+  if flag("met_clockmaker") {
+    say("monument.resonates")
+    set_flag("inspected_monument", true)
+  } else {
+    say("monument.locked")
+  }
+}

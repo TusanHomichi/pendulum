@@ -1,0 +1,285 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "PlayerSettings",
+  "description": "Root player configuration persisted to `settings.json`.",
+  "type": "object",
+  "properties": {
+    "audio": {
+      "$ref": "#/$defs/AudioSettings",
+      "default": {
+        "ambient_volume": 80,
+        "master_volume": 80,
+        "music_volume": 80,
+        "sfx_volume": 80,
+        "source": "mod_override"
+      }
+    },
+    "gameplay": {
+      "$ref": "#/$defs/GameplaySettings",
+      "default": {
+        "text_speed": 2,
+        "turbo_multiplier": 2,
+        "wait_mode_atb": false
+      }
+    },
+    "graphics": {
+      "$ref": "#/$defs/GraphicsSettings",
+      "default": {
+        "aspect_mode": "widescreen",
+        "font_style": "modern_hd",
+        "frame_pacing": "interpolated",
+        "fullscreen": false,
+        "scaling": "sharp_bilinear",
+        "shader": "crisp_raw",
+        "vsync": true
+      }
+    },
+    "input": {
+      "$ref": "#/$defs/InputBindings",
+      "default": {
+        "cancel": "KeyX",
+        "confirm": "KeyZ",
+        "glyphs": "auto",
+        "menu": "KeyC",
+        "settings": "Escape"
+      }
+    },
+    "pack_order": {
+      "description": "Ordered list of active pack directories or pack IDs (earliest = lowest priority).",
+      "type": "array",
+      "default": [
+        "sandbox"
+      ],
+      "items": {
+        "type": "string"
+      }
+    },
+    "version": {
+      "type": "integer",
+      "format": "uint32",
+      "default": 1,
+      "minimum": 0
+    }
+  },
+  "$defs": {
+    "AspectMode": {
+      "description": "Display aspect ratio and pixel-aspect policy.",
+      "oneOf": [
+        {
+          "description": "Classic 4:3 (256x224) with 1:1 square pixels.",
+          "type": "string",
+          "const": "four_by_three_square"
+        },
+        {
+          "description": "Classic 4:3 stretched to authentic SNES 8:7 CRT pixel aspect ratio.",
+          "type": "string",
+          "const": "four_by_three_snes_crt"
+        },
+        {
+          "description": "Native viewport aspect ratio (16:9 / 16:10 / ultrawide) with smart room pillarboxing.",
+          "type": "string",
+          "const": "widescreen"
+        }
+      ]
+    },
+    "AudioSettings": {
+      "description": "Audio volume levels (`0..=100`) and playback source selection.",
+      "type": "object",
+      "properties": {
+        "ambient_volume": {
+          "type": "integer",
+          "format": "uint8",
+          "default": 80,
+          "maximum": 255,
+          "minimum": 0
+        },
+        "master_volume": {
+          "type": "integer",
+          "format": "uint8",
+          "default": 80,
+          "maximum": 255,
+          "minimum": 0
+        },
+        "music_volume": {
+          "type": "integer",
+          "format": "uint8",
+          "default": 80,
+          "maximum": 255,
+          "minimum": 0
+        },
+        "sfx_volume": {
+          "type": "integer",
+          "format": "uint8",
+          "default": 80,
+          "maximum": 255,
+          "minimum": 0
+        },
+        "source": {
+          "$ref": "#/$defs/AudioSource",
+          "default": "mod_override"
+        }
+      }
+    },
+    "AudioSource": {
+      "description": "Audio backend preference for music and SFX.",
+      "oneOf": [
+        {
+          "description": "Prefer authentic SPC700/S-DSP playback extracted from ROM.",
+          "type": "string",
+          "const": "authentic_spc"
+        },
+        {
+          "description": "Prefer OGG/FLAC/WAV overrides from mounted packs when present.",
+          "type": "string",
+          "const": "mod_override"
+        }
+      ]
+    },
+    "ControllerGlyphs": {
+      "description": "Prompt icons displayed for controller actions.",
+      "type": "string",
+      "enum": [
+        "auto",
+        "xbox",
+        "play_station",
+        "nintendo",
+        "handheld",
+        "keyboard"
+      ]
+    },
+    "FontStyle": {
+      "description": "UI and dialogue typography style.",
+      "type": "string",
+      "enum": [
+        "classic_pixel",
+        "modern_hd"
+      ]
+    },
+    "FramePacing": {
+      "description": "Presentation frame pacing over the deterministic 60Hz core simulation.",
+      "oneOf": [
+        {
+          "description": "Purist 60Hz pixel-snapped camera and sprite motion.",
+          "type": "string",
+          "const": "snapped60_hz"
+        },
+        {
+          "description": "Smooth sub-pixel interpolation for 120Hz+ / variable refresh displays.",
+          "type": "string",
+          "const": "interpolated"
+        }
+      ]
+    },
+    "GameplaySettings": {
+      "description": "Quality-of-life gameplay preferences.",
+      "type": "object",
+      "properties": {
+        "text_speed": {
+          "description": "Characters revealed per tick (`0` means instant text).",
+          "type": "integer",
+          "format": "uint8",
+          "default": 2,
+          "maximum": 255,
+          "minimum": 0
+        },
+        "turbo_multiplier": {
+          "description": "Optional turbo multiplier (`2..=4`).",
+          "type": "integer",
+          "format": "uint8",
+          "default": 2,
+          "maximum": 255,
+          "minimum": 0
+        },
+        "wait_mode_atb": {
+          "description": "Active vs. Wait ATB combat timing.",
+          "type": "boolean",
+          "default": false
+        }
+      }
+    },
+    "GraphicsSettings": {
+      "description": "Graphics and display presentation preferences.",
+      "type": "object",
+      "properties": {
+        "aspect_mode": {
+          "$ref": "#/$defs/AspectMode",
+          "default": "widescreen"
+        },
+        "font_style": {
+          "$ref": "#/$defs/FontStyle",
+          "default": "modern_hd"
+        },
+        "frame_pacing": {
+          "$ref": "#/$defs/FramePacing",
+          "default": "interpolated"
+        },
+        "fullscreen": {
+          "type": "boolean",
+          "default": false
+        },
+        "scaling": {
+          "$ref": "#/$defs/ScalingFilter",
+          "default": "sharp_bilinear"
+        },
+        "shader": {
+          "$ref": "#/$defs/ShaderPreset",
+          "default": "crisp_raw"
+        },
+        "vsync": {
+          "type": "boolean",
+          "default": true
+        }
+      }
+    },
+    "InputBindings": {
+      "description": "Logical keybindings and prompt glyph style.",
+      "type": "object",
+      "properties": {
+        "cancel": {
+          "type": "string",
+          "default": "KeyX"
+        },
+        "confirm": {
+          "type": "string",
+          "default": "KeyZ"
+        },
+        "glyphs": {
+          "$ref": "#/$defs/ControllerGlyphs",
+          "default": "auto"
+        },
+        "menu": {
+          "type": "string",
+          "default": "KeyC"
+        },
+        "settings": {
+          "type": "string",
+          "default": "Escape"
+        }
+      }
+    },
+    "ScalingFilter": {
+      "description": "Upscaling filter for the offscreen logical scene.",
+      "oneOf": [
+        {
+          "description": "Exact integer scaling with clean black borders as needed.",
+          "type": "string",
+          "const": "integer"
+        },
+        {
+          "description": "Pixel-aware sharp bilinear scaling with minimal scroll shimmer.",
+          "type": "string",
+          "const": "sharp_bilinear"
+        }
+      ]
+    },
+    "ShaderPreset": {
+      "description": "Post-processing display shader preset.",
+      "type": "string",
+      "enum": [
+        "crisp_raw",
+        "crt_subtle",
+        "crt_classic"
+      ]
+    }
+  }
+}

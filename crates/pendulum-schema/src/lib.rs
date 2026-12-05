@@ -1,0 +1,89 @@
+pub mod data;
+pub mod map;
+pub mod pack;
+pub mod palette;
+pub mod settings;
+
+pub use data::{
+    AoeGeometry, CharacterDef, CharacterStats, DialogueEntry, DialogueTable, EnemyDef, FlagDef,
+    ItemDef, ItemKind, RecordEntry, RecordTable, TechDef, TechKind,
+};
+pub use map::{ActorSpawn, BlendMode, MapDef, MapExit, MapLayer, MapSpawn, TileCell};
+pub use pack::PackManifest;
+pub use palette::{PaletteCycle, PaletteDef, Rgba8};
+pub use settings::{
+    AspectMode, AudioSettings, AudioSource, ControllerGlyphs, FontStyle, FramePacing,
+    GameplaySettings, GraphicsSettings, InputBindings, PlayerSettings, ScalingFilter, ShaderPreset,
+};
+
+/// Returns `(filename, pretty_json)` pairs for every public mod-pack JSON Schema.
+pub fn generated_schemas() -> Vec<(&'static str, String)> {
+    let entries: Vec<(&'static str, schemars::Schema)> = vec![
+        ("pack.schema.json", schemars::schema_for!(PackManifest)),
+        ("map.schema.json", schemars::schema_for!(MapDef)),
+        ("palette.schema.json", schemars::schema_for!(PaletteDef)),
+        (
+            "settings.schema.json",
+            schemars::schema_for!(PlayerSettings),
+        ),
+        (
+            "characters.schema.json",
+            schemars::schema_for!(RecordTable<CharacterDef>),
+        ),
+        (
+            "enemies.schema.json",
+            schemars::schema_for!(RecordTable<EnemyDef>),
+        ),
+        (
+            "techs.schema.json",
+            schemars::schema_for!(RecordTable<TechDef>),
+        ),
+        (
+            "items.schema.json",
+            schemars::schema_for!(RecordTable<ItemDef>),
+        ),
+        (
+            "flags.schema.json",
+            schemars::schema_for!(RecordTable<FlagDef>),
+        ),
+        ("dialogue.schema.json", schemars::schema_for!(DialogueTable)),
+    ];
+
+    entries
+        .into_iter()
+        .map(|(name, schema)| {
+            let mut text =
+                serde_json::to_string_pretty(&schema).expect("schema serialization cannot fail");
+            text.push('\n');
+            (name, text)
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::*;
+
+    #[test]
+    fn committed_schemas_are_up_to_date() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join("schemas");
+        for (filename, expected) in generated_schemas() {
+            let path = root.join(filename);
+            let actual = std::fs::read_to_string(&path).unwrap_or_else(|err| {
+                panic!(
+                    "missing schema {} ({err}); run `cargo run -p pendulum-schema --bin gen-schemas`",
+                    path.display()
+                )
+            });
+            assert_eq!(
+                actual, expected,
+                "schema {} is stale; run `cargo run -p pendulum-schema --bin gen-schemas`",
+                filename
+            );
+        }
+    }
+}

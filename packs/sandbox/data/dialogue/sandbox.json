@@ -1,0 +1,31 @@
+{
+  "clockmaker.greeting": {
+    "speaker": "Clockmaker",
+    "lines": [
+      "Welcome to Pendulum's sandbox square!",
+      "Press Esc at any time to test widescreen, CRT shaders, scaling, and font options.",
+      "Take this Brass Winding Key—it proves story flags and inventory updates work."
+    ]
+  },
+  "clockmaker.again": {
+    "speaker": "Clockmaker",
+    "lines": [
+      "Still ticking smoothly at 60Hz!",
+      "Try inspecting the glowing brass monument to the west, or drop a mod pack on top of sandbox."
+    ]
+  },
+  "monument.locked": {
+    "speaker": "Pendulum Monument",
+    "lines": [
+      "A brass dial hums softly beneath an additive aura layer.",
+      "A keyhole sits in the base—maybe the Clockmaker knows something about it."
+    ]
+  },
+  "monument.resonates": {
+    "speaker": "Pendulum Monument",
+    "lines": [
+      "The Brass Winding Key chimes in unison with the monument!",
+      "A shimmering rift flickers across the square—Milestone 0 is alive."
+    ]
+  }
+}

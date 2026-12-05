@@ -1,0 +1,10 @@
+{
+  "met_clockmaker": {
+    "description": "Player spoke with the Clockmaker in Clockwork Square.",
+    "default_value": false
+  },
+  "inspected_monument": {
+    "description": "Player inspected the glowing Pendulum Monument.",
+    "default_value": false
+  }
+}

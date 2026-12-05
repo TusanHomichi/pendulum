@@ -1,0 +1,18 @@
+{
+  "enemy.clockwork_beetle": {
+    "name": "Clockwork Beetle",
+    "sprite": "sprites/beetle",
+    "stats": {
+      "hp": 42,
+      "mp": 0,
+      "power": 9,
+      "speed": 8,
+      "magic": 4,
+      "defense": 7,
+      "magic_defense": 5
+    },
+    "exp": 12,
+    "gold": 25,
+    "tech_points": 2
+  }
+}

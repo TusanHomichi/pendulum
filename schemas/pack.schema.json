@@ -1,0 +1,71 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "PackManifest",
+  "description": "Metadata describing a Pendulum content pack (`pack.json`).\n\nBoth a locally extracted `base` pack and third-party story/balance mods use\nthis exact schema.",
+  "type": "object",
+  "properties": {
+    "author": {
+      "description": "Pack author or contributor list.",
+      "type": "string"
+    },
+    "dependencies": {
+      "description": "Pack IDs that must appear earlier in the load order.",
+      "type": "array",
+      "default": [],
+      "items": {
+        "type": "string"
+      }
+    },
+    "description": {
+      "description": "Short description shown in the launcher/mod list.",
+      "type": "string",
+      "default": ""
+    },
+    "entry_map": {
+      "description": "Optional map ID where a new game starts when this pack defines a campaign.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "default": null
+    },
+    "entry_spawn": {
+      "description": "Optional spawn point ID inside `entry_map`.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "default": null
+    },
+    "id": {
+      "description": "Stable lowercase identifier for the pack (e.g. `\"sandbox\"`, `\"base\"`).",
+      "type": "string"
+    },
+    "name": {
+      "description": "Human-readable pack title displayed in the Mod Manager.",
+      "type": "string"
+    },
+    "replaces_base": {
+      "description": "When `true`, mounting this pack drops any earlier packs (total conversion).",
+      "type": "boolean",
+      "default": false
+    },
+    "schema_version": {
+      "description": "Schema format version supported by this pack.",
+      "type": "integer",
+      "format": "uint32",
+      "default": 1,
+      "minimum": 0
+    },
+    "version": {
+      "description": "Semantic version string for this pack.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "name",
+    "version",
+    "author"
+  ]
+}

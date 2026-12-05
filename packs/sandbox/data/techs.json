@@ -1,0 +1,14 @@
+{
+  "tech.whirlwind": {
+    "name": "Whirlwind",
+    "kind": "single",
+    "mp_cost": 2,
+    "power": 18,
+    "aoe": {
+      "shape": "caster_ring",
+      "radius_px": 40
+    },
+    "participants": ["hero.traveler"],
+    "description": "Spinning blade strike hitting all nearby foes."
+  }
+}

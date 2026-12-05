@@ -1,0 +1,281 @@
+use bevy::prelude::*;
+use pendulum_audio::AudioRouter;
+use pendulum_schema::FontStyle;
+
+use crate::settings_store::SettingsState;
+use crate::world::SimResource;
+
+#[derive(Component)]
+struct StatusBanner;
+
+#[derive(Component)]
+struct DialoguePanel;
+
+#[derive(Component)]
+struct DialogueSpeakerText;
+
+#[derive(Component)]
+struct DialogueBodyText;
+
+#[derive(Component)]
+struct SettingsOverlay;
+
+#[derive(Component)]
+struct SettingsListText;
+
+#[derive(Component)]
+struct SettingsFooterText;
+
+pub fn plugin(app: &mut App) {
+    app.add_systems(Startup, setup_ui).add_systems(
+        Update,
+        (
+            handle_settings_input,
+            sync_status_banner,
+            sync_dialogue_panel,
+            sync_settings_overlay,
+        )
+            .chain(),
+    );
+}
+
+fn setup_ui(mut commands: Commands) {
+    // Top-left status bar.
+    commands
+        .spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                left: Val::Px(12.0),
+                top: Val::Px(12.0),
+                padding: UiRect::axes(Val::Px(10.0), Val::Px(6.0)),
+                ..default()
+            },
+            BackgroundColor(Color::srgba(0.05, 0.06, 0.10, 0.78)),
+            GlobalZIndex(10),
+        ))
+        .with_child((
+            StatusBanner,
+            Text::new("Pendulum"),
+            TextFont::from_font_size(14.0),
+            TextColor(Color::srgb(0.92, 0.90, 0.84)),
+        ));
+
+    // Bottom classic JRPG dialogue window.
+    commands
+        .spawn((
+            DialoguePanel,
+            Node {
+                position_type: PositionType::Absolute,
+                left: Val::Percent(10.0),
+                right: Val::Percent(10.0),
+                bottom: Val::Px(24.0),
+                flex_direction: FlexDirection::Column,
+                row_gap: Val::Px(8.0),
+                padding: UiRect::all(Val::Px(16.0)),
+                border: UiRect::all(Val::Px(3.0)),
+                ..default()
+            },
+            BackgroundColor(Color::srgba(0.08, 0.12, 0.28, 0.94)),
+            BorderColor::all(Color::srgb(0.86, 0.84, 0.76)),
+            Visibility::Hidden,
+            GlobalZIndex(20),
+        ))
+        .with_children(|box_node| {
+            box_node.spawn((
+                DialogueSpeakerText,
+                Text::new(""),
+                TextFont::from_font_size(18.0),
+                TextColor(Color::srgb(0.98, 0.86, 0.45)),
+            ));
+            box_node.spawn((
+                DialogueBodyText,
+                Text::new(""),
+                TextFont::from_font_size(17.0),
+                TextColor(Color::srgb(0.96, 0.96, 0.98)),
+            ));
+        });
+
+    // Centered live Settings & Mod Load-Order overlay.
+    commands
+        .spawn((
+            SettingsOverlay,
+            Node {
+                position_type: PositionType::Absolute,
+                left: Val::Percent(18.0),
+                right: Val::Percent(18.0),
+                top: Val::Percent(10.0),
+                flex_direction: FlexDirection::Column,
+                row_gap: Val::Px(12.0),
+                padding: UiRect::all(Val::Px(20.0)),
+                border: UiRect::all(Val::Px(2.0)),
+                ..default()
+            },
+            BackgroundColor(Color::srgba(0.06, 0.08, 0.14, 0.96)),
+            BorderColor::all(Color::srgb(0.76, 0.66, 0.42)),
+            Visibility::Hidden,
+            GlobalZIndex(30),
+        ))
+        .with_children(|panel| {
+            panel.spawn((
+                Text::new("PENDULUM — GRAPHICS, AUDIO & MOD OPTIONS"),
+                TextFont::from_font_size(19.0),
+                TextColor(Color::srgb(0.96, 0.82, 0.45)),
+            ));
+            panel.spawn((
+                SettingsListText,
+                Text::new(""),
+                TextFont::from_font_size(16.0),
+                TextColor(Color::srgb(0.93, 0.94, 0.97)),
+            ));
+            panel.spawn((
+                SettingsFooterText,
+                Text::new(""),
+                TextFont::from_font_size(13.0),
+                TextColor(Color::srgb(0.72, 0.76, 0.84)),
+            ));
+        });
+}
+
+fn handle_settings_input(keys: Res<ButtonInput<KeyCode>>, mut settings: ResMut<SettingsState>) {
+    if keys.just_pressed(KeyCode::Escape) || keys.just_pressed(KeyCode::F1) {
+        settings.menu_open = !settings.menu_open;
+        if !settings.menu_open {
+            settings.save_if_dirty();
+        }
+        return;
+    }
+
+    if !settings.menu_open {
+        return;
+    }
+
+    if keys.just_pressed(KeyCode::ArrowUp) || keys.just_pressed(KeyCode::KeyW) {
+        settings.move_selection(-1);
+    } else if keys.just_pressed(KeyCode::ArrowDown) || keys.just_pressed(KeyCode::KeyS) {
+        settings.move_selection(1);
+    } else if keys.just_pressed(KeyCode::ArrowLeft) || keys.just_pressed(KeyCode::KeyA) {
+        settings.adjust_selected(-1);
+        settings.save_if_dirty();
+    } else if keys.just_pressed(KeyCode::ArrowRight)
+        || keys.just_pressed(KeyCode::KeyD)
+        || keys.just_pressed(KeyCode::Enter)
+        || keys.just_pressed(KeyCode::Space)
+    {
+        settings.adjust_selected(1);
+        settings.save_if_dirty();
+    }
+}
+
+fn sync_status_banner(
+    sim_res: Res<SimResource>,
+    settings: Res<SettingsState>,
+    mut banner_q: Query<(&mut Text, &mut TextFont), With<StatusBanner>>,
+) {
+    let Ok((mut text, mut font)) = banner_q.single_mut() else {
+        return;
+    };
+    let map_name = &sim_res.sim.current_map().name;
+    let packs = sim_res.sim.db().pack_ids.join(" -> ");
+    let keys_held = sim_res.sim.item_count("item.brass_key");
+    text.0 = format!(
+        "{map_name}  |  Packs: {packs}  |  Keys: {keys_held}  |  [WASD/Arrows] Move  [Z/Enter] Talk  [Esc] Options"
+    );
+    font.font_size = match settings.settings.graphics.font_style {
+        FontStyle::ClassicPixel => FontSize::Px(13.0),
+        FontStyle::ModernHd => FontSize::Px(15.0),
+    };
+}
+
+type DialogueSpeakerQuery<'w, 's> = Query<
+    'w,
+    's,
+    (&'static mut Text, &'static mut TextFont),
+    (With<DialogueSpeakerText>, Without<DialogueBodyText>),
+>;
+type DialogueBodyQuery<'w, 's> = Query<
+    'w,
+    's,
+    (&'static mut Text, &'static mut TextFont),
+    (With<DialogueBodyText>, Without<DialogueSpeakerText>),
+>;
+
+fn sync_dialogue_panel(
+    sim_res: Res<SimResource>,
+    settings: Res<SettingsState>,
+    mut panel_q: Query<&mut Visibility, With<DialoguePanel>>,
+    mut speaker_q: DialogueSpeakerQuery,
+    mut body_q: DialogueBodyQuery,
+) {
+    let Ok(mut vis) = panel_q.single_mut() else {
+        return;
+    };
+    let Some(dialogue) = sim_res.sim.active_dialogue() else {
+        *vis = Visibility::Hidden;
+        return;
+    };
+    *vis = Visibility::Visible;
+
+    let (speaker_size, body_size) = match settings.settings.graphics.font_style {
+        FontStyle::ClassicPixel => (16.0, 15.0),
+        FontStyle::ModernHd => (19.0, 18.0),
+    };
+
+    if let Ok((mut text, mut font)) = speaker_q.single_mut() {
+        text.0 = dialogue.speaker.clone().unwrap_or_default();
+        font.font_size = FontSize::Px(speaker_size);
+    }
+    if let Ok((mut text, mut font)) = body_q.single_mut() {
+        text.0 = format!(
+            "{}\n\n[Confirm / {} to continue]",
+            dialogue.lines.join("\n"),
+            settings.settings.input.glyphs.label()
+        );
+        font.font_size = FontSize::Px(body_size);
+    }
+}
+
+fn sync_settings_overlay(
+    settings: Res<SettingsState>,
+    sim_res: Res<SimResource>,
+    mut overlay_q: Query<&mut Visibility, With<SettingsOverlay>>,
+    mut list_q: Query<&mut Text, (With<SettingsListText>, Without<SettingsFooterText>)>,
+    mut footer_q: Query<&mut Text, (With<SettingsFooterText>, Without<SettingsListText>)>,
+) {
+    let Ok(mut vis) = overlay_q.single_mut() else {
+        return;
+    };
+    if !settings.menu_open {
+        *vis = Visibility::Hidden;
+        return;
+    }
+    *vis = Visibility::Visible;
+
+    if let Ok(mut list) = list_q.single_mut() {
+        let mut lines = Vec::new();
+        for (idx, (label, value)) in settings.rows().into_iter().enumerate() {
+            let marker = if idx == settings.selected_row {
+                ">"
+            } else {
+                " "
+            };
+            lines.push(format!("{marker} {label:<18}  < {value} >"));
+        }
+        list.0 = lines.join("\n");
+    }
+
+    if let Ok(mut footer) = footer_q.single_mut() {
+        let gains = AudioRouter::gains(&settings.settings.audio);
+        let packs = sim_res.sim.db().pack_ids.join(" -> ");
+        let resolved_track = sim_res
+            .sim
+            .active_music()
+            .and_then(|id| AudioRouter::resolve_music(&sim_res.stack, id, &settings.settings.audio))
+            .map_or_else(|| "none (silent)".to_string(), |track| format!("{track:?}"));
+        footer.0 = format!(
+            "Active Pack Stack: {packs}\nMusic Track: {resolved_track}\nEffective Audio Gains: music={:.0}%  sfx={:.0}%  ambient={:.0}%\n[Up/Down] Select   [Left/Right/Enter] Change (auto-saved)   [Esc] Close",
+            gains.music * 100.0,
+            gains.sfx * 100.0,
+            gains.ambient * 100.0
+        );
+    }
+}

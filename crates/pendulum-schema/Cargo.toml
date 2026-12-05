@@ -1,0 +1,20 @@
+[package]
+name = "pendulum-schema"
+description = "Shared serde and JSON Schema types for Pendulum content packs, maps, RPG tables, and player settings"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "gen-schemas"
+path = "src/bin/gen_schemas.rs"
+
+[dependencies]
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

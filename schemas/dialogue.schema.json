@@ -1,0 +1,59 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "RecordTable",
+  "description": "A table of string-keyed records supporting record-level mod merging and\ntombstone deletion (`\"_delete\": true`).",
+  "type": "object",
+  "additionalProperties": {
+    "$ref": "#/$defs/RecordEntry"
+  },
+  "$defs": {
+    "DialogueEntry": {
+      "description": "One dialogue box entry (`data/dialogue/*.json`).",
+      "type": "object",
+      "properties": {
+        "lines": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "portrait": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "speaker": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "lines"
+      ]
+    },
+    "RecordEntry": {
+      "description": "Either a full record definition or a tombstone removing a record from earlier packs.",
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "_delete": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "_delete"
+          ]
+        },
+        {
+          "$ref": "#/$defs/DialogueEntry"
+        }
+      ]
+    }
+  }
+}

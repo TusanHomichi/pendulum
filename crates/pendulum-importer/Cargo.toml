@@ -1,0 +1,22 @@
+[package]
+name = "pendulum-importer"
+description = "Pure-Rust SNES ROM verifier, LZSS decompressor, and Pendulum base-pack extractor"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "pendulum-import"
+path = "src/bin/pendulum_import.rs"
+
+[dependencies]
+clap.workspace = true
+pendulum-schema.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

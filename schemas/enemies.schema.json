@@ -1,0 +1,140 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "RecordTable",
+  "description": "A table of string-keyed records supporting record-level mod merging and\ntombstone deletion (`\"_delete\": true`).",
+  "type": "object",
+  "additionalProperties": {
+    "$ref": "#/$defs/RecordEntry"
+  },
+  "$defs": {
+    "CharacterStats": {
+      "description": "Base attributes for a playable character or enemy.",
+      "type": "object",
+      "properties": {
+        "defense": {
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "hp": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "magic": {
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "magic_defense": {
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "mp": {
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "power": {
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "speed": {
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        }
+      },
+      "required": [
+        "hp",
+        "mp",
+        "power",
+        "speed",
+        "magic",
+        "defense",
+        "magic_defense"
+      ]
+    },
+    "EnemyDef": {
+      "description": "Enemy definition (`data/enemies.json`).",
+      "type": "object",
+      "properties": {
+        "ai_script": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "exp": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "gold": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "multipart_group": {
+          "description": "Optional group key linking multi-part boss segments together.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "name": {
+          "type": "string"
+        },
+        "sprite": {
+          "type": "string"
+        },
+        "stats": {
+          "$ref": "#/$defs/CharacterStats"
+        },
+        "tech_points": {
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        }
+      },
+      "required": [
+        "name",
+        "sprite",
+        "stats",
+        "exp",
+        "gold",
+        "tech_points"
+      ]
+    },
+    "RecordEntry": {
+      "description": "Either a full record definition or a tombstone removing a record from earlier packs.",
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "_delete": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "_delete"
+          ]
+        },
+        {
+          "$ref": "#/$defs/EnemyDef"
+        }
+      ]
+    }
+  }
+}

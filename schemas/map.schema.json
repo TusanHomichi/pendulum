@@ -1,0 +1,324 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "MapDef",
+  "description": "Complete map definition (`maps/<map_id>.json`).",
+  "type": "object",
+  "properties": {
+    "actors": {
+      "type": "array",
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/ActorSpawn"
+      }
+    },
+    "collision": {
+      "description": "Row-major `width * height` solidity flags (`true` blocks movement).",
+      "type": "array",
+      "items": {
+        "type": "boolean"
+      }
+    },
+    "exits": {
+      "type": "array",
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/MapExit"
+      }
+    },
+    "height": {
+      "type": "integer",
+      "format": "uint16",
+      "maximum": 65535,
+      "minimum": 0
+    },
+    "id": {
+      "type": "string"
+    },
+    "layers": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/MapLayer"
+      }
+    },
+    "music": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "default": null
+    },
+    "name": {
+      "type": "string"
+    },
+    "palette": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "default": null
+    },
+    "script": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "default": null
+    },
+    "spawns": {
+      "type": "array",
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/MapSpawn"
+      }
+    },
+    "tile_size": {
+      "type": "integer",
+      "format": "uint16",
+      "default": 16,
+      "maximum": 65535,
+      "minimum": 0
+    },
+    "tileset": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "default": null
+    },
+    "width": {
+      "type": "integer",
+      "format": "uint16",
+      "maximum": 65535,
+      "minimum": 0
+    }
+  },
+  "required": [
+    "id",
+    "name",
+    "width",
+    "height",
+    "layers",
+    "collision"
+  ],
+  "$defs": {
+    "ActorSpawn": {
+      "description": "Interactive actor (NPC, prop, trigger) placed on a map.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "solid": {
+          "type": "boolean",
+          "default": true
+        },
+        "sprite": {
+          "type": "string"
+        },
+        "tile_x": {
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "tile_y": {
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "tint": {
+          "description": "RGBA accent color used when rendering placeholder/untextured sandbox sprites.",
+          "type": "array",
+          "default": [
+            235,
+            195,
+            95,
+            255
+          ],
+          "items": {
+            "type": "integer",
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0
+          },
+          "maxItems": 4,
+          "minItems": 4
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "sprite",
+        "tile_x",
+        "tile_y"
+      ]
+    },
+    "BlendMode": {
+      "description": "Blend semantics mirroring SNES PPU color math while remaining mod-friendly.",
+      "type": "string",
+      "enum": [
+        "normal",
+        "additive",
+        "subtractive",
+        "alpha_half"
+      ]
+    },
+    "MapExit": {
+      "description": "Rectangular exit trigger warping the party to another map and spawn point.",
+      "type": "object",
+      "properties": {
+        "height": {
+          "type": "integer",
+          "format": "uint16",
+          "default": 1,
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "id": {
+          "type": "string"
+        },
+        "target_map": {
+          "type": "string"
+        },
+        "target_spawn": {
+          "type": "string"
+        },
+        "tile_x": {
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "tile_y": {
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "width": {
+          "type": "integer",
+          "format": "uint16",
+          "default": 1,
+          "maximum": 65535,
+          "minimum": 0
+        }
+      },
+      "required": [
+        "id",
+        "tile_x",
+        "tile_y",
+        "target_map",
+        "target_spawn"
+      ]
+    },
+    "MapLayer": {
+      "description": "One SNES-semantic background layer (`bg1`, `bg2`, `bg3`).",
+      "type": "object",
+      "properties": {
+        "blend": {
+          "$ref": "#/$defs/BlendMode",
+          "default": "normal"
+        },
+        "name": {
+          "type": "string"
+        },
+        "opacity": {
+          "type": "number",
+          "format": "float",
+          "default": 1.0
+        },
+        "parallax_x": {
+          "type": "number",
+          "format": "float",
+          "default": 1.0
+        },
+        "parallax_y": {
+          "type": "number",
+          "format": "float",
+          "default": 1.0
+        },
+        "tiles": {
+          "description": "Row-major `width * height` cells.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TileCell"
+          }
+        },
+        "z_order": {
+          "type": "integer",
+          "format": "int16",
+          "maximum": 32767,
+          "minimum": -32768
+        }
+      },
+      "required": [
+        "name",
+        "z_order",
+        "tiles"
+      ]
+    },
+    "MapSpawn": {
+      "description": "Named entry point on a map.",
+      "type": "object",
+      "properties": {
+        "facing": {
+          "type": "string",
+          "default": "down"
+        },
+        "id": {
+          "type": "string"
+        },
+        "tile_x": {
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "tile_y": {
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        }
+      },
+      "required": [
+        "id",
+        "tile_x",
+        "tile_y"
+      ]
+    },
+    "TileCell": {
+      "description": "A single tile cell in a map layer.",
+      "type": "object",
+      "properties": {
+        "flip_x": {
+          "type": "boolean",
+          "default": false
+        },
+        "flip_y": {
+          "type": "boolean",
+          "default": false
+        },
+        "high_priority": {
+          "description": "High-priority tiles render above standard actors (bridges, overhangs, roofs).",
+          "type": "boolean",
+          "default": false
+        },
+        "tile": {
+          "description": "Zero means empty/transparent; non-zero indexes into the map's tileset (1-based).",
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        }
+      },
+      "required": [
+        "tile"
+      ]
+    }
+  }
+}

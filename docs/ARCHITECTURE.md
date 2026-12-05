@@ -1,0 +1,173 @@
+# Pendulum — Architecture & Milestone Plan
+
+> An MIT-licensed, 100% Rust + Bevy native engine for classic 16-bit time-travel ATB JRPGs—designed to play full classic campaigns extracted from a user-supplied SNES ROM **and** be modded top to bottom so creators can build brand-new stories.
+
+---
+
+## 1. Non-Negotiable Design Principles
+
+1. **Zero Copyrighted Assets or Trademarks in the Repo**
+   - Strictly MIT-licensed clean-room engine. No ROM bytes, no copyrighted graphics/audio/scripts, no disassembly dumps, and no third-party trademarks in the project name, crates, or branding.
+   - Users supply their own legally obtained **US SNES v1.0 4 MB HiROM** dump (headered `.smc` and unheadered `.sfc` auto-detected and verified by SHA-256).
+2. **100% Rust End-to-End**
+   - No Python extraction pipeline to maintain or port later, and no external engine FFI bridge.
+   - The ROM importer and the game engine share the exact same `serde` data structs (`pendulum-schema`)—compiler-enforced schema parity and zero external runtime dependencies for players.
+3. **Vanilla Is Just "Mod #0" (The `base` Pack)**
+   - The importer compiles a user-supplied ROM into an open, human-readable **Content Pack** on disk—the exact same format third-party mods and total conversions use.
+   - The repo ships an original MIT **`packs/sandbox`** pack so contributors and modders can run, test, and clone a working project with no ROM at all.
+4. **Lifted 1995 Hardware Ceilings**
+   - Internal engine data models use string IDs (`"hero"`, `"map.town_square"`, `"tech.whirlwind"`) rather than ROM offsets or byte indices.
+   - No 4 MB bank limits, no 64 KB VRAM caps, arbitrary map sizes, unlimited named story flags/party members/techs/endings, and support for both **indexed-palette** assets (for authentic SNES palette cycling/fades) and full **RGBA** assets (for custom mod art).
+5. **First-Class Player Options from Day 1**
+   - Graphics, scaling, aspect ratio, shaders, audio, fonts, input remapping, and mod load order are built into the rendering and config pipeline from Milestone 0.
+6. **Deterministic & Verifiable Core**
+   - All game simulation runs in a pure-Rust, Bevy-free 60Hz fixed-timestep core (`pendulum-core`) that runs headlessly in `cargo test` and can be cross-checked against a dev-only SNES emulator oracle.
+
+---
+
+## 2. Cargo Workspace Layout
+
+Target stack: **Rust 1.100.0** (edition 2024, resolver 3) + **Bevy 0.20** (pinned in `renovate.json`; `mold` available in `nix develop`).
+
+```text
+pendulum/
+├── Cargo.toml                  # Workspace manifest & shared dependency pins
+├── flake.nix                   # Nix dev shell & CI gate (burrow.lib.project)
+├── rust-toolchain.toml         # Pinned Rust toolchain
+├── crates/
+│   ├── pendulum-schema/        # Shared serde + schemars types for packs, maps, tables, scripts, settings
+│   ├── pendulum-core/          # Pure Rust 60Hz deterministic sim (VFS, maps, script VM, ATB combat, saves)
+│   ├── pendulum-importer/      # Pure Rust ROM verifier, LZSS decompressor & base-pack extractor
+│   ├── pendulum-audio/         # Pure Rust SPC700/S-DSP interface + OGG/FLAC/WAV override mixer
+│   └── pendulum-client/        # Bevy 0.20 frontend (SNES PPU render pipeline, post-process, settings UI, input)
+├── packs/
+│   └── sandbox/                # 100% original MIT demo/test pack (runs out of the box)
+├── schemas/                    # Auto-generated *.schema.json (VS Code autocomplete for modders)
+└── docs/
+    └── ARCHITECTURE.md
+```
+
+### Crate Dependency Rules
+* `pendulum-schema` → `serde`, `serde_json`, `schemars` only. Zero engine or Bevy deps.
+* `pendulum-core` → depends on `pendulum-schema` only. **Never depends on Bevy.**
+* `pendulum-importer` → depends on `pendulum-schema` (plus `sha2`, `png`). Callable both from CLI and directly inside the client launcher.
+* `pendulum-audio` → pure-Rust MIT/BSD-compatible SPC700 + S-DSP core plus standard audio decoding for mod track overrides.
+* `pendulum-client` → thin Bevy 0.20 presentation/input shell binding `pendulum-core`, `pendulum-importer`, and `pendulum-audio`.
+* A dev-only `pendulum-oracle` crate joins the workspace in Milestone 3 for automated emulator parity verification (never shipped in release builds).
+
+---
+
+## 3. Content Pack Format & Layered Modding (VFS)
+
+Every campaign or mod—including an extracted `base` pack—uses the exact same folder layout:
+
+```text
+<pack_name>/
+├── pack.json                   # Metadata: id, name, version, author, replaces_base, dependencies
+├── data/
+│   ├── characters.json         # Base stats, growth curves, sprite refs, tech lists
+│   ├── enemies.json            # Stats, resistances, drops, AI rule refs, multi-part links
+│   ├── techs.json              # Single/Dual/Triple techs, MP costs, AoE geometry, FX scripts
+│   ├── items.json              # Weapons, armor, accessories, consumables, key items
+│   ├── shops.json              # Shop inventories & price tables
+│   ├── flags.json              # Named story flag definitions & bit-flag mappings
+│   └── dialogue/
+│       └── *.json              # Keyed localized string tables (easy retranslations & new scripts)
+├── maps/
+│   └── <map_id>.json           # 3 visual tile layers, tile priority/flip flags, collision, exits, spawns
+├── scripts/
+│   └── <scene_id>.script       # Human-readable event scripts (compiled to deterministic VM IR)
+└── assets/
+    ├── tilesets/*.png          # Indexed PNG (palette cycling) or RGBA PNG (mods)
+    ├── sprites/*.png           # Sprite sheets + companion *.anim.json frame/hitbox metadata
+    ├── palettes/*.json         # Named 16-color/256-color palettes & cycling definitions
+    ├── fonts/                  # Pixel bitmap font + optional TTF/OTF HD font
+    └── audio/
+        ├── music/              # Extracted .spc / N-SPC banks OR mod .ogg/.flac overrides
+        └── sfx/                # Extracted BRR/SPC SFX OR mod .wav/.ogg overrides
+```
+
+### How Pack Layering Works
+Packs mount into a layered Virtual File System in user-configured order: `base` → `mod_a` → `mod_b` (or a Total Conversion pack with `"replaces_base": true`).
+* **Asset files (`.png`, `.script`, `.ogg`, `.spc`, `maps/*.json`)**: Last pack wins by relative path.
+* **Data tables (`data/*.json`)**: **Record-level merge by string ID** (plus optional `"_delete": true` tombstones), so independent mods tweaking different enemies, items, or dialogue lines compose cleanly.
+* **Modder DX**: `cargo run -p pendulum-schema --bin gen-schemas` regenerates `schemas/*.schema.json` directly from Rust structs so modders get instant autocomplete and validation in editors like VS Code.
+* **Map Authoring**: Keep `maps/<map_id>.json` layer arrays structurally aligned with Tiled's `.tmj` JSON format so a thin converter lets story creators author maps visually in Tiled.
+
+---
+
+## 4. Rendering Pipeline & Player Options (`pendulum-client`)
+
+Structured as a 3-stage pipeline in Bevy 0.20 (`wgpu` / WGSL / WESL) so every display option works cleanly without hacks:
+
+### Stage 1 — SNES-Semantic World Pass (Offscreen Render Target)
+* **3 Background Layers (BG1 / BG2 / BG3)** with per-tile priority bits, H/V flips, animated tiles, and parallax scroll offsets.
+* **Custom 2D Sprite & Tile Materials** (using Bevy 0.20 custom sprite shader support): supports **indexed-palette textures** (for authentic palette cycling, hit flashes, and fades) and **direct RGBA textures** seamlessly in the same scene.
+* **SNES Color Math**: Per-layer additive/subtractive translucency (clouds, fog, portals, spell overlays).
+* **HDMA Scanline Uniforms**: Per-scanline scroll/tint/window masks (water shimmer, heat waves, gradients, spotlights).
+* **Mode 7 Planar Projection Pass**: Dedicated shader mode for overworld flight, racing sequences, and time-warp tunnels.
+* **Widescreen-Safe Camera**: Camera clamps to logical map bounds rather than assuming `256×224`. Small interior rooms narrower than the viewport center and pillarbox cleanly; wide outdoor maps reveal extra scenery with zero sprite pop-in.
+
+### Stage 2 — Display & Post-Processing Pass
+All exposed live in the in-game Settings overlay (persisted to `settings.json`):
+* **Aspect Ratio**: `4:3 Square (1:1 PAR)` | `4:3 SNES CRT (8:7 PAR)` | `Widescreen (16:9 / 16:10 / Auto-Fill)`
+* **Scaling**: `Integer Sharp` | `Sharp-Bilinear` (pixel-aware anti-shimmer for non-integer screens such as 1080p or 800p handhelds)
+* **Display Shader**: `Crisp Raw` | `CRT Subtle` | `CRT Classic` (scanlines, phosphor mask, optional curvature)
+* **Frame Pacing**: `60Hz Pixel-Snapped` (purist) vs. `Uncapped / High-Refresh Interpolated` (smooth camera/sprite motion while `pendulum-core` stays locked to 60Hz).
+
+### Stage 3 — UI, Menus & Overlays
+* **In-Game JRPG UI** (dialog boxes, ATB battle HUD, character menus): Authentic tilemap window frames with a player toggle between **Classic Pixel Font** and **Crisp Modern HD Font**.
+* **System / Launcher UI** (first-run ROM picker, Graphics/Audio/Input Settings, Mod Load-Order Manager): Built natively in Bevy UI.
+* **Additional QoL Options**: Master/Music/SFX/Ambient volume sliders, **Authentic SPC700 vs. Mod/Orchestrated Audio** toggle, text speed / instant dialogue, turbo/fast-forward toggle, controller glyph selector (Xbox / PlayStation / Nintendo / Handheld / Keyboard), and full input remapping.
+
+---
+
+## 5. Core Engine Subsystems (`pendulum-core`)
+
+1. **Fixed-Timestep World Simulation (60Hz)**
+   - Explicit RNG state, deterministic entity update order, and serializable saves tied to string IDs + active mod metadata.
+2. **Unified Event Script System (`.script` DSL ↔ Deterministic VM IR)**
+   - Actor-based cooperative coroutine model (each map actor runs `init`, `activate`, `touch`, and custom slots) with no fixed actor limits.
+   - `pendulum-importer` decompiles extracted SNES event bytecode into readable `.script` files.
+   - The same parser/compiler compiles both extracted and modder-written `.script` files into the engine's deterministic VM IR.
+3. **Seamless On-Map ATB Battle Engine**
+   - Encounters begin directly on the active map with party/enemy repositioning.
+   - Active & Wait ATB modes, live 2D positional AoE shapes (circle, line, caster-ring, full-screen), coordinated multi-actor combo techs, multi-part boss target linking, and data-driven enemy AI scripts.
+4. **Audio Bridge (`pendulum-audio`)**
+   - Pure-Rust SPC700 + S-DSP synthesis for authentic extracted music, ambient loops, and SFX channel sharing, with automatic per-track `.ogg`/`.flac`/`.wav` override lookup in the VFS.
+
+---
+
+## 6. Phased Milestone Roadmap
+
+### Milestone 0 — Engine Skeleton, Options Pipeline & Sandbox Pack *(No ROM needed)*
+- Cargo workspace (`pendulum-schema`, `pendulum-core`, `pendulum-importer`, `pendulum-audio`, `pendulum-client`) + Nix flake + CI workflows.
+- `pendulum-schema` definitions + `gen-schemas` binary + staleness test for `schemas/*.schema.json`.
+- Layered VFS pack loader with file overrides and record-level JSON merging by ID.
+- Deterministic 60Hz simulation loop + `.script` parser/VM (flags, dialogue, actor movement, map transitions).
+- Bevy 0.20 client with live **Graphics/Audio/Input/Mod Options** state & toggleable Settings overlay, 3-layer tilemap renderer, camera clamping + aspect/scaling viewport math, and playable MIT **`packs/sandbox`** demo pack.
+
+### Milestone 1 — ROM Importer Foundation (`pendulum-importer`)
+- US SNES v1.0 4 MB HiROM auto-detection (headered/unheadered) + SHA-256 verification.
+- Pure-Rust SNES LZSS decompressor.
+- Export palettes, tilesets, sprites (indexed PNG + anim JSON), map tile layers/collision, text tables, RPG data tables, and SPC audio banks into a valid `base` pack.
+- Wire into CLI (`pendulum import <rom>`) and the Bevy first-launch screen.
+
+### Milestone 2 — Vertical Slice 1 *(Opening Town → Fairground → First Portal & Seamless ATB Battle)*
+- Multi-layer SNES PPU rendering with tile depth priority, palette cycling, and color math.
+- Event script VM covering early-game opcodes (movement, camera pans, dialog, flags, transitions, party followers).
+- Portal distortion effect + SPC700 music/SFX playback.
+- First **seamless on-map ATB battle** (positioning, ATB gauges, basic attack/tech, damage popups, victory rewards).
+
+### Milestone 3 — Oracle Parity Harness & Core RPG Systems
+- Dev-only `pendulum-oracle` (headless SNES emulator verification harness comparing flags, positions, and battle math in automated tests).
+- Complete JRPG menus (Items, Equip, Techs, Party Switch, Status, Save/Load).
+- Overworld map + Mode 7 flight, combo techs, shops, status effects, and full enemy AI coverage.
+
+### Milestone 4 — Full Campaign Parity
+- Systematic era-by-era parity across all maps, scripts, bosses, minigames (including Mode 7 racing and wind-hazard climbs), multi-phase endgame encounters, New Game+, and branching endings.
+
+### Milestone 5 — Story Creator & Modding Release Polish
+- Tiled (`.tmj`) map round-trip converter.
+- `.script` compiler diagnostics, live dev hot-reload, and a starter Total Conversion template.
+- Packaged native builds for Linux (including handhelds), Windows, and macOS.

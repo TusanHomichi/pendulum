@@ -1,0 +1,356 @@
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use pendulum_schema::{
+    CharacterDef, DialogueEntry, EnemyDef, FlagDef, ItemDef, MapDef, PackManifest, PaletteDef,
+    RecordEntry, RecordTable, TechDef,
+};
+use serde::de::DeserializeOwned;
+use thiserror::Error;
+
+use crate::script::{ScriptError, ScriptProgram};
+
+#[derive(Debug, Error)]
+pub enum ContentError {
+    #[error("no content packs provided")]
+    NoPacks,
+    #[error("failed to read {path}: {source}")]
+    Io {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("failed to parse JSON {path}: {source}")]
+    Json {
+        path: PathBuf,
+        #[source]
+        source: serde_json::Error,
+    },
+    #[error("pack '{pack}' depends on missing earlier pack '{dependency}'")]
+    MissingDependency { pack: String, dependency: String },
+    #[error("failed to parse script {path}: {source}")]
+    Script {
+        path: PathBuf,
+        #[source]
+        source: ScriptError,
+    },
+    #[error("entry map '{0}' was not found in any mounted pack")]
+    MissingEntryMap(String),
+}
+
+/// One mounted pack directory with its validated manifest.
+#[derive(Debug, Clone)]
+pub struct MountedPack {
+    pub root: PathBuf,
+    pub manifest: PackManifest,
+}
+
+/// Layered Virtual File System over an ordered list of Pendulum content packs.
+///
+/// Later packs override earlier packs at both the file level and the record
+/// level (by string ID inside `data/*.json`).
+#[derive(Debug, Clone)]
+pub struct ContentStack {
+    packs: Vec<MountedPack>,
+}
+
+/// Merged, ready-to-simulate database produced by [`ContentStack::load_database`].
+#[derive(Debug, Clone)]
+pub struct GameDatabase {
+    pub pack_ids: Vec<String>,
+    pub entry_map: String,
+    pub entry_spawn: Option<String>,
+    pub characters: BTreeMap<String, CharacterDef>,
+    pub enemies: BTreeMap<String, EnemyDef>,
+    pub techs: BTreeMap<String, TechDef>,
+    pub items: BTreeMap<String, ItemDef>,
+    pub flags: BTreeMap<String, FlagDef>,
+    pub dialogue: BTreeMap<String, DialogueEntry>,
+    pub maps: BTreeMap<String, MapDef>,
+    pub scripts: BTreeMap<String, ScriptProgram>,
+    pub palettes: BTreeMap<String, PaletteDef>,
+}
+
+impl ContentStack {
+    /// Mounts pack directories in priority order (earliest = lowest priority).
+    ///
+    /// A pack with `replaces_base: true` clears any earlier packs before mounting.
+    pub fn mount<I, P>(pack_dirs: I) -> Result<Self, ContentError>
+    where
+        I: IntoIterator<Item = P>,
+        P: AsRef<Path>,
+    {
+        let mut packs: Vec<MountedPack> = Vec::new();
+        for dir in pack_dirs {
+            let root = dir.as_ref().to_path_buf();
+            let manifest_path = root.join("pack.json");
+            let manifest: PackManifest = read_json(&manifest_path)?;
+
+            if manifest.replaces_base {
+                packs.clear();
+            }
+
+            for dep in &manifest.dependencies {
+                if !packs.iter().any(|p| p.manifest.id == *dep) {
+                    return Err(ContentError::MissingDependency {
+                        pack: manifest.id,
+                        dependency: dep.clone(),
+                    });
+                }
+            }
+
+            packs.push(MountedPack { root, manifest });
+        }
+
+        if packs.is_empty() {
+            return Err(ContentError::NoPacks);
+        }
+
+        Ok(Self { packs })
+    }
+
+    pub fn packs(&self) -> &[MountedPack] {
+        &self.packs
+    }
+
+    /// Resolves a relative path from the highest-priority pack that contains it.
+    pub fn resolve_file(&self, rel_path: impl AsRef<Path>) -> Option<PathBuf> {
+        let rel = rel_path.as_ref();
+        self.packs
+            .iter()
+            .rev()
+            .map(|pack| pack.root.join(rel))
+            .find(|candidate| candidate.is_file())
+    }
+
+    /// Collects the highest-priority file path for every file under `rel_dir`
+    /// matching `extension` across all mounted packs.
+    pub fn collect_dir_files(
+        &self,
+        rel_dir: impl AsRef<Path>,
+        extension: &str,
+    ) -> Result<BTreeMap<String, PathBuf>, ContentError> {
+        let mut files = BTreeMap::new();
+        for pack in &self.packs {
+            let dir = pack.root.join(rel_dir.as_ref());
+            if !dir.is_dir() {
+                continue;
+            }
+            for entry in fs::read_dir(&dir).map_err(|source| ContentError::Io {
+                path: dir.clone(),
+                source,
+            })? {
+                let entry = entry.map_err(|source| ContentError::Io {
+                    path: dir.clone(),
+                    source,
+                })?;
+                let path = entry.path();
+                if path.is_file()
+                    && path.extension().and_then(|s| s.to_str()) == Some(extension)
+                    && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
+                {
+                    files.insert(stem.to_string(), path);
+                }
+            }
+        }
+        Ok(files)
+    }
+
+    /// Loads and merges all tables, maps, scripts, and palettes across the stack.
+    pub fn load_database(&self) -> Result<GameDatabase, ContentError> {
+        let characters = self.merge_table("data/characters.json")?;
+        let enemies = self.merge_table("data/enemies.json")?;
+        let techs = self.merge_table("data/techs.json")?;
+        let items = self.merge_table("data/items.json")?;
+        let flags = self.merge_table("data/flags.json")?;
+        let dialogue = self.merge_dialogue_dir("data/dialogue")?;
+
+        let mut maps = BTreeMap::new();
+        for (_stem, path) in self.collect_dir_files("maps", "json")? {
+            let map: MapDef = read_json(&path)?;
+            maps.insert(map.id.clone(), map);
+        }
+
+        let mut scripts = BTreeMap::new();
+        for (stem, path) in self.collect_dir_files("scripts", "script")? {
+            let src = fs::read_to_string(&path).map_err(|source| ContentError::Io {
+                path: path.clone(),
+                source,
+            })?;
+            let program = ScriptProgram::parse(&src)
+                .map_err(|source| ContentError::Script { path, source })?;
+            scripts.insert(stem, program);
+        }
+
+        let mut palettes = BTreeMap::new();
+        for (_stem, path) in self.collect_dir_files("assets/palettes", "json")? {
+            let palette: PaletteDef = read_json(&path)?;
+            palettes.insert(palette.id.clone(), palette);
+        }
+
+        let entry_map = self
+            .packs
+            .iter()
+            .rev()
+            .find_map(|p| p.manifest.entry_map.clone())
+            .or_else(|| maps.keys().next().cloned())
+            .ok_or_else(|| ContentError::MissingEntryMap("<none>".to_string()))?;
+
+        if !maps.contains_key(&entry_map) {
+            return Err(ContentError::MissingEntryMap(entry_map));
+        }
+
+        let entry_spawn = self
+            .packs
+            .iter()
+            .rev()
+            .find_map(|p| p.manifest.entry_spawn.clone());
+
+        Ok(GameDatabase {
+            pack_ids: self.packs.iter().map(|p| p.manifest.id.clone()).collect(),
+            entry_map,
+            entry_spawn,
+            characters,
+            enemies,
+            techs,
+            items,
+            flags,
+            dialogue,
+            maps,
+            scripts,
+            palettes,
+        })
+    }
+
+    fn merge_table<T: DeserializeOwned>(
+        &self,
+        rel_path: &str,
+    ) -> Result<BTreeMap<String, T>, ContentError> {
+        let mut merged = BTreeMap::new();
+        for pack in &self.packs {
+            let path = pack.root.join(rel_path);
+            if !path.is_file() {
+                continue;
+            }
+            let table: RecordTable<T> = read_json(&path)?;
+            apply_record_table(&mut merged, table);
+        }
+        Ok(merged)
+    }
+
+    fn merge_dialogue_dir(
+        &self,
+        rel_dir: &str,
+    ) -> Result<BTreeMap<String, DialogueEntry>, ContentError> {
+        let mut merged = BTreeMap::new();
+        for pack in &self.packs {
+            let dir = pack.root.join(rel_dir);
+            if !dir.is_dir() {
+                continue;
+            }
+            let mut entries: Vec<PathBuf> = fs::read_dir(&dir)
+                .map_err(|source| ContentError::Io {
+                    path: dir.clone(),
+                    source,
+                })?
+                .filter_map(Result::ok)
+                .map(|e| e.path())
+                .filter(|p| p.is_file() && p.extension().and_then(|s| s.to_str()) == Some("json"))
+                .collect();
+            entries.sort();
+            for path in entries {
+                let table: RecordTable<DialogueEntry> = read_json(&path)?;
+                apply_record_table(&mut merged, table);
+            }
+        }
+        Ok(merged)
+    }
+}
+
+fn apply_record_table<T>(target: &mut BTreeMap<String, T>, table: RecordTable<T>) {
+    for (id, entry) in table.0 {
+        match entry {
+            RecordEntry::Delete { delete: true } => {
+                target.remove(&id);
+            }
+            RecordEntry::Delete { delete: false } => {}
+            RecordEntry::Value(val) => {
+                target.insert(id, val);
+            }
+        }
+    }
+}
+
+fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T, ContentError> {
+    let text = fs::read_to_string(path).map_err(|source| ContentError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    serde_json::from_str(&text).map_err(|source| ContentError::Json {
+        path: path.to_path_buf(),
+        source,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    use super::*;
+
+    fn temp_dir(label: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock after epoch")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("pendulum-vfs-{label}-{nanos}"));
+        fs::create_dir_all(&dir).expect("create temp dir");
+        dir
+    }
+
+    #[test]
+    fn record_merge_and_tombstone_override_work() {
+        let base_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join("packs/sandbox");
+        let mod_dir = temp_dir("mod");
+        fs::create_dir_all(mod_dir.join("data")).unwrap();
+
+        fs::write(
+            mod_dir.join("pack.json"),
+            r#"{
+              "id": "balance_mod",
+              "name": "Balance Mod",
+              "version": "0.1.0",
+              "author": "Test",
+              "dependencies": ["sandbox"]
+            }"#,
+        )
+        .unwrap();
+
+        fs::write(
+            mod_dir.join("data/items.json"),
+            r#"{
+              "item.tonic": { "_delete": true },
+              "item.chronoglass": {
+                "name": "Chronoglass",
+                "kind": "key_item",
+                "price": 0,
+                "power": 0,
+                "description": "Added by mod."
+              }
+            }"#,
+        )
+        .unwrap();
+
+        let stack = ContentStack::mount([&base_dir, &mod_dir]).expect("mount stack");
+        let db = stack.load_database().expect("load merged db");
+
+        assert!(!db.items.contains_key("item.tonic"));
+        assert!(db.items.contains_key("item.brass_key"));
+        assert!(db.items.contains_key("item.chronoglass"));
+
+        let _ = fs::remove_dir_all(&mod_dir);
+    }
+}

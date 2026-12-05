@@ -1,0 +1,170 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "RecordTable",
+  "description": "A table of string-keyed records supporting record-level mod merging and\ntombstone deletion (`\"_delete\": true`).",
+  "type": "object",
+  "additionalProperties": {
+    "$ref": "#/$defs/RecordEntry"
+  },
+  "$defs": {
+    "AoeGeometry": {
+      "description": "Area-of-effect shape evaluated on live 2D battle coordinates.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "shape": {
+              "type": "string",
+              "const": "single"
+            }
+          },
+          "required": [
+            "shape"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "radius_px": {
+              "type": "integer",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0
+            },
+            "shape": {
+              "type": "string",
+              "const": "circle"
+            }
+          },
+          "required": [
+            "shape",
+            "radius_px"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "shape": {
+              "type": "string",
+              "const": "line"
+            },
+            "width_px": {
+              "type": "integer",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0
+            }
+          },
+          "required": [
+            "shape",
+            "width_px"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "radius_px": {
+              "type": "integer",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0
+            },
+            "shape": {
+              "type": "string",
+              "const": "caster_ring"
+            }
+          },
+          "required": [
+            "shape",
+            "radius_px"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "shape": {
+              "type": "string",
+              "const": "all_screen"
+            }
+          },
+          "required": [
+            "shape"
+          ]
+        }
+      ]
+    },
+    "RecordEntry": {
+      "description": "Either a full record definition or a tombstone removing a record from earlier packs.",
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "_delete": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "_delete"
+          ]
+        },
+        {
+          "$ref": "#/$defs/TechDef"
+        }
+      ]
+    },
+    "TechDef": {
+      "description": "Combat technique definition (`data/techs.json`).",
+      "type": "object",
+      "properties": {
+        "aoe": {
+          "$ref": "#/$defs/AoeGeometry"
+        },
+        "description": {
+          "type": "string",
+          "default": ""
+        },
+        "kind": {
+          "$ref": "#/$defs/TechKind"
+        },
+        "mp_cost": {
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "name": {
+          "type": "string"
+        },
+        "participants": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        },
+        "power": {
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        }
+      },
+      "required": [
+        "name",
+        "kind",
+        "mp_cost",
+        "power",
+        "aoe"
+      ]
+    },
+    "TechKind": {
+      "description": "Single-actor or coordinated multi-actor combo technique category.",
+      "type": "string",
+      "enum": [
+        "single",
+        "dual",
+        "triple"
+      ]
+    }
+  }
+}

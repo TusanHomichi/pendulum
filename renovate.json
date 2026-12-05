@@ -1,0 +1,12 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "packageRules": [
+    {
+      "description": "Bevy stays on the release we pinned and moves when we choose (docs/ARCHITECTURE.md): patches within it come through, new major/minor releases wait.",
+      "matchDatasources": ["crate"],
+      "matchPackageNames": ["bevy", "bevy_*"],
+      "matchUpdateTypes": ["major", "minor"],
+      "enabled": false
+    }
+  ]
+}
