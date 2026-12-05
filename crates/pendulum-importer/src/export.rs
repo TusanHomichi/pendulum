@@ -5,13 +5,18 @@ use serde::Serialize;
 use thiserror::Error;
 
 use crate::base_pack_manifest;
-use crate::graphics::{GraphicsError, extract_location_palettes, extract_sprite_palettes};
+use crate::graphics::{
+    GraphicsError, extract_location_palettes, extract_sprite_palettes, write_indexed_png,
+};
 use crate::lzss::LzssError;
+use crate::maps::extract_maps;
 use crate::rom::{RomError, RomImage};
+use crate::sprites::extract_sprites;
 use crate::tables::{
     extract_characters, extract_enemies, extract_items, extract_shops, extract_techs,
 };
 use crate::text::{SubstringDictionary, extract_dialogue_tables};
+use crate::tilesets::{extract_font_8x8, extract_tile_assemblies, extract_tilesets};
 
 #[derive(Debug, Error)]
 pub enum ImportError {
@@ -41,7 +46,7 @@ pub struct ExportOptions {
     pub allow_unverified: bool,
 }
 
-/// Record counts emitted by [`export_base_pack`].
+/// Record and asset counts emitted by [`export_base_pack`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ExportSummary {
     pub characters: usize,
@@ -53,9 +58,15 @@ pub struct ExportSummary {
     pub dialogue_entries: usize,
     pub location_palettes: usize,
     pub sprite_palettes: usize,
+    pub tilesets: usize,
+    pub fonts: usize,
+    pub sprites: usize,
+    pub sprite_anims: usize,
+    pub maps: usize,
+    pub exits: usize,
 }
 
-/// Extracts palettes, RPG tables, and dialogue from `rom` into a Pendulum content pack at `out_dir`.
+/// Extracts palettes, tilesets, fonts, sprites, maps, RPG tables, and dialogue into `out_dir`.
 pub fn export_base_pack(
     rom: &RomImage,
     out_dir: &Path,
@@ -76,15 +87,38 @@ pub fn export_base_pack(
     let dialogue_tables = extract_dialogue_tables(rom, &dict)?;
     let location_palettes = extract_location_palettes(rom)?;
     let sprite_palettes = extract_sprite_palettes(rom)?;
+    let (l12_assemblies, l3_assemblies) = extract_tile_assemblies(rom)?;
+    let tilesets = extract_tilesets(rom, &location_palettes)?;
+    let font_8x8 = extract_font_8x8(rom)?;
+    let sprites = extract_sprites(rom, &sprite_palettes)?;
+    let maps = extract_maps(rom, &l12_assemblies, &l3_assemblies)?;
 
     let data_dir = out_dir.join("data");
     let dialogue_dir = data_dir.join("dialogue");
-    let palettes_dir = out_dir.join("assets").join("palettes");
+    let assets_dir = out_dir.join("assets");
+    let palettes_dir = assets_dir.join("palettes");
+    let tilesets_dir = assets_dir.join("tilesets");
+    let fonts_dir = assets_dir.join("fonts");
+    let sprites_dir = assets_dir.join("sprites");
+    let maps_dir = out_dir.join("maps");
+
     create_dir(&data_dir)?;
     reset_dir(&dialogue_dir)?;
     reset_dir(&palettes_dir)?;
+    reset_dir(&tilesets_dir)?;
+    reset_dir(&fonts_dir)?;
+    reset_dir(&sprites_dir)?;
+    reset_dir(&maps_dir)?;
 
-    write_json(&out_dir.join("pack.json"), &base_pack_manifest(rom.info()))?;
+    let mut manifest = base_pack_manifest(rom.info());
+    manifest.entry_map = maps
+        .iter()
+        .find(|m| m.id == "loc_001")
+        .or_else(|| maps.first())
+        .map(|m| m.id.clone());
+    manifest.entry_spawn = manifest.entry_map.as_ref().map(|_| "default".to_string());
+
+    write_json(&out_dir.join("pack.json"), &manifest)?;
     write_json(&data_dir.join("characters.json"), &characters)?;
     write_json(&data_dir.join("enemies.json"), &enemies)?;
     write_json(&data_dir.join("techs.json"), &techs)?;
@@ -101,6 +135,44 @@ pub fn export_base_pack(
         write_json(&palettes_dir.join(format!("{}.json", palette.id)), palette)?;
     }
 
+    for sheet in &tilesets {
+        write_indexed_png(
+            &tilesets_dir.join(format!("{}.png", sheet.id)),
+            sheet.width,
+            sheet.height,
+            &sheet.pixels,
+            &sheet.palette,
+        )?;
+    }
+
+    write_indexed_png(
+        &fonts_dir.join(format!("{}.png", font_8x8.id)),
+        font_8x8.width,
+        font_8x8.height,
+        &font_8x8.pixels,
+        &font_8x8.palette,
+    )?;
+
+    for sheet in &sprites.sheets {
+        write_indexed_png(
+            &sprites_dir.join(format!("{}.png", sheet.id)),
+            sheet.width,
+            sheet.height,
+            &sheet.pixels,
+            &sheet.palette,
+        )?;
+    }
+
+    for anim in &sprites.anims {
+        write_json(&sprites_dir.join(format!("{}.anim.json", anim.id)), anim)?;
+    }
+
+    let mut exits = 0usize;
+    for map in &maps {
+        exits += map.exits.len();
+        write_json(&maps_dir.join(format!("{}.json", map.id)), map)?;
+    }
+
     Ok(ExportSummary {
         characters: characters.0.len(),
         enemies: enemies.0.len(),
@@ -111,6 +183,12 @@ pub fn export_base_pack(
         dialogue_entries,
         location_palettes: location_palettes.len(),
         sprite_palettes: sprite_palettes.len(),
+        tilesets: tilesets.len(),
+        fonts: 1,
+        sprites: sprites.sheets.len(),
+        sprite_anims: sprites.anims.len(),
+        maps: maps.len(),
+        exits,
     })
 }
 
@@ -147,10 +225,20 @@ fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), ImportError> {
 mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
-    use pendulum_core::ContentStack;
+    use pendulum_core::{ContentStack, WorldSim};
 
     use super::*;
+    use crate::maps::{LOCATION_TABLE_OFFSET, MAP_PTRS_OFFSET};
     use crate::rom::HIROM_4MB_SIZE;
+    use crate::sprites::{
+        SPRITE_ANIM_DURS_PTRS_OFFSET, SPRITE_ANIM_FRAMES_PTRS_OFFSET, SPRITE_ASM_PTRS_OFFSET,
+        SPRITE_GFX_PTRS_OFFSET,
+    };
+    use crate::tilesets::tests::wrap_lzss_literals;
+    use crate::tilesets::{
+        FONT_8X8_OFFSET, L12_TILESET_COUNT, L12_TILESET_TABLE_OFFSET, TILE_ASSEMBLY_PTRS_OFFSET,
+        TILESET_GFX_PTRS_OFFSET,
+    };
 
     fn encode_ascii(s: &str) -> Vec<u8> {
         s.bytes()
@@ -196,16 +284,71 @@ mod tests {
         bytes[0x0C_2C6D..0x0C_2C6F].copy_from_slice(&0x2C9Du16.to_le_bytes());
         bytes[0x0C_2C9D..0x0C_2C9F].copy_from_slice(&[0x01, 0x00]);
 
+        // Tileset table: mark unused L1/L2 slots 0xFF; tileset 0 uses chunk 20 in slot 0.
+        bytes[L12_TILESET_TABLE_OFFSET..L12_TILESET_TABLE_OFFSET + L12_TILESET_COUNT * 8]
+            .fill(0xFF);
+        bytes[L12_TILESET_TABLE_OFFSET] = 20;
+
+        let mut tile_l1 = [0u8; 32];
+        tile_l1[0] = 0x80;
+        let lz_l1 = wrap_lzss_literals(&tile_l1);
+        bytes[0x28_0000..0x28_0000 + lz_l1.len()].copy_from_slice(&lz_l1);
+        bytes[TILESET_GFX_PTRS_OFFSET + 20 * 3..TILESET_GFX_PTRS_OFFSET + 20 * 3 + 3]
+            .copy_from_slice(&[0x00, 0x00, 0xE8]);
+
+        // L3 tileset 0 chunk at 0x282000.
+        let mut tile_l3 = [0u8; 16];
+        tile_l3[0] = 0x80;
+        let lz_l3 = wrap_lzss_literals(&tile_l3);
+        bytes[0x28_2000..0x28_2000 + lz_l3.len()].copy_from_slice(&lz_l3);
+        bytes[TILESET_GFX_PTRS_OFFSET..TILESET_GFX_PTRS_OFFSET + 3]
+            .copy_from_slice(&[0x00, 0x20, 0xE8]);
+
+        // Tile assembly 0 at 0x283000.
+        let mut asm0 = [0u8; 8];
+        asm0[0..2].copy_from_slice(&1u16.to_le_bytes());
+        let lz_asm = wrap_lzss_literals(&asm0);
+        bytes[0x28_3000..0x28_3000 + lz_asm.len()].copy_from_slice(&lz_asm);
+        bytes[TILE_ASSEMBLY_PTRS_OFFSET..TILE_ASSEMBLY_PTRS_OFFSET + 3]
+            .copy_from_slice(&[0x00, 0x30, 0xE8]);
+
+        // Font 8x8 pixel.
+        bytes[FONT_8X8_OFFSET] = 0x80;
+
+        // Sprite 0 (pc_0) + assembly + animation.
+        bytes[SPRITE_GFX_PTRS_OFFSET..SPRITE_GFX_PTRS_OFFSET + 3]
+            .copy_from_slice(&[0xC0, 0x72, 0xD2]);
+        bytes[0x12_72C0] = 0xAA;
+        bytes[SPRITE_ASM_PTRS_OFFSET..SPRITE_ASM_PTRS_OFFSET + 3]
+            .copy_from_slice(&[0xB0, 0x27, 0xDC]);
+        bytes[0x1C_27B0] = 0x01;
+        bytes[SPRITE_ANIM_FRAMES_PTRS_OFFSET..SPRITE_ANIM_FRAMES_PTRS_OFFSET + 2]
+            .copy_from_slice(&0x3000u16.to_le_bytes());
+        bytes[SPRITE_ANIM_FRAMES_PTRS_OFFSET + 2..SPRITE_ANIM_FRAMES_PTRS_OFFSET + 4]
+            .copy_from_slice(&0x3010u16.to_le_bytes());
+        bytes[SPRITE_ANIM_DURS_PTRS_OFFSET..SPRITE_ANIM_DURS_PTRS_OFFSET + 2]
+            .copy_from_slice(&0xA800u16.to_le_bytes());
+        bytes[0x24_3000..0x24_3002].copy_from_slice(&[0x00, 0xFF]);
+        bytes[0x24_A800] = 6;
+
+        // Raw map 1 (16x16 L1/L2) at 0x2A0000, bound to location 0 (bounds 0..3 x 0..3).
+        // Map 0 stays unpopulated so untouched location slots skip cleanly.
+        let mut raw_map = vec![0u8; 6 + 256 * 2];
+        raw_map.extend_from_slice(&[0x80, 0x00, 0x01, 0x00]);
+        let lz_map = wrap_lzss_literals(&raw_map);
+        bytes[0x2A_0000..0x2A_0000 + lz_map.len()].copy_from_slice(&lz_map);
+        bytes[MAP_PTRS_OFFSET + 3..MAP_PTRS_OFFSET + 6].copy_from_slice(&[0x00, 0x00, 0xEA]);
+        bytes[LOCATION_TABLE_OFFSET] = 0x1E;
+        bytes[LOCATION_TABLE_OFFSET + 4..LOCATION_TABLE_OFFSET + 6]
+            .copy_from_slice(&1u16.to_le_bytes());
+        bytes[LOCATION_TABLE_OFFSET + 10..LOCATION_TABLE_OFFSET + 14]
+            .copy_from_slice(&[0, 0, 3, 3]);
+
         // One synthetic LZSS event (location 0 -> event 0 -> ptr 0xF70000 -> file 0x370000)
         // referencing dialogue table 0xF80000 (file 0x380000).
         bytes[0x3C_F9F0..0x3C_F9F3].copy_from_slice(&[0x00, 0x00, 0xF7]);
-        // Event uncompressed payload: num_objects=0 (1 byte) + 0xB8 0x00 0x00 0xF8 + padding (8 bytes for 1 LZSS group).
         let ev_payload = [0x00u8, 0xB8, 0x00, 0x00, 0xF8, 0x00, 0x00, 0x00];
-        let mut lzss = Vec::new();
-        lzss.extend_from_slice(&(1u16 + ev_payload.len() as u16).to_le_bytes());
-        lzss.push(0x00); // all 8 bits literals
-        lzss.extend_from_slice(&ev_payload);
-        lzss.push(0x00); // terminator
+        let lzss = wrap_lzss_literals(&ev_payload);
         bytes[0x37_0000..0x37_0000 + lzss.len()].copy_from_slice(&lzss);
 
         // Dialogue table at 0x380000: 2 entries -> ptr0 = 0x0004, ptr1 = 0x000A.
@@ -222,7 +365,7 @@ mod tests {
     }
 
     #[test]
-    fn unverified_rom_is_rejected_by_default_and_roundtrips_through_vfs_when_allowed() {
+    fn unverified_rom_is_rejected_by_default_and_boots_standalone_through_vfs() {
         let rom = build_synthetic_export_rom();
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -253,11 +396,19 @@ mod tests {
         assert_eq!(summary.dialogue_entries, 2);
         assert_eq!(summary.location_palettes, 88);
         assert_eq!(summary.sprite_palettes, 256);
+        assert_eq!(summary.tilesets, 2);
+        assert_eq!(summary.fonts, 1);
+        assert_eq!(summary.sprites, 1);
+        assert_eq!(summary.sprite_anims, 1);
+        assert_eq!(summary.maps, 1);
 
-        let sandbox_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../..")
-            .join("packs/sandbox");
-        let stack = ContentStack::mount([&sandbox_dir, &out_dir]).expect("mount exported pack");
+        assert!(out_dir.join("assets/tilesets/ts_l12_000.png").is_file());
+        assert!(out_dir.join("assets/tilesets/ts_l3_00.png").is_file());
+        assert!(out_dir.join("assets/fonts/font_8x8.png").is_file());
+        assert!(out_dir.join("assets/sprites/pc_0.png").is_file());
+
+        // Standalone mount without sandbox pack.
+        let stack = ContentStack::mount([&out_dir]).expect("mount standalone exported pack");
         let db = stack.load_database().expect("load exported database");
 
         assert!(db.characters.contains_key("pc_0"));
@@ -268,31 +419,57 @@ mod tests {
         assert!(db.dialogue.contains_key("dlg.f80000.000"));
         assert!(db.palettes.contains_key("loc_000"));
         assert!(db.palettes.contains_key("spr_000"));
+        assert!(db.sprite_anims.contains_key("pc_0"));
+        assert!(db.maps.contains_key("loc_000"));
+
+        let sim = WorldSim::new(db).expect("boot standalone WorldSim");
+        assert_eq!(sim.current_map().id, "loc_000");
 
         let _ = fs::remove_dir_all(&out_dir);
     }
 
     #[test]
-    fn reexport_prunes_stale_dialogue_and_palette_files() {
+    fn reexport_prunes_all_stale_generated_files() {
         let rom = build_synthetic_export_rom();
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .expect("clock after epoch")
             .as_nanos();
         let out_dir = std::env::temp_dir().join(format!("pendulum-prune-{nanos}"));
-        let stale_dialogue = out_dir.join("data/dialogue/stale.json");
-        let stale_palette = out_dir.join("assets/palettes/loc_999.json");
+        let stale_files = [
+            out_dir.join("data/dialogue/stale.json"),
+            out_dir.join("assets/palettes/loc_999.json"),
+            out_dir.join("assets/tilesets/stale.png"),
+            out_dir.join("assets/sprites/stale.png"),
+            out_dir.join("assets/sprites/stale.anim.json"),
+            out_dir.join("assets/fonts/stale.png"),
+            out_dir.join("maps/stale.json"),
+        ];
 
-        fs::create_dir_all(stale_dialogue.parent().expect("dialogue parent")).unwrap();
-        fs::create_dir_all(stale_palette.parent().expect("palettes parent")).unwrap();
+        for path in &stale_files {
+            fs::create_dir_all(path.parent().expect("parent")).unwrap();
+        }
         fs::write(
-            &stale_dialogue,
+            &stale_files[0],
             r#"{"dlg.stale.000":{"lines":["Stale line"]}}"#,
         )
         .unwrap();
         fs::write(
-            &stale_palette,
+            &stale_files[1],
             r#"{"id":"loc_999","colors":[{"r":0,"g":0,"b":0,"a":255}]}"#,
+        )
+        .unwrap();
+        fs::write(&stale_files[2], b"stale").unwrap();
+        fs::write(&stale_files[3], b"stale").unwrap();
+        fs::write(
+            &stale_files[4],
+            r#"{"id":"stale","sheet":"assets/sprites/stale.png","clips":{}}"#,
+        )
+        .unwrap();
+        fs::write(&stale_files[5], b"stale").unwrap();
+        fs::write(
+            &stale_files[6],
+            r#"{"id":"stale","name":"Stale","width":1,"height":1,"layers":[],"collision":[false]}"#,
         )
         .unwrap();
 
@@ -301,10 +478,9 @@ mod tests {
             export_base_pack(&rom, &out_dir, ExportOptions::default()),
             Err(ImportError::Rom(RomError::UnsupportedRomProfile { .. }))
         ));
-        assert!(stale_dialogue.is_file());
-        assert!(stale_palette.is_file());
+        assert!(stale_files.iter().all(|p| p.is_file()));
 
-        // Re-exporting prunes stale dialogue/palette files before writing fresh outputs.
+        // Re-exporting prunes all stale generated files before writing fresh outputs.
         export_base_pack(
             &rom,
             &out_dir,
@@ -313,16 +489,14 @@ mod tests {
             },
         )
         .expect("re-export synthetic pack");
-        assert!(!stale_dialogue.exists());
-        assert!(!stale_palette.exists());
+        assert!(stale_files.iter().all(|p| !p.exists()));
 
-        let sandbox_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../..")
-            .join("packs/sandbox");
-        let stack = ContentStack::mount([&sandbox_dir, &out_dir]).expect("mount re-exported pack");
+        let stack = ContentStack::mount([&out_dir]).expect("mount re-exported pack");
         let db = stack.load_database().expect("load re-exported database");
         assert!(!db.dialogue.contains_key("dlg.stale.000"));
         assert!(!db.palettes.contains_key("loc_999"));
+        assert!(!db.sprite_anims.contains_key("stale"));
+        assert!(!db.maps.contains_key("stale"));
         assert!(db.dialogue.contains_key("dlg.f80000.000"));
         assert!(db.palettes.contains_key("loc_000"));
 

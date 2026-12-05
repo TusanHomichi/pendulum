@@ -1,0 +1,570 @@
+use std::collections::BTreeMap;
+
+use pendulum_schema::{BlendMode, MapDef, MapExit, MapLayer, MapSpawn, TileCell};
+
+use crate::export::ImportError;
+use crate::rom::RomImage;
+use crate::tilesets::{L3_TILESET_COUNT, L12_TILESET_COUNT, TileAssembly, decompress_snes_ptr};
+
+/// Verified US v1.0 file offset of the 512-entry location metadata table (14 bytes each).
+pub const LOCATION_TABLE_OFFSET: usize = 0x36_0000;
+/// Number of location entries.
+pub const LOCATION_COUNT: usize = 512;
+const LOCATION_STRIDE: usize = 14;
+
+/// Verified US v1.0 file offset of 3-byte HiROM pointers to LZSS-compressed maps.
+pub const MAP_PTRS_OFFSET: usize = 0x36_1E00;
+/// Number of raw tilemap definitions.
+pub const MAP_COUNT: usize = 201;
+
+/// Verified US v1.0 file offset of the location exits pointer table (`513` u16 offsets).
+pub const LOCATION_EXITS_OFFSET: usize = 0x25_0000;
+const EXITS_TABLE_END_SENTINEL: u16 = 0x0402;
+
+/// Decompressed binary map payload containing metatile indices and per-tile solidity.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RawMap {
+    pub l1_w: usize,
+    pub l1_h: usize,
+    pub l2_w: usize,
+    pub l2_h: usize,
+    pub l3_w: usize,
+    pub l3_h: usize,
+    pub has_l3: bool,
+    pub l1: Vec<u8>,
+    pub l2: Vec<u8>,
+    pub l3: Vec<u8>,
+    pub solid: Vec<bool>,
+}
+
+/// Decodes a decompressed SNES map payload into BG1/BG2/BG3 metatile grids and collision flags.
+pub fn decode_raw_map(bytes: &[u8]) -> Option<RawMap> {
+    if bytes.len() < 6 {
+        return None;
+    }
+
+    let b0 = bytes[0];
+    let b1 = bytes[1];
+    let l1_w = (usize::from(b0 & 3) + 1) * 16;
+    let l1_h = (usize::from((b0 >> 2) & 3) + 1) * 16;
+    let l2_w = (usize::from((b0 >> 4) & 3) + 1) * 16;
+    let l2_h = (usize::from((b0 >> 6) & 3) + 1) * 16;
+    let has_l3 = (b1 & 0x80) != 0;
+    let l3_w = (usize::from(b1 & 3) + 1) * 16;
+    let l3_h = (usize::from((b1 >> 2) & 3) + 1) * 16;
+
+    let l1_len = l1_w * l1_h;
+    let l2_len = l2_w * l2_h;
+    let l3_len = if has_l3 { l3_w * l3_h } else { 0 };
+    let layers_end = 6 + l1_len + l2_len + l3_len;
+    if bytes.len() < layers_end {
+        return None;
+    }
+
+    let l1 = bytes[6..6 + l1_len].to_vec();
+    let l2 = bytes[6 + l1_len..6 + l1_len + l2_len].to_vec();
+    let l3 = if has_l3 {
+        bytes[6 + l1_len + l2_len..layers_end].to_vec()
+    } else {
+        Vec::new()
+    };
+
+    let mut solid = Vec::with_capacity(l1_len);
+    let mut pos = layers_end;
+    while pos + 3 <= bytes.len() && solid.len() < l1_len {
+        let p0 = bytes[pos];
+        let p2 = bytes[pos + 2];
+        let (p0_val, run) = if (p0 & 0x80) != 0 {
+            if pos + 4 > bytes.len() {
+                break;
+            }
+            let cnt = bytes[pos + 3];
+            let count = if cnt == 0 { 256 } else { usize::from(cnt) };
+            pos += 4;
+            (p0 & 0x7F, count)
+        } else {
+            pos += 3;
+            (p0, 1)
+        };
+
+        let is_solid = (p2 & 0x80) != 0 && p0_val != 0x00;
+        let remaining = l1_len - solid.len();
+        solid.extend(std::iter::repeat_n(is_solid, run.min(remaining)));
+    }
+    solid.resize(l1_len, false);
+
+    Some(RawMap {
+        l1_w,
+        l1_h,
+        l2_w,
+        l2_h,
+        l3_w,
+        l3_h,
+        has_l3,
+        l1,
+        l2,
+        l3,
+        solid,
+    })
+}
+
+#[derive(Debug, Clone, Copy)]
+struct LocBounds {
+    map_idx: usize,
+    x0: usize,
+    y0: usize,
+    x1: usize,
+    y1: usize,
+}
+
+/// Extracts all valid location maps (`loc_000`..) with BG1/BG2/BG3 layers, collision, spawns, and exits.
+pub fn extract_maps(
+    rom: &RomImage,
+    l12_assemblies: &[Option<TileAssembly>],
+    l3_assemblies: &[Option<TileAssembly>],
+) -> Result<Vec<MapDef>, ImportError> {
+    let mut raw_maps: Vec<Option<RawMap>> = Vec::with_capacity(MAP_COUNT);
+    for map_id in 0..MAP_COUNT {
+        let ptr24 = rom.read_u24(MAP_PTRS_OFFSET + map_id * 3)?;
+        let decoded = decompress_snes_ptr(rom, ptr24)?.and_then(|bytes| decode_raw_map(&bytes));
+        raw_maps.push(decoded);
+    }
+
+    let mut maps: Vec<MapDef> = Vec::new();
+    let mut loc_meta: BTreeMap<usize, LocBounds> = BTreeMap::new();
+
+    for loc_id in 0..LOCATION_COUNT {
+        let rec = rom.slice(
+            LOCATION_TABLE_OFFSET + loc_id * LOCATION_STRIDE,
+            LOCATION_STRIDE,
+        )?;
+        let music = rec[0];
+        let ts12 = rec[1];
+        let ts3 = rec[2];
+        let pal = rec[3];
+        let map_id = usize::from(u16::from_le_bytes([rec[4], rec[5]]));
+        let Some(Some(raw)) = raw_maps.get(map_id) else {
+            continue;
+        };
+
+        let x0 = usize::from(rec[10]);
+        let y0 = usize::from(rec[11]);
+        let x1 = usize::from(rec[12]).min(raw.l1_w.saturating_sub(1));
+        let y1 = usize::from(rec[13]).min(raw.l1_h.saturating_sub(1));
+        if x0 > x1 || y0 > y1 {
+            continue;
+        }
+
+        let meta_w = x1 - x0 + 1;
+        let meta_h = y1 - y0 + 1;
+        let width = (meta_w * 2) as u16;
+        let height = (meta_h * 2) as u16;
+
+        let l12_asm = l12_assemblies
+            .get(usize::from(ts12))
+            .and_then(|opt| opt.as_ref());
+        let l3_asm = l3_assemblies
+            .get(usize::from(ts3))
+            .and_then(|opt| opt.as_ref());
+
+        let mut layers = vec![
+            MapLayer {
+                name: "bg1".to_string(),
+                z_order: 0,
+                tileset: None,
+                blend: BlendMode::Normal,
+                opacity: 1.0,
+                parallax_x: 1.0,
+                parallax_y: 1.0,
+                tiles: expand_layer(&raw.l1, raw.l1_w, raw.l1_h, x0, y0, meta_w, meta_h, l12_asm),
+            },
+            MapLayer {
+                name: "bg2".to_string(),
+                z_order: 5,
+                tileset: None,
+                blend: BlendMode::Normal,
+                opacity: 1.0,
+                parallax_x: 1.0,
+                parallax_y: 1.0,
+                tiles: expand_layer(&raw.l2, raw.l2_w, raw.l2_h, x0, y0, meta_w, meta_h, l12_asm),
+            },
+        ];
+
+        if raw.has_l3 {
+            layers.push(MapLayer {
+                name: "bg3".to_string(),
+                z_order: 10,
+                tileset: (usize::from(ts3) < L3_TILESET_COUNT).then(|| format!("ts_l3_{ts3:02}")),
+                blend: BlendMode::AlphaHalf,
+                opacity: 1.0,
+                parallax_x: 1.0,
+                parallax_y: 1.0,
+                tiles: expand_layer(&raw.l3, raw.l3_w, raw.l3_h, x0, y0, meta_w, meta_h, l3_asm),
+            });
+        }
+
+        let collision = expand_collision(&raw.solid, raw.l1_w, x0, y0, meta_w, meta_h);
+        let default_spawn = find_default_spawn(&raw.solid, raw.l1_w, x0, y0, meta_w, meta_h);
+
+        let idx = maps.len();
+        loc_meta.insert(
+            loc_id,
+            LocBounds {
+                map_idx: idx,
+                x0,
+                y0,
+                x1,
+                y1,
+            },
+        );
+        maps.push(MapDef {
+            id: format!("loc_{loc_id:03}"),
+            name: format!("Location {loc_id:03}"),
+            width,
+            height,
+            tile_size: 8,
+            tileset: (usize::from(ts12) < L12_TILESET_COUNT).then(|| format!("ts_l12_{ts12:03}")),
+            palette: (usize::from(pal) < crate::graphics::LOCATION_PALETTE_COUNT)
+                .then(|| format!("loc_{pal:03}")),
+            music: (music != 0xFF).then(|| format!("track_{music:02x}")),
+            script: None,
+            layers,
+            collision,
+            spawns: vec![default_spawn],
+            exits: Vec::new(),
+            actors: Vec::new(),
+        });
+    }
+
+    attach_location_exits(rom, &loc_meta, &mut maps)?;
+    Ok(maps)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn expand_layer(
+    layer_bytes: &[u8],
+    layer_w: usize,
+    layer_h: usize,
+    x0: usize,
+    y0: usize,
+    meta_w: usize,
+    meta_h: usize,
+    assembly: Option<&TileAssembly>,
+) -> Vec<TileCell> {
+    let width_8 = meta_w * 2;
+    let height_8 = meta_h * 2;
+    let mut cells = vec![TileCell::default(); width_8 * height_8];
+
+    for my in 0..meta_h {
+        let ly = (y0 + my) % layer_h;
+        for mx in 0..meta_w {
+            let lx = (x0 + mx) % layer_w;
+            let meta_id = usize::from(layer_bytes[ly * layer_w + lx]);
+            let words = assembly
+                .and_then(|asm| asm.metatiles.get(meta_id))
+                .copied()
+                .unwrap_or([0; 4]);
+
+            let dst_x = mx * 2;
+            let dst_y = my * 2;
+            cells[dst_y * width_8 + dst_x] = decode_bg_word(words[0]);
+            cells[dst_y * width_8 + dst_x + 1] = decode_bg_word(words[1]);
+            cells[(dst_y + 1) * width_8 + dst_x] = decode_bg_word(words[2]);
+            cells[(dst_y + 1) * width_8 + dst_x + 1] = decode_bg_word(words[3]);
+        }
+    }
+
+    cells
+}
+
+const fn decode_bg_word(word: u16) -> TileCell {
+    if word == 0 {
+        return TileCell {
+            tile: 0,
+            palette: 0,
+            flip_x: false,
+            flip_y: false,
+            high_priority: false,
+        };
+    }
+    TileCell {
+        tile: (word & 0x03FF) + 1,
+        palette: ((word >> 10) & 0x07) as u8,
+        flip_x: (word & 0x4000) != 0,
+        flip_y: (word & 0x8000) != 0,
+        high_priority: (word & 0x2000) != 0,
+    }
+}
+
+fn expand_collision(
+    solid: &[bool],
+    l1_w: usize,
+    x0: usize,
+    y0: usize,
+    meta_w: usize,
+    meta_h: usize,
+) -> Vec<bool> {
+    let width_8 = meta_w * 2;
+    let height_8 = meta_h * 2;
+    let mut out = vec![false; width_8 * height_8];
+
+    for my in 0..meta_h {
+        for mx in 0..meta_w {
+            let is_solid = solid[(y0 + my) * l1_w + (x0 + mx)];
+            let dx = mx * 2;
+            let dy = my * 2;
+            out[dy * width_8 + dx] = is_solid;
+            out[dy * width_8 + dx + 1] = is_solid;
+            out[(dy + 1) * width_8 + dx] = is_solid;
+            out[(dy + 1) * width_8 + dx + 1] = is_solid;
+        }
+    }
+
+    out
+}
+
+fn find_default_spawn(
+    solid: &[bool],
+    l1_w: usize,
+    x0: usize,
+    y0: usize,
+    meta_w: usize,
+    meta_h: usize,
+) -> MapSpawn {
+    let cx = meta_w as isize / 2;
+    let cy = meta_h as isize / 2;
+    let mut best: Option<(isize, usize, usize)> = None;
+
+    for my in 0..meta_h {
+        for mx in 0..meta_w {
+            if solid[(y0 + my) * l1_w + (x0 + mx)] {
+                continue;
+            }
+            let dist = (mx as isize - cx).abs() + (my as isize - cy).abs();
+            if best.is_none_or(|(best_d, _, _)| dist < best_d) {
+                best = Some((dist, mx, my));
+            }
+        }
+    }
+
+    let (tile_x, tile_y) = match best {
+        Some((_, mx, my)) => ((mx * 2) as u16, (my * 2) as u16),
+        None => (
+            1u16.min((meta_w * 2).saturating_sub(1) as u16),
+            1u16.min((meta_h * 2).saturating_sub(1) as u16),
+        ),
+    };
+
+    MapSpawn {
+        id: "default".to_string(),
+        tile_x,
+        tile_y,
+        facing: "down".to_string(),
+    }
+}
+
+fn attach_location_exits(
+    rom: &RomImage,
+    loc_meta: &BTreeMap<usize, LocBounds>,
+    maps: &mut [MapDef],
+) -> Result<(), ImportError> {
+    let p0 = rom.read_u16(LOCATION_EXITS_OFFSET)?;
+    if p0 != EXITS_TABLE_END_SENTINEL {
+        return Ok(());
+    }
+
+    for (&loc_id, &src_bounds) in loc_meta {
+        let LocBounds {
+            map_idx: src_idx,
+            x0,
+            y0,
+            x1,
+            y1,
+        } = src_bounds;
+        let start = usize::from(rom.read_u16(LOCATION_EXITS_OFFSET + loc_id * 2)?);
+        let end = usize::from(rom.read_u16(LOCATION_EXITS_OFFSET + (loc_id + 1) * 2)?);
+        if end <= start || !(end - start).is_multiple_of(7) {
+            continue;
+        }
+        let table_off = LOCATION_EXITS_OFFSET + start;
+        if table_off + (end - start) > rom.bytes().len() {
+            continue;
+        }
+        let records = rom.slice(table_off, end - start)?;
+
+        for (e_idx, rec) in records.as_chunks::<7>().0.iter().enumerate() {
+            let src_x = usize::from(rec[0]);
+            let src_y = usize::from(rec[1]);
+            if src_x < x0 || src_x > x1 || src_y < y0 || src_y > y1 {
+                continue;
+            }
+
+            let flags = rec[2];
+            let dst_word = u16::from_le_bytes([rec[3], rec[4]]);
+            let target_loc = usize::from(dst_word & 0x01FF);
+            let Some(&dst_bounds) = loc_meta.get(&target_loc) else {
+                continue;
+            };
+            let target_idx = dst_bounds.map_idx;
+            let tx0 = dst_bounds.x0;
+            let ty0 = dst_bounds.y0;
+
+            let facing = match (dst_word >> 9) & 3 {
+                0 => "up",
+                1 => "down",
+                2 => "left",
+                _ => "right",
+            };
+            let dst_x = usize::from(rec[5]);
+            let dst_y = usize::from(rec[6]);
+
+            let target_w = maps[target_idx].width;
+            let target_h = maps[target_idx].height;
+            let spawn_x =
+                (dst_x.saturating_sub(tx0) * 2).min(usize::from(target_w.saturating_sub(1))) as u16;
+            let spawn_y =
+                (dst_y.saturating_sub(ty0) * 2).min(usize::from(target_h.saturating_sub(1))) as u16;
+            let spawn_id = format!("from_loc_{loc_id:03}_{e_idx:02}");
+
+            maps[target_idx].spawns.push(MapSpawn {
+                id: spawn_id.clone(),
+                tile_x: spawn_x,
+                tile_y: spawn_y,
+                facing: facing.to_string(),
+            });
+
+            let len_8 = (u16::from(flags & 0x7F) + 1) * 2;
+            let (width, height) = if (flags & 0x80) != 0 {
+                (2, len_8)
+            } else {
+                (len_8, 2)
+            };
+
+            maps[src_idx].exits.push(MapExit {
+                id: format!("exit_{e_idx:02}"),
+                tile_x: ((src_x - x0) * 2) as u16,
+                tile_y: ((src_y - y0) * 2) as u16,
+                width,
+                height,
+                target_map: format!("loc_{target_loc:03}"),
+                target_spawn: spawn_id,
+            });
+        }
+    }
+
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rom::HIROM_4MB_SIZE;
+    use crate::tilesets::tests::wrap_lzss_literals;
+
+    #[test]
+    fn decodes_raw_map_rle_properties_including_256_run_and_padding() {
+        let mut bytes = vec![0u8; 6 + 256 + 256];
+        bytes[0] = 0x00; // L1=16x16, L2=16x16
+        bytes[1] = 0x00; // L3 off
+        // 1 solid tile + RLE run 256 (0x00) walkable, truncated early by 1 -> padded to 256.
+        bytes.extend_from_slice(&[0x04, 0x00, 0x81]);
+        bytes.extend_from_slice(&[0x80, 0x00, 0x01, 0x00]);
+
+        let raw = decode_raw_map(&bytes).expect("raw map");
+        assert_eq!((raw.l1_w, raw.l1_h), (16, 16));
+        assert!(!raw.has_l3);
+        assert_eq!(raw.solid.len(), 256);
+        assert!(raw.solid[0]);
+        assert!(!raw.solid[1]);
+        assert!(!raw.solid[255]);
+    }
+
+    #[test]
+    fn expands_layers_metatiles_and_connected_exits() {
+        let mut bytes = vec![0u8; HIROM_4MB_SIZE];
+
+        // Assembly 0: metatile 1 has [tl=0xE005 (flip_x|flip_y|high_priority|pal 0|tile 5), tr=0, bl=0x040A (pal 1|tile 10), br=0].
+        let asm = TileAssembly {
+            metatiles: vec![[0, 0, 0, 0], [0xE005, 0, 0x040A, 0]],
+        };
+
+        // Raw map 1 (16x16 L1/L2, L3 enabled): metatile 1 at (1, 1), solid at (0, 0).
+        // Map 0 stays unpopulated so untouched location slots skip cleanly.
+        let mut raw_map = vec![0u8; 6 + 256 * 3];
+        raw_map[0] = 0x00;
+        raw_map[1] = 0x80; // has_l3
+        raw_map[6 + 16 + 1] = 1;
+        raw_map.extend_from_slice(&[0x04, 0x00, 0x81]); // tile (0,0) solid
+        raw_map.extend_from_slice(&[0x80, 0x00, 0x01, 0x00]); // rest walkable
+        let lz_map = wrap_lzss_literals(&raw_map);
+        bytes[0x2A_0000..0x2A_0000 + lz_map.len()].copy_from_slice(&lz_map);
+        bytes[MAP_PTRS_OFFSET + 3..MAP_PTRS_OFFSET + 6].copy_from_slice(&[0x00, 0x00, 0xEA]);
+
+        // Location 0: map 1, ts12=0, ts3=0, pal=0, bounds=(0,0)..(3,3).
+        let loc0 = LOCATION_TABLE_OFFSET;
+        bytes[loc0] = 0x1E;
+        bytes[loc0 + 4..loc0 + 6].copy_from_slice(&1u16.to_le_bytes());
+        bytes[loc0 + 10..loc0 + 14].copy_from_slice(&[0, 0, 3, 3]);
+
+        // Location 1: map 1, bounds=(0,0)..(3,3).
+        let loc1 = LOCATION_TABLE_OFFSET + LOCATION_STRIDE;
+        bytes[loc1] = 0x1E;
+        bytes[loc1 + 4..loc1 + 6].copy_from_slice(&1u16.to_le_bytes());
+        bytes[loc1 + 10..loc1 + 14].copy_from_slice(&[0, 0, 3, 3]);
+
+        // Exits table at 0x250000 (sentinel 0x0402).
+        bytes[LOCATION_EXITS_OFFSET..LOCATION_EXITS_OFFSET + 2]
+            .copy_from_slice(&EXITS_TABLE_END_SENTINEL.to_le_bytes());
+        bytes[LOCATION_EXITS_OFFSET + 2..LOCATION_EXITS_OFFSET + 4]
+            .copy_from_slice(&(EXITS_TABLE_END_SENTINEL + 7).to_le_bytes());
+        for loc in 2..=LOCATION_COUNT {
+            bytes[LOCATION_EXITS_OFFSET + loc * 2..LOCATION_EXITS_OFFSET + loc * 2 + 2]
+                .copy_from_slice(&(EXITS_TABLE_END_SENTINEL + 7).to_le_bytes());
+        }
+        // Exit from loc 0 at (2, 1) width 2 metatiles -> loc 1 (facing right = 3<<9 | 1) at (1, 2).
+        let dst_word = (3u16 << 9) | 1u16;
+        let rec_off = LOCATION_EXITS_OFFSET + usize::from(EXITS_TABLE_END_SENTINEL);
+        bytes[rec_off] = 2;
+        bytes[rec_off + 1] = 1;
+        bytes[rec_off + 2] = 0x01; // horizontal, 2 metatiles => 4x2 8px tiles
+        bytes[rec_off + 3..rec_off + 5].copy_from_slice(&dst_word.to_le_bytes());
+        bytes[rec_off + 5] = 1;
+        bytes[rec_off + 6] = 2;
+
+        let rom = RomImage::from_bytes(bytes).expect("synthetic rom");
+        let l12 = vec![Some(asm)];
+        let maps = extract_maps(&rom, &l12, &[]).expect("extract maps");
+        assert_eq!(maps.len(), 2);
+
+        let m0 = &maps[0];
+        assert_eq!(m0.id, "loc_000");
+        assert_eq!((m0.width, m0.height, m0.tile_size), (8, 8, 8));
+        assert_eq!(m0.layers.len(), 3);
+        assert_eq!(m0.layers[2].tileset.as_deref(), Some("ts_l3_00"));
+        assert_eq!(m0.layers[2].blend, BlendMode::AlphaHalf);
+
+        // Metatile (1, 1) -> 8x8 top-left is (2, 2), bottom-left is (2, 3).
+        let tl = m0.layers[0].tiles[2 * 8 + 2];
+        assert_eq!(tl.tile, 6);
+        assert!(tl.flip_x && tl.flip_y && tl.high_priority);
+        let bl = m0.layers[0].tiles[3 * 8 + 2];
+        assert_eq!(bl.tile, 11);
+        assert_eq!(bl.palette, 1);
+
+        // Collision at 16x16 (0,0) blocks 8x8 (0..2, 0..2).
+        assert!(m0.collision[0] && m0.collision[1] && m0.collision[8] && m0.collision[9]);
+        assert!(!m0.collision[2 * 8 + 2]);
+
+        // Exit & destination spawn check.
+        assert_eq!(m0.exits.len(), 1);
+        assert_eq!(m0.exits[0].target_map, "loc_001");
+        assert_eq!((m0.exits[0].tile_x, m0.exits[0].tile_y), (4, 2));
+        assert_eq!((m0.exits[0].width, m0.exits[0].height), (4, 2));
+
+        let m1 = &maps[1];
+        assert!(m1.spawns.iter().any(|s| s.id == "from_loc_000_00"
+            && s.tile_x == 2
+            && s.tile_y == 4
+            && s.facing == "right"));
+    }
+}

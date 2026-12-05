@@ -34,6 +34,9 @@ pub struct TileCell {
 pub struct MapLayer {
     pub name: String,
     pub z_order: i16,
+    /// Optional layer-specific tileset override (e.g. a 2bpp `bg3` tileset).
+    #[serde(default)]
+    pub tileset: Option<String>,
     #[serde(default)]
     pub blend: BlendMode,
     #[serde(default = "default_opacity")]

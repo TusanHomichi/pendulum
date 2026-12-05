@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use pendulum_schema::{
     CharacterDef, DialogueEntry, EnemyDef, FlagDef, ItemDef, MapDef, PackManifest, PaletteDef,
-    RecordEntry, RecordTable, ShopDef, TechDef,
+    RecordEntry, RecordTable, ShopDef, SpriteAnimDef, TechDef,
 };
 use serde::de::DeserializeOwned;
 use thiserror::Error;
@@ -71,6 +71,7 @@ pub struct GameDatabase {
     pub maps: BTreeMap<String, MapDef>,
     pub scripts: BTreeMap<String, ScriptProgram>,
     pub palettes: BTreeMap<String, PaletteDef>,
+    pub sprite_anims: BTreeMap<String, SpriteAnimDef>,
 }
 
 impl ContentStack {
@@ -191,6 +192,15 @@ impl ContentStack {
             palettes.insert(palette.id.clone(), palette);
         }
 
+        let mut sprite_anims = BTreeMap::new();
+        for (stem, path) in self.collect_dir_files("assets/sprites", "json")? {
+            if !stem.ends_with(".anim") {
+                continue;
+            }
+            let anim: SpriteAnimDef = read_json(&path)?;
+            sprite_anims.insert(anim.id.clone(), anim);
+        }
+
         let entry_map = self
             .packs
             .iter()
@@ -223,6 +233,7 @@ impl ContentStack {
             maps,
             scripts,
             palettes,
+            sprite_anims,
         })
     }
 
@@ -359,6 +370,18 @@ mod tests {
         )
         .unwrap();
 
+        fs::create_dir_all(mod_dir.join("assets/sprites")).unwrap();
+        fs::write(
+            mod_dir.join("assets/sprites/pc_0.anim.json"),
+            r#"{
+              "id": "pc_0",
+              "sheet": "assets/sprites/pc_0.png",
+              "palette": "spr_000",
+              "clips": {}
+            }"#,
+        )
+        .unwrap();
+
         let stack = ContentStack::mount([&base_dir, &mod_dir]).expect("mount stack");
         let db = stack.load_database().expect("load merged db");
 
@@ -367,6 +390,7 @@ mod tests {
         assert!(db.items.contains_key("item.chronoglass"));
         assert_eq!(db.shops.len(), 1);
         assert_eq!(db.shops["shop.square"].items, vec!["item.chronoglass"]);
+        assert_eq!(db.sprite_anims["pc_0"].sheet, "assets/sprites/pc_0.png");
 
         let _ = fs::remove_dir_all(&mod_dir);
     }

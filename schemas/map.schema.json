@@ -248,6 +248,14 @@
             "$ref": "#/$defs/TileCell"
           }
         },
+        "tileset": {
+          "description": "Optional layer-specific tileset override (e.g. a 2bpp `bg3` tileset).",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
         "z_order": {
           "type": "integer",
           "format": "int16",
