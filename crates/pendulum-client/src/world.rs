@@ -170,8 +170,6 @@ fn step_simulation(
         confirm_pressed,
         cancel_pressed,
     });
-    // Drain SFX events cleanly until Milestone 2D's SPC/S-DSP router consumes them.
-    let _ = sim_res.sim.take_queued_sfx();
 }
 
 fn sync_map_if_changed(

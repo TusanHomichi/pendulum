@@ -1,3 +1,4 @@
+mod audio;
 mod battle_ui;
 mod crt_overlay;
 mod launcher;
@@ -128,6 +129,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         queued_cancel: false,
     })
     .add_plugins((
+        audio::plugin,
         world::plugin,
         ppu_render::plugin,
         crt_overlay::plugin,

@@ -22,7 +22,8 @@ pendulum-importer = { path = "crates/pendulum-importer" }
 pendulum-audio = { path = "crates/pendulum-audio" }
 
 # Pinned to one Bevy release; renovate.json holds major/minor bumps until chosen.
-bevy = { version = "0.20.1", default-features = false, features = ["2d", "ui"] }
+bevy = { version = "0.20.1", default-features = false, features = ["2d", "ui", "vorbis", "flac", "wav"] }
+rodio = { version = "0.22", default-features = false, features = ["claxon", "hound", "lewton"] }
 clap = { version = "4", features = ["derive"] }
 png = "0.18"
 schemars = "1.2"
