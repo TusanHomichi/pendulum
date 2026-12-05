@@ -1,13 +1,43 @@
+pub mod dsp;
+pub mod external;
+pub mod sandbox_synth;
+pub mod spc700;
+pub mod spc_file;
+
+use std::fs;
 use std::path::PathBuf;
 
 use pendulum_core::ContentStack;
 use pendulum_schema::{AudioSettings, AudioSource};
+use serde::Deserialize;
 
-/// Resolved audio asset path and playback mode for a logical track or SFX ID.
-#[derive(Debug, Clone, PartialEq, Eq)]
+pub use dsp::{DSP_SAMPLE_RATE, decode_brr_sample};
+pub use external::{
+    AudioError, DecodedPcm, ExternalMusicSource, PcmSampleSource, SpcSampleSource,
+    decode_audio_bytes, decode_audio_file, render_brr_sample_pcm, render_spc_one_shot_pcm,
+};
+pub use spc_file::{SPC_FILE_SIZE, SPC_HEADER_MAGIC, SpcError, SpcFile};
+pub use spc700::SpcApu;
+
+/// Resolved audio asset path and playback mode for a logical music track ID.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ResolvedTrack {
     Spc(PathBuf),
     External(PathBuf),
+}
+
+/// Resolved audio asset and playback mode for a queued sound effect ID.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ResolvedSfx {
+    External(PathBuf),
+    Spc(PathBuf),
+    BrrSample {
+        samples_path: PathBuf,
+        start_offset: usize,
+        loop_offset: usize,
+        pitch: u16,
+        adsr: u16,
+    },
 }
 
 /// Effective linear gains (`0.0..=1.0`) derived from [`AudioSettings`].
@@ -23,6 +53,22 @@ pub trait SpcSynthesizer: Send {
     fn load_spc(&mut self, spc_bytes: &[u8]) -> Result<(), String>;
     fn render_stereo(&mut self, interleaved_out: &mut [f32]);
     fn stop(&mut self);
+}
+
+#[derive(Debug, Deserialize)]
+struct SfxSampleEntry {
+    index: usize,
+    start_aram: u16,
+    loop_aram: u16,
+    pitch: u16,
+    adsr: u16,
+}
+
+#[derive(Debug, Deserialize)]
+struct SfxBanksManifest {
+    samples_file: String,
+    samples_aram_addr: u16,
+    samples: Vec<SfxSampleEntry>,
 }
 
 /// Resolves logical music/SFX IDs against mounted packs according to player settings.
@@ -46,9 +92,14 @@ impl AudioRouter {
         track_id: &str,
         settings: &AudioSettings,
     ) -> Option<ResolvedTrack> {
-        let external = ["ogg", "flac", "wav"]
+        if !is_safe_audio_id(track_id) {
+            return None;
+        }
+        let external_candidates: Vec<String> = ["ogg", "flac", "wav"]
             .into_iter()
-            .find_map(|ext| stack.resolve_file(format!("assets/audio/music/{track_id}.{ext}")))
+            .map(|ext| format!("assets/audio/music/{track_id}.{ext}"))
+            .collect();
+        let external = resolve_first_by_pack_priority(stack, &external_candidates)
             .map(ResolvedTrack::External);
         let spc = stack
             .resolve_file(format!("assets/audio/music/{track_id}.spc"))
@@ -59,12 +110,142 @@ impl AudioRouter {
             AudioSource::ModOverride => external.or(spc),
         }
     }
+
+    pub fn resolve_sfx(
+        stack: &ContentStack,
+        sfx_id: &str,
+        settings: &AudioSettings,
+    ) -> Option<ResolvedSfx> {
+        if !is_safe_audio_id(sfx_id) {
+            return None;
+        }
+
+        let mut stems = Vec::with_capacity(2);
+        stems.push(sfx_id);
+        if let Some(stripped) = sfx_id.strip_prefix("sfx.")
+            && !stripped.is_empty()
+        {
+            stems.push(stripped);
+        }
+
+        let external_candidates: Vec<String> = stems
+            .iter()
+            .flat_map(|stem| {
+                ["wav", "ogg", "flac"]
+                    .into_iter()
+                    .map(move |ext| format!("assets/audio/sfx/{stem}.{ext}"))
+            })
+            .collect();
+        let external =
+            resolve_first_by_pack_priority(stack, &external_candidates).map(ResolvedSfx::External);
+
+        let spc_candidates: Vec<String> = stems
+            .iter()
+            .map(|stem| format!("assets/audio/sfx/{stem}.spc"))
+            .collect();
+        let spc = resolve_first_by_pack_priority(stack, &spc_candidates).map(ResolvedSfx::Spc);
+
+        let brr_bank = resolve_brr_bank_sfx(stack, sfx_id);
+
+        match settings.source {
+            AudioSource::AuthenticSpc => spc.or(brr_bank).or(external),
+            AudioSource::ModOverride => external.or(spc).or(brr_bank),
+        }
+    }
+}
+
+fn resolve_first_by_pack_priority(
+    stack: &ContentStack,
+    rel_candidates: &[String],
+) -> Option<PathBuf> {
+    for pack in stack.packs().iter().rev() {
+        for rel in rel_candidates {
+            let candidate = pack.root.join(rel);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+fn is_safe_audio_id(id: &str) -> bool {
+    !id.is_empty() && !id.contains("..") && !id.contains('/') && !id.contains('\\')
+}
+
+fn resolve_brr_bank_sfx(stack: &ContentStack, sfx_id: &str) -> Option<ResolvedSfx> {
+    let manifest_path = stack.resolve_file("assets/audio/sfx/sfx_banks.json")?;
+    let raw = fs::read_to_string(&manifest_path).ok()?;
+    let manifest: SfxBanksManifest = serde_json::from_str(&raw).ok()?;
+    if !is_safe_audio_id(&manifest.samples_file) {
+        return None;
+    }
+    let samples_path = stack.resolve_file(format!("assets/audio/sfx/{}", manifest.samples_file))?;
+
+    let valid: Vec<&SfxSampleEntry> = manifest
+        .samples
+        .iter()
+        .filter(|entry| entry.start_aram >= manifest.samples_aram_addr)
+        .collect();
+    if valid.is_empty() {
+        return None;
+    }
+
+    let slot_hint = sfx_slot_for_id(sfx_id);
+    let chosen = valid
+        .iter()
+        .copied()
+        .find(|entry| entry.index == slot_hint)
+        .unwrap_or(valid[slot_hint % valid.len()]);
+
+    let start_offset = usize::from(chosen.start_aram - manifest.samples_aram_addr);
+    let loop_offset = usize::from(chosen.loop_aram.saturating_sub(manifest.samples_aram_addr));
+
+    Some(ResolvedSfx::BrrSample {
+        samples_path,
+        start_offset,
+        loop_offset,
+        pitch: chosen.pitch,
+        adsr: chosen.adsr,
+    })
+}
+
+fn sfx_slot_for_id(sfx_id: &str) -> usize {
+    if let Some(num) = sfx_id
+        .strip_prefix("sfx_")
+        .or_else(|| sfx_id.strip_prefix("sfx."))
+        .and_then(|s| s.parse::<usize>().ok())
+    {
+        return num;
+    }
+    match sfx_id {
+        "sfx.cursor" => 0,
+        "sfx.buzzer" => 1,
+        "sfx.atb_ready" => 2,
+        "sfx.attack" => 3,
+        "sfx.tech" => 4,
+        "sfx.heal" => 5,
+        "sfx.enemy_hit" => 6,
+        "sfx.victory" => 7,
+        "sfx.join_chime" | "sfx.portal_open" => 8,
+        other => {
+            let mut hash = 0x811C_9DC5u32;
+            for b in other.as_bytes() {
+                hash ^= u32::from(*b);
+                hash = hash.wrapping_mul(0x0100_0193);
+            }
+            hash as usize
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
+    use std::path::Path;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    use crate::external::{decode_audio_file, render_brr_sample_pcm};
+    use crate::sandbox_synth::generate_sandbox_audio_files;
 
     use super::*;
 
@@ -91,6 +272,7 @@ mod tests {
             .as_nanos();
         let dir = std::env::temp_dir().join(format!("pendulum-audio-{nanos}"));
         fs::create_dir_all(dir.join("assets/audio/music")).unwrap();
+        fs::create_dir_all(dir.join("assets/audio/sfx")).unwrap();
         fs::write(
             dir.join("pack.json"),
             r#"{"id":"audio_test","name":"Audio Test","version":"0.1.0","author":"Test"}"#,
@@ -98,6 +280,17 @@ mod tests {
         .unwrap();
         fs::write(dir.join("assets/audio/music/town.spc"), b"spc").unwrap();
         fs::write(dir.join("assets/audio/music/town.ogg"), b"ogg").unwrap();
+        fs::write(dir.join("assets/audio/sfx/cursor.wav"), b"wav").unwrap();
+        fs::write(
+            dir.join("assets/audio/sfx/sfx_samples.brr"),
+            [0xB1, 1, 2, 3, 4, 5, 6, 7, 8],
+        )
+        .unwrap();
+        fs::write(
+            dir.join("assets/audio/sfx/sfx_banks.json"),
+            r#"{"samples_file":"sfx_samples.brr","samples_aram_addr":18176,"samples":[{"index":0,"start_aram":18176,"loop_aram":18176,"pitch":4096,"adsr":57599}]}"#,
+        )
+        .unwrap();
 
         let stack = ContentStack::mount([&dir]).expect("mount pack");
 
@@ -109,6 +302,10 @@ mod tests {
             AudioRouter::resolve_music(&stack, "town", &spc_pref),
             Some(ResolvedTrack::Spc(_))
         ));
+        assert!(matches!(
+            AudioRouter::resolve_sfx(&stack, "sfx.cursor", &spc_pref),
+            Some(ResolvedSfx::BrrSample { .. })
+        ));
 
         let mod_pref = AudioSettings {
             source: AudioSource::ModOverride,
@@ -118,7 +315,186 @@ mod tests {
             AudioRouter::resolve_music(&stack, "town", &mod_pref),
             Some(ResolvedTrack::External(_))
         ));
+        assert!(matches!(
+            AudioRouter::resolve_sfx(&stack, "sfx.cursor", &mod_pref),
+            Some(ResolvedSfx::External(_))
+        ));
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn committed_sandbox_audio_assets_stay_fresh_and_render_cleanly() {
+        let sandbox_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packs/sandbox");
+        let audio_dir = sandbox_dir.join("assets/audio");
+
+        let expected = generate_sandbox_audio_files();
+        assert!(!expected.is_empty());
+
+        for (rel_path, expected_bytes) in &expected {
+            let disk_path = audio_dir.join(rel_path);
+            let actual = fs::read(&disk_path).unwrap_or_else(|err| {
+                panic!(
+                    "missing sandbox audio asset {} ({err}); run `cargo run -p pendulum-audio --bin gen_sandbox_audio`",
+                    disk_path.display()
+                )
+            });
+            assert_eq!(
+                &actual, expected_bytes,
+                "sandbox audio asset {rel_path} is out of date"
+            );
+
+            if rel_path.ends_with(".spc") {
+                let mut apu_a = SpcApu::from_spc_bytes(&actual).expect("boot sandbox spc");
+                let mut apu_b = SpcApu::from_spc_bytes(&actual).expect("boot sandbox spc");
+                let mut buf_a = vec![0.0f32; 16_000 * 2];
+                let mut buf_b = vec![0.0f32; 16_000 * 2];
+                apu_a.render_stereo(&mut buf_a);
+                apu_b.render_stereo(&mut buf_b);
+                assert_eq!(buf_a, buf_b, "{rel_path} must synthesize deterministically");
+                let peak = buf_a.iter().fold(0.0f32, |m, &s| m.max(s.abs()));
+                assert!(
+                    peak > 0.02 && peak <= 1.0,
+                    "{rel_path} peak {peak} out of audible 0.02..=1.0 range"
+                );
+                let step_off = apu_a.cpu().aram[0x0000];
+                assert!(
+                    step_off >= 4 && step_off.is_multiple_of(4),
+                    "{rel_path} sequencer did not advance cleanly (step_off={step_off})"
+                );
+                if rel_path == "music/battle_theme.spc" {
+                    let mut tail = vec![0.0f32; 70_000 * 2];
+                    apu_a.render_stereo(&mut tail);
+                    let tail_peak = tail
+                        .iter()
+                        .rev()
+                        .take(8_000 * 2)
+                        .fold(0.0f32, |m, &s| m.max(s.abs()));
+                    assert!(
+                        tail_peak > 0.02 && tail_peak <= 1.0,
+                        "battle_theme tail peak {tail_peak} dropped unexpectedly after loop"
+                    );
+                    let wrapped_off = apu_a.cpu().aram[0x0000];
+                    assert!(
+                        wrapped_off.is_multiple_of(4),
+                        "battle_theme sequencer misaligned after wrap (step_off={wrapped_off})"
+                    );
+                }
+            } else if rel_path.ends_with(".wav") {
+                let decoded = decode_audio_file(&disk_path).expect("decode sandbox wav");
+                assert!(!decoded.samples.is_empty(), "{rel_path} has empty PCM");
+                let peak = decoded.samples.iter().fold(0.0f32, |m, &s| m.max(s.abs()));
+                assert!(peak > 0.05, "{rel_path} peak {peak} is unexpectedly quiet");
+            }
+        }
+
+        // Verify all sandbox music and SFX IDs resolve cleanly through ContentStack.
+        let stack = ContentStack::mount([&sandbox_dir]).expect("mount sandbox");
+        let settings = AudioSettings::default();
+        for track in ["square_theme", "fairground_theme", "battle_theme"] {
+            assert!(
+                matches!(
+                    AudioRouter::resolve_music(&stack, track, &settings),
+                    Some(ResolvedTrack::Spc(_))
+                ),
+                "expected sandbox track {track} to resolve as .spc"
+            );
+        }
+        for sfx in [
+            "sfx.cursor",
+            "sfx.buzzer",
+            "sfx.atb_ready",
+            "sfx.attack",
+            "sfx.tech",
+            "sfx.heal",
+            "sfx.enemy_hit",
+            "sfx.victory",
+            "sfx.join_chime",
+            "sfx.portal_open",
+        ] {
+            assert!(
+                matches!(
+                    AudioRouter::resolve_sfx(&stack, sfx, &settings),
+                    Some(ResolvedSfx::External(_))
+                ),
+                "expected sandbox sfx {sfx} to resolve"
+            );
+        }
+
+        // Also smoke-test BRR sample rendering directly.
+        let dummy_brr = [0xA1, 0x55, 0x55, 0x55, 0x55, 0xAA, 0xAA, 0xAA, 0xAA];
+        let pcm = render_brr_sample_pcm(&dummy_brr, 0, 0, 0x1000, 0xE0FF, 4096);
+        assert!(!pcm.samples.is_empty());
+    }
+
+    #[test]
+    fn higher_priority_pack_wins_over_audio_format_and_stem_preference() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock after epoch")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("pendulum-audio-prio-{nanos}"));
+        let lower_pack = root.join("lower");
+        let upper_pack = root.join("upper");
+
+        fs::create_dir_all(lower_pack.join("assets/audio/music")).unwrap();
+        fs::create_dir_all(lower_pack.join("assets/audio/sfx")).unwrap();
+        fs::create_dir_all(upper_pack.join("assets/audio/music")).unwrap();
+        fs::create_dir_all(upper_pack.join("assets/audio/sfx")).unwrap();
+
+        fs::write(
+            lower_pack.join("pack.json"),
+            r#"{"id":"lower","name":"Lower","version":"0.1.0","author":"Test"}"#,
+        )
+        .unwrap();
+        fs::write(
+            upper_pack.join("pack.json"),
+            r#"{"id":"upper","name":"Upper","version":"0.1.0","author":"Test"}"#,
+        )
+        .unwrap();
+
+        let lower_music = lower_pack.join("assets/audio/music/town.ogg");
+        let upper_music = upper_pack.join("assets/audio/music/town.wav");
+        let lower_sfx_ext = lower_pack.join("assets/audio/sfx/sfx.cursor.wav");
+        let upper_sfx_ext = upper_pack.join("assets/audio/sfx/cursor.ogg");
+        let lower_sfx_spc = lower_pack.join("assets/audio/sfx/sfx.cursor.spc");
+        let upper_sfx_spc = upper_pack.join("assets/audio/sfx/cursor.spc");
+
+        for p in [
+            &lower_music,
+            &upper_music,
+            &lower_sfx_ext,
+            &upper_sfx_ext,
+            &lower_sfx_spc,
+            &upper_sfx_spc,
+        ] {
+            fs::write(p, b"audio").unwrap();
+        }
+
+        let stack = ContentStack::mount([&lower_pack, &upper_pack]).expect("mount pack stack");
+
+        let mod_pref = AudioSettings {
+            source: AudioSource::ModOverride,
+            ..AudioSettings::default()
+        };
+        assert_eq!(
+            AudioRouter::resolve_music(&stack, "town", &mod_pref),
+            Some(ResolvedTrack::External(upper_music))
+        );
+        assert_eq!(
+            AudioRouter::resolve_sfx(&stack, "sfx.cursor", &mod_pref),
+            Some(ResolvedSfx::External(upper_sfx_ext))
+        );
+
+        let spc_pref = AudioSettings {
+            source: AudioSource::AuthenticSpc,
+            ..AudioSettings::default()
+        };
+        assert_eq!(
+            AudioRouter::resolve_sfx(&stack, "sfx.cursor", &spc_pref),
+            Some(ResolvedSfx::Spc(upper_sfx_spc))
+        );
+
+        let _ = fs::remove_dir_all(&root);
     }
 }
