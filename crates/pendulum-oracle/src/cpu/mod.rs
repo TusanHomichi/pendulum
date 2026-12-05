@@ -863,4 +863,52 @@ mod tests {
         assert_eq!(cpu.p & FLAG_C, 0);
         assert_ne!(cpu.p & FLAG_V, 0, "expected V=1 on $7999 - $8000");
     }
+
+    #[test]
+    fn decimal_adc_v_flag_and_abs_indexed_bank_crossing_match_65c816_hardware() {
+        let mut rom = vec![0u8; pendulum_importer::HIROM_4MB_SIZE];
+        rom[0x00_0000] = 0x11; // $C0:0000 (wrapped same bank)
+        rom[0x01_0000] = 0x77; // $C1:0000 (next bank across $FFFF boundary)
+
+        let code: [u8; 16] = [
+            0xF8, // SED
+            0x18, // CLC
+            0xA9, 0x79, // LDA #$79
+            0x69, 0x01, // ADC #$01 -> BCD 0x80 with V=1 per 65C816 BCD carry propagation
+            0xA9, 0xC0, // LDA #$C0
+            0x48, // PHA
+            0xAB, // PLB -> DBR = 0xC0
+            0xA2, 0x01, // LDX #$01
+            0xBD, 0xFF, 0xFF, // LDA $FFFF,X -> reads $C1:0000 (0x77), leaving DBR=0xC0
+            0xEA,
+        ];
+        rom[0x8000..0x8000 + code.len() - 1].copy_from_slice(&code[..code.len() - 1]);
+        rom[0xFFFC..0xFFFE].copy_from_slice(&0x8000u16.to_le_bytes());
+
+        let mut bus = SnesBus::new(rom);
+        let mut cpu = Cpu65816::default();
+        cpu.reset(&mut bus);
+
+        // Step SED; CLC; LDA #$79; ADC #$01
+        for _ in 0..4 {
+            cpu.step(&mut bus).expect("bcd adc step");
+        }
+        assert_eq!(cpu.a & 0xFF, 0x80);
+        assert_ne!(
+            cpu.p & FLAG_V,
+            0,
+            "65C816 decimal ADC latches V after lower-nibble carry"
+        );
+
+        // Step LDA #$C0; PHA; PLB; LDX #$01; LDA $FFFF,X
+        for _ in 0..5 {
+            cpu.step(&mut bus).expect("abs indexed bank cross step");
+        }
+        assert_eq!(cpu.dbr, 0xC0);
+        assert_eq!(
+            cpu.a & 0xFF,
+            0x77,
+            "65C816 abs,X crosses DBR bank boundary without wrapping to $C0:0000"
+        );
+    }
 }

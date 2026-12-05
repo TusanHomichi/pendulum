@@ -191,8 +191,8 @@ pub fn run_world_parity(
         oracle.step_frame(joy, max_instructions_per_frame)?;
         sim.tick(input);
 
-        let ox_raw = oracle.bus().peek_u16(mem_map.player_x_addr) as i16;
-        let oy_raw = oracle.bus().peek_u16(mem_map.player_y_addr) as i16;
+        let ox_raw = oracle.bus().peek_u16(mem_map.player_x_addr);
+        let oy_raw = oracle.bus().peek_u16(mem_map.player_y_addr);
         let oracle_px = (
             (f32::from(ox_raw) / scale).round() as i32,
             (f32::from(oy_raw) / scale).round() as i32,

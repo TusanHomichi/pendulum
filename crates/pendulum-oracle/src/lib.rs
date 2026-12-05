@@ -469,4 +469,82 @@ mod tests {
         );
         assert!(oracle.cpu().cycles > before_cycles);
     }
+
+    #[test]
+    fn world_parity_reads_unsigned_16bit_coordinates_at_and_above_0x8000() {
+        let pack = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join("packs/sandbox");
+        let mut db: pendulum_core::GameDatabase = pendulum_core::ContentStack::mount([&pack])
+            .expect("mount sandbox")
+            .load_database()
+            .expect("load sandbox");
+
+        db.maps.clear();
+        db.maps.insert(
+            "wide_room".to_string(),
+            pendulum_schema::MapDef {
+                id: "wide_room".to_string(),
+                name: "Wide Room".to_string(),
+                width: 136,
+                height: 6,
+                tile_size: 16,
+                kind: pendulum_schema::MapKind::Interior,
+                mode7: None,
+                tileset: None,
+                palette: None,
+                music: None,
+                script: None,
+                layers: Vec::new(),
+                collision: vec![false; 136 * 6],
+                spawns: vec![pendulum_schema::MapSpawn {
+                    id: "default".to_string(),
+                    tile_x: 128,
+                    tile_y: 2,
+                    facing: "down".to_string(),
+                }],
+                exits: Vec::new(),
+                actors: Vec::new(),
+            },
+        );
+        db.scripts.clear();
+        db.entry_map = "wide_room".to_string();
+        db.entry_spawn = Some("default".to_string());
+
+        let mut sim = pendulum_core::WorldSim::new(db).expect("boot wide world");
+        assert_eq!(sim.player_pos_px(), (2056.0, 40.0));
+
+        // Minimal WAI-idling HiROM with NMI ack + RTI.
+        let mut rom = vec![0u8; pendulum_importer::HIROM_4MB_SIZE];
+        rom[0x8000..0x8009]
+            .copy_from_slice(&[0xA9, 0x80, 0x8D, 0x00, 0x42, 0xCB, 0x80, 0xFD, 0xEA]);
+        rom[0x8400..0x8404].copy_from_slice(&[0xAD, 0x10, 0x42, 0x40]);
+        rom[0xFFFC..0xFFFE].copy_from_slice(&0x8000u16.to_le_bytes());
+        rom[0xFFEA..0xFFEC].copy_from_slice(&0x8400u16.to_le_bytes());
+        rom[0xFFFA..0xFFFC].copy_from_slice(&0x8400u16.to_le_bytes());
+
+        let mut oracle = SnesOracle::from_hirom_bytes(rom);
+        oracle.boot(DEFAULT_BOOT_MAX_STEPS).expect("boot");
+        oracle.bus_mut().write_u16(0x7E_0200, 0x8080); // 32,896 subpx = 2,056 px
+        oracle.bus_mut().write_u16(0x7E_0202, 640); // 640 subpx = 40 px
+
+        let mem_map = OracleMemoryMap {
+            player_x_addr: 0x7E_0200,
+            player_y_addr: 0x7E_0202,
+            coord_subpx_scale: pendulum_core::sim::types::SUBPIXELS_PER_PIXEL,
+            flags: Vec::new(),
+        };
+
+        let report = run_world_parity(
+            &mut oracle,
+            &mut sim,
+            &mem_map,
+            &[InputFrame::default()],
+            ParityTolerance::default(),
+            DEFAULT_FRAME_MAX_STEPS,
+        )
+        .expect("run wide parity");
+        assert!(report.is_clean(), "{}", report.format_summary());
+        assert_eq!(report.checks_passed, 1);
+    }
 }
