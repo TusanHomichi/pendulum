@@ -177,7 +177,7 @@ pub fn build_world_parity_test_rom() -> Vec<u8> {
     boot.op_u16(0xA9, 1); // facing = Down (0:Up, 1:Down, 2:Left, 3:Right)
     boot.op_u24(0x8F, WORLD_FACING_ADDR);
     boot.op_u8(0xE2, 0x20); // SEP #$20 -> 8-bit A
-    boot.op_u8(0xA9, 0x80); // enable NMI
+    boot.op_u8(0xA9, 0x81); // enable NMI + auto-joypad read
     boot.op_u16(0x8D, 0x4200);
     boot.op_u8(0xC2, 0x20); // REP #$20
     boot.label("idle_loop");

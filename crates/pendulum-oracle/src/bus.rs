@@ -30,6 +30,7 @@ pub struct SnesBus {
     wram: Vec<u8>,
     sram: Vec<u8>,
     pub joypad1: u16,
+    joy1_latched: u16,
     nmitimen: u8,
     memsel_fastrom: bool,
     rdnmi_flag: bool,
@@ -51,6 +52,7 @@ impl SnesBus {
             wram: vec![0; WRAM_SIZE],
             sram: vec![0; SRAM_SIZE],
             joypad1: 0,
+            joy1_latched: 0,
             nmitimen: 0,
             memsel_fastrom: false,
             rdnmi_flag: false,
@@ -79,6 +81,10 @@ impl SnesBus {
 
     pub fn nmi_enabled(&self) -> bool {
         (self.nmitimen & 0x80) != 0
+    }
+
+    pub fn auto_joypad_enabled(&self) -> bool {
+        (self.nmitimen & 0x01) != 0
     }
 
     pub fn memsel_fastrom(&self) -> bool {
@@ -136,6 +142,9 @@ impl SnesBus {
         self.in_vblank = active;
         if active {
             self.rdnmi_flag = true;
+            if self.auto_joypad_enabled() {
+                self.joy1_latched = self.joypad1;
+            }
         }
     }
 
@@ -327,8 +336,8 @@ impl SnesBus {
             0x4215 => (self.rddiv >> 8) as u8,
             0x4216 => self.rdmpy as u8,
             0x4217 => (self.rdmpy >> 8) as u8,
-            0x4218 => self.joypad1 as u8,
-            0x4219 => (self.joypad1 >> 8) as u8,
+            0x4218 => self.joy1_latched as u8,
+            0x4219 => (self.joy1_latched >> 8) as u8,
             _ => 0,
         }
     }
@@ -416,5 +425,27 @@ mod tests {
         bus.write_u8(0x00_4206, 0);
         assert_eq!(bus.read_u16(0x00_4214), 0xFFFF);
         assert_eq!(bus.read_u16(0x00_4216), 77);
+    }
+
+    #[test]
+    fn auto_joypad_latches_4218_only_when_nmitimen_bit_0_is_enabled() {
+        let mut bus = SnesBus::new(vec![0u8; 0x1_0000]);
+        bus.joypad1 = JOY_RIGHT | JOY_A;
+
+        // $4200 = $80 (NMI enabled, auto-joypad disabled): $4218 must remain 0 across VBlank.
+        bus.write_u8(0x00_4200, 0x80);
+        bus.set_vblank(true);
+        assert_eq!(bus.read_u16(0x00_4218), 0);
+
+        // $4200 = $81 (NMI + auto-joypad enabled): VBlank latches joypad1 into $4218/$4219.
+        bus.write_u8(0x00_4200, 0x81);
+        bus.set_vblank(true);
+        assert_eq!(bus.read_u16(0x00_4218), JOY_RIGHT | JOY_A);
+
+        // Disabling bit 0 preserves previously latched $4218 even if raw joypad1 changes.
+        bus.joypad1 = JOY_LEFT;
+        bus.write_u8(0x00_4200, 0x80);
+        bus.set_vblank(true);
+        assert_eq!(bus.read_u16(0x00_4218), JOY_RIGHT | JOY_A);
     }
 }
