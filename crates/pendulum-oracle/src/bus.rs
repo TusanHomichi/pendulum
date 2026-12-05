@@ -47,10 +47,15 @@ pub struct SnesBus {
 impl SnesBus {
     /// Creates a new bus mapped to raw HiROM bytes (zeroed 128 KiB WRAM and 32 KiB SRAM).
     pub fn new(rom: Vec<u8>) -> Self {
+        Self::with_sram_size(rom, SRAM_SIZE)
+    }
+
+    /// Creates a new bus mapped to raw HiROM bytes with explicit SRAM capacity in bytes.
+    pub fn with_sram_size(rom: Vec<u8>, sram_size: usize) -> Self {
         Self {
             rom,
             wram: vec![0; WRAM_SIZE],
-            sram: vec![0; SRAM_SIZE],
+            sram: vec![0; sram_size],
             joypad1: 0,
             joy1_latched: 0,
             nmitimen: 0,
@@ -77,6 +82,26 @@ impl SnesBus {
 
     pub fn wram_mut(&mut self) -> &mut [u8] {
         &mut self.wram
+    }
+
+    pub fn sram(&self) -> &[u8] {
+        &self.sram
+    }
+
+    pub fn sram_mut(&mut self) -> &mut [u8] {
+        &mut self.sram
+    }
+
+    fn sram_index(&self, bank: u8, off: usize) -> Option<usize> {
+        if self.sram.is_empty()
+            || !(0x6000..0x8000).contains(&off)
+            || !matches!(bank & 0x3F, 0x30..=0x3F)
+        {
+            return None;
+        }
+        let sram_bank = usize::from(bank & 0x0F);
+        let linear_off = (sram_bank << 13) | (off - 0x6000);
+        Some(linear_off % self.sram.len())
     }
 
     pub fn nmi_enabled(&self) -> bool {
@@ -184,8 +209,8 @@ impl SnesBus {
                     self.wram[off]
                 } else if (0x2000..0x6000).contains(&off) {
                     self.read_hw_register(off as u16)
-                } else if (0x6000..0x8000).contains(&off) && matches!(bank & 0x3F, 0x30..=0x3F) {
-                    self.sram[(off - 0x6000) % SRAM_SIZE]
+                } else if let Some(sram_idx) = self.sram_index(bank, off) {
+                    self.sram[sram_idx]
                 } else if off >= 0x8000 {
                     self.read_rom_snes(addr24)
                 } else {
@@ -206,8 +231,8 @@ impl SnesBus {
             0x00..=0x3F | 0x80..=0xBF => {
                 if off < 0x2000 {
                     self.wram[off]
-                } else if (0x6000..0x8000).contains(&off) && matches!(bank & 0x3F, 0x30..=0x3F) {
-                    self.sram[(off - 0x6000) % SRAM_SIZE]
+                } else if let Some(sram_idx) = self.sram_index(bank, off) {
+                    self.sram[sram_idx]
                 } else if off >= 0x8000 {
                     self.read_rom_snes(addr24)
                 } else {
@@ -234,8 +259,7 @@ impl SnesBus {
                     self.wram[off] = val;
                 } else if (0x2000..0x6000).contains(&off) {
                     self.write_hw_register(off as u16, val);
-                } else if (0x6000..0x8000).contains(&off) && matches!(bank & 0x3F, 0x30..=0x3F) {
-                    let sram_idx = (off - 0x6000) % SRAM_SIZE;
+                } else if let Some(sram_idx) = self.sram_index(bank, off) {
                     self.sram[sram_idx] = val;
                 }
             }
@@ -447,5 +471,69 @@ mod tests {
         bus.write_u8(0x00_4200, 0x80);
         bus.set_vblank(true);
         assert_eq!(bus.read_u16(0x00_4218), JOY_RIGHT | JOY_A);
+    }
+
+    #[test]
+    fn hirom_sram_indexes_by_bank_bits_and_mirrors_configured_size() {
+        let mut bus = SnesBus::new(vec![0u8; 0x1_0000]);
+        bus.write_u8(0x30_6000, 0x11);
+        bus.write_u8(0x31_6000, 0x22);
+        bus.write_u8(0x32_6000, 0x33);
+        bus.write_u8(0x33_6000, 0x44);
+        bus.write_u8(0x33_7FFF, 0x55);
+
+        assert_eq!(bus.peek_u8(0x30_6000), 0x11);
+        assert_eq!(bus.read_u8(0x30_6000), 0x11);
+        assert_eq!(bus.peek_u8(0x31_6000), 0x22);
+        assert_eq!(bus.read_u8(0x31_6000), 0x22);
+        assert_eq!(bus.peek_u8(0x32_6000), 0x33);
+        assert_eq!(bus.read_u8(0x32_6000), 0x33);
+        assert_eq!(bus.peek_u8(0x33_6000), 0x44);
+        assert_eq!(bus.read_u8(0x33_6000), 0x44);
+        assert_eq!(bus.peek_u8(0x33_7FFF), 0x55);
+        assert_eq!(bus.read_u8(0x33_7FFF), 0x55);
+
+        assert_eq!(bus.sram()[0x0000], 0x11);
+        assert_eq!(bus.sram()[0x2000], 0x22);
+        assert_eq!(bus.sram()[0x4000], 0x33);
+        assert_eq!(bus.sram()[0x6000], 0x44);
+        assert_eq!(bus.sram()[0x7FFF], 0x55);
+
+        assert_eq!(bus.read_u8(0xB0_6000), 0x11);
+        assert_eq!(bus.read_u8(0xB1_6000), 0x22);
+        assert_eq!(bus.read_u8(0xB2_6000), 0x33);
+        assert_eq!(bus.read_u8(0xB3_6000), 0x44);
+        assert_eq!(bus.read_u8(0x34_6000), 0x11);
+        assert_eq!(bus.read_u8(0x35_6000), 0x22);
+        assert_eq!(bus.read_u8(0x3F_6000), 0x44);
+        assert_eq!(bus.read_u8(0xB4_6000), 0x11);
+        assert_eq!(bus.read_u8(0xBF_6000), 0x44);
+
+        // Writes via mirrored bank $B2 update bank $32 (offset 0x4000) without touching $30.
+        bus.write_u8(0xB2_6000, 0x99);
+        assert_eq!(bus.read_u8(0x32_6000), 0x99);
+        assert_eq!(bus.read_u8(0x36_6000), 0x99);
+        assert_eq!(bus.read_u8(0x30_6000), 0x11);
+
+        // Unmapped $6000-$7FFF banks must not alias SRAM.
+        bus.write_u8(0x2F_6000, 0xAA);
+        assert_eq!(bus.read_u8(0x2F_6000), 0);
+        assert_eq!(bus.peek_u8(0x2F_6000), 0);
+        assert_eq!(bus.read_u8(0x00_6000), 0);
+        assert_eq!(bus.read_u8(0x3F_6000), 0x44);
+
+        // 8 KiB SRAM wraps across every SRAM bank ($30..=$3F, $B0..=$BF).
+        let mut sram_8k = SnesBus::with_sram_size(vec![0u8; 0x1_0000], 8 * 1024);
+        sram_8k.write_u8(0x30_6123, 0x7A);
+        assert_eq!(sram_8k.read_u8(0x31_6123), 0x7A);
+        assert_eq!(sram_8k.read_u8(0xB0_6123), 0x7A);
+        sram_8k.sram_mut()[0x0123] = 0x5C;
+        assert_eq!(sram_8k.peek_u8(0xB3_6123), 0x5C);
+
+        // 0-byte SRAM ignores writes and reads 0 without panicking.
+        let mut sram_none = SnesBus::with_sram_size(vec![0u8; 0x1_0000], 0);
+        sram_none.write_u8(0x30_6000, 0xDE);
+        assert_eq!(sram_none.read_u8(0x30_6000), 0);
+        assert_eq!(sram_none.peek_u8(0x30_6000), 0);
     }
 }
