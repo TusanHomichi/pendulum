@@ -92,16 +92,18 @@ impl Cpu65816 {
         u32::from((self.d & 0x00FF) != 0)
     }
 
-    pub(super) fn mem_cycles(&self, mode: AddrMode, is_16bit: bool) -> u32 {
+    pub(super) fn mem_cycles(&self, mode: AddrMode, is_16bit: bool, indexed_penalty: bool) -> u32 {
         let w = u32::from(is_16bit);
         let dp = self.dp_penalty();
         match mode {
             AddrMode::Imm => 2 + w,
             AddrMode::Dp => 3 + w + dp,
             AddrMode::DpX | AddrMode::DpY => 4 + w + dp,
-            AddrMode::Abs | AddrMode::AbsX | AddrMode::AbsY => 4 + w,
+            AddrMode::Abs => 4 + w,
+            AddrMode::AbsX | AddrMode::AbsY => 4 + w + u32::from(indexed_penalty),
             AddrMode::Long | AddrMode::LongX => 5 + w,
-            AddrMode::DpInd | AddrMode::DpIndY => 5 + w + dp,
+            AddrMode::DpInd => 5 + w + dp,
+            AddrMode::DpIndY => 5 + w + dp + u32::from(indexed_penalty),
             AddrMode::DpIndLong | AddrMode::DpIndLongY => 6 + w + dp,
             AddrMode::SrS => 4 + w,
         }
@@ -182,8 +184,9 @@ impl Cpu65816 {
         }
     }
 
-    fn resolve_addr(&mut self, bus: &mut SnesBus, mode: AddrMode, width_bytes: u16) -> u32 {
-        match mode {
+    fn resolve_addr(&mut self, bus: &mut SnesBus, mode: AddrMode, width_bytes: u16) -> (u32, bool) {
+        let mut indexed_penalty = false;
+        let addr = match mode {
             AddrMode::Imm => {
                 let addr = (u32::from(self.pbr) << 16) | u32::from(self.pc);
                 self.pc = self.pc.wrapping_add(width_bytes);
@@ -207,11 +210,15 @@ impl Cpu65816 {
             }
             AddrMode::AbsX => {
                 let off = u32::from(self.fetch_u16(bus));
-                ((u32::from(self.dbr) << 16) + off + u32::from(self.eff_x())) & 0xFF_FFFF
+                let sum = off + u32::from(self.eff_x());
+                indexed_penalty = !self.is_8bit_xy() || (off & 0xFF00) != (sum & 0xFF00);
+                ((u32::from(self.dbr) << 16) + sum) & 0xFF_FFFF
             }
             AddrMode::AbsY => {
                 let off = u32::from(self.fetch_u16(bus));
-                ((u32::from(self.dbr) << 16) + off + u32::from(self.eff_y())) & 0xFF_FFFF
+                let sum = off + u32::from(self.eff_y());
+                indexed_penalty = !self.is_8bit_xy() || (off & 0xFF00) != (sum & 0xFF00);
+                ((u32::from(self.dbr) << 16) + sum) & 0xFF_FFFF
             }
             AddrMode::Long => self.fetch_u24(bus),
             AddrMode::LongX => (self.fetch_u24(bus) + u32::from(self.eff_x())) & 0xFF_FFFF,
@@ -223,7 +230,9 @@ impl Cpu65816 {
             AddrMode::DpIndY => {
                 let dp = (u32::from(self.d) + u32::from(self.fetch_u8(bus))) & 0xFFFF;
                 let ptr = u32::from(bus.read_u16(dp));
-                ((u32::from(self.dbr) << 16) + ptr + u32::from(self.eff_y())) & 0xFF_FFFF
+                let sum = ptr + u32::from(self.eff_y());
+                indexed_penalty = !self.is_8bit_xy() || (ptr & 0xFF00) != (sum & 0xFF00);
+                ((u32::from(self.dbr) << 16) + sum) & 0xFF_FFFF
             }
             AddrMode::DpIndLong => {
                 let dp = (u32::from(self.d) + u32::from(self.fetch_u8(bus))) & 0xFFFF;
@@ -243,7 +252,8 @@ impl Cpu65816 {
                 let off = u32::from(self.fetch_u8(bus));
                 (u32::from(self.s) + off) & 0xFFFF
             }
-        }
+        };
+        (addr, indexed_penalty)
     }
 
     pub(super) fn update_nz8(&mut self, val: u8) {
@@ -285,29 +295,27 @@ impl Cpu65816 {
 
     pub(super) fn op_lda(&mut self, bus: &mut SnesBus, mode: AddrMode) -> u32 {
         let m16 = !self.is_8bit_a();
+        let (addr, indexed_penalty) = self.resolve_addr(bus, mode, if m16 { 2 } else { 1 });
         if m16 {
-            let addr = self.resolve_addr(bus, mode, 2);
             let v = bus.read_u16(addr);
             self.a = v;
             self.update_nz16(v);
         } else {
-            let addr = self.resolve_addr(bus, mode, 1);
             let v = bus.read_u8(addr);
             self.a = (self.a & 0xFF00) | u16::from(v);
             self.update_nz8(v);
         }
-        self.mem_cycles(mode, m16)
+        self.mem_cycles(mode, m16, indexed_penalty)
     }
 
     pub(super) fn op_ldxy(&mut self, bus: &mut SnesBus, mode: AddrMode, is_x: bool) -> u32 {
         let x16 = !self.is_8bit_xy();
+        let (addr, indexed_penalty) = self.resolve_addr(bus, mode, if x16 { 2 } else { 1 });
         let val = if x16 {
-            let addr = self.resolve_addr(bus, mode, 2);
             let v = bus.read_u16(addr);
             self.update_nz16(v);
             v
         } else {
-            let addr = self.resolve_addr(bus, mode, 1);
             let v = bus.read_u8(addr);
             self.update_nz8(v);
             u16::from(v)
@@ -317,16 +325,15 @@ impl Cpu65816 {
         } else {
             self.y = val;
         }
-        self.mem_cycles(mode, x16)
+        self.mem_cycles(mode, x16, indexed_penalty)
     }
 
     pub(super) fn op_sta(&mut self, bus: &mut SnesBus, mode: AddrMode) -> u32 {
         let m16 = !self.is_8bit_a();
+        let (addr, _) = self.resolve_addr(bus, mode, if m16 { 2 } else { 1 });
         if m16 {
-            let addr = self.resolve_addr(bus, mode, 2);
             bus.write_u16(addr, self.a);
         } else {
-            let addr = self.resolve_addr(bus, mode, 1);
             bus.write_u8(addr, self.a as u8);
         }
         self.store_cycles(mode, m16)
@@ -334,11 +341,10 @@ impl Cpu65816 {
 
     pub(super) fn op_stxy(&mut self, bus: &mut SnesBus, mode: AddrMode, reg: u16) -> u32 {
         let x16 = !self.is_8bit_xy();
+        let (addr, _) = self.resolve_addr(bus, mode, if x16 { 2 } else { 1 });
         if x16 {
-            let addr = self.resolve_addr(bus, mode, 2);
             bus.write_u16(addr, reg);
         } else {
-            let addr = self.resolve_addr(bus, mode, 1);
             bus.write_u8(addr, reg as u8);
         }
         self.store_cycles(mode, x16)
@@ -346,11 +352,10 @@ impl Cpu65816 {
 
     pub(super) fn op_stz(&mut self, bus: &mut SnesBus, mode: AddrMode) -> u32 {
         let m16 = !self.is_8bit_a();
+        let (addr, _) = self.resolve_addr(bus, mode, if m16 { 2 } else { 1 });
         if m16 {
-            let addr = self.resolve_addr(bus, mode, 2);
             bus.write_u16(addr, 0);
         } else {
-            let addr = self.resolve_addr(bus, mode, 1);
             bus.write_u8(addr, 0);
         }
         self.store_cycles(mode, m16)
@@ -358,22 +363,21 @@ impl Cpu65816 {
 
     pub(super) fn op_adc(&mut self, bus: &mut SnesBus, mode: AddrMode) -> u32 {
         let m16 = !self.is_8bit_a();
+        let (addr, indexed_penalty) = self.resolve_addr(bus, mode, if m16 { 2 } else { 1 });
         if m16 {
-            let addr = self.resolve_addr(bus, mode, 2);
             let operand = bus.read_u16(addr);
             self.adc16(operand);
         } else {
-            let addr = self.resolve_addr(bus, mode, 1);
             let operand = bus.read_u8(addr);
             self.adc8(operand);
         }
-        self.mem_cycles(mode, m16)
+        self.mem_cycles(mode, m16, indexed_penalty)
     }
 
     pub(super) fn op_sbc(&mut self, bus: &mut SnesBus, mode: AddrMode) -> u32 {
         let m16 = !self.is_8bit_a();
+        let (addr, indexed_penalty) = self.resolve_addr(bus, mode, if m16 { 2 } else { 1 });
         if m16 {
-            let addr = self.resolve_addr(bus, mode, 2);
             let operand = bus.read_u16(addr);
             if (self.p & FLAG_D) != 0 {
                 self.sbc_bcd16(operand);
@@ -381,7 +385,6 @@ impl Cpu65816 {
                 self.adc16(!operand);
             }
         } else {
-            let addr = self.resolve_addr(bus, mode, 1);
             let operand = bus.read_u8(addr);
             if (self.p & FLAG_D) != 0 {
                 self.sbc_bcd8(operand);
@@ -389,7 +392,7 @@ impl Cpu65816 {
                 self.adc8(!operand);
             }
         }
-        self.mem_cycles(mode, m16)
+        self.mem_cycles(mode, m16, indexed_penalty)
     }
 
     fn adc8(&mut self, operand: u8) {
@@ -506,20 +509,19 @@ impl Cpu65816 {
         f: F,
     ) -> u32 {
         let m16 = !self.is_8bit_a();
+        let (addr, indexed_penalty) = self.resolve_addr(bus, mode, if m16 { 2 } else { 1 });
         if m16 {
-            let addr = self.resolve_addr(bus, mode, 2);
             let v = bus.read_u16(addr);
             let res = f(self.a, v);
             self.a = res;
             self.update_nz16(res);
         } else {
-            let addr = self.resolve_addr(bus, mode, 1);
             let v = bus.read_u8(addr);
             let res = f(self.a & 0xFF, u16::from(v)) as u8;
             self.a = (self.a & 0xFF00) | u16::from(res);
             self.update_nz8(res);
         }
-        self.mem_cycles(mode, m16)
+        self.mem_cycles(mode, m16, indexed_penalty)
     }
 
     pub(super) fn op_bit_imm(&mut self, bus: &mut SnesBus) -> u32 {
@@ -536,32 +538,30 @@ impl Cpu65816 {
 
     pub(super) fn op_bit_mem(&mut self, bus: &mut SnesBus, mode: AddrMode) -> u32 {
         let m16 = !self.is_8bit_a();
+        let (addr, indexed_penalty) = self.resolve_addr(bus, mode, if m16 { 2 } else { 1 });
         if m16 {
-            let addr = self.resolve_addr(bus, mode, 2);
             let v = bus.read_u16(addr);
             self.set_flag(FLAG_N, (v & 0x8000) != 0);
             self.set_flag(FLAG_V, (v & 0x4000) != 0);
             self.set_flag(FLAG_Z, (self.a & v) == 0);
         } else {
-            let addr = self.resolve_addr(bus, mode, 1);
             let v = bus.read_u8(addr);
             self.set_flag(FLAG_N, (v & 0x80) != 0);
             self.set_flag(FLAG_V, (v & 0x40) != 0);
             self.set_flag(FLAG_Z, ((self.a as u8) & v) == 0);
         }
-        self.mem_cycles(mode, m16)
+        self.mem_cycles(mode, m16, indexed_penalty)
     }
 
     pub(super) fn op_tsb_trb(&mut self, bus: &mut SnesBus, mode: AddrMode, set_bits: bool) -> u32 {
         let m16 = !self.is_8bit_a();
+        let (addr, _) = self.resolve_addr(bus, mode, if m16 { 2 } else { 1 });
         if m16 {
-            let addr = self.resolve_addr(bus, mode, 2);
             let m = bus.read_u16(addr);
             self.set_flag(FLAG_Z, (self.a & m) == 0);
             let next = if set_bits { m | self.a } else { m & !self.a };
             bus.write_u16(addr, next);
         } else {
-            let addr = self.resolve_addr(bus, mode, 1);
             let m = bus.read_u8(addr);
             let a = self.a as u8;
             self.set_flag(FLAG_Z, (a & m) == 0);
@@ -573,30 +573,28 @@ impl Cpu65816 {
 
     pub(super) fn op_cmp_a(&mut self, bus: &mut SnesBus, mode: AddrMode) -> u32 {
         let m16 = !self.is_8bit_a();
+        let (addr, indexed_penalty) = self.resolve_addr(bus, mode, if m16 { 2 } else { 1 });
         if m16 {
-            let addr = self.resolve_addr(bus, mode, 2);
             let v = bus.read_u16(addr);
             self.cmp16(self.a, v);
         } else {
-            let addr = self.resolve_addr(bus, mode, 1);
             let v = bus.read_u8(addr);
             self.cmp8(self.a as u8, v);
         }
-        self.mem_cycles(mode, m16)
+        self.mem_cycles(mode, m16, indexed_penalty)
     }
 
     pub(super) fn op_cmp_xy(&mut self, bus: &mut SnesBus, mode: AddrMode, reg: u16) -> u32 {
         let x16 = !self.is_8bit_xy();
+        let (addr, indexed_penalty) = self.resolve_addr(bus, mode, if x16 { 2 } else { 1 });
         if x16 {
-            let addr = self.resolve_addr(bus, mode, 2);
             let v = bus.read_u16(addr);
             self.cmp16(reg, v);
         } else {
-            let addr = self.resolve_addr(bus, mode, 1);
             let v = bus.read_u8(addr);
             self.cmp8(reg as u8, v);
         }
-        self.mem_cycles(mode, x16)
+        self.mem_cycles(mode, x16, indexed_penalty)
     }
 
     fn cmp8(&mut self, lhs: u8, rhs: u8) {
@@ -625,13 +623,12 @@ impl Cpu65816 {
 
     pub(super) fn op_inc_dec_mem(&mut self, bus: &mut SnesBus, mode: AddrMode, delta: i8) -> u32 {
         let m16 = !self.is_8bit_a();
+        let (addr, _) = self.resolve_addr(bus, mode, if m16 { 2 } else { 1 });
         if m16 {
-            let addr = self.resolve_addr(bus, mode, 2);
             let next = bus.read_u16(addr).wrapping_add_signed(i16::from(delta));
             bus.write_u16(addr, next);
             self.update_nz16(next);
         } else {
-            let addr = self.resolve_addr(bus, mode, 1);
             let next = bus.read_u8(addr).wrapping_add_signed(delta);
             bus.write_u8(addr, next);
             self.update_nz8(next);
@@ -663,12 +660,11 @@ impl Cpu65816 {
 
     pub(super) fn op_shift_mem(&mut self, bus: &mut SnesBus, mode: AddrMode, op: ShiftOp) -> u32 {
         let m16 = !self.is_8bit_a();
+        let (addr, _) = self.resolve_addr(bus, mode, if m16 { 2 } else { 1 });
         if m16 {
-            let addr = self.resolve_addr(bus, mode, 2);
             let next = self.shift16(bus.read_u16(addr), op);
             bus.write_u16(addr, next);
         } else {
-            let addr = self.resolve_addr(bus, mode, 1);
             let next = self.shift8(bus.read_u8(addr), op);
             bus.write_u8(addr, next);
         }
@@ -704,8 +700,10 @@ impl Cpu65816 {
     pub(super) fn branch(&mut self, bus: &mut SnesBus, take: bool) -> u32 {
         let off = self.fetch_u8(bus) as i8;
         if take {
+            let old_pc = self.pc;
             self.pc = self.pc.wrapping_add_signed(i16::from(off));
-            3
+            let page_penalty = u32::from(self.emulation && (old_pc & 0xFF00) != (self.pc & 0xFF00));
+            3 + page_penalty
         } else {
             2
         }

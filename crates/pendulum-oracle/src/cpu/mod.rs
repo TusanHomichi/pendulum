@@ -675,4 +675,43 @@ mod tests {
         assert_eq!(bus.read_u16(0x7E_0200), 0x1234);
         assert_eq!(cpu.pc, 0x8014);
     }
+
+    #[test]
+    fn accounts_for_indexed_read_page_cross_and_16bit_index_penalties() {
+        let code: [u8; 32] = [
+            0x18, // CLC (2)
+            0xFB, // XCE (2)
+            0xE2, 0x30, // SEP #$30 (3) -> 8-bit A/X/Y
+            0xA2, 0x10, // LDX #$10 (2)
+            0xBD, 0x00, 0x02, // LDA $0200,X (4, 8-bit X, no page cross)
+            0xA2, 0x20, // LDX #$20 (2)
+            0xBD, 0xF0, 0x02, // LDA $02F0,X (5, 8-bit X, page cross)
+            0xA0, 0x20, // LDY #$20 (2)
+            0xB9, 0xF0, 0x02, // LDA $02F0,Y (5, 8-bit Y, page cross)
+            0xB1, 0x10, // LDA ($10),Y (6, DP=$10->$02F0 + $20, page cross)
+            0xC2, 0x10, // REP #$10 (3) -> 16-bit X/Y, 8-bit A
+            0xA2, 0x01, 0x00, // LDX #$0001 (3)
+            0xBD, 0x00, 0x02, // LDA $0200,X (5, 16-bit X penalty even without page cross)
+            0xC2, 0x30, // REP #$30 (3) -> 16-bit A/X/Y
+            // LDA $0200,X appended below -> 35 bytes total (6, 16-bit A + 16-bit X)
+            0xEA,
+        ];
+        let mut full = code[..31].to_vec();
+        full.extend_from_slice(&[0xBD, 0x00, 0x02]);
+        let mut bus = test_bus_with_reset(0x8000, &full);
+        bus.write_u16(0x00_0010, 0x02F0);
+        bus.write_u8(0x00_0210, 0x11);
+        bus.write_u8(0x00_0310, 0x22);
+        bus.write_u16(0x00_0201, 0xCAFE);
+
+        let mut cpu = Cpu65816::default();
+        cpu.reset(&mut bus);
+
+        let expected = [2, 2, 3, 2, 4, 2, 5, 2, 5, 6, 3, 3, 5, 3, 6];
+        let actual: Vec<u32> = (0..expected.len())
+            .map(|_| cpu.step(&mut bus).expect("cpu step"))
+            .collect();
+        assert_eq!(actual, expected);
+        assert_eq!(cpu.a, 0xCAFE);
+    }
 }
