@@ -3,6 +3,9 @@
 
 handler init("clockwork_square") {
   play_music("square_theme")
+  if flag("warden_joined") {
+    set_actor_visible("warden", false)
+  }
 }
 
 handler activate("clockmaker") {

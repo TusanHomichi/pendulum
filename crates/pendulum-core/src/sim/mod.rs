@@ -1514,4 +1514,83 @@ mod tests {
             .expect("patrol on restored map");
         assert!(!restored_patrol.visible);
     }
+
+    #[test]
+    fn sandbox_warden_stays_hidden_after_reentering_clockwork_square_and_loading_save() {
+        let pack = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join("packs/sandbox");
+        let stack = ContentStack::mount([&pack]).expect("mount sandbox");
+        let db = stack.load_database().expect("load sandbox db");
+        let mut sim = WorldSim::new(db.clone()).expect("boot sim");
+
+        // Walk west to column x=8, then south to stand north of warden at (8, 12).
+        for _ in 0..80 {
+            if sim.player_pos_px().0 <= 8.5 * 16.0 {
+                break;
+            }
+            sim.tick(InputFrame {
+                move_x: -1,
+                ..InputFrame::default()
+            });
+        }
+        for _ in 0..40 {
+            sim.tick(InputFrame {
+                move_y: 1,
+                ..InputFrame::default()
+            });
+        }
+
+        // Recruit Kael.
+        sim.tick(InputFrame {
+            confirm_pressed: true,
+            ..InputFrame::default()
+        });
+        assert_eq!(
+            sim.active_dialogue()
+                .expect("warden join dialogue")
+                .dialogue_id,
+            "warden.join"
+        );
+        sim.tick(InputFrame {
+            confirm_pressed: true,
+            ..InputFrame::default()
+        });
+        assert!(sim.flag("warden_joined"));
+        assert!(sim.party().iter().any(|id| id == "hero.warden"));
+        assert!(
+            !sim.actors()
+                .iter()
+                .find(|a| a.id == "warden")
+                .expect("warden actor")
+                .visible
+        );
+
+        let save = sim.to_save_data();
+
+        // Leave to fairground_plaza and return to clockwork_square: warden must remain hidden.
+        sim.enter_map("fairground_plaza", None)
+            .expect("enter fairground");
+        sim.enter_map("clockwork_square", Some("from_fairground"))
+            .expect("reenter clockwork_square");
+        assert!(
+            !sim.actors()
+                .iter()
+                .find(|a| a.id == "warden")
+                .expect("warden actor after reentry")
+                .visible
+        );
+
+        // Restoring save on clockwork_square must also keep warden hidden.
+        let mut reloaded = WorldSim::new(db).expect("boot second sim");
+        reloaded.restore_save(&save).expect("restore save");
+        assert!(
+            !reloaded
+                .actors()
+                .iter()
+                .find(|a| a.id == "warden")
+                .expect("warden actor after save restore")
+                .visible
+        );
+    }
 }

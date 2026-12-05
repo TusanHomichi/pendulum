@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use pendulum_schema::{CharacterStats, ItemDef};
 
-use crate::battle::{effective_character_stats, exp_for_next_level};
+use crate::battle::{effective_character_stats, exp_for_next_level, tech_heal_amount};
 
 use super::types::{
     ActiveShop, CharacterStatusView, EquipmentLoadout, EquipmentSlot, RpgActionError,
@@ -214,7 +214,7 @@ impl WorldSim {
         let caster_magic = self
             .effective_stats(caster_id)
             .map_or(0, |stats| stats.magic);
-        let heal_amount = (u32::from(tech.power) + u32::from(caster_magic) * 2).max(1);
+        let heal_amount = tech_heal_amount(tech.power, caster_magic);
 
         self.party_vitals
             .get_mut(caster_id)
@@ -316,6 +316,9 @@ impl WorldSim {
                 item_def.name
             ));
         }
+        if let Some(prev_id) = self.equipment[char_id].get(slot).map(str::to_owned) {
+            self.require_inventory_headroom(&prev_id)?;
+        }
 
         decrement_inventory(&mut self.inventory, item_id, 1);
         let prev = self
@@ -341,13 +344,18 @@ impl WorldSim {
         let char_name = self.require_roster_character_name(char_id)?;
         self.ensure_character_equipment(char_id);
 
+        let Some(equipped_id) = self.equipment[char_id].get(slot).map(str::to_owned) else {
+            return Err(RpgActionError::SlotEmpty);
+        };
+        self.require_inventory_headroom(&equipped_id)?;
+
         let removed = self
             .equipment
             .get_mut(char_id)
             .expect("character equipment initialized")
             .get_mut(slot)
             .take()
-            .ok_or(RpgActionError::SlotEmpty)?;
+            .expect("slot checked above");
         let item_name = self
             .db
             .items
@@ -443,15 +451,11 @@ impl WorldSim {
             self.queued_sfx.push("sfx.buzzer".to_string());
             return Err(RpgActionError::ItemNotSoldInShop);
         }
-        let item = self
-            .db
-            .items
-            .get(item_id)
-            .ok_or_else(|| RpgActionError::UnknownItem(item_id.to_string()))?;
-        if self.item_count(item_id) >= MAX_ITEM_STACK {
-            self.queued_sfx.push("sfx.buzzer".to_string());
-            return Err(RpgActionError::InventoryFull);
+        if !self.db.items.contains_key(item_id) {
+            return Err(RpgActionError::UnknownItem(item_id.to_string()));
         }
+        self.require_inventory_headroom(item_id)?;
+        let item = &self.db.items[item_id];
         if self.gold < item.price {
             self.queued_sfx.push("sfx.buzzer".to_string());
             return Err(RpgActionError::InsufficientGold);
@@ -484,6 +488,14 @@ impl WorldSim {
         decrement_inventory(&mut self.inventory, item_id, 1);
         self.queued_sfx.push("sfx.cursor".to_string());
         Ok(format!("Sold {item_name} (+{value} GP)."))
+    }
+
+    fn require_inventory_headroom(&mut self, item_id: &str) -> Result<(), RpgActionError> {
+        if self.item_count(item_id) >= MAX_ITEM_STACK {
+            self.queued_sfx.push("sfx.buzzer".to_string());
+            return Err(RpgActionError::InventoryFull);
+        }
+        Ok(())
     }
 
     fn require_roster_character_name(&self, char_id: &str) -> Result<String, RpgActionError> {
@@ -925,5 +937,42 @@ mod tests {
         reloaded.restore_save(&save).expect("restore save");
         assert_eq!(reloaded.gold(), 90);
         assert_eq!(reloaded.roster(), &["pc_0", "pc_1", "pc_2", "pc_3"]);
+    }
+
+    #[test]
+    fn equip_and_unequip_preserve_gear_when_returned_stack_is_full() {
+        let mut sim = WorldSim::new(test_db()).expect("boot sim");
+        assert_eq!(
+            sim.equipment("pc_0").weapon.as_deref(),
+            Some("item.wood_sword")
+        );
+        sim.inventory
+            .insert("item.wood_sword".to_string(), MAX_ITEM_STACK);
+        sim.inventory.insert("item.steel_sword".to_string(), 1);
+        sim.queued_sfx.clear();
+
+        assert_eq!(
+            sim.unequip_slot("pc_0", EquipmentSlot::Weapon),
+            Err(RpgActionError::InventoryFull)
+        );
+        assert_eq!(
+            sim.equipment("pc_0").weapon.as_deref(),
+            Some("item.wood_sword")
+        );
+        assert_eq!(sim.item_count("item.wood_sword"), MAX_ITEM_STACK);
+        assert!(sim.queued_sfx.iter().any(|s| s == "sfx.buzzer"));
+
+        sim.queued_sfx.clear();
+        assert_eq!(
+            sim.equip_item("pc_0", "item.steel_sword"),
+            Err(RpgActionError::InventoryFull)
+        );
+        assert_eq!(
+            sim.equipment("pc_0").weapon.as_deref(),
+            Some("item.wood_sword")
+        );
+        assert_eq!(sim.item_count("item.wood_sword"), MAX_ITEM_STACK);
+        assert_eq!(sim.item_count("item.steel_sword"), 1);
+        assert!(sim.queued_sfx.iter().any(|s| s == "sfx.buzzer"));
     }
 }
