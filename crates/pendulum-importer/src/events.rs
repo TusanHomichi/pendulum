@@ -718,7 +718,7 @@ fn op_len(ev: &[u8], pos: usize, end: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use pendulum_core::{ScriptHandlerKind, ScriptProgram};
-    use pendulum_schema::{MapLayer, MapSpawn};
+    use pendulum_schema::{MapKind, MapLayer, MapSpawn};
 
     use super::*;
     use crate::rom::HIROM_4MB_SIZE;
@@ -731,6 +731,8 @@ mod tests {
             width,
             height,
             tile_size: 8,
+            kind: MapKind::Interior,
+            mode7: None,
             tileset: None,
             palette: None,
             music: None,

@@ -353,6 +353,9 @@ impl WorldSim {
                     }
                     self.queued_sfx.push("sfx.buzzer".to_string());
                 }
+                ScriptOp::BoardVehicle => {
+                    self.begin_overworld_takeoff();
+                }
                 ScriptOp::IfFlag {
                     flag,
                     negated,

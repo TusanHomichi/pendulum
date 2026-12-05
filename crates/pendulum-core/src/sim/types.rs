@@ -374,6 +374,8 @@ pub struct SaveData {
     pub party_vitals: BTreeMap<String, PartyVitals>,
     #[serde(default)]
     pub equipment: BTreeMap<String, EquipmentLoadout>,
+    #[serde(default)]
+    pub parked_vehicles: BTreeMap<String, (i32, i32)>,
 }
 
 #[derive(Debug, Error)]
@@ -398,6 +400,12 @@ pub enum SimError {
         character: String,
         item: String,
         slot: &'static str,
+    },
+    #[error("parked vehicle on map '{map}' has out-of-bounds coordinates ({x_subpx}, {y_subpx})")]
+    InvalidParkedVehicle {
+        map: String,
+        x_subpx: i32,
+        y_subpx: i32,
     },
 }
 

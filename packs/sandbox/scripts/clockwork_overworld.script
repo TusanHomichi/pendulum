@@ -1,0 +1,17 @@
+# Pendulum Sandbox Overworld scene script
+# Demonstrates Mode 7 overworld exploration and flying across barriers.
+
+handler init("clockwork_overworld") {
+  play_music("square_theme")
+}
+
+handler activate("skyward_obelisk") {
+  if flag("visited_skyward_isle") {
+    say("skyward_obelisk.again")
+  } else {
+    say("skyward_obelisk.first")
+    set_flag("visited_skyward_isle", true)
+    give_item("item.ether", 1)
+    play_sfx("sfx.join_chime")
+  }
+}

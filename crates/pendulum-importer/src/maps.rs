@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use pendulum_schema::{BlendMode, MapDef, MapExit, MapLayer, MapSpawn, TileCell};
+use pendulum_schema::{BlendMode, MapDef, MapExit, MapKind, MapLayer, MapSpawn, TileCell};
 
 use crate::export::ImportError;
 use crate::rom::RomImage;
@@ -223,6 +223,8 @@ pub fn extract_maps(
             width,
             height,
             tile_size: 8,
+            kind: MapKind::Interior,
+            mode7: None,
             tileset: (usize::from(ts12) < L12_TILESET_COUNT).then(|| format!("ts_l12_{ts12:03}")),
             palette: (usize::from(pal) < crate::graphics::LOCATION_PALETTE_COUNT)
                 .then(|| format!("loc_{pal:03}")),

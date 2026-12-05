@@ -1,3 +1,4 @@
+mod overworld;
 mod rpg;
 mod script_exec;
 pub mod types;
@@ -10,6 +11,7 @@ use crate::battle::{
     BattleMode, BattleRewards, BattleState, BattleTickOutcome, compute_party_vitals,
     exp_for_next_level,
 };
+use crate::mode7::OverworldFlightState;
 use crate::script::{ScriptHandlerKind, ScriptOp};
 use crate::vfs::GameDatabase;
 
@@ -68,6 +70,8 @@ pub struct WorldSim {
     pub(super) last_touched_actor: Option<String>,
     pub(super) prev_move_x: i8,
     pub(super) prev_move_y: i8,
+    pub(super) parked_vehicles: BTreeMap<String, (i32, i32)>,
+    pub(super) overworld_flight: Option<OverworldFlightState>,
 }
 
 impl WorldSim {
@@ -123,6 +127,8 @@ impl WorldSim {
             last_touched_actor: None,
             prev_move_x: 0,
             prev_move_y: 0,
+            parked_vehicles: BTreeMap::new(),
+            overworld_flight: None,
         };
         for id in &sim.roster.clone() {
             sim.ensure_character_equipment(id);
@@ -265,12 +271,20 @@ impl WorldSim {
     }
 
     pub fn to_save_data(&self) -> SaveData {
+        let (player_x_subpx, player_y_subpx) = if self.is_mode7_flight_active() {
+            self.parked_vehicles
+                .get(&self.map_id)
+                .copied()
+                .unwrap_or((self.player_x_subpx, self.player_y_subpx))
+        } else {
+            (self.player_x_subpx, self.player_y_subpx)
+        };
         SaveData {
             pack_ids: self.db.pack_ids.clone(),
             tick: self.tick,
             map_id: self.map_id.clone(),
-            player_x_subpx: self.player_x_subpx,
-            player_y_subpx: self.player_y_subpx,
+            player_x_subpx,
+            player_y_subpx,
             facing: self.facing,
             flags: self.flags.clone(),
             inventory: self.inventory.clone(),
@@ -279,13 +293,17 @@ impl WorldSim {
             gold: self.gold,
             party_vitals: self.party_vitals.clone(),
             equipment: self.equipment.clone(),
+            parked_vehicles: self.parked_vehicles.clone(),
         }
     }
 
     pub fn restore_save(&mut self, save: &SaveData) -> Result<(), SimError> {
         validate_save_for_db(save, &self.db)?;
         self.flags = save.flags.clone();
+        self.parked_vehicles = save.parked_vehicles.clone();
         self.enter_map(&save.map_id, None)?;
+        self.parked_vehicles = save.parked_vehicles.clone();
+        self.sync_overworld_flight_for_current_map();
         self.tick = save.tick;
         self.player_x_subpx = save.player_x_subpx;
         self.player_y_subpx = save.player_y_subpx;
@@ -431,10 +449,16 @@ impl WorldSim {
             return;
         }
 
+        if self.tick_overworld_flight(input) {
+            return;
+        }
+
         let bumped_actor = self.apply_movement(input.move_x, input.move_y);
 
         if input.confirm_pressed {
-            self.try_activate_in_front();
+            if !self.try_activate_in_front() {
+                let _ = self.try_board_overworld_vehicle();
+            }
             self.drain_script_queue();
         } else if !self.try_touch_contact(bumped_actor) {
             self.check_map_exits();
@@ -506,6 +530,8 @@ impl WorldSim {
             })
             .collect();
 
+        self.sync_overworld_flight_for_current_map();
+
         if let Some(script_id) = map.script.as_deref()
             && let Some(ops) = self
                 .db
@@ -524,6 +550,7 @@ impl WorldSim {
     fn snapshot_prev_positions(&mut self) {
         self.prev_player_x_subpx = self.player_x_subpx;
         self.prev_player_y_subpx = self.player_y_subpx;
+        self.snapshot_prev_flight();
         for actor in &mut self.actors {
             actor.prev_x_subpx = actor.x_subpx;
             actor.prev_y_subpx = actor.y_subpx;
@@ -623,7 +650,7 @@ impl WorldSim {
             .map(|actor| actor.id.clone())
     }
 
-    fn try_activate_in_front(&mut self) {
+    fn try_activate_in_front(&mut self) -> bool {
         let map = self.current_map().clone();
         let tile_subpx = i32::from(map.tile_size) * SUBPIXELS_PER_PIXEL;
         let (dx, dy) = self.facing.unit_delta();
@@ -642,12 +669,13 @@ impl WorldSim {
             .map(|a| a.id.clone());
 
         if let Some(actor_id) = target_actor {
-            let _ = self.enqueue_handler(
+            return self.enqueue_handler(
                 map.script.as_deref(),
                 ScriptHandlerKind::Activate,
                 &actor_id,
             );
         }
+        false
     }
 
     fn has_handler(&self, script_id: Option<&str>, kind: &ScriptHandlerKind, target: &str) -> bool {
@@ -904,6 +932,7 @@ pub(crate) fn validate_save_for_db(save: &SaveData, db: &GameDatabase) -> Result
             }
         }
     }
+    overworld::validate_saved_parked_vehicles(save, db)?;
     Ok(())
 }
 
@@ -1199,7 +1228,7 @@ mod tests {
 
     #[test]
     fn solid_actor_touch_handler_triggers_on_contact_and_debounces() {
-        use pendulum_schema::{ActorSpawn, DialogueEntry, MapSpawn};
+        use pendulum_schema::{ActorSpawn, DialogueEntry, MapKind, MapSpawn};
 
         use crate::script::ScriptProgram;
 
@@ -1209,6 +1238,8 @@ mod tests {
             width: 8,
             height: 6,
             tile_size: 16,
+            kind: MapKind::Interior,
+            mode7: None,
             tileset: None,
             palette: None,
             music: None,

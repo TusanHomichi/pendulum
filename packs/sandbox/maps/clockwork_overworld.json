@@ -1,0 +1,165 @@
+{
+  "id": "clockwork_overworld",
+  "name": "Chronometer Overworld",
+  "width": 32,
+  "height": 32,
+  "tile_size": 16,
+  "kind": "overworld",
+  "mode7": {
+    "horizon_fraction": 0.34,
+    "focal_length": 1.15,
+    "cruise_altitude_px": 44.0,
+    "wrap_edges": true,
+    "sky_top": [
+      26,
+      54,
+      126,
+      255
+    ],
+    "sky_horizon": [
+      162,
+      206,
+      240,
+      255
+    ],
+    "fog_strength": 0.65,
+    "vehicle_spawn": [
+      12,
+      15
+    ],
+    "vehicle_name": "Chrono Glider",
+    "landing_zones": []
+  },
+  "tileset": null,
+  "palette": "sandbox_overworld",
+  "music": "square_theme",
+  "script": "clockwork_overworld",
+  "layers": [
+    {
+      "name": "bg1",
+      "z_order": 0,
+      "blend": "normal",
+      "opacity": 1.0,
+      "parallax_x": 1.0,
+      "parallax_y": 1.0,
+      "tiles": [
+        {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0},
+        {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0},
+        {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0},
+        {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0},
+        {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0},
+        {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0},
+        {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0},
+        {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":1}, {"tile":1}, {"tile":1}, {"tile":1}, {"tile":1}, {"tile":1}, {"tile":1}, {"tile":1}, {"tile":1}, {"tile":1}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0},
+        {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":1}, {"tile":6}, {"tile":6}, {"tile":6}, {"tile":6}, {"tile":6}, {"tile":6}, {"tile":6}, {"tile":6}, {"tile":6}, {"tile":6}, {"tile":1}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0},
+        {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":1}, {"tile":6}, {"tile":6}, {"tile":6}, {"tile":6}, {"tile":6}, {"tile":6}, {"tile":6}, {"tile":6}, {"tile":6}, {"tile":6}, {"tile":1}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":1}, {"tile":1}, {"tile":1}, {"tile":1}, {"tile":1}, {"tile":1}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0},
+        {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":1}, {"tile":3}, {"tile":4}, {"tile":4}, {"tile":4}, {"tile":3}, {"tile":3}, {"tile":3}, {"tile":3}, {"tile":3}, {"tile":3}, {"tile":1}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":1}, {"tile":3}, {"tile":3}, {"tile":3}, {"tile":3}, {"tile":3}, {"tile":3}, {"tile":1}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0},
+        {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":1}, {"tile":3}, {"tile":4}, {"tile":4}, {"tile":4}, {"tile":3}, {"tile":3}, {"tile":3}, {"tile":3}, {"tile":3}, {"tile":3}, {"tile":1}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":1}, {"tile":3}, {"tile":3}, {"tile":3}, {"tile":3}, {"tile":3}, {"tile":3}, {"tile":1}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0},
+        {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":1}, {"tile":3}, {"tile":4}, {"tile":4}, {"tile":4}, {"tile":3}, {"tile":3}, {"tile":3}, {"tile":3}, {"tile":3}, {"tile":3}, {"tile":1}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":1}, {"tile":3}, {"tile":3}, {"tile":3}, {"tile":3}, {"tile":3}, {"tile":3}, {"tile":1}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0},
+        {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":1}, {"tile":3}, {"tile":3}, {"tile":3}, {"tile":3}, {"tile":3}, {"tile":3}, {"tile":3}, {"tile":3}, {"tile":3}, {"tile":3}, {"tile":1}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":1}, {"tile":3}, {"tile":3}, {"tile":3}, {"tile":3}, {"tile":3}, {"tile":3}, {"tile":1}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0},
+        {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":1}, {"tile":3}, {"tile":3}, {"tile":3}, {"tile":3}, {"tile":3}, {"tile":7}, {"tile":3}, {"tile":3}, {"tile":3}, {"tile":3}, {"tile":1}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":1}, {"tile":3}, {"tile":3}, {"tile":3}, {"tile":5}, {"tile":3}, {"tile":3}, {"tile":1}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0},
+        {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":1}, {"tile":3}, {"tile":3}, {"tile":3}, {"tile":3}, {"tile":3}, {"tile":5}, {"tile":3}, {"tile":3}, {"tile":3}, {"tile":3}, {"tile":1}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":1}, {"tile":3}, {"tile":3}, {"tile":3}, {"tile":3}, {"tile":3}, {"tile":3}, {"tile":1}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0},
+        {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":1}, {"tile":3}, {"tile":3}, {"tile":3}, {"tile":3}, {"tile":3}, {"tile":5}, {"tile":3}, {"tile":3}, {"tile":3}, {"tile":3}, {"tile":1}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":1}, {"tile":3}, {"tile":3}, {"tile":3}, {"tile":3}, {"tile":3}, {"tile":3}, {"tile":1}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0},
+        {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":1}, {"tile":3}, {"tile":3}, {"tile":3}, {"tile":3}, {"tile":3}, {"tile":5}, {"tile":3}, {"tile":3}, {"tile":3}, {"tile":3}, {"tile":1}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":1}, {"tile":8}, {"tile":8}, {"tile":8}, {"tile":8}, {"tile":8}, {"tile":8}, {"tile":1}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0},
+        {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":1}, {"tile":3}, {"tile":3}, {"tile":3}, {"tile":3}, {"tile":3}, {"tile":5}, {"tile":5}, {"tile":5}, {"tile":7}, {"tile":3}, {"tile":1}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":1}, {"tile":8}, {"tile":8}, {"tile":8}, {"tile":8}, {"tile":8}, {"tile":8}, {"tile":1}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0},
+        {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":1}, {"tile":3}, {"tile":4}, {"tile":4}, {"tile":4}, {"tile":3}, {"tile":3}, {"tile":3}, {"tile":3}, {"tile":3}, {"tile":3}, {"tile":1}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":1}, {"tile":8}, {"tile":8}, {"tile":8}, {"tile":8}, {"tile":8}, {"tile":8}, {"tile":1}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0},
+        {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":1}, {"tile":3}, {"tile":4}, {"tile":4}, {"tile":4}, {"tile":3}, {"tile":3}, {"tile":3}, {"tile":3}, {"tile":3}, {"tile":3}, {"tile":1}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":1}, {"tile":1}, {"tile":1}, {"tile":1}, {"tile":1}, {"tile":1}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0},
+        {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":1}, {"tile":3}, {"tile":4}, {"tile":4}, {"tile":4}, {"tile":3}, {"tile":3}, {"tile":3}, {"tile":3}, {"tile":3}, {"tile":3}, {"tile":1}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0},
+        {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":1}, {"tile":3}, {"tile":3}, {"tile":3}, {"tile":3}, {"tile":3}, {"tile":3}, {"tile":3}, {"tile":3}, {"tile":3}, {"tile":3}, {"tile":1}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0},
+        {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":1}, {"tile":1}, {"tile":1}, {"tile":1}, {"tile":1}, {"tile":1}, {"tile":1}, {"tile":1}, {"tile":1}, {"tile":1}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0},
+        {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0},
+        {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0},
+        {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0},
+        {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0},
+        {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0},
+        {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0},
+        {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0},
+        {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}, {"tile":0}
+      ]
+    }
+  ],
+  "collision": [
+    true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
+    true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
+    true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
+    true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
+    true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
+    true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
+    true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
+    true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
+    true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
+    true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
+    true, true, true, true, true, false, false, false, false, false, false, false, false, false, false, true, true, true, true, true, true, false, false, false, false, false, false, true, true, true, true, true,
+    true, true, true, true, true, false, false, false, false, false, false, false, false, false, false, true, true, true, true, true, true, false, false, false, false, false, false, true, true, true, true, true,
+    true, true, true, true, true, false, false, false, false, false, false, false, false, false, false, true, true, true, true, true, true, false, false, false, false, false, false, true, true, true, true, true,
+    true, true, true, true, true, false, false, false, false, false, false, false, false, false, false, true, true, true, true, true, true, false, false, false, false, false, false, true, true, true, true, true,
+    true, true, true, true, true, false, false, false, false, false, false, false, false, false, false, true, true, true, true, true, true, false, false, false, false, false, false, true, true, true, true, true,
+    true, true, true, true, true, false, false, false, false, false, false, false, false, false, false, true, true, true, true, true, true, false, false, false, false, false, false, true, true, true, true, true,
+    true, true, true, true, true, false, false, false, false, false, false, false, false, false, false, true, true, true, true, true, true, false, false, false, false, false, false, true, true, true, true, true,
+    true, true, true, true, true, false, false, false, false, false, false, false, false, false, false, true, true, true, true, true, true, false, false, false, false, false, false, true, true, true, true, true,
+    true, true, true, true, true, false, false, false, false, false, false, false, false, false, false, true, true, true, true, true, true, false, false, false, false, false, false, true, true, true, true, true,
+    true, true, true, true, true, false, false, false, false, false, false, false, false, false, false, true, true, true, true, true, true, false, false, false, false, false, false, true, true, true, true, true,
+    true, true, true, true, true, false, false, false, false, false, false, false, false, false, false, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
+    true, true, true, true, true, false, false, false, false, false, false, false, false, false, false, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
+    true, true, true, true, true, false, false, false, false, false, false, false, false, false, false, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
+    true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
+    true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
+    true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
+    true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
+    true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
+    true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
+    true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
+    true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
+    true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true
+  ],
+  "spawns": [
+    {
+      "id": "from_square",
+      "tile_x": 10,
+      "tile_y": 15,
+      "facing": "down"
+    },
+    {
+      "id": "from_fairground",
+      "tile_x": 13,
+      "tile_y": 19,
+      "facing": "down"
+    }
+  ],
+  "exits": [
+    {
+      "id": "to_clockwork_square",
+      "tile_x": 10,
+      "tile_y": 14,
+      "width": 1,
+      "height": 1,
+      "target_map": "clockwork_square",
+      "target_spawn": "from_overworld"
+    },
+    {
+      "id": "to_fairground",
+      "tile_x": 13,
+      "tile_y": 18,
+      "width": 1,
+      "height": 1,
+      "target_map": "fairground_plaza",
+      "target_spawn": "from_square"
+    }
+  ],
+  "actors": [
+    {
+      "id": "skyward_obelisk",
+      "name": "Skyward Obelisk",
+      "sprite": "sprites/monument",
+      "tile_x": 24,
+      "tile_y": 14,
+      "solid": true,
+      "tint": [
+        110,
+        215,
+        245,
+        255
+      ]
+    }
+  ]
+}

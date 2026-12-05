@@ -11,7 +11,10 @@ pub use data::{
     EnemyTargetPolicy, FlagDef, ItemDef, ItemKind, MultipartRole, RecordEntry, RecordTable,
     ShopDef, StatusEffect, TechDef, TechKind, TechLearnEntry,
 };
-pub use map::{ActorSpawn, BlendMode, MapDef, MapExit, MapLayer, MapSpawn, TileCell};
+pub use map::{
+    ActorSpawn, BlendMode, LandingZone, MapDef, MapExit, MapKind, MapLayer, MapSpawn, Mode7Config,
+    TileCell,
+};
 pub use pack::PackManifest;
 pub use palette::{PaletteCycle, PaletteDef, Rgba8};
 pub use settings::{

@@ -190,12 +190,25 @@ fn sync_status_banner(
     let Ok((mut text, mut font)) = banner_q.single_mut() else {
         return;
     };
-    let map_name = &sim_res.sim.current_map().name;
+    let map = sim_res.sim.current_map();
+    let map_name = &map.name;
     let packs = sim_res.sim.db().pack_ids.join(" -> ");
     let keys_held = sim_res.sim.item_count("item.brass_key");
     let gold = sim_res.sim.gold();
+    let action_hint = if sim_res.sim.is_mode7_flight_active() {
+        "[Arrows] Steer/Fly  [Z/X] Land  [Esc] Options  [F2] Launcher".to_string()
+    } else if sim_res.sim.can_board_overworld_vehicle() {
+        let craft = map
+            .mode7
+            .as_ref()
+            .and_then(|cfg| cfg.vehicle_name.as_deref())
+            .unwrap_or("Craft");
+        format!("[WASD/Arrows] Move  [Z] Board {craft}  [Tab] Menu  [Esc] Options  [F2] Launcher")
+    } else {
+        "[WASD/Arrows] Move  [Z/Enter] Act  [Tab] Menu  [Esc] Options  [F2] Launcher".to_string()
+    };
     text.0 = format!(
-        "{map_name}  |  Packs: {packs}  |  GP: {gold}  |  Keys: {keys_held}  |  [WASD/Arrows] Move  [Z/Enter] Act  [Tab] Menu  [Esc] Options  [F2] Launcher"
+        "{map_name}  |  Packs: {packs}  |  GP: {gold}  |  Keys: {keys_held}  |  {action_hint}"
     );
     font.font_size = match settings.settings.graphics.font_style {
         FontStyle::ClassicPixel => FontSize::Px(13.0),

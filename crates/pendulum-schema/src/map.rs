@@ -112,6 +112,93 @@ const fn default_actor_color() -> [u8; 4] {
     [235, 195, 95, 255]
 }
 
+/// Map traversal & rendering category (`maps/<map_id>.json`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MapKind {
+    #[default]
+    Interior,
+    Overworld,
+}
+
+/// Designated airship landing zone rectangle in tile coordinates.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LandingZone {
+    pub id: String,
+    pub tile_x: u16,
+    pub tile_y: u16,
+    #[serde(default = "default_one")]
+    pub width: u16,
+    #[serde(default = "default_one")]
+    pub height: u16,
+}
+
+/// Mode 7 planar perspective projection & flight settings for an overworld map.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Mode7Config {
+    #[serde(default = "default_horizon_fraction")]
+    pub horizon_fraction: f32,
+    #[serde(default = "default_focal_length")]
+    pub focal_length: f32,
+    #[serde(default = "default_cruise_altitude_px")]
+    pub cruise_altitude_px: f32,
+    #[serde(default = "default_true")]
+    pub wrap_edges: bool,
+    #[serde(default = "default_sky_top")]
+    pub sky_top: [u8; 4],
+    #[serde(default = "default_sky_horizon")]
+    pub sky_horizon: [u8; 4],
+    #[serde(default = "default_fog_strength")]
+    pub fog_strength: f32,
+    #[serde(default)]
+    pub vehicle_spawn: Option<[u16; 2]>,
+    #[serde(default)]
+    pub vehicle_name: Option<String>,
+    #[serde(default)]
+    pub landing_zones: Vec<LandingZone>,
+}
+
+impl Default for Mode7Config {
+    fn default() -> Self {
+        Self {
+            horizon_fraction: default_horizon_fraction(),
+            focal_length: default_focal_length(),
+            cruise_altitude_px: default_cruise_altitude_px(),
+            wrap_edges: default_true(),
+            sky_top: default_sky_top(),
+            sky_horizon: default_sky_horizon(),
+            fog_strength: default_fog_strength(),
+            vehicle_spawn: None,
+            vehicle_name: None,
+            landing_zones: Vec::new(),
+        }
+    }
+}
+
+const fn default_horizon_fraction() -> f32 {
+    0.34
+}
+
+const fn default_focal_length() -> f32 {
+    1.15
+}
+
+const fn default_cruise_altitude_px() -> f32 {
+    44.0
+}
+
+const fn default_sky_top() -> [u8; 4] {
+    [28, 56, 128, 255]
+}
+
+const fn default_sky_horizon() -> [u8; 4] {
+    [156, 198, 236, 255]
+}
+
+const fn default_fog_strength() -> f32 {
+    0.65
+}
+
 /// Complete map definition (`maps/<map_id>.json`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct MapDef {
@@ -121,6 +208,10 @@ pub struct MapDef {
     pub height: u16,
     #[serde(default = "default_tile_size")]
     pub tile_size: u16,
+    #[serde(default)]
+    pub kind: MapKind,
+    #[serde(default)]
+    pub mode7: Option<Mode7Config>,
     #[serde(default)]
     pub tileset: Option<String>,
     #[serde(default)]

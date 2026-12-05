@@ -22,5 +22,9 @@
   "beetle_cleared": {
     "description": "Cleared the Clockwork Beetle patrol blocking the Fairground Plaza workshop side.",
     "default_value": false
+  },
+  "visited_skyward_isle": {
+    "description": "Player flew the Chrono Glider across the Central Sea and activated the Skyward Obelisk.",
+    "default_value": false
   }
 }

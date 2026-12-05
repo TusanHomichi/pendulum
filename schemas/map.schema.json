@@ -34,11 +34,26 @@
     "id": {
       "type": "string"
     },
+    "kind": {
+      "$ref": "#/$defs/MapKind",
+      "default": "interior"
+    },
     "layers": {
       "type": "array",
       "items": {
         "$ref": "#/$defs/MapLayer"
       }
+    },
+    "mode7": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Mode7Config"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     },
     "music": {
       "type": [
@@ -167,6 +182,46 @@
         "alpha_half"
       ]
     },
+    "LandingZone": {
+      "description": "Designated airship landing zone rectangle in tile coordinates.",
+      "type": "object",
+      "properties": {
+        "height": {
+          "type": "integer",
+          "format": "uint16",
+          "default": 1,
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "id": {
+          "type": "string"
+        },
+        "tile_x": {
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "tile_y": {
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "width": {
+          "type": "integer",
+          "format": "uint16",
+          "default": 1,
+          "maximum": 65535,
+          "minimum": 0
+        }
+      },
+      "required": [
+        "id",
+        "tile_x",
+        "tile_y"
+      ]
+    },
     "MapExit": {
       "description": "Rectangular exit trigger warping the party to another map and spawn point.",
       "type": "object",
@@ -213,6 +268,14 @@
         "tile_y",
         "target_map",
         "target_spawn"
+      ]
+    },
+    "MapKind": {
+      "description": "Map traversal & rendering category (`maps/<map_id>.json`).",
+      "type": "string",
+      "enum": [
+        "interior",
+        "overworld"
       ]
     },
     "MapLayer": {
@@ -298,6 +361,99 @@
         "tile_x",
         "tile_y"
       ]
+    },
+    "Mode7Config": {
+      "description": "Mode 7 planar perspective projection & flight settings for an overworld map.",
+      "type": "object",
+      "properties": {
+        "cruise_altitude_px": {
+          "type": "number",
+          "format": "float",
+          "default": 44.0
+        },
+        "focal_length": {
+          "type": "number",
+          "format": "float",
+          "default": 1.149999976158142
+        },
+        "fog_strength": {
+          "type": "number",
+          "format": "float",
+          "default": 0.6499999761581421
+        },
+        "horizon_fraction": {
+          "type": "number",
+          "format": "float",
+          "default": 0.3400000035762787
+        },
+        "landing_zones": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/LandingZone"
+          }
+        },
+        "sky_horizon": {
+          "type": "array",
+          "default": [
+            156,
+            198,
+            236,
+            255
+          ],
+          "items": {
+            "type": "integer",
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0
+          },
+          "maxItems": 4,
+          "minItems": 4
+        },
+        "sky_top": {
+          "type": "array",
+          "default": [
+            28,
+            56,
+            128,
+            255
+          ],
+          "items": {
+            "type": "integer",
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0
+          },
+          "maxItems": 4,
+          "minItems": 4
+        },
+        "vehicle_name": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "vehicle_spawn": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "default": null,
+          "items": {
+            "type": "integer",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0
+          },
+          "maxItems": 2,
+          "minItems": 2
+        },
+        "wrap_edges": {
+          "type": "boolean",
+          "default": true
+        }
+      }
     },
     "TileCell": {
       "description": "A single tile cell in a map layer.",
