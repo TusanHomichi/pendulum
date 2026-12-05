@@ -13,8 +13,8 @@ use serde::Deserialize;
 
 pub use dsp::{DSP_SAMPLE_RATE, decode_brr_sample};
 pub use external::{
-    AudioError, DecodedPcm, PcmSampleSource, SpcSampleSource, decode_audio_bytes,
-    decode_audio_file, render_brr_sample_pcm, render_spc_one_shot_pcm,
+    AudioError, DecodedPcm, ExternalMusicSource, PcmSampleSource, SpcSampleSource,
+    decode_audio_bytes, decode_audio_file, render_brr_sample_pcm, render_spc_one_shot_pcm,
 };
 pub use spc_file::{SPC_FILE_SIZE, SPC_HEADER_MAGIC, SpcError, SpcFile};
 pub use spc700::SpcApu;

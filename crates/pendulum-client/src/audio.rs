@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use bevy::audio::{
@@ -8,8 +8,9 @@ use bevy::audio::{
 };
 use bevy::prelude::*;
 use pendulum_audio::{
-    AudioRouter, DSP_SAMPLE_RATE, DecodedPcm, PcmSampleSource, ResolvedSfx, ResolvedTrack,
-    SpcSampleSource, decode_audio_file, render_brr_sample_pcm, render_spc_one_shot_pcm,
+    AudioRouter, DSP_SAMPLE_RATE, DecodedPcm, ExternalMusicSource, PcmSampleSource, ResolvedSfx,
+    ResolvedTrack, SpcSampleSource, decode_audio_file, render_brr_sample_pcm,
+    render_spc_one_shot_pcm,
 };
 use pendulum_schema::AudioSource;
 
@@ -54,6 +55,29 @@ impl Decodable for PcmAudioAsset {
     }
 }
 
+/// Streamable Bevy asset backed by an on-disk `.ogg`, `.flac`, or `.wav` music track.
+#[derive(Asset, TypePath, Clone, Debug)]
+pub struct ExternalMusicAsset {
+    pub path: PathBuf,
+}
+
+impl Decodable for ExternalMusicAsset {
+    type Decoder = ExternalMusicSource;
+
+    fn decoder(&self) -> Self::Decoder {
+        match ExternalMusicSource::open(&self.path) {
+            Ok(source) => source,
+            Err(err) => {
+                warn!(
+                    "invalid external music stream {}: {err}",
+                    self.path.display()
+                );
+                ExternalMusicSource::silent()
+            }
+        }
+    }
+}
+
 #[derive(Component)]
 struct MusicPlaybackEntity;
 
@@ -68,8 +92,6 @@ struct AudioPlaybackState {
     music_entity: Option<Entity>,
     last_music_gain: f32,
     last_sfx_gain: f32,
-    spc_music_cache: BTreeMap<ResolvedTrack, Option<Handle<SpcTrackAsset>>>,
-    ext_music_cache: BTreeMap<ResolvedTrack, Option<Handle<PcmAudioAsset>>>,
     sfx_pcm_cache: BTreeMap<ResolvedSfx, Option<Handle<PcmAudioAsset>>>,
     brr_bank_cache: BTreeMap<String, Arc<[u8]>>,
 }
@@ -83,8 +105,6 @@ impl AudioPlaybackState {
     ) {
         if self.rendered_pack_generation != pack_generation {
             self.rendered_pack_generation = pack_generation;
-            self.spc_music_cache.clear();
-            self.ext_music_cache.clear();
             self.sfx_pcm_cache.clear();
             self.brr_bank_cache.clear();
             self.active_resolved = None;
@@ -101,6 +121,7 @@ impl AudioPlaybackState {
 
 pub fn plugin(app: &mut App) {
     app.add_audio_source::<SpcTrackAsset>()
+        .add_audio_source::<ExternalMusicAsset>()
         .add_audio_source::<PcmAudioAsset>()
         .init_resource::<AudioPlaybackState>()
         .add_systems(
@@ -117,7 +138,7 @@ fn sync_music_playback(
     sim_res: Res<SimResource>,
     settings: Res<SettingsState>,
     mut spc_assets: ResMut<Assets<SpcTrackAsset>>,
-    mut pcm_assets: ResMut<Assets<PcmAudioAsset>>,
+    mut ext_music_assets: ResMut<Assets<ExternalMusicAsset>>,
     mut state: ResMut<AudioPlaybackState>,
     mut music_sinks: Query<&mut AudioSink, (With<MusicPlaybackEntity>, Without<SfxPlaybackEntity>)>,
 ) {
@@ -134,38 +155,14 @@ fn sync_music_playback(
         .and_then(|id| AudioRouter::resolve_music(&sim_res.stack, id, &settings.settings.audio));
 
     if desired != state.active_resolved {
-        if let Some(prev) = state.music_entity.take() {
-            commands.entity(prev).despawn();
-        }
-        state.active_resolved = desired.clone();
-        state.last_music_gain = gains.music;
-
-        if let Some(track) = desired {
-            // SpcSampleSource and looping PcmSampleSource already stream indefinitely, so ONCE
-            // avoids PlaybackMode::Loop's repeat_infinite().buffered() unbounded RAM growth.
-            let playback = PlaybackSettings::ONCE.with_volume(Volume::Linear(gains.music));
-            let spawned = match &track {
-                ResolvedTrack::Spc(path) => {
-                    load_or_cache_spc_music(&track, path, &mut spc_assets, &mut state).map(
-                        |handle| {
-                            commands
-                                .spawn((MusicPlaybackEntity, AudioPlayer(handle), playback))
-                                .id()
-                        },
-                    )
-                }
-                ResolvedTrack::External(path) => {
-                    load_or_cache_ext_music(&track, path, &mut pcm_assets, &mut state).map(
-                        |handle| {
-                            commands
-                                .spawn((MusicPlaybackEntity, AudioPlayer(handle), playback))
-                                .id()
-                        },
-                    )
-                }
-            };
-            state.music_entity = spawned;
-        }
+        switch_music_track(
+            &mut commands,
+            desired,
+            gains.music,
+            &mut spc_assets,
+            &mut ext_music_assets,
+            &mut state,
+        );
         return;
     }
 
@@ -174,6 +171,40 @@ fn sync_music_playback(
         for mut sink in &mut music_sinks {
             sink.set_volume(Volume::Linear(gains.music));
         }
+    }
+}
+
+fn switch_music_track(
+    commands: &mut Commands,
+    desired: Option<ResolvedTrack>,
+    music_gain: f32,
+    spc_assets: &mut Assets<SpcTrackAsset>,
+    ext_music_assets: &mut Assets<ExternalMusicAsset>,
+    state: &mut AudioPlaybackState,
+) {
+    if let Some(prev) = state.music_entity.take() {
+        commands.entity(prev).despawn();
+    }
+    state.active_resolved = desired.clone();
+    state.last_music_gain = music_gain;
+
+    if let Some(track) = desired {
+        // SpcSampleSource and ExternalMusicSource already loop internally, so ONCE
+        // avoids PlaybackMode::Loop's repeat_infinite().buffered() unbounded RAM growth.
+        let playback = PlaybackSettings::ONCE.with_volume(Volume::Linear(music_gain));
+        let spawned = match &track {
+            ResolvedTrack::Spc(path) => load_spc_music(path, spc_assets).map(|handle| {
+                commands
+                    .spawn((MusicPlaybackEntity, AudioPlayer(handle), playback))
+                    .id()
+            }),
+            ResolvedTrack::External(path) => load_ext_music(path, ext_music_assets).map(|handle| {
+                commands
+                    .spawn((MusicPlaybackEntity, AudioPlayer(handle), playback))
+                    .id()
+            }),
+        };
+        state.music_entity = spawned;
     }
 }
 
@@ -217,16 +248,11 @@ fn drain_and_play_sfx(
     }
 }
 
-fn load_or_cache_spc_music(
-    key: &ResolvedTrack,
+fn load_spc_music(
     path: &Path,
     assets: &mut Assets<SpcTrackAsset>,
-    state: &mut AudioPlaybackState,
 ) -> Option<Handle<SpcTrackAsset>> {
-    if let Some(cached) = state.spc_music_cache.get(key) {
-        return cached.clone();
-    }
-    let handle = match fs::read(path) {
+    match fs::read(path) {
         Ok(bytes) => match SpcSampleSource::from_spc_bytes(&bytes) {
             Ok(_) => Some(assets.add(SpcTrackAsset {
                 bytes: bytes.into(),
@@ -240,32 +266,22 @@ fn load_or_cache_spc_music(
             warn!("failed to read SPC track {}: {err}", path.display());
             None
         }
-    };
-    state.spc_music_cache.insert(key.clone(), handle.clone());
-    handle
+    }
 }
 
-fn load_or_cache_ext_music(
-    key: &ResolvedTrack,
+fn load_ext_music(
     path: &Path,
-    assets: &mut Assets<PcmAudioAsset>,
-    state: &mut AudioPlaybackState,
-) -> Option<Handle<PcmAudioAsset>> {
-    if let Some(cached) = state.ext_music_cache.get(key) {
-        return cached.clone();
-    }
-    let handle = match decode_audio_file(path) {
-        Ok(pcm) => Some(assets.add(PcmAudioAsset {
-            pcm: Arc::new(pcm),
-            looping: true,
+    assets: &mut Assets<ExternalMusicAsset>,
+) -> Option<Handle<ExternalMusicAsset>> {
+    match ExternalMusicSource::open(path) {
+        Ok(_) => Some(assets.add(ExternalMusicAsset {
+            path: path.to_path_buf(),
         })),
         Err(err) => {
-            warn!("failed to decode external track {}: {err}", path.display());
+            warn!("failed to open external track {}: {err}", path.display());
             None
         }
-    };
-    state.ext_music_cache.insert(key.clone(), handle.clone());
-    handle
+    }
 }
 
 fn load_or_cache_sfx(
@@ -346,8 +362,6 @@ fn load_or_cache_sfx(
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
-
     use super::*;
 
     #[test]
@@ -381,6 +395,34 @@ mod tests {
     }
 
     #[test]
+    fn external_music_asset_streams_and_falls_back_cleanly_when_missing() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock after epoch")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("pendulum-client-ext-{nanos}"));
+        fs::create_dir_all(&root).expect("create temp dir");
+        let wav_path = root.join("track.wav");
+        let wav_bytes = pendulum_audio::sandbox_synth::encode_wav_pcm16_mono(
+            &[1_200, -1_200, 2_400, -2_400],
+            22_050,
+        );
+        fs::write(&wav_path, wav_bytes).expect("write wav");
+
+        let asset = ExternalMusicAsset { path: wav_path };
+        let samples: Vec<f32> = asset.decoder().take(8).collect();
+        assert_eq!(samples.len(), 8);
+        assert!(samples.iter().any(|&s| s.abs() > 0.01));
+
+        let missing = ExternalMusicAsset {
+            path: root.join("missing.wav"),
+        };
+        assert!(missing.decoder().next().is_none());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn audio_playback_state_invalidates_caches_on_pack_and_source_changes() {
         let mut world = World::new();
         let entity = world.spawn_empty().id();
@@ -392,11 +434,11 @@ mod tests {
             ..default()
         };
         state
-            .spc_music_cache
-            .insert(ResolvedTrack::Spc(PathBuf::from("a.spc")), None);
-        state
             .sfx_pcm_cache
             .insert(ResolvedSfx::External(PathBuf::from("cursor.wav")), None);
+        state
+            .brr_bank_cache
+            .insert("bank.brr".to_string(), Arc::from([1u8, 2u8]));
 
         {
             let mut commands = world.commands();
@@ -404,7 +446,7 @@ mod tests {
         }
         world.flush();
         assert!(state.sfx_pcm_cache.is_empty());
-        assert_eq!(state.spc_music_cache.len(), 1);
+        assert_eq!(state.brr_bank_cache.len(), 1);
         assert!(world.get_entity(entity).is_ok());
 
         {
@@ -412,9 +454,86 @@ mod tests {
             state.sync_pack_and_source(&mut commands, 1, AudioSource::ModOverride);
         }
         world.flush();
-        assert!(state.spc_music_cache.is_empty());
+        assert!(state.sfx_pcm_cache.is_empty());
+        assert!(state.brr_bank_cache.is_empty());
         assert!(state.active_resolved.is_none());
         assert!(state.music_entity.is_none());
         assert!(world.get_entity(entity).is_err());
+    }
+
+    #[test]
+    fn switching_music_tracks_releases_previous_asset_handles() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock after epoch")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("pendulum-music-release-{nanos}"));
+        fs::create_dir_all(&root).expect("create temp dir");
+
+        let wav_a = root.join("track_a.wav");
+        let wav_b = root.join("track_b.wav");
+        let wav_bytes =
+            pendulum_audio::sandbox_synth::encode_wav_pcm16_mono(&[1_000, -1_000], 22_050);
+        fs::write(&wav_a, &wav_bytes).expect("write wav a");
+        fs::write(&wav_b, &wav_bytes).expect("write wav b");
+
+        let spc_a = root.join("track_a.spc");
+        fs::write(&spc_a, pendulum_audio::SpcFile::default().to_bytes()).expect("write spc a");
+
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<SpcTrackAsset>()
+            .init_asset::<ExternalMusicAsset>()
+            .init_resource::<AudioPlaybackState>();
+
+        let apply_switch = |app: &mut App, desired: Option<ResolvedTrack>| {
+            let world = app.world_mut();
+            world.resource_scope(|world, mut spc_assets: Mut<Assets<SpcTrackAsset>>| {
+                world.resource_scope(|world, mut ext_assets: Mut<Assets<ExternalMusicAsset>>| {
+                    world.resource_scope(|world, mut state: Mut<AudioPlaybackState>| {
+                        let mut commands = world.commands();
+                        switch_music_track(
+                            &mut commands,
+                            desired,
+                            1.0,
+                            &mut spc_assets,
+                            &mut ext_assets,
+                            &mut state,
+                        );
+                    });
+                });
+            });
+            app.update();
+        };
+
+        apply_switch(&mut app, Some(ResolvedTrack::External(wav_a)));
+        let first_ext_id = {
+            let ext_assets = app.world().resource::<Assets<ExternalMusicAsset>>();
+            assert_eq!(ext_assets.len(), 1);
+            ext_assets.ids().next().expect("first ext asset id")
+        };
+
+        apply_switch(&mut app, Some(ResolvedTrack::External(wav_b)));
+        {
+            let ext_assets = app.world().resource::<Assets<ExternalMusicAsset>>();
+            assert_eq!(ext_assets.len(), 1);
+            assert!(ext_assets.get(first_ext_id).is_none());
+        }
+
+        apply_switch(&mut app, Some(ResolvedTrack::Spc(spc_a)));
+        {
+            let ext_assets = app.world().resource::<Assets<ExternalMusicAsset>>();
+            assert_eq!(ext_assets.len(), 0);
+            let spc_assets = app.world().resource::<Assets<SpcTrackAsset>>();
+            assert_eq!(spc_assets.len(), 1);
+        }
+
+        apply_switch(&mut app, None);
+        {
+            let spc_assets = app.world().resource::<Assets<SpcTrackAsset>>();
+            assert_eq!(spc_assets.len(), 0);
+        }
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

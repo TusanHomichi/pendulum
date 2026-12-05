@@ -1,5 +1,5 @@
 use std::fs;
-use std::io::Cursor;
+use std::io::{BufReader, Cursor};
 use std::num::NonZero;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -190,6 +190,80 @@ impl Source for PcmSampleSource {
     }
 }
 
+/// Streaming looped [`rodio::Source`] backed by an on-disk `.ogg`, `.flac`, or `.wav` file.
+pub struct ExternalMusicSource {
+    decoder: Option<rodio::decoder::LoopedDecoder<BufReader<fs::File>>>,
+}
+
+impl ExternalMusicSource {
+    /// Opens `path` and validates its format for bounded-memory looped streaming.
+    pub fn open(path: &Path) -> Result<Self, AudioError> {
+        let file = fs::File::open(path).map_err(|source| AudioError::Io {
+            path: path.to_path_buf(),
+            source,
+        })?;
+        let byte_len = file
+            .metadata()
+            .map_err(|source| AudioError::Io {
+                path: path.to_path_buf(),
+                source,
+            })?
+            .len();
+        let mut builder = rodio::Decoder::builder()
+            .with_data(BufReader::new(file))
+            .with_byte_len(byte_len)
+            .with_seekable(true);
+        if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+            builder = builder.with_hint(ext);
+        }
+        let decoder = builder
+            .build_looped()
+            .map_err(|err| AudioError::Decode(err.to_string()))?;
+        Ok(Self {
+            decoder: Some(decoder),
+        })
+    }
+
+    /// Creates a non-panicking ended fallback stream if a track becomes unavailable.
+    pub fn silent() -> Self {
+        Self { decoder: None }
+    }
+}
+
+impl Iterator for ExternalMusicSource {
+    type Item = f32;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.decoder.as_mut()?.next()
+    }
+}
+
+impl Source for ExternalMusicSource {
+    fn current_span_len(&self) -> Option<usize> {
+        self.decoder
+            .as_ref()
+            .map_or(Some(0), Source::current_span_len)
+    }
+
+    fn channels(&self) -> rodio::ChannelCount {
+        self.decoder.as_ref().map_or_else(
+            || NonZero::new(2).expect("stereo channels non-zero"),
+            Source::channels,
+        )
+    }
+
+    fn sample_rate(&self) -> rodio::SampleRate {
+        self.decoder.as_ref().map_or_else(
+            || NonZero::new(44_100).expect("sample rate non-zero"),
+            Source::sample_rate,
+        )
+    }
+
+    fn total_duration(&self) -> Option<Duration> {
+        None
+    }
+}
+
 /// Renders one extracted BRR SFX sample entry through the pure-Rust [`Dsp`] into stereo PCM.
 pub fn render_brr_sample_pcm(
     brr_bytes: &[u8],
@@ -354,5 +428,38 @@ mod tests {
         let source = SpcSampleSource::from_spc_bytes(&blank_spc).expect("valid empty spc");
         assert_eq!(source.channels().get(), 2);
         assert_eq!(source.sample_rate().get(), DSP_SAMPLE_RATE);
+    }
+
+    #[test]
+    fn external_music_source_streams_and_loops_from_disk() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock after epoch")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("pendulum-ext-stream-{nanos}"));
+        fs::create_dir_all(&root).expect("create temp dir");
+        let wav_path = root.join("loop.wav");
+        let wav_bytes =
+            crate::sandbox_synth::encode_wav_pcm16_mono(&[1_000, -1_000, 2_000, -2_000], 22_050);
+        fs::write(&wav_path, wav_bytes).expect("write wav");
+
+        let source = ExternalMusicSource::open(&wav_path).expect("open external wav stream");
+        assert_eq!(source.channels().get(), 1);
+        assert_eq!(source.sample_rate().get(), 22_050);
+        let samples: Vec<f32> = source.take(12).collect();
+        assert_eq!(samples.len(), 12);
+        assert!(samples.iter().any(|&s| s.abs() > 0.01));
+        for i in 0..8 {
+            assert!(
+                (samples[i] - samples[i + 4]).abs() < 1e-6,
+                "expected looped disk stream at index {i}: {} vs {}",
+                samples[i],
+                samples[i + 4]
+            );
+        }
+
+        assert!(ExternalMusicSource::open(&root.join("missing.wav")).is_err());
+        assert!(ExternalMusicSource::silent().next().is_none());
+        let _ = fs::remove_dir_all(&root);
     }
 }
