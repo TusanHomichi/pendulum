@@ -5,16 +5,21 @@ use pendulum_core::{
     BattleCombatant, BattleMenuFocus, CombatantSide, ContentStack, InputFrame, WorldSim,
     clamp_camera, compute_viewport,
 };
-use pendulum_schema::{BlendMode, FramePacing, PaletteDef};
+use pendulum_schema::FramePacing;
 
 use crate::launcher::{LauncherInputSet, LauncherState};
 use crate::settings_store::SettingsState;
+
+/// Ordering set for world/camera/combatant transform sync before PPU parallax & sprite animation updates.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct WorldSyncSet;
 
 /// Pure-Rust deterministic simulation held inside a Bevy resource.
 #[derive(Resource)]
 pub struct SimResource {
     pub sim: WorldSim,
     pub stack: ContentStack,
+    pub pack_generation: u64,
     pub rendered_map_id: String,
     pub queued_confirm: bool,
     pub queued_cancel: bool,
@@ -27,25 +32,25 @@ pub struct MainCamera;
 struct MapEntity;
 
 #[derive(Component)]
-struct PlayerSprite;
+pub(crate) struct PlayerSprite;
 
 #[derive(Component)]
-struct ActorSprite {
-    id: String,
+pub(crate) struct ActorSprite {
+    pub(crate) id: String,
 }
 
 #[derive(Component)]
-struct PartyFollowerSprite {
-    index: usize,
+pub(crate) struct PartyFollowerSprite {
+    pub(crate) index: usize,
 }
 
 #[derive(Component)]
 struct BattleEntity;
 
 #[derive(Component)]
-struct BattleCombatantSprite {
-    side: CombatantSide,
-    index: usize,
+pub(crate) struct BattleCombatantSprite {
+    pub(crate) side: CombatantSide,
+    pub(crate) index: usize,
 }
 
 #[derive(Component)]
@@ -73,7 +78,8 @@ pub fn plugin(app: &mut App) {
                 sync_battle_sprites,
                 sync_entities_and_camera,
             )
-                .chain(),
+                .chain()
+                .in_set(WorldSyncSet),
         );
 }
 
@@ -188,38 +194,8 @@ fn rebuild_map_visuals(mut commands: Commands, mut sim_res: ResMut<SimResource>)
 
 fn spawn_map_entities(commands: &mut Commands, sim_res: &mut SimResource) {
     let map = sim_res.sim.current_map().clone();
-    let palette = map
-        .palette
-        .as_deref()
-        .and_then(|id| sim_res.sim.db().palettes.get(id))
-        .cloned();
-
     let tile_px = f32::from(map.tile_size);
     let map_h_px = f32::from(map.height) * tile_px;
-
-    for layer in &map.layers {
-        for ty in 0..map.height {
-            for tx in 0..map.width {
-                let idx = usize::from(ty) * usize::from(map.width) + usize::from(tx);
-                let Some(cell) = layer.tiles.get(idx) else {
-                    continue;
-                };
-                if cell.tile == 0 {
-                    continue;
-                }
-                let color = tile_color(palette.as_ref(), cell.tile, layer.blend, layer.opacity);
-                let z = f32::from(layer.z_order) + if cell.high_priority { 15.0 } else { 0.0 };
-                let world_x = (f32::from(tx) + 0.5) * tile_px;
-                let world_y = map_h_px - (f32::from(ty) + 0.5) * tile_px;
-
-                commands.spawn((
-                    MapEntity,
-                    Sprite::from_color(color, Vec2::splat(tile_px)),
-                    Transform::from_xyz(world_x, world_y, z),
-                ));
-            }
-        }
-    }
 
     for actor in sim_res.sim.actors() {
         let (ax, ay) = actor.pos_px();
@@ -337,7 +313,7 @@ fn sync_battle_sprites(
             BattleEntity,
             BattleTargetReticle,
             Sprite::from_color(Color::srgb(1.0, 0.92, 0.25), Vec2::splat(5.0)),
-            Transform::from_xyz(0.0, 0.0, 16.0),
+            Transform::from_xyz(0.0, 0.0, 21.0),
             Visibility::Hidden,
         ));
         return;
@@ -611,42 +587,5 @@ const fn visibility_for(visible: bool) -> Visibility {
         Visibility::Inherited
     } else {
         Visibility::Hidden
-    }
-}
-
-fn tile_color(palette: Option<&PaletteDef>, tile_id: u16, blend: BlendMode, opacity: f32) -> Color {
-    let base = palette
-        .and_then(|p| p.colors.get(usize::from(tile_id)))
-        .copied()
-        .map(|c| {
-            let alpha = (f32::from(c.a) / 255.0) * opacity.clamp(0.0, 1.0);
-            Color::srgba(
-                f32::from(c.r) / 255.0,
-                f32::from(c.g) / 255.0,
-                f32::from(c.b) / 255.0,
-                alpha,
-            )
-        })
-        .unwrap_or_else(|| Color::srgba(0.45, 0.48, 0.55, opacity));
-
-    match blend {
-        BlendMode::Normal => base,
-        BlendMode::Additive => {
-            let s = base.to_srgba();
-            Color::srgba(
-                (s.red * 1.2).min(1.0),
-                (s.green * 1.2).min(1.0),
-                (s.blue * 1.25).min(1.0),
-                s.alpha,
-            )
-        }
-        BlendMode::Subtractive => {
-            let s = base.to_srgba();
-            Color::srgba(s.red * 0.6, s.green * 0.6, s.blue * 0.6, s.alpha)
-        }
-        BlendMode::AlphaHalf => {
-            let s = base.to_srgba();
-            Color::srgba(s.red, s.green, s.blue, s.alpha * 0.5)
-        }
     }
 }

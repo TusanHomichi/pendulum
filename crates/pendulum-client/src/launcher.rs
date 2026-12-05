@@ -431,6 +431,7 @@ fn apply_pack_switch(pack_dirs: &[PathBuf], sim_res: &mut SimResource) -> Result
     let (stack, sim) = mount_sim(pack_dirs)?;
     sim_res.sim = sim;
     sim_res.stack = stack;
+    sim_res.pack_generation = sim_res.pack_generation.wrapping_add(1);
     sim_res.rendered_map_id.clear();
     sim_res.queued_confirm = false;
     sim_res.queued_cancel = false;
