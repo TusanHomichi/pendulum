@@ -1,17 +1,26 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::File;
-use std::io::BufReader;
+use std::fs;
+use std::io::Cursor;
 use std::path::Path;
 
-use bevy::asset::RenderAssetUsages;
+use bevy::asset::{AssetPath, RenderAssetUsages, embedded_asset, embedded_path};
 use bevy::image::ImageSampler;
+use bevy::mesh::MeshVertexBufferLayoutRef;
 use bevy::prelude::*;
-use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
-use pendulum_core::{
-    CombatantSide, Direction, IndexedTileSheet, palette_cycle_signature, rasterize_map_planes,
-    rasterize_sprite_sheet_rgba, render_portal_distortion_rgba, resolve_sprite_frame,
+use bevy::render::render_resource::{
+    AsBindGroup, BlendComponent, BlendFactor, BlendOperation, BlendState, Extent3d,
+    RenderPipelineDescriptor, SpecializedMeshPipelineError, TextureDimension, TextureFormat,
 };
-use pendulum_schema::{PaletteDef, Rgba8, SpriteAnimDef, SpriteFrame};
+use bevy::shader::ShaderRef;
+use bevy::sprite_render::{
+    AlphaMode2d, Material2d, Material2dKey, Material2dPipeline, Material2dPlugin,
+};
+use pendulum_core::{
+    CombatantSide, Direction, TileSheet, TileSheetData, palette_cycle_signature,
+    rasterize_map_planes, rasterize_sprite_sheet_rgba, render_portal_distortion_rgba,
+    resolve_sprite_frame,
+};
+use pendulum_schema::{BlendMode, PaletteDef, Rgba8, SpriteAnimDef, SpriteFrame};
 
 use crate::world::{
     ActorSprite, BattleCombatantSprite, MainCamera, PartyFollowerSprite, PlayerSprite, SimResource,
@@ -32,6 +41,98 @@ pub(crate) struct PpuPlaneEntity {
 #[derive(Component)]
 struct PortalOverlay;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum GpuColorMathOp {
+    Blend,
+    Additive,
+    Subtractive,
+}
+
+impl From<BlendMode> for GpuColorMathOp {
+    fn from(mode: BlendMode) -> Self {
+        match mode {
+            BlendMode::Additive => Self::Additive,
+            BlendMode::Subtractive => Self::Subtractive,
+            BlendMode::Normal | BlendMode::AlphaHalf => Self::Blend,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct PpuColorMathKey {
+    op: GpuColorMathOp,
+}
+
+#[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
+#[bind_group_data(PpuColorMathKey)]
+struct PpuColorMathMaterial {
+    #[texture(0)]
+    #[sampler(1)]
+    texture: Handle<Image>,
+    blend: BlendMode,
+}
+
+impl From<&PpuColorMathMaterial> for PpuColorMathKey {
+    fn from(material: &PpuColorMathMaterial) -> Self {
+        Self {
+            op: GpuColorMathOp::from(material.blend),
+        }
+    }
+}
+
+impl Material2d for PpuColorMathMaterial {
+    fn fragment_shader() -> ShaderRef {
+        ShaderRef::Path(
+            AssetPath::from_path_buf(embedded_path!("ppu_color_math.wgsl")).with_source("embedded"),
+        )
+    }
+
+    fn alpha_mode(&self) -> AlphaMode2d {
+        AlphaMode2d::Blend
+    }
+
+    fn specialize(
+        _pipeline: &Material2dPipeline,
+        descriptor: &mut RenderPipelineDescriptor,
+        _layout: &MeshVertexBufferLayoutRef,
+        key: Material2dKey<Self>,
+    ) -> Result<(), SpecializedMeshPipelineError> {
+        let blend_mode = match key.bind_group_data.op {
+            GpuColorMathOp::Blend => BlendMode::Normal,
+            GpuColorMathOp::Additive => BlendMode::Additive,
+            GpuColorMathOp::Subtractive => BlendMode::Subtractive,
+        };
+        if let Some(fragment) = &mut descriptor.fragment {
+            for target in fragment.targets.iter_mut().flatten() {
+                target.blend = Some(blend_state_for_mode(blend_mode));
+            }
+        }
+        Ok(())
+    }
+}
+
+fn blend_state_for_mode(mode: BlendMode) -> BlendState {
+    match mode {
+        BlendMode::Additive => BlendState {
+            color: BlendComponent {
+                src_factor: BlendFactor::SrcAlpha,
+                dst_factor: BlendFactor::One,
+                operation: BlendOperation::Add,
+            },
+            alpha: BlendComponent::OVER,
+        },
+        BlendMode::Subtractive => BlendState {
+            color: BlendComponent {
+                src_factor: BlendFactor::SrcAlpha,
+                dst_factor: BlendFactor::One,
+                operation: BlendOperation::ReverseSubtract,
+            },
+            alpha: BlendComponent::OVER,
+        },
+        BlendMode::Normal | BlendMode::AlphaHalf => BlendState::ALPHA_BLENDING,
+    }
+}
+
 struct SpawnedPpuPlane {
     entity: Entity,
     image: Handle<Image>,
@@ -40,10 +141,11 @@ struct SpawnedPpuPlane {
     z: f32,
     parallax_x: f32,
     parallax_y: f32,
+    blend: BlendMode,
 }
 
 struct CachedSpriteTexture {
-    sheet: IndexedTileSheet,
+    sheet: TileSheet,
     handle: Handle<Image>,
     last_palette_sig: u64,
 }
@@ -53,14 +155,17 @@ struct PpuRenderState {
     rendered_pack_generation: u64,
     rendered_map_id: String,
     last_palette_sig: u64,
-    tilesets: BTreeMap<String, IndexedTileSheet>,
+    tilesets: BTreeMap<String, TileSheet>,
     sprite_handles: BTreeMap<String, CachedSpriteTexture>,
     planes: Vec<SpawnedPpuPlane>,
     portal_image: Option<Handle<Image>>,
 }
 
 pub fn plugin(app: &mut App) {
-    app.init_resource::<PpuRenderState>()
+    embedded_asset!(app, "ppu_color_math.wgsl");
+
+    app.add_plugins(Material2dPlugin::<PpuColorMathMaterial>::default())
+        .init_resource::<PpuRenderState>()
         .add_systems(Startup, setup_portal_overlay)
         .add_systems(
             Update,
@@ -100,10 +205,13 @@ fn setup_portal_overlay(
     ));
 }
 
+#[allow(clippy::too_many_arguments)]
 fn sync_map_ppu_planes(
     mut commands: Commands,
     sim_res: Res<SimResource>,
     mut images: ResMut<Assets<Image>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut color_math_materials: ResMut<Assets<PpuColorMathMaterial>>,
     mut state: ResMut<PpuRenderState>,
 ) {
     let map = sim_res.sim.current_map();
@@ -148,8 +256,16 @@ fn sync_map_ppu_planes(
                 .or_else(|| sim_res.stack.resolve_file(&ts_id));
             if let Some(path) = path {
                 let bpp = if ts_id.contains("_l3_") { 2 } else { 4 };
-                if let Ok(sheet) = decode_indexed_png(&path, bpp) {
-                    state.tilesets.insert(ts_id, sheet);
+                match decode_tile_sheet_png(&path, bpp) {
+                    Ok(sheet) => {
+                        state.tilesets.insert(ts_id, sheet);
+                    }
+                    Err(err) => {
+                        warn!(
+                            "failed to decode tileset '{ts_id}' from {}: {err}",
+                            path.display()
+                        );
+                    }
                 }
             }
         }
@@ -166,6 +282,7 @@ fn sync_map_ppu_planes(
         && state.planes.iter().zip(&planes).all(|(old, new)| {
             old.width == new.width
                 && old.height == new.height
+                && old.blend == new.blend
                 && (old.z - new.z).abs() < f32::EPSILON
                 && (old.parallax_x - new.parallax_x).abs() < f32::EPSILON
                 && (old.parallax_y - new.parallax_y).abs() < f32::EPSILON
@@ -183,18 +300,35 @@ fn sync_map_ppu_planes(
         }
         for plane in planes {
             let handle = images.add(rgba_to_bevy_image(plane.width, plane.height, plane.pixels));
-            let entity = commands
-                .spawn((
-                    PpuPlaneEntity {
-                        parallax_x: plane.parallax_x,
-                        parallax_y: plane.parallax_y,
-                        base_x,
-                        base_y,
-                    },
-                    Sprite::from_image(handle.clone()),
-                    Transform::from_xyz(base_x, base_y, plane.z),
-                ))
-                .id();
+            let plane_marker = PpuPlaneEntity {
+                parallax_x: plane.parallax_x,
+                parallax_y: plane.parallax_y,
+                base_x,
+                base_y,
+            };
+            let entity = if matches!(plane.blend, BlendMode::Additive | BlendMode::Subtractive) {
+                let mesh = meshes.add(Rectangle::new(plane.width as f32, plane.height as f32));
+                let material = color_math_materials.add(PpuColorMathMaterial {
+                    texture: handle.clone(),
+                    blend: plane.blend,
+                });
+                commands
+                    .spawn((
+                        plane_marker,
+                        Mesh2d(mesh),
+                        MeshMaterial2d(material),
+                        Transform::from_xyz(base_x, base_y, plane.z),
+                    ))
+                    .id()
+            } else {
+                commands
+                    .spawn((
+                        plane_marker,
+                        Sprite::from_image(handle.clone()),
+                        Transform::from_xyz(base_x, base_y, plane.z),
+                    ))
+                    .id()
+            };
             state.planes.push(SpawnedPpuPlane {
                 entity,
                 image: handle,
@@ -203,6 +337,7 @@ fn sync_map_ppu_planes(
                 z: plane.z,
                 parallax_x: plane.parallax_x,
                 parallax_y: plane.parallax_y,
+                blend: plane.blend,
             });
         }
     }
@@ -443,6 +578,9 @@ fn refresh_cached_sprite_texture(
     tick: u64,
     images: &mut Assets<Image>,
 ) -> bool {
+    if matches!(cached.sheet.data, TileSheetData::Rgba(_)) {
+        return false;
+    }
     let sig = palette_cycle_signature(palette, tick);
     if cached.last_palette_sig == sig {
         return false;
@@ -472,7 +610,7 @@ fn ensure_sprite_image(
     }
 
     let path = sim_res.stack.resolve_file(&anim.sheet)?;
-    let sheet = decode_indexed_png(&path, 4).ok()?;
+    let sheet = decode_tile_sheet_png(&path, 4).ok()?;
     let rgba = rasterize_sprite_sheet_rgba(&sheet, palette, tick);
     let handle = images.add(rgba_to_bevy_image(sheet.width, sheet.height, rgba));
     let last_palette_sig = palette_cycle_signature(palette, tick);
@@ -526,26 +664,23 @@ fn sync_portal_distortion(
     }
 }
 
-/// Decodes an indexed-color PNG file into an 8-bit [`IndexedTileSheet`] preserving `PLTE` + `tRNS`.
-pub fn decode_indexed_png(path: &Path, bpp: u8) -> Result<IndexedTileSheet, String> {
-    let file = File::open(path).map_err(|err| format!("open {}: {err}", path.display()))?;
-    let mut decoder = png::Decoder::new(BufReader::new(file));
-    decoder.set_transformations(png::Transformations::IDENTITY);
+/// Decodes an indexed-color (`PLTE` + `tRNS`) or direct RGBA PNG file into a [`TileSheet`].
+pub fn decode_tile_sheet_png(path: &Path, bpp: u8) -> Result<TileSheet, String> {
+    let bytes = fs::read(path).map_err(|err| format!("read {}: {err}", path.display()))?;
 
-    let mut reader = decoder
+    let mut id_decoder = png::Decoder::new(Cursor::new(&bytes));
+    id_decoder.set_transformations(png::Transformations::IDENTITY);
+    let mut id_reader = id_decoder
         .read_info()
         .map_err(|err| format!("read PNG header {}: {err}", path.display()))?;
 
     let (width, height, bit_depth, color_type, fallback_palette) = {
-        let info = reader.info();
-        if info.color_type != png::ColorType::Indexed {
-            return Err(format!(
-                "{}: expected indexed PNG, got {:?}",
-                path.display(),
-                info.color_type
-            ));
-        }
-        let palette = decode_plte_trns(info.palette.as_deref(), info.trns.as_deref());
+        let info = id_reader.info();
+        let palette = if info.color_type == png::ColorType::Indexed {
+            decode_plte_trns(info.palette.as_deref(), info.trns.as_deref())
+        } else {
+            Vec::new()
+        };
         (
             info.width,
             info.height,
@@ -554,8 +689,35 @@ pub fn decode_indexed_png(path: &Path, bpp: u8) -> Result<IndexedTileSheet, Stri
             palette,
         )
     };
-    let _ = color_type;
 
+    if color_type == png::ColorType::Indexed {
+        let buf_len = id_reader
+            .output_buffer_size()
+            .ok_or_else(|| format!("{}: unknown PNG output buffer size", path.display()))?;
+        let mut raw = vec![0u8; buf_len];
+        let frame_info = id_reader
+            .next_frame(&mut raw)
+            .map_err(|err| format!("decode PNG pixels {}: {err}", path.display()))?;
+        let indices =
+            unpack_indexed_pixels(&raw[..frame_info.buffer_size()], width, height, bit_depth)?;
+        return Ok(TileSheet {
+            width,
+            height,
+            data: TileSheetData::Indexed {
+                indices,
+                bpp,
+                fallback_palette,
+            },
+        });
+    }
+
+    let mut rgba_decoder = png::Decoder::new(Cursor::new(&bytes));
+    rgba_decoder.set_transformations(
+        png::Transformations::EXPAND | png::Transformations::STRIP_16 | png::Transformations::ALPHA,
+    );
+    let mut reader = rgba_decoder
+        .read_info()
+        .map_err(|err| format!("read PNG header {}: {err}", path.display()))?;
     let buf_len = reader
         .output_buffer_size()
         .ok_or_else(|| format!("{}: unknown PNG output buffer size", path.display()))?;
@@ -563,16 +725,68 @@ pub fn decode_indexed_png(path: &Path, bpp: u8) -> Result<IndexedTileSheet, Stri
     let frame_info = reader
         .next_frame(&mut raw)
         .map_err(|err| format!("decode PNG pixels {}: {err}", path.display()))?;
+    let frame_bytes = &raw[..frame_info.buffer_size()];
+    let pixel_count = (frame_info.width as usize).saturating_mul(frame_info.height as usize);
+    let pixels = match frame_info.color_type {
+        png::ColorType::Rgba => frame_bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .take(pixel_count)
+            .map(|c| Rgba8 {
+                r: c[0],
+                g: c[1],
+                b: c[2],
+                a: c[3],
+            })
+            .collect(),
+        png::ColorType::Rgb => frame_bytes
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .take(pixel_count)
+            .map(|c| Rgba8 {
+                r: c[0],
+                g: c[1],
+                b: c[2],
+                a: 255,
+            })
+            .collect(),
+        png::ColorType::GrayscaleAlpha => frame_bytes
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .take(pixel_count)
+            .map(|c| Rgba8 {
+                r: c[0],
+                g: c[0],
+                b: c[0],
+                a: c[1],
+            })
+            .collect(),
+        png::ColorType::Grayscale => frame_bytes
+            .iter()
+            .take(pixel_count)
+            .map(|&v| Rgba8 {
+                r: v,
+                g: v,
+                b: v,
+                a: 255,
+            })
+            .collect(),
+        other => {
+            return Err(format!(
+                "{}: unsupported PNG color type {:?}",
+                path.display(),
+                other
+            ));
+        }
+    };
 
-    let indices =
-        unpack_indexed_pixels(&raw[..frame_info.buffer_size()], width, height, bit_depth)?;
-
-    Ok(IndexedTileSheet {
-        width,
-        height,
-        indices,
-        bpp,
-        fallback_palette,
+    Ok(TileSheet {
+        width: frame_info.width,
+        height: frame_info.height,
+        data: TileSheetData::Rgba(pixels),
     })
 }
 
@@ -671,7 +885,7 @@ pub fn rgba_to_bevy_image(width: u32, height: u32, rgba: Vec<u8>) -> Image {
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
+    use std::fs::{self, File};
     use std::time::{SystemTime, UNIX_EPOCH};
 
     use super::*;
@@ -699,35 +913,113 @@ mod tests {
             writer.write_image_data(&indices).expect("write png pixels");
         }
 
-        let decoded = decode_indexed_png(&path, 4).expect("decode indexed png");
+        let decoded = decode_tile_sheet_png(&path, 4).expect("decode indexed png");
         let _ = fs::remove_file(&path);
 
         assert_eq!(decoded.width, 4);
         assert_eq!(decoded.height, 2);
-        assert_eq!(decoded.bpp, 4);
-        assert_eq!(decoded.indices, indices);
+        match decoded.data {
+            TileSheetData::Indexed {
+                bpp,
+                indices: decoded_indices,
+                fallback_palette,
+            } => {
+                assert_eq!(bpp, 4);
+                assert_eq!(decoded_indices, indices);
+                assert_eq!(
+                    fallback_palette,
+                    vec![
+                        Rgba8 {
+                            r: 0,
+                            g: 0,
+                            b: 0,
+                            a: 0
+                        },
+                        Rgba8 {
+                            r: 250,
+                            g: 80,
+                            b: 40,
+                            a: 255
+                        },
+                        Rgba8 {
+                            r: 20,
+                            g: 180,
+                            b: 220,
+                            a: 160
+                        },
+                    ]
+                );
+            }
+            other => panic!("expected indexed sheet, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn decodes_rgba_png_as_direct_rgba_tile_sheet() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock after epoch")
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!("pendulum-rgba-test-{nanos}.png"));
+
+        let rgba_bytes = vec![
+            10, 20, 30, 255, 40, 50, 60, 128, 70, 80, 90, 0, 100, 110, 120, 255, 130, 140, 150,
+            255, 160, 170, 180, 255, 190, 200, 210, 255, 220, 230, 240, 255,
+        ];
+        {
+            let file = File::create(&path).expect("create temp png");
+            let mut encoder = png::Encoder::new(file, 4, 2);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            let mut writer = encoder.write_header().expect("write png header");
+            writer.write_image_data(&rgba_bytes).expect("write pixels");
+        }
+
+        let decoded = decode_tile_sheet_png(&path, 4).expect("decode rgba png");
+        let _ = fs::remove_file(&path);
+        assert_eq!(decoded.width, 4);
+        assert_eq!(decoded.height, 2);
+        match decoded.data {
+            TileSheetData::Rgba(pixels) => {
+                assert_eq!(pixels.len(), 8);
+                assert_eq!(
+                    pixels[0],
+                    Rgba8 {
+                        r: 10,
+                        g: 20,
+                        b: 30,
+                        a: 255
+                    }
+                );
+                assert_eq!(
+                    pixels[1],
+                    Rgba8 {
+                        r: 40,
+                        g: 50,
+                        b: 60,
+                        a: 128
+                    }
+                );
+            }
+            other => panic!("expected Rgba sheet, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn blend_state_for_mode_uses_gpu_add_and_reverse_subtract() {
+        let add = blend_state_for_mode(BlendMode::Additive);
+        assert_eq!(add.color.operation, BlendOperation::Add);
+        assert_eq!(add.color.src_factor, BlendFactor::SrcAlpha);
+        assert_eq!(add.color.dst_factor, BlendFactor::One);
+
+        let sub = blend_state_for_mode(BlendMode::Subtractive);
+        assert_eq!(sub.color.operation, BlendOperation::ReverseSubtract);
+        assert_eq!(sub.color.src_factor, BlendFactor::SrcAlpha);
+        assert_eq!(sub.color.dst_factor, BlendFactor::One);
+
         assert_eq!(
-            decoded.fallback_palette,
-            vec![
-                Rgba8 {
-                    r: 0,
-                    g: 0,
-                    b: 0,
-                    a: 0
-                },
-                Rgba8 {
-                    r: 250,
-                    g: 80,
-                    b: 40,
-                    a: 255
-                },
-                Rgba8 {
-                    r: 20,
-                    g: 180,
-                    b: 220,
-                    a: 160
-                },
-            ]
+            blend_state_for_mode(BlendMode::Normal),
+            BlendState::ALPHA_BLENDING
         );
     }
 
@@ -781,12 +1073,14 @@ mod tests {
             }],
         };
 
-        let sheet = IndexedTileSheet {
+        let sheet = TileSheet {
             width: 1,
             height: 1,
-            indices: vec![1],
-            bpp: 4,
-            fallback_palette: Vec::new(),
+            data: TileSheetData::Indexed {
+                indices: vec![1],
+                bpp: 4,
+                fallback_palette: Vec::new(),
+            },
         };
 
         let mut images = Assets::<Image>::default();

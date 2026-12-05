@@ -2,19 +2,29 @@ use std::collections::BTreeMap;
 
 use pendulum_schema::{BlendMode, MapDef, MapLayer, PaletteDef, Rgba8, SpriteAnimDef, SpriteFrame};
 
-/// Decoded 8-bit indexed pixel sheet (SNES tileset or sprite sheet) before palette lookup.
+/// Decoded pixel sheet data (SNES indexed tiles/sprites or direct RGBA mod art).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct IndexedTileSheet {
-    pub width: u32,
-    pub height: u32,
-    pub indices: Vec<u8>,
-    pub bpp: u8,
-    pub fallback_palette: Vec<Rgba8>,
+pub enum TileSheetData {
+    Indexed {
+        indices: Vec<u8>,
+        bpp: u8,
+        fallback_palette: Vec<Rgba8>,
+    },
+    Rgba(Vec<Rgba8>),
 }
 
-impl IndexedTileSheet {
-    /// Looks up the palette color index within a 1-based tile ID, supporting H/V flips.
-    pub fn pixel_index(
+/// Decoded tile or sprite sheet stored in indexed or RGBA pixel layout.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TileSheet {
+    pub width: u32,
+    pub height: u32,
+    pub data: TileSheetData,
+}
+
+impl TileSheet {
+    /// Looks up the pixel color within a 1-based tile ID, supporting H/V flips and palette indexing.
+    #[allow(clippy::too_many_arguments)]
+    pub fn sample_tile_pixel(
         &self,
         tile_id_1based: u16,
         tile_size: u16,
@@ -22,7 +32,9 @@ impl IndexedTileSheet {
         local_y: u16,
         flip_x: bool,
         flip_y: bool,
-    ) -> u8 {
+        sub_palette: u8,
+        cycled_palette: Option<&[Rgba8]>,
+    ) -> Option<Rgba8> {
         if tile_id_1based == 0
             || tile_size == 0
             || self.width == 0
@@ -30,12 +42,12 @@ impl IndexedTileSheet {
             || local_x >= tile_size
             || local_y >= tile_size
         {
-            return 0;
+            return None;
         }
         let tile_px = u32::from(tile_size);
         let tiles_per_row = self.width / tile_px;
         if tiles_per_row == 0 {
-            return 0;
+            return None;
         }
         let tile_idx = u32::from(tile_id_1based - 1);
         let tile_col = tile_idx % tiles_per_row;
@@ -55,17 +67,34 @@ impl IndexedTileSheet {
         let px_x = tile_col * tile_px + u32::from(sx);
         let px_y = tile_row * tile_px + u32::from(sy);
         if px_x >= self.width || px_y >= self.height {
-            return 0;
+            return None;
         }
+        let offset = (px_y * self.width + px_x) as usize;
 
-        self.indices
-            .get((px_y * self.width + px_x) as usize)
-            .copied()
-            .unwrap_or(0)
+        match &self.data {
+            TileSheetData::Indexed {
+                indices,
+                bpp,
+                fallback_palette,
+            } => {
+                let color_idx = indices.get(offset).copied().unwrap_or(0);
+                if color_idx == 0 {
+                    return None;
+                }
+                let stride = if *bpp == 2 { 4usize } else { 16usize };
+                let pal_idx = usize::from(sub_palette) * stride + usize::from(color_idx);
+                cycled_palette
+                    .and_then(|c| c.get(pal_idx))
+                    .copied()
+                    .or_else(|| fallback_palette.get(usize::from(color_idx)).copied())
+                    .filter(|c| c.a > 0)
+            }
+            TileSheetData::Rgba(pixels) => pixels.get(offset).copied().filter(|c| c.a > 0),
+        }
     }
 }
 
-/// One composited RGBA plane ready to upload as a sprite layer in the client.
+/// One composited RGBA plane ready to upload as a sprite or GPU color-math mesh layer.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PpuPlaneBuffer {
     pub width: u32,
@@ -75,6 +104,7 @@ pub struct PpuPlaneBuffer {
     pub parallax_x: f32,
     pub parallax_y: f32,
     pub high_priority: bool,
+    pub blend: BlendMode,
 }
 
 /// Evaluates `palette.colors` with every valid `PaletteCycle` rotated for simulation `tick`.
@@ -201,7 +231,7 @@ pub fn rasterize_map_planes(
     map: &MapDef,
     palette: Option<&PaletteDef>,
     tick: u64,
-    tilesets: &BTreeMap<String, IndexedTileSheet>,
+    tilesets: &BTreeMap<String, TileSheet>,
 ) -> Vec<PpuPlaneBuffer> {
     let tile_px = u32::from(map.tile_size);
     let width = u32::from(map.width) * tile_px;
@@ -222,76 +252,157 @@ pub fn rasterize_map_planes(
     let mut ordered_layers: Vec<(usize, &MapLayer)> = map.layers.iter().enumerate().collect();
     ordered_layers.sort_by_key(|(idx, layer)| (layer.z_order, *idx));
 
-    let mut pending_base: Option<(Vec<Rgba8>, Vec<Rgba8>)> = None;
-    let mut low_planes: Vec<(f32, f32, Vec<Rgba8>)> = Vec::new();
-    let mut high_planes: Vec<(f32, f32, Vec<Rgba8>)> = Vec::new();
-
-    let flush_run = |run: (Vec<Rgba8>, Vec<Rgba8>),
-                     parallax_x: f32,
-                     parallax_y: f32,
-                     low_out: &mut Vec<(f32, f32, Vec<Rgba8>)>,
-                     high_out: &mut Vec<(f32, f32, Vec<Rgba8>)>| {
-        let (low, high) = run;
-        if has_visible_pixels(&low) {
-            low_out.push((parallax_x, parallax_y, low));
-        }
-        if has_visible_pixels(&high) {
-            high_out.push((parallax_x, parallax_y, high));
-        }
-    };
+    let mut pending_base_low: Option<Vec<Rgba8>> = None;
+    let mut pending_base_high: Option<Vec<Rgba8>> = None;
+    let mut low_planes: Vec<(f32, f32, BlendMode, Vec<Rgba8>)> = Vec::new();
+    let mut high_planes: Vec<(f32, f32, BlendMode, Vec<Rgba8>)> = Vec::new();
 
     for (_orig_idx, layer) in ordered_layers {
         let is_parallax = (layer.parallax_x - 1.0).abs() > f32::EPSILON
             || (layer.parallax_y - 1.0).abs() > f32::EPSILON;
+        let gpu_color_math = matches!(layer.blend, BlendMode::Additive | BlendMode::Subtractive);
 
         if is_parallax {
-            if let Some(run) = pending_base.take() {
-                flush_run(run, 1.0, 1.0, &mut low_planes, &mut high_planes);
+            if let Some(low) = pending_base_low.take()
+                && has_visible_pixels(&low)
+            {
+                low_planes.push((1.0, 1.0, BlendMode::Normal, low));
+            }
+            if let Some(high) = pending_base_high.take()
+                && has_visible_pixels(&high)
+            {
+                high_planes.push((1.0, 1.0, BlendMode::Normal, high));
             }
             let mut p_low = vec![transparent; pixel_count];
             let mut p_high = vec![transparent; pixel_count];
+            let raster_blend = if gpu_color_math {
+                BlendMode::Normal
+            } else {
+                layer.blend
+            };
             rasterize_layer_into(
                 map,
                 layer,
                 cycled_palette.as_deref(),
                 tilesets,
+                Some(raster_blend),
+                None,
                 &mut p_low,
                 &mut p_high,
             );
-            flush_run(
-                (p_low, p_high),
-                layer.parallax_x,
-                layer.parallax_y,
-                &mut low_planes,
-                &mut high_planes,
-            );
-        } else {
-            let (b_low, b_high) = pending_base.get_or_insert_with(|| {
-                (
-                    vec![transparent; pixel_count],
-                    vec![transparent; pixel_count],
-                )
-            });
+            let emitted_blend = if gpu_color_math {
+                layer.blend
+            } else {
+                BlendMode::Normal
+            };
+            if has_visible_pixels(&p_low) {
+                low_planes.push((layer.parallax_x, layer.parallax_y, emitted_blend, p_low));
+            }
+            if has_visible_pixels(&p_high) {
+                high_planes.push((layer.parallax_x, layer.parallax_y, emitted_blend, p_high));
+            }
+            continue;
+        }
+
+        if !gpu_color_math {
+            let low = pending_base_low.get_or_insert_with(|| vec![transparent; pixel_count]);
+            let high = pending_base_high.get_or_insert_with(|| vec![transparent; pixel_count]);
             rasterize_layer_into(
                 map,
                 layer,
                 cycled_palette.as_deref(),
                 tilesets,
-                b_low,
-                b_high,
+                None,
+                None,
+                low,
+                high,
             );
+            continue;
+        }
+
+        // Low-priority non-parallax additive/subtractive layer: software-composite when an opaque
+        // base plane directly precedes it and no earlier parallax plane sits behind it; otherwise emit
+        // a dedicated GPU color-math plane so it blends with the rendered destination.
+        let can_soft_blend_low = low_planes.is_empty()
+            && pending_base_low
+                .as_ref()
+                .is_some_and(|b| has_visible_pixels(b));
+        if can_soft_blend_low {
+            if let Some(low) = pending_base_low.as_mut() {
+                let mut scratch_high = Vec::new();
+                rasterize_layer_into(
+                    map,
+                    layer,
+                    cycled_palette.as_deref(),
+                    tilesets,
+                    Some(layer.blend),
+                    Some(false),
+                    low,
+                    &mut scratch_high,
+                );
+            }
+        } else {
+            if let Some(low) = pending_base_low.take()
+                && has_visible_pixels(&low)
+            {
+                low_planes.push((1.0, 1.0, BlendMode::Normal, low));
+            }
+            let mut gpu_low = vec![transparent; pixel_count];
+            let mut scratch_high = Vec::new();
+            rasterize_layer_into(
+                map,
+                layer,
+                cycled_palette.as_deref(),
+                tilesets,
+                Some(BlendMode::Normal),
+                Some(false),
+                &mut gpu_low,
+                &mut scratch_high,
+            );
+            if has_visible_pixels(&gpu_low) {
+                low_planes.push((1.0, 1.0, layer.blend, gpu_low));
+            }
+        }
+
+        // High-priority additive/subtractive overhangs sit above actors, so preserve GPU blend.
+        let mut scratch_low = Vec::new();
+        let mut gpu_high = vec![transparent; pixel_count];
+        rasterize_layer_into(
+            map,
+            layer,
+            cycled_palette.as_deref(),
+            tilesets,
+            Some(BlendMode::Normal),
+            Some(true),
+            &mut scratch_low,
+            &mut gpu_high,
+        );
+        if has_visible_pixels(&gpu_high) {
+            if let Some(high) = pending_base_high.take()
+                && has_visible_pixels(&high)
+            {
+                high_planes.push((1.0, 1.0, BlendMode::Normal, high));
+            }
+            high_planes.push((1.0, 1.0, layer.blend, gpu_high));
         }
     }
 
-    if let Some(run) = pending_base.take() {
-        flush_run(run, 1.0, 1.0, &mut low_planes, &mut high_planes);
+    if let Some(low) = pending_base_low.take()
+        && has_visible_pixels(&low)
+    {
+        low_planes.push((1.0, 1.0, BlendMode::Normal, low));
+    }
+    if let Some(high) = pending_base_high.take()
+        && has_visible_pixels(&high)
+    {
+        high_planes.push((1.0, 1.0, BlendMode::Normal, high));
     }
 
     let low_step = (10.0 / (low_planes.len().max(1) as f32)).min(1.0);
     let high_step = (5.0 / (high_planes.len().max(1) as f32)).min(0.5);
 
     let mut planes = Vec::with_capacity(low_planes.len() + high_planes.len());
-    for (i, (parallax_x, parallax_y, buf)) in low_planes.into_iter().enumerate() {
+    for (i, (parallax_x, parallax_y, blend, buf)) in low_planes.into_iter().enumerate() {
         planes.push(PpuPlaneBuffer {
             width,
             height,
@@ -300,9 +411,10 @@ pub fn rasterize_map_planes(
             parallax_x,
             parallax_y,
             high_priority: false,
+            blend,
         });
     }
-    for (i, (parallax_x, parallax_y, buf)) in high_planes.into_iter().enumerate() {
+    for (i, (parallax_x, parallax_y, blend, buf)) in high_planes.into_iter().enumerate() {
         planes.push(PpuPlaneBuffer {
             width,
             height,
@@ -311,16 +423,20 @@ pub fn rasterize_map_planes(
             parallax_x,
             parallax_y,
             high_priority: true,
+            blend,
         });
     }
     planes
 }
 
+#[allow(clippy::too_many_arguments)]
 fn rasterize_layer_into(
     map: &MapDef,
     layer: &MapLayer,
     cycled_palette: Option<&[Rgba8]>,
-    tilesets: &BTreeMap<String, IndexedTileSheet>,
+    tilesets: &BTreeMap<String, TileSheet>,
+    blend_override: Option<BlendMode>,
+    priority_filter: Option<bool>,
     low_buf: &mut [Rgba8],
     high_buf: &mut [Rgba8],
 ) {
@@ -333,6 +449,7 @@ fn rasterize_layer_into(
         None => None,
     };
 
+    let blend = blend_override.unwrap_or(layer.blend);
     let map_w = usize::from(map.width);
     let tile_px = usize::from(map.tile_size);
     let canvas_w = map_w * tile_px;
@@ -346,6 +463,11 @@ fn rasterize_layer_into(
             if cell.tile == 0 {
                 continue;
             }
+            if let Some(want_high) = priority_filter
+                && cell.high_priority != want_high
+            {
+                continue;
+            }
             let target_buf: &mut [Rgba8] = if cell.high_priority {
                 high_buf
             } else {
@@ -354,39 +476,25 @@ fn rasterize_layer_into(
 
             match sheet {
                 Some(ts) => {
-                    let stride = if ts.bpp == 2 { 4usize } else { 16usize };
                     for ly in 0..map.tile_size {
                         for lx in 0..map.tile_size {
-                            let color_idx = ts.pixel_index(
+                            let Some(src) = ts.sample_tile_pixel(
                                 cell.tile,
                                 map.tile_size,
                                 lx,
                                 ly,
                                 cell.flip_x,
                                 cell.flip_y,
-                            );
-                            if color_idx == 0 {
-                                continue;
-                            }
-                            let pal_idx =
-                                usize::from(cell.palette) * stride + usize::from(color_idx);
-                            let src = cycled_palette
-                                .and_then(|c| c.get(pal_idx))
-                                .copied()
-                                .or_else(|| {
-                                    ts.fallback_palette.get(usize::from(color_idx)).copied()
-                                });
-                            let Some(src) = src else {
+                                cell.palette,
+                                cycled_palette,
+                            ) else {
                                 continue;
                             };
-                            if src.a == 0 {
-                                continue;
-                            }
                             let dst_x = usize::from(tx) * tile_px + usize::from(lx);
                             let dst_y = usize::from(ty) * tile_px + usize::from(ly);
                             let dst_idx = dst_y * canvas_w + dst_x;
                             target_buf[dst_idx] =
-                                blend_pixel(target_buf[dst_idx], src, layer.blend, layer.opacity);
+                                blend_pixel(target_buf[dst_idx], src, blend, layer.opacity);
                         }
                     }
                 }
@@ -407,7 +515,7 @@ fn rasterize_layer_into(
                         for lx in 0..tile_px {
                             let dst_idx = row + lx;
                             target_buf[dst_idx] =
-                                blend_pixel(target_buf[dst_idx], src, layer.blend, layer.opacity);
+                                blend_pixel(target_buf[dst_idx], src, blend, layer.opacity);
                         }
                     }
                 }
@@ -471,33 +579,42 @@ pub fn resolve_sprite_frame(
     clip.frames.last().copied()
 }
 
-/// Converts an indexed sprite sheet to RGBA8 using the referenced [`PaletteDef`] or sheet fallback.
+/// Converts an indexed or RGBA sprite sheet to RGBA8 using the referenced [`PaletteDef`] or sheet fallback.
 pub fn rasterize_sprite_sheet_rgba(
-    sheet: &IndexedTileSheet,
+    sheet: &TileSheet,
     palette: Option<&PaletteDef>,
     tick: u64,
 ) -> Vec<u8> {
-    let cycled = palette.map(|p| eval_cycled_palette(p, tick));
-    let mut out = Vec::with_capacity(sheet.indices.len() * 4);
-    for &idx in &sheet.indices {
-        if idx == 0 {
-            out.extend_from_slice(&[0, 0, 0, 0]);
-            continue;
+    match &sheet.data {
+        TileSheetData::Indexed {
+            indices,
+            fallback_palette,
+            ..
+        } => {
+            let cycled = palette.map(|p| eval_cycled_palette(p, tick));
+            let mut out = Vec::with_capacity(indices.len() * 4);
+            for &idx in indices {
+                if idx == 0 {
+                    out.extend_from_slice(&[0, 0, 0, 0]);
+                    continue;
+                }
+                let color = cycled
+                    .as_deref()
+                    .and_then(|c| c.get(usize::from(idx)))
+                    .copied()
+                    .or_else(|| fallback_palette.get(usize::from(idx)).copied())
+                    .unwrap_or(Rgba8 {
+                        r: 0,
+                        g: 0,
+                        b: 0,
+                        a: 0,
+                    });
+                out.extend_from_slice(&[color.r, color.g, color.b, color.a]);
+            }
+            out
         }
-        let color = cycled
-            .as_deref()
-            .and_then(|c| c.get(usize::from(idx)))
-            .copied()
-            .or_else(|| sheet.fallback_palette.get(usize::from(idx)).copied())
-            .unwrap_or(Rgba8 {
-                r: 0,
-                g: 0,
-                b: 0,
-                a: 0,
-            });
-        out.extend_from_slice(&[color.r, color.g, color.b, color.a]);
+        TileSheetData::Rgba(pixels) => pack_rgba(pixels),
     }
-    out
 }
 
 /// Renders an authentic SNES-style concentric time-portal distortion RGBA8 overlay buffer.
@@ -652,22 +769,26 @@ mod tests {
         let mut l12_indices = vec![0u8; 16 * 8];
         l12_indices[0] = 2;
         l12_indices[8] = 3; // top-left of 2nd tile (tile_id_1based = 2)
-        let l12_sheet = IndexedTileSheet {
+        let l12_sheet = TileSheet {
             width: 16,
             height: 8,
-            indices: l12_indices,
-            bpp: 4,
-            fallback_palette: Vec::new(),
+            data: TileSheetData::Indexed {
+                indices: l12_indices,
+                bpp: 4,
+                fallback_palette: Vec::new(),
+            },
         };
 
         // 2bpp sheet: tile 1 has index 1 across whole 8x8.
         let l3_indices = vec![1u8; 8 * 8];
-        let l3_sheet = IndexedTileSheet {
+        let l3_sheet = TileSheet {
             width: 8,
             height: 8,
-            indices: l3_indices,
-            bpp: 2,
-            fallback_palette: Vec::new(),
+            data: TileSheetData::Indexed {
+                indices: l3_indices,
+                bpp: 2,
+                fallback_palette: Vec::new(),
+            },
         };
 
         let mut tilesets = BTreeMap::new();
@@ -764,9 +885,10 @@ mod tests {
             &[200, 10, 10, 255]
         );
 
-        // Plane 1: parallax low priority from bg3_fog.
+        // Plane 1: parallax low priority from bg3_fog preserves BlendMode::Additive and source RGB.
         let p_fog = &planes[1];
         assert_eq!(p_fog.parallax_x, 0.5);
+        assert_eq!(p_fog.blend, BlendMode::Additive);
         assert!(!p_fog.high_priority);
         assert_eq!(&p_fog.pixels[0..4], &[40, 40, 80, 255]);
 
@@ -969,5 +1091,151 @@ mod tests {
         assert!(15.0 <= high_planes[0].z);
         assert!(high_planes[0].z < high_planes[1].z);
         assert!(high_planes[1].z < 20.0);
+    }
+
+    #[test]
+    fn rasterizes_rgba_tileset_with_flips_and_color_math() {
+        let mut rgba_pixels = vec![rgba(0, 0, 0, 0); 16 * 8];
+        rgba_pixels[0] = rgba(120, 40, 200, 255); // tile 1 pixel (0,0)
+        rgba_pixels[8] = rgba(25, 190, 90, 255); // tile 2 pixel (0,0)
+
+        let mut tilesets = BTreeMap::new();
+        tilesets.insert(
+            "ts_rgba".to_string(),
+            TileSheet {
+                width: 16,
+                height: 8,
+                data: TileSheetData::Rgba(rgba_pixels),
+            },
+        );
+
+        let map = MapDef {
+            id: "rgba_map".to_string(),
+            name: "RGBA Map".to_string(),
+            width: 2,
+            height: 1,
+            tile_size: 8,
+            tileset: Some("ts_rgba".to_string()),
+            palette: None,
+            music: None,
+            script: None,
+            layers: vec![MapLayer {
+                name: "base".to_string(),
+                z_order: 0,
+                tileset: None,
+                blend: BlendMode::Normal,
+                opacity: 1.0,
+                parallax_x: 1.0,
+                parallax_y: 1.0,
+                tiles: vec![
+                    TileCell {
+                        tile: 1,
+                        palette: 0,
+                        flip_x: true,
+                        flip_y: false,
+                        high_priority: false,
+                    },
+                    TileCell {
+                        tile: 2,
+                        palette: 0,
+                        flip_x: false,
+                        flip_y: true,
+                        high_priority: false,
+                    },
+                ],
+            }],
+            collision: vec![false; 2],
+            spawns: Vec::new(),
+            exits: Vec::new(),
+            actors: Vec::new(),
+        };
+
+        let planes = rasterize_map_planes(&map, None, 0, &tilesets);
+        assert_eq!(planes.len(), 1);
+        assert_eq!(planes[0].blend, BlendMode::Normal);
+        // Tile 1 flip_x puts (0,0) at (7,0)
+        let t1_off = 7 * 4;
+        assert_eq!(&planes[0].pixels[t1_off..t1_off + 4], &[120, 40, 200, 255]);
+        // Tile 2 flip_y puts (0,0) at (8,7)
+        let t2_off = (7 * 16 + 8) * 4;
+        assert_eq!(&planes[0].pixels[t2_off..t2_off + 4], &[25, 190, 90, 255]);
+    }
+
+    #[test]
+    fn emits_color_math_blend_mode_and_preserves_rgb_for_parallax_additive_and_subtractive_layers()
+    {
+        let pal = PaletteDef {
+            id: "pal".to_string(),
+            colors: vec![
+                rgba(0, 0, 0, 0),
+                rgba(40, 80, 120, 255),
+                rgba(200, 120, 40, 255),
+                rgba(30, 60, 90, 255),
+            ],
+            cycles: Vec::new(),
+        };
+        let tile = |t: u16| TileCell {
+            tile: t,
+            palette: 0,
+            flip_x: false,
+            flip_y: false,
+            high_priority: false,
+        };
+        let map = MapDef {
+            id: "cm_parallax".to_string(),
+            name: "Color Math Parallax".to_string(),
+            width: 1,
+            height: 1,
+            tile_size: 8,
+            tileset: None,
+            palette: Some("pal".to_string()),
+            music: None,
+            script: None,
+            layers: vec![
+                MapLayer {
+                    name: "ground".to_string(),
+                    z_order: 0,
+                    tileset: None,
+                    blend: BlendMode::Normal,
+                    opacity: 1.0,
+                    parallax_x: 1.0,
+                    parallax_y: 1.0,
+                    tiles: vec![tile(1)],
+                },
+                MapLayer {
+                    name: "add_haze".to_string(),
+                    z_order: 5,
+                    tileset: None,
+                    blend: BlendMode::Additive,
+                    opacity: 0.5,
+                    parallax_x: 0.5,
+                    parallax_y: 1.0,
+                    tiles: vec![tile(2)],
+                },
+                MapLayer {
+                    name: "sub_shadow".to_string(),
+                    z_order: 10,
+                    tileset: None,
+                    blend: BlendMode::Subtractive,
+                    opacity: 0.5,
+                    parallax_x: 0.75,
+                    parallax_y: 1.0,
+                    tiles: vec![tile(3)],
+                },
+            ],
+            collision: vec![false],
+            spawns: Vec::new(),
+            exits: Vec::new(),
+            actors: Vec::new(),
+        };
+
+        let planes = rasterize_map_planes(&map, Some(&pal), 0, &BTreeMap::new());
+        assert_eq!(planes.len(), 3);
+        assert_eq!(planes[0].blend, BlendMode::Normal);
+        assert_eq!(planes[1].blend, BlendMode::Additive);
+        assert_eq!(&planes[1].pixels[0..4], &[200, 120, 40, 128]);
+        // Subtractive layer preserves src.rgb (30,60,90) + effective alpha (128), NOT blackened (0,0,0)!
+        assert_eq!(planes[2].blend, BlendMode::Subtractive);
+        assert_eq!(&planes[2].pixels[0..4], &[30, 60, 90, 128]);
     }
 }
