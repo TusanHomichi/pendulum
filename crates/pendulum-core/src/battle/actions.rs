@@ -106,11 +106,18 @@ impl BattleState {
                 "Attack".to_string()
             }
             PendingPartyAction::Tech(tech_id) => {
-                let tech = db.techs.get(&tech_id);
-                let mp_cost = tech.map_or(0, |t| t.mp_cost);
-                let tech_power = tech.map_or(16, |t| t.power);
-                let aoe = tech.map_or(AoeGeometry::Single, |t| t.aoe);
-                let tech_name = tech.map_or_else(|| tech_id.clone(), |t| t.name.clone());
+                let Some(tech) = db.techs.get(&tech_id) else {
+                    queued_sfx.push("sfx.buzzer".to_string());
+                    return;
+                };
+                if caster.mp < tech.mp_cost {
+                    queued_sfx.push("sfx.buzzer".to_string());
+                    return;
+                }
+                let mp_cost = tech.mp_cost;
+                let tech_power = tech.power;
+                let aoe = tech.aoe;
+                let tech_name = tech.name.clone();
                 caster.mp = caster.mp.saturating_sub(mp_cost);
                 caster.atb = 0;
 
@@ -168,6 +175,14 @@ impl BattleState {
         inventory: &mut BTreeMap<String, u16>,
         queued_sfx: &mut Vec<String>,
     ) {
+        let Some(item_def) = db
+            .items
+            .get(item_id)
+            .filter(|i| i.kind == ItemKind::Consumable)
+        else {
+            queued_sfx.push("sfx.buzzer".to_string());
+            return;
+        };
         let Some(count) = inventory.get_mut(item_id) else {
             return;
         };
@@ -176,9 +191,8 @@ impl BattleState {
         }
         *count -= 1;
 
-        let item_def = db.items.get(item_id);
-        let heal_amount = u32::from(item_def.map_or(50, |i| i.power.max(1)));
-        let label = item_def.map_or_else(|| item_id.to_string(), |i| i.name.clone());
+        let heal_amount = u32::from(item_def.power.max(1));
+        let label = item_def.name.clone();
 
         self.party[party_idx].atb = 0;
         let actor_name = self.party[party_idx].name.clone();

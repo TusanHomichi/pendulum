@@ -37,6 +37,8 @@ pub enum ContentError {
     },
     #[error("entry map '{0}' was not found in any mounted pack")]
     MissingEntryMap(String),
+    #[error("character '{character}' references missing tech '{tech}'")]
+    MissingTech { character: String, tech: String },
 }
 
 /// One mounted pack directory with its validated manifest.
@@ -161,13 +163,25 @@ impl ContentStack {
 
     /// Loads and merges all tables, maps, scripts, and palettes across the stack.
     pub fn load_database(&self) -> Result<GameDatabase, ContentError> {
-        let characters = self.merge_table("data/characters.json")?;
+        let characters: BTreeMap<String, CharacterDef> =
+            self.merge_table("data/characters.json")?;
         let enemies = self.merge_table("data/enemies.json")?;
-        let techs = self.merge_table("data/techs.json")?;
+        let techs: BTreeMap<String, TechDef> = self.merge_table("data/techs.json")?;
         let items = self.merge_table("data/items.json")?;
         let shops = self.merge_table("data/shops.json")?;
         let flags = self.merge_table("data/flags.json")?;
         let dialogue = self.merge_dialogue_dir("data/dialogue")?;
+
+        for (char_id, character) in &characters {
+            for tech_id in &character.starting_techs {
+                if !techs.contains_key(tech_id) {
+                    return Err(ContentError::MissingTech {
+                        character: char_id.clone(),
+                        tech: tech_id.clone(),
+                    });
+                }
+            }
+        }
 
         let mut maps = BTreeMap::new();
         for (_stem, path) in self.collect_dir_files("maps", "json")? {
@@ -391,6 +405,52 @@ mod tests {
         assert_eq!(db.shops.len(), 1);
         assert_eq!(db.shops["shop.square"].items, vec!["item.chronoglass"]);
         assert_eq!(db.sprite_anims["pc_0"].sheet, "assets/sprites/pc_0.png");
+
+        let _ = fs::remove_dir_all(&mod_dir);
+    }
+
+    #[test]
+    fn rejects_character_with_missing_starting_tech() {
+        let base_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join("packs/sandbox");
+        let mod_dir = temp_dir("missing-tech");
+        fs::create_dir_all(mod_dir.join("data")).unwrap();
+
+        fs::write(
+            mod_dir.join("pack.json"),
+            r#"{
+              "id": "broken_tech_mod",
+              "name": "Broken Tech Mod",
+              "version": "0.1.0",
+              "author": "Test",
+              "dependencies": ["sandbox"]
+            }"#,
+        )
+        .unwrap();
+
+        fs::write(
+            mod_dir.join("data/techs.json"),
+            r#"{
+              "tech.whirlwind": { "_delete": true }
+            }"#,
+        )
+        .unwrap();
+
+        let stack = ContentStack::mount([&base_dir, &mod_dir]).expect("mount stack");
+        let err = stack
+            .load_database()
+            .expect_err("deleting a referenced starting_tech must fail database load");
+        assert!(
+            matches!(
+                err,
+                ContentError::MissingTech {
+                    ref character,
+                    ref tech
+                } if character == "hero.traveler" && tech == "tech.whirlwind"
+            ),
+            "unexpected error: {err:?}"
+        );
 
         let _ = fs::remove_dir_all(&mod_dir);
     }

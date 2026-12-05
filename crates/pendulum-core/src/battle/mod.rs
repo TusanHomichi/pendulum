@@ -524,8 +524,8 @@ impl BattleState {
                 }
                 if input.confirm_pressed {
                     let tech_id = self.party[party_idx].techs[selected].clone();
-                    let mp_cost = db.techs.get(&tech_id).map_or(0, |t| t.mp_cost);
-                    if self.party[party_idx].mp >= mp_cost
+                    if let Some(tech) = db.techs.get(&tech_id)
+                        && self.party[party_idx].mp >= tech.mp_cost
                         && let Some(target) = first_alive(&self.enemies)
                     {
                         self.menu = Some(BattleMenuFocus::TargetEnemy {
@@ -1250,5 +1250,85 @@ mod tests {
             ),
             BattleTickOutcome::FinishedDefeat
         );
+    }
+
+    #[test]
+    fn rejects_unresolved_tech_id_without_granting_free_attack() {
+        let mut db = test_db();
+        db.characters
+            .get_mut("hero.a")
+            .expect("hero.a")
+            .starting_techs = vec!["tech.missing".to_string()];
+        let map = &db.maps["field"];
+        let mut vitals = BTreeMap::new();
+        vitals.insert(
+            "hero.a".to_string(),
+            compute_party_vitals(Some(&db.characters["hero.a"]), None),
+        );
+        let mut inv = BTreeMap::new();
+        let mut sfx = Vec::new();
+
+        let mut battle = BattleState::start(
+            "missing_tech_enc",
+            &["enemy.beetle".to_string()],
+            BattleMode::Wait,
+            &["hero.a".to_string()],
+            &vitals,
+            &[(140 * 16, 120 * 16)],
+            Direction::Right,
+            map,
+            &db,
+        );
+        battle.phase = BattlePhase::Active;
+        battle.party[0].atb = ATB_MAX;
+        battle.active_turn_party_idx = Some(0);
+        battle.menu = Some(BattleMenuFocus::TechSelect { selected: 0 });
+        let initial_hp = battle.enemies[0].hp;
+        let initial_mp = battle.party[0].mp;
+
+        // Selecting an unresolved tech ID from TechSelect emits buzzer and stays on TechSelect.
+        battle.tick_battle(
+            InputFrame {
+                confirm_pressed: true,
+                ..InputFrame::default()
+            },
+            0,
+            0,
+            &db,
+            &mut inv,
+            &mut sfx,
+        );
+        assert_eq!(sfx.last().map(String::as_str), Some("sfx.buzzer"));
+        assert!(matches!(
+            battle.menu,
+            Some(BattleMenuFocus::TechSelect { selected: 0 })
+        ));
+        assert_eq!(battle.enemies[0].hp, initial_hp);
+        assert_eq!(battle.party[0].atb, ATB_MAX);
+        assert_eq!(battle.party[0].mp, initial_mp);
+
+        // Even if TargetEnemy somehow holds an unresolved tech ID, confirming must reject it cleanly.
+        sfx.clear();
+        battle.menu = Some(BattleMenuFocus::TargetEnemy {
+            action: PendingPartyAction::Tech("tech.missing".to_string()),
+            selected_enemy: 0,
+        });
+        battle.tick_battle(
+            InputFrame {
+                confirm_pressed: true,
+                ..InputFrame::default()
+            },
+            0,
+            0,
+            &db,
+            &mut inv,
+            &mut sfx,
+        );
+        assert_eq!(sfx.last().map(String::as_str), Some("sfx.buzzer"));
+        assert!(matches!(battle.phase, BattlePhase::Active));
+        assert_eq!(battle.enemies[0].hp, initial_hp);
+        assert_eq!(battle.party[0].atb, ATB_MAX);
+        assert_eq!(battle.party[0].mp, initial_mp);
+        assert!(battle.popups.is_empty());
     }
 }
