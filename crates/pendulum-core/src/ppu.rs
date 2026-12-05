@@ -219,19 +219,35 @@ pub fn rasterize_map_planes(
         a: 0,
     };
 
-    let mut base_low = vec![transparent; pixel_count];
-    let mut base_high = vec![transparent; pixel_count];
-    let mut parallax_low: Vec<(f32, f32, f32, Vec<Rgba8>)> = Vec::new();
-    let mut parallax_high: Vec<(f32, f32, f32, Vec<Rgba8>)> = Vec::new();
-
     let mut ordered_layers: Vec<(usize, &MapLayer)> = map.layers.iter().enumerate().collect();
     ordered_layers.sort_by_key(|(idx, layer)| (layer.z_order, *idx));
 
-    for (order_idx, (_orig_idx, layer)) in ordered_layers.into_iter().enumerate() {
+    let mut pending_base: Option<(Vec<Rgba8>, Vec<Rgba8>)> = None;
+    let mut low_planes: Vec<(f32, f32, Vec<Rgba8>)> = Vec::new();
+    let mut high_planes: Vec<(f32, f32, Vec<Rgba8>)> = Vec::new();
+
+    let flush_run = |run: (Vec<Rgba8>, Vec<Rgba8>),
+                     parallax_x: f32,
+                     parallax_y: f32,
+                     low_out: &mut Vec<(f32, f32, Vec<Rgba8>)>,
+                     high_out: &mut Vec<(f32, f32, Vec<Rgba8>)>| {
+        let (low, high) = run;
+        if has_visible_pixels(&low) {
+            low_out.push((parallax_x, parallax_y, low));
+        }
+        if has_visible_pixels(&high) {
+            high_out.push((parallax_x, parallax_y, high));
+        }
+    };
+
+    for (_orig_idx, layer) in ordered_layers {
         let is_parallax = (layer.parallax_x - 1.0).abs() > f32::EPSILON
             || (layer.parallax_y - 1.0).abs() > f32::EPSILON;
 
         if is_parallax {
+            if let Some(run) = pending_base.take() {
+                flush_run(run, 1.0, 1.0, &mut low_planes, &mut high_planes);
+            }
             let mut p_low = vec![transparent; pixel_count];
             let mut p_high = vec![transparent; pixel_count];
             rasterize_layer_into(
@@ -242,74 +258,56 @@ pub fn rasterize_map_planes(
                 &mut p_low,
                 &mut p_high,
             );
-            if has_visible_pixels(&p_low) {
-                parallax_low.push((
-                    1.0 + order_idx as f32 * 0.1,
-                    layer.parallax_x,
-                    layer.parallax_y,
-                    p_low,
-                ));
-            }
-            if has_visible_pixels(&p_high) {
-                parallax_high.push((
-                    16.0 + order_idx as f32 * 0.1,
-                    layer.parallax_x,
-                    layer.parallax_y,
-                    p_high,
-                ));
-            }
+            flush_run(
+                (p_low, p_high),
+                layer.parallax_x,
+                layer.parallax_y,
+                &mut low_planes,
+                &mut high_planes,
+            );
         } else {
+            let (b_low, b_high) = pending_base.get_or_insert_with(|| {
+                (
+                    vec![transparent; pixel_count],
+                    vec![transparent; pixel_count],
+                )
+            });
             rasterize_layer_into(
                 map,
                 layer,
                 cycled_palette.as_deref(),
                 tilesets,
-                &mut base_low,
-                &mut base_high,
+                b_low,
+                b_high,
             );
         }
     }
 
-    let mut planes = Vec::new();
-    if has_visible_pixels(&base_low) {
-        planes.push(PpuPlaneBuffer {
-            width,
-            height,
-            pixels: pack_rgba(&base_low),
-            z: 0.0,
-            parallax_x: 1.0,
-            parallax_y: 1.0,
-            high_priority: false,
-        });
+    if let Some(run) = pending_base.take() {
+        flush_run(run, 1.0, 1.0, &mut low_planes, &mut high_planes);
     }
-    for (z, parallax_x, parallax_y, buf) in parallax_low {
+
+    let low_step = (10.0 / (low_planes.len().max(1) as f32)).min(1.0);
+    let high_step = (5.0 / (high_planes.len().max(1) as f32)).min(0.5);
+
+    let mut planes = Vec::with_capacity(low_planes.len() + high_planes.len());
+    for (i, (parallax_x, parallax_y, buf)) in low_planes.into_iter().enumerate() {
         planes.push(PpuPlaneBuffer {
             width,
             height,
             pixels: pack_rgba(&buf),
-            z,
+            z: i as f32 * low_step,
             parallax_x,
             parallax_y,
             high_priority: false,
         });
     }
-    if has_visible_pixels(&base_high) {
-        planes.push(PpuPlaneBuffer {
-            width,
-            height,
-            pixels: pack_rgba(&base_high),
-            z: 15.0,
-            parallax_x: 1.0,
-            parallax_y: 1.0,
-            high_priority: true,
-        });
-    }
-    for (z, parallax_x, parallax_y, buf) in parallax_high {
+    for (i, (parallax_x, parallax_y, buf)) in high_planes.into_iter().enumerate() {
         planes.push(PpuPlaneBuffer {
             width,
             height,
             pixels: pack_rgba(&buf),
-            z,
+            z: 15.0 + i as f32 * high_step,
             parallax_x,
             parallax_y,
             high_priority: true,
@@ -881,5 +879,95 @@ mod tests {
         // Center pixel has non-zero alpha at midpoint.
         let center_alpha = mid_a[((16 * 32 + 16) * 4 + 3) as usize];
         assert!(center_alpha > 0);
+    }
+
+    #[test]
+    fn preserves_layer_z_order_when_parallax_layer_precedes_non_parallax_layer() {
+        let pal = PaletteDef {
+            id: "pal".to_string(),
+            colors: vec![
+                rgba(0, 0, 0, 0),
+                rgba(10, 20, 100, 255),
+                rgba(40, 140, 60, 255),
+                rgba(220, 220, 240, 255),
+            ],
+            cycles: Vec::new(),
+        };
+
+        let make_cell = |tile: u16, high_priority: bool| TileCell {
+            tile,
+            palette: 0,
+            flip_x: false,
+            flip_y: false,
+            high_priority,
+        };
+
+        let map = MapDef {
+            id: "parallax_order".to_string(),
+            name: "Parallax Order".to_string(),
+            width: 2,
+            height: 1,
+            tile_size: 8,
+            tileset: None,
+            palette: Some("pal".to_string()),
+            music: None,
+            script: None,
+            layers: vec![
+                MapLayer {
+                    name: "bg_sky".to_string(),
+                    z_order: 0,
+                    tileset: None,
+                    blend: BlendMode::Normal,
+                    opacity: 1.0,
+                    parallax_x: 0.5,
+                    parallax_y: 1.0,
+                    tiles: vec![make_cell(1, false), make_cell(1, true)],
+                },
+                MapLayer {
+                    name: "bg_ground".to_string(),
+                    z_order: 10,
+                    tileset: None,
+                    blend: BlendMode::Normal,
+                    opacity: 1.0,
+                    parallax_x: 1.0,
+                    parallax_y: 1.0,
+                    tiles: vec![make_cell(2, false), make_cell(2, true)],
+                },
+                MapLayer {
+                    name: "fg_clouds".to_string(),
+                    z_order: 20,
+                    tileset: None,
+                    blend: BlendMode::Normal,
+                    opacity: 1.0,
+                    parallax_x: 1.25,
+                    parallax_y: 1.0,
+                    tiles: vec![make_cell(3, false), TileCell::default()],
+                },
+            ],
+            collision: vec![false; 2],
+            spawns: Vec::new(),
+            exits: Vec::new(),
+            actors: Vec::new(),
+        };
+
+        let planes = rasterize_map_planes(&map, Some(&pal), 0, &BTreeMap::new());
+        let low_planes: Vec<_> = planes.iter().filter(|p| !p.high_priority).collect();
+        let high_planes: Vec<_> = planes.iter().filter(|p| p.high_priority).collect();
+
+        assert_eq!(low_planes.len(), 3);
+        assert_eq!(low_planes[0].parallax_x, 0.5);
+        assert_eq!(low_planes[1].parallax_x, 1.0);
+        assert_eq!(low_planes[2].parallax_x, 1.25);
+        assert!(0.0 <= low_planes[0].z);
+        assert!(low_planes[0].z < low_planes[1].z);
+        assert!(low_planes[1].z < low_planes[2].z);
+        assert!(low_planes[2].z < 10.0);
+
+        assert_eq!(high_planes.len(), 2);
+        assert_eq!(high_planes[0].parallax_x, 0.5);
+        assert_eq!(high_planes[1].parallax_x, 1.0);
+        assert!(15.0 <= high_planes[0].z);
+        assert!(high_planes[0].z < high_planes[1].z);
+        assert!(high_planes[1].z < 20.0);
     }
 }

@@ -11,7 +11,7 @@ use pendulum_core::{
     CombatantSide, Direction, IndexedTileSheet, palette_cycle_signature, rasterize_map_planes,
     rasterize_sprite_sheet_rgba, render_portal_distortion_rgba, resolve_sprite_frame,
 };
-use pendulum_schema::{Rgba8, SpriteAnimDef};
+use pendulum_schema::{PaletteDef, Rgba8, SpriteAnimDef, SpriteFrame};
 
 use crate::world::{
     ActorSprite, BattleCombatantSprite, MainCamera, PartyFollowerSprite, PlayerSprite, SimResource,
@@ -42,13 +42,19 @@ struct SpawnedPpuPlane {
     parallax_y: f32,
 }
 
+struct CachedSpriteTexture {
+    sheet: IndexedTileSheet,
+    handle: Handle<Image>,
+    last_palette_sig: u64,
+}
+
 #[derive(Resource, Default)]
 struct PpuRenderState {
     rendered_pack_generation: u64,
     rendered_map_id: String,
     last_palette_sig: u64,
     tilesets: BTreeMap<String, IndexedTileSheet>,
-    sprite_handles: BTreeMap<String, Handle<Image>>,
+    sprite_handles: BTreeMap<String, CachedSpriteTexture>,
     planes: Vec<SpawnedPpuPlane>,
     portal_image: Option<Handle<Image>>,
 }
@@ -230,7 +236,7 @@ fn sync_parallax_planes(camera_q: CameraPosQuery, mut planes_q: ParallaxPlaneQue
 type PlayerAnimQuery<'w, 's> = Query<
     'w,
     's,
-    &'static mut Sprite,
+    (&'static mut Sprite, &'static mut Transform),
     (
         With<PlayerSprite>,
         Without<ActorSprite>,
@@ -241,7 +247,11 @@ type PlayerAnimQuery<'w, 's> = Query<
 type ActorAnimQuery<'w, 's> = Query<
     'w,
     's,
-    (&'static ActorSprite, &'static mut Sprite),
+    (
+        &'static ActorSprite,
+        &'static mut Sprite,
+        &'static mut Transform,
+    ),
     (
         Without<PlayerSprite>,
         Without<PartyFollowerSprite>,
@@ -251,7 +261,11 @@ type ActorAnimQuery<'w, 's> = Query<
 type FollowerAnimQuery<'w, 's> = Query<
     'w,
     's,
-    (&'static PartyFollowerSprite, &'static mut Sprite),
+    (
+        &'static PartyFollowerSprite,
+        &'static mut Sprite,
+        &'static mut Transform,
+    ),
     (
         Without<PlayerSprite>,
         Without<ActorSprite>,
@@ -261,7 +275,11 @@ type FollowerAnimQuery<'w, 's> = Query<
 type BattleAnimQuery<'w, 's> = Query<
     'w,
     's,
-    (&'static BattleCombatantSprite, &'static mut Sprite),
+    (
+        &'static BattleCombatantSprite,
+        &'static mut Sprite,
+        &'static mut Transform,
+    ),
     (
         Without<PlayerSprite>,
         Without<ActorSprite>,
@@ -282,7 +300,7 @@ fn sync_animated_sprites(
     let tick = sim_res.sim.tick_count();
     let db = sim_res.sim.db();
 
-    if let Ok(mut sprite) = player_q.single_mut() {
+    if let Ok((mut sprite, mut transform)) = player_q.single_mut() {
         let leader_sprite = sim_res
             .sim
             .party()
@@ -303,11 +321,12 @@ fn sync_animated_sprites(
                 &clip,
                 tick,
                 &mut sprite,
+                &mut transform,
             );
         }
     }
 
-    for (marker, mut sprite) in &mut actor_q {
+    for (marker, mut sprite, mut transform) in &mut actor_q {
         if let Some(actor) = sim_res.sim.actors().iter().find(|a| a.id == marker.id)
             && let Some(anim) = db.sprite_anims.get(&actor.sprite).cloned()
         {
@@ -323,11 +342,12 @@ fn sync_animated_sprites(
                 &clip,
                 tick,
                 &mut sprite,
+                &mut transform,
             );
         }
     }
 
-    for (marker, mut sprite) in &mut follower_q {
+    for (marker, mut sprite, mut transform) in &mut follower_q {
         if let Some(follower) = sim_res.sim.followers().get(marker.index)
             && let Some(anim) = db.sprite_anims.get(&follower.sprite).cloned()
         {
@@ -343,12 +363,13 @@ fn sync_animated_sprites(
                 &clip,
                 tick,
                 &mut sprite,
+                &mut transform,
             );
         }
     }
 
     if let Some(battle) = sim_res.sim.active_battle() {
-        for (marker, mut sprite) in &mut battle_q {
+        for (marker, mut sprite, mut transform) in &mut battle_q {
             let combatant = match marker.side {
                 CombatantSide::Party => battle.party.get(marker.index),
                 CombatantSide::Enemy => battle.enemies.get(marker.index),
@@ -370,20 +391,23 @@ fn sync_animated_sprites(
                     &clip,
                     tick,
                     &mut sprite,
+                    &mut transform,
                 );
             }
         }
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn apply_anim_to_sprite(
     sim_res: &SimResource,
     images: &mut Assets<Image>,
-    sprite_handles: &mut BTreeMap<String, Handle<Image>>,
+    sprite_handles: &mut BTreeMap<String, CachedSpriteTexture>,
     anim: &SpriteAnimDef,
     clip_name: &str,
     tick: u64,
     sprite: &mut Sprite,
+    transform: &mut Transform,
 ) {
     let Some(handle) = ensure_sprite_image(sim_res, images, sprite_handles, anim, tick) else {
         return;
@@ -403,27 +427,63 @@ fn apply_anim_to_sprite(
         f32::from(frame.y.saturating_add(frame.height)),
     ));
     sprite.custom_size = Some(Vec2::new(f32::from(frame.width), f32::from(frame.height)));
+
+    let offset = sprite_frame_world_offset(frame);
+    transform.translation.x += offset.x;
+    transform.translation.y += offset.y;
+}
+
+fn sprite_frame_world_offset(frame: SpriteFrame) -> Vec2 {
+    Vec2::new(f32::from(frame.offset_x), -f32::from(frame.offset_y))
+}
+
+fn refresh_cached_sprite_texture(
+    cached: &mut CachedSpriteTexture,
+    palette: Option<&PaletteDef>,
+    tick: u64,
+    images: &mut Assets<Image>,
+) -> bool {
+    let sig = palette_cycle_signature(palette, tick);
+    if cached.last_palette_sig == sig {
+        return false;
+    }
+    if let Some(mut img) = images.get_mut(&cached.handle) {
+        img.data = Some(rasterize_sprite_sheet_rgba(&cached.sheet, palette, tick));
+    }
+    cached.last_palette_sig = sig;
+    true
 }
 
 fn ensure_sprite_image(
     sim_res: &SimResource,
     images: &mut Assets<Image>,
-    sprite_handles: &mut BTreeMap<String, Handle<Image>>,
+    sprite_handles: &mut BTreeMap<String, CachedSpriteTexture>,
     anim: &SpriteAnimDef,
     tick: u64,
 ) -> Option<Handle<Image>> {
-    if let Some(handle) = sprite_handles.get(&anim.id) {
-        return Some(handle.clone());
-    }
-    let path = sim_res.stack.resolve_file(&anim.sheet)?;
-    let sheet = decode_indexed_png(&path, 4).ok()?;
     let palette = anim
         .palette
         .as_deref()
         .and_then(|id| sim_res.sim.db().palettes.get(id));
+
+    if let Some(cached) = sprite_handles.get_mut(&anim.id) {
+        refresh_cached_sprite_texture(cached, palette, tick, images);
+        return Some(cached.handle.clone());
+    }
+
+    let path = sim_res.stack.resolve_file(&anim.sheet)?;
+    let sheet = decode_indexed_png(&path, 4).ok()?;
     let rgba = rasterize_sprite_sheet_rgba(&sheet, palette, tick);
     let handle = images.add(rgba_to_bevy_image(sheet.width, sheet.height, rgba));
-    sprite_handles.insert(anim.id.clone(), handle.clone());
+    let last_palette_sig = palette_cycle_signature(palette, tick);
+    sprite_handles.insert(
+        anim.id.clone(),
+        CachedSpriteTexture {
+            sheet,
+            handle: handle.clone(),
+            last_palette_sig,
+        },
+    );
     Some(handle)
 }
 
@@ -668,6 +728,98 @@ mod tests {
                     a: 160
                 },
             ]
+        );
+    }
+
+    #[test]
+    fn sprite_frame_offset_converts_snes_top_down_y_to_bevy_world_up() {
+        let frame = SpriteFrame {
+            x: 0,
+            y: 0,
+            width: 16,
+            height: 24,
+            offset_x: -8,
+            offset_y: -16,
+            flip_x: false,
+            flip_y: false,
+            duration_ticks: 5,
+        };
+        assert_eq!(sprite_frame_world_offset(frame), Vec2::new(-8.0, 16.0));
+    }
+
+    #[test]
+    fn refreshes_cached_sprite_texture_when_palette_cycle_advances() {
+        use pendulum_schema::PaletteCycle;
+
+        let pal = PaletteDef {
+            id: "spr_cycle".to_string(),
+            colors: vec![
+                Rgba8 {
+                    r: 0,
+                    g: 0,
+                    b: 0,
+                    a: 0,
+                },
+                Rgba8 {
+                    r: 10,
+                    g: 20,
+                    b: 30,
+                    a: 255,
+                },
+                Rgba8 {
+                    r: 200,
+                    g: 40,
+                    b: 50,
+                    a: 255,
+                },
+            ],
+            cycles: vec![PaletteCycle {
+                start_index: 1,
+                end_index: 2,
+                interval_ticks: 6,
+                reverse: false,
+            }],
+        };
+
+        let sheet = IndexedTileSheet {
+            width: 1,
+            height: 1,
+            indices: vec![1],
+            bpp: 4,
+            fallback_palette: Vec::new(),
+        };
+
+        let mut images = Assets::<Image>::default();
+        let initial_rgba = rasterize_sprite_sheet_rgba(&sheet, Some(&pal), 0);
+        let handle = images.add(rgba_to_bevy_image(1, 1, initial_rgba));
+        let mut cached = CachedSpriteTexture {
+            sheet,
+            handle: handle.clone(),
+            last_palette_sig: palette_cycle_signature(Some(&pal), 0),
+        };
+
+        // Unchanged cycle step -> no re-rasterization.
+        assert!(!refresh_cached_sprite_texture(
+            &mut cached,
+            Some(&pal),
+            5,
+            &mut images
+        ));
+        assert_eq!(
+            images.get(&handle).expect("img").data.as_deref(),
+            Some(&[10u8, 20, 30, 255][..])
+        );
+
+        // Advancing onto tick 6 rotates palette indices 1..=2 and refreshes GPU image bytes.
+        assert!(refresh_cached_sprite_texture(
+            &mut cached,
+            Some(&pal),
+            6,
+            &mut images
+        ));
+        assert_eq!(
+            images.get(&handle).expect("img").data.as_deref(),
+            Some(&[200u8, 40, 50, 255][..])
         );
     }
 }
