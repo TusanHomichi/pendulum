@@ -93,6 +93,17 @@
         }
       ]
     },
+    "Element": {
+      "description": "Combat damage and resistance elements.",
+      "type": "string",
+      "enum": [
+        "physical",
+        "lightning",
+        "water",
+        "fire",
+        "shadow"
+      ]
+    },
     "RecordEntry": {
       "description": "Either a full record definition or a tombstone removing a record from earlier packs.",
       "anyOf": [
@@ -112,6 +123,22 @@
         }
       ]
     },
+    "StatusEffect": {
+      "description": "Combat status ailments and buffs shared by items, techs, and battle rules.",
+      "type": "string",
+      "enum": [
+        "poison",
+        "sleep",
+        "stop",
+        "slow",
+        "haste",
+        "blind",
+        "protect",
+        "barrier",
+        "chaos",
+        "lock"
+      ]
+    },
     "TechDef": {
       "description": "Combat technique definition (`data/techs.json`).",
       "type": "object",
@@ -119,9 +146,27 @@
         "aoe": {
           "$ref": "#/$defs/AoeGeometry"
         },
+        "cures_status": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/StatusEffect"
+          }
+        },
         "description": {
           "type": "string",
           "default": ""
+        },
+        "element": {
+          "$ref": "#/$defs/Element",
+          "default": "physical"
+        },
+        "inflicts_status": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/StatusEffect"
+          }
         },
         "is_heal": {
           "type": "boolean",
@@ -139,6 +184,16 @@
         "name": {
           "type": "string"
         },
+        "participant_mp_costs": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "integer",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0
+          }
+        },
         "participants": {
           "type": "array",
           "default": [],
@@ -151,6 +206,17 @@
           "format": "uint16",
           "maximum": 65535,
           "minimum": 0
+        },
+        "required_techs": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        },
+        "targets_allies": {
+          "type": "boolean",
+          "default": false
         }
       },
       "required": [

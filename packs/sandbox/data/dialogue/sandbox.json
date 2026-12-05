@@ -81,5 +81,17 @@
       "Rowan, wait—I'll watch your flank with my halberd and Mend Pulse.",
       "Press Tab anytime to inspect gear, heal up, swap formation, or save a slot."
     ]
+  },
+  "sentinel.challenge": {
+    "speaker": "Chronos Sentinel",
+    "lines": [
+      "Twin Shield Rotors lock into orbit around the Chronos Sentinel!"
+    ]
+  },
+  "sentinel.victory": {
+    "speaker": "Kael",
+    "lines": [
+      "Once the rotors' shield dropped, our combined techs cracked its core!"
+    ]
   }
 }

@@ -1,0 +1,84 @@
+{
+  "ai.sentinel_core": {
+    "turn_rules": [
+      {
+        "condition": { "kind": "multipart_parts_dead" },
+        "action": {
+          "kind": "revive_multipart_part",
+          "label": "Rebuild Rotor",
+          "hp_pct": 50
+        },
+        "cooldown_turns": 2
+      },
+      {
+        "condition": { "kind": "hp_below_pct", "pct": 45 },
+        "action": {
+          "kind": "skill",
+          "label": "Chronal Shockwave",
+          "power": 24,
+          "element": "lightning",
+          "aoe": { "shape": "all_screen" },
+          "target": "all_party",
+          "inflicts_status": ["slow"]
+        },
+        "cooldown_turns": 1
+      },
+      {
+        "condition": { "kind": "turn_modulo", "every": 3, "offset": 2 },
+        "action": {
+          "kind": "buff",
+          "label": "Aegis Calibration",
+          "statuses": ["barrier"],
+          "target": "all_enemies"
+        }
+      },
+      {
+        "condition": { "kind": "always" },
+        "action": {
+          "kind": "attack",
+          "label": "Pendulum Sweep",
+          "power_pct": 115,
+          "element": "physical",
+          "target": "lowest_hp"
+        }
+      }
+    ],
+    "counter_rules": [
+      {
+        "condition": { "kind": "on_element_hit", "element": "lightning" },
+        "action": {
+          "kind": "buff",
+          "label": "Surge Overdrive",
+          "statuses": ["haste"],
+          "target": "self_target"
+        },
+        "cooldown_turns": 2
+      }
+    ]
+  },
+  "ai.sentinel_node": {
+    "turn_rules": [
+      {
+        "condition": { "kind": "hp_below_pct", "pct": 50 },
+        "action": {
+          "kind": "heal",
+          "label": "Core Repair",
+          "power": 22,
+          "target": "lowest_hp"
+        },
+        "cooldown_turns": 1
+      },
+      {
+        "condition": { "kind": "always" },
+        "action": {
+          "kind": "attack",
+          "label": "Static Lash",
+          "power_pct": 95,
+          "element": "lightning",
+          "target": "rotating",
+          "inflicts_status": ["blind"]
+        }
+      }
+    ]
+  }
+}

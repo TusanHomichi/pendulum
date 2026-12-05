@@ -3963,6 +3963,20 @@
         95,
         255
       ]
+    },
+    {
+      "id": "sentinel_guardian",
+      "name": "Chronos Sentinel",
+      "sprite": "sprites/sentinel_core",
+      "tile_x": 18,
+      "tile_y": 12,
+      "solid": true,
+      "tint": [
+        245,
+        175,
+        65,
+        255
+      ]
     }
   ]
 }

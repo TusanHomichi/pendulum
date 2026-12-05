@@ -1,3 +1,6 @@
+use std::collections::BTreeMap;
+
+use pendulum_schema::{Element, ElementAffinity, MultipartRole, StatusEffect};
 use thiserror::Error;
 
 use crate::sim::SUBPIXELS_PER_PIXEL;
@@ -40,11 +43,13 @@ pub enum CombatantSide {
     Enemy,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PopupKind {
     Damage,
     Heal,
     Miss,
+    Status(String),
+    Immune,
 }
 
 /// Floating damage, heal, or miss readout anchored in map pixel coordinates.
@@ -82,6 +87,7 @@ pub struct BattleRewards {
     pub tech_points: u16,
     pub items: Vec<String>,
     pub level_ups: Vec<(String, u8)>,
+    pub learned_techs: Vec<(String, String)>,
 }
 
 /// Lifecycle phase of an active on-map battle.
@@ -174,6 +180,17 @@ pub struct BattleCombatant {
     pub gold_reward: u32,
     pub tp_reward: u16,
     pub drop_item: Option<String>,
+    pub statuses: BTreeMap<StatusEffect, u16>,
+    pub poison_tick_accum: u16,
+    pub elemental_affinities: BTreeMap<Element, ElementAffinity>,
+    pub status_immunities: Vec<StatusEffect>,
+    pub ai_script: Option<String>,
+    pub multipart_group: Option<String>,
+    pub multipart_role: MultipartRole,
+    pub protected_while_parts_alive: bool,
+    pub ai_turns_taken: u16,
+    pub rule_cooldowns: BTreeMap<usize, u16>,
+    pub counter_cooldowns: BTreeMap<usize, u16>,
 }
 
 impl BattleCombatant {
@@ -181,8 +198,24 @@ impl BattleCombatant {
         self.hp > 0
     }
 
-    pub const fn is_ready(&self) -> bool {
-        self.hp > 0 && self.atb >= ATB_MAX
+    pub fn has_status(&self, status: StatusEffect) -> bool {
+        self.statuses.contains_key(&status)
+    }
+
+    pub fn is_incapacitated(&self) -> bool {
+        self.has_status(StatusEffect::Sleep) || self.has_status(StatusEffect::Stop)
+    }
+
+    pub fn is_locked(&self) -> bool {
+        self.has_status(StatusEffect::Lock)
+    }
+
+    pub fn is_confused(&self) -> bool {
+        self.has_status(StatusEffect::Chaos)
+    }
+
+    pub fn is_ready(&self) -> bool {
+        self.hp > 0 && self.atb >= ATB_MAX && !self.is_incapacitated()
     }
 
     pub fn atb_fraction(&self) -> f32 {

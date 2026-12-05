@@ -1,0 +1,532 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "RecordTable",
+  "description": "A table of string-keyed records supporting record-level mod merging and\ntombstone deletion (`\"_delete\": true`).",
+  "type": "object",
+  "additionalProperties": {
+    "$ref": "#/$defs/RecordEntry"
+  },
+  "$defs": {
+    "AoeGeometry": {
+      "description": "Area-of-effect shape evaluated on live 2D battle coordinates.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "shape": {
+              "type": "string",
+              "const": "single"
+            }
+          },
+          "required": [
+            "shape"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "radius_px": {
+              "type": "integer",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0
+            },
+            "shape": {
+              "type": "string",
+              "const": "circle"
+            }
+          },
+          "required": [
+            "shape",
+            "radius_px"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "shape": {
+              "type": "string",
+              "const": "line"
+            },
+            "width_px": {
+              "type": "integer",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0
+            }
+          },
+          "required": [
+            "shape",
+            "width_px"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "radius_px": {
+              "type": "integer",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0
+            },
+            "shape": {
+              "type": "string",
+              "const": "caster_ring"
+            }
+          },
+          "required": [
+            "shape",
+            "radius_px"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "shape": {
+              "type": "string",
+              "const": "all_screen"
+            }
+          },
+          "required": [
+            "shape"
+          ]
+        }
+      ]
+    },
+    "Element": {
+      "description": "Combat damage and resistance elements.",
+      "type": "string",
+      "enum": [
+        "physical",
+        "lightning",
+        "water",
+        "fire",
+        "shadow"
+      ]
+    },
+    "EnemyAiAction": {
+      "description": "Action executed when an enemy AI rule fires.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "element": {
+              "$ref": "#/$defs/Element",
+              "default": "physical"
+            },
+            "inflicts_status": {
+              "type": "array",
+              "default": [],
+              "items": {
+                "$ref": "#/$defs/StatusEffect"
+              }
+            },
+            "kind": {
+              "type": "string",
+              "const": "attack"
+            },
+            "label": {
+              "type": "string",
+              "default": "Strike"
+            },
+            "power_pct": {
+              "type": "integer",
+              "format": "uint16",
+              "default": 100,
+              "maximum": 65535,
+              "minimum": 0
+            },
+            "target": {
+              "$ref": "#/$defs/EnemyTargetPolicy",
+              "default": "rotating"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "aoe": {
+              "$ref": "#/$defs/AoeGeometry",
+              "default": {
+                "shape": "single"
+              }
+            },
+            "element": {
+              "$ref": "#/$defs/Element",
+              "default": "physical"
+            },
+            "inflicts_status": {
+              "type": "array",
+              "default": [],
+              "items": {
+                "$ref": "#/$defs/StatusEffect"
+              }
+            },
+            "kind": {
+              "type": "string",
+              "const": "skill"
+            },
+            "label": {
+              "type": "string"
+            },
+            "power": {
+              "type": "integer",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0
+            },
+            "target": {
+              "$ref": "#/$defs/EnemyTargetPolicy",
+              "default": "rotating"
+            }
+          },
+          "required": [
+            "kind",
+            "label",
+            "power"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "heal"
+            },
+            "label": {
+              "type": "string"
+            },
+            "power": {
+              "type": "integer",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0
+            },
+            "target": {
+              "$ref": "#/$defs/EnemyTargetPolicy",
+              "default": "rotating"
+            }
+          },
+          "required": [
+            "kind",
+            "label",
+            "power"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "buff"
+            },
+            "label": {
+              "type": "string"
+            },
+            "statuses": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/StatusEffect"
+              }
+            },
+            "target": {
+              "$ref": "#/$defs/EnemyTargetPolicy",
+              "default": "rotating"
+            }
+          },
+          "required": [
+            "kind",
+            "label",
+            "statuses"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "hp_pct": {
+              "type": "integer",
+              "format": "uint8",
+              "default": 50,
+              "maximum": 255,
+              "minimum": 0
+            },
+            "kind": {
+              "type": "string",
+              "const": "revive_multipart_part"
+            },
+            "label": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "label"
+          ]
+        }
+      ]
+    },
+    "EnemyAiCondition": {
+      "description": "Predicate evaluated by data-driven enemy turn and counter AI rules.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "always"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "hp_below_pct"
+            },
+            "pct": {
+              "type": "integer",
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0
+            }
+          },
+          "required": [
+            "kind",
+            "pct"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "hp_at_or_above_pct"
+            },
+            "pct": {
+              "type": "integer",
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0
+            }
+          },
+          "required": [
+            "kind",
+            "pct"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "every": {
+              "type": "integer",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0
+            },
+            "kind": {
+              "type": "string",
+              "const": "turn_modulo"
+            },
+            "offset": {
+              "type": "integer",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0
+            }
+          },
+          "required": [
+            "kind",
+            "every",
+            "offset"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "count": {
+              "type": "integer",
+              "format": "uint",
+              "minimum": 0
+            },
+            "kind": {
+              "type": "string",
+              "const": "alive_allies_less_than"
+            }
+          },
+          "required": [
+            "kind",
+            "count"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "multipart_parts_alive"
+            },
+            "min": {
+              "type": "integer",
+              "format": "uint",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "kind",
+            "min"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "multipart_parts_dead"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "on_damaged"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "on_physical_hit"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "element": {
+              "$ref": "#/$defs/Element"
+            },
+            "kind": {
+              "type": "string",
+              "const": "on_element_hit"
+            }
+          },
+          "required": [
+            "kind",
+            "element"
+          ]
+        }
+      ]
+    },
+    "EnemyAiDef": {
+      "description": "Data-driven enemy AI definition (`data/enemy_ai.json`).",
+      "type": "object",
+      "properties": {
+        "counter_rules": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/EnemyAiRule"
+          }
+        },
+        "turn_rules": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/EnemyAiRule"
+          }
+        }
+      }
+    },
+    "EnemyAiRule": {
+      "description": "One prioritized condition-action rule inside an enemy AI script.",
+      "type": "object",
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/EnemyAiAction"
+        },
+        "condition": {
+          "$ref": "#/$defs/EnemyAiCondition"
+        },
+        "cooldown_turns": {
+          "type": "integer",
+          "format": "uint16",
+          "default": 0,
+          "maximum": 65535,
+          "minimum": 0
+        }
+      },
+      "required": [
+        "condition",
+        "action"
+      ]
+    },
+    "EnemyTargetPolicy": {
+      "description": "Target selection strategy for an enemy AI action.",
+      "type": "string",
+      "enum": [
+        "rotating",
+        "lowest_hp",
+        "highest_hp",
+        "self_target",
+        "all_party",
+        "all_enemies",
+        "dead_multipart_part"
+      ]
+    },
+    "RecordEntry": {
+      "description": "Either a full record definition or a tombstone removing a record from earlier packs.",
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "_delete": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "_delete"
+          ]
+        },
+        {
+          "$ref": "#/$defs/EnemyAiDef"
+        }
+      ]
+    },
+    "StatusEffect": {
+      "description": "Combat status ailments and buffs shared by items, techs, and battle rules.",
+      "type": "string",
+      "enum": [
+        "poison",
+        "sleep",
+        "stop",
+        "slow",
+        "haste",
+        "blind",
+        "protect",
+        "barrier",
+        "chaos",
+        "lock"
+      ]
+    }
+  }
+}

@@ -1,0 +1,577 @@
+use std::collections::BTreeMap;
+
+use pendulum_schema::{Element, EnemyAiAction, EnemyAiCondition, EnemyTargetPolicy, MultipartRole};
+
+use crate::vfs::GameDatabase;
+
+use super::BattleState;
+use super::status::{
+    apply_offensive_hit, apply_status, clear_all_statuses, is_blind_miss, status_short_label,
+};
+use super::types::{
+    ACTION_ANIM_TICKS, BattleCombatant, BattlePhase, CombatantSide, DamagePopup, POPUP_MAX_TICKS,
+    PopupKind,
+};
+
+impl BattleState {
+    /// Returns true if `enemy_idx` is a multi-part `Core` currently shielded by a living `Part`.
+    pub(super) fn is_core_protected(&self, enemy_idx: usize) -> bool {
+        let Some(enemy) = self.enemies.get(enemy_idx) else {
+            return false;
+        };
+        if !enemy.protected_while_parts_alive || enemy.multipart_role != MultipartRole::Core {
+            return false;
+        }
+        let Some(group) = &enemy.multipart_group else {
+            return false;
+        };
+        self.enemies.iter().enumerate().any(|(idx, other)| {
+            idx != enemy_idx
+                && other.is_alive()
+                && other.multipart_role == MultipartRole::Part
+                && other.multipart_group.as_ref() == Some(group)
+        })
+    }
+
+    /// Defeats any remaining `Part` segments whose linked `Core` segments are all defeated.
+    pub(super) fn collapse_orphaned_multipart_parts(&mut self) {
+        let mut core_alive_by_group: BTreeMap<String, bool> = BTreeMap::new();
+        for enemy in &self.enemies {
+            if enemy.multipart_role == MultipartRole::Core
+                && let Some(group) = &enemy.multipart_group
+            {
+                let entry = core_alive_by_group.entry(group.clone()).or_insert(false);
+                if enemy.is_alive() {
+                    *entry = true;
+                }
+            }
+        }
+        for enemy in &mut self.enemies {
+            if enemy.is_alive()
+                && enemy.multipart_role == MultipartRole::Part
+                && let Some(group) = &enemy.multipart_group
+                && core_alive_by_group.get(group) == Some(&false)
+            {
+                enemy.hp = 0;
+                enemy.atb = 0;
+                clear_all_statuses(enemy);
+            }
+        }
+    }
+
+    /// Executes an enemy's scheduled ATB turn using `data/enemy_ai.json` or fallback Strike.
+    pub(super) fn execute_enemy_turn(
+        &mut self,
+        enemy_idx: usize,
+        db: &GameDatabase,
+        queued_sfx: &mut Vec<String>,
+    ) {
+        if !self
+            .enemies
+            .get(enemy_idx)
+            .is_some_and(BattleCombatant::is_ready)
+        {
+            return;
+        }
+        self.enemies[enemy_idx].atb = 0;
+        let actor_name = self.enemies[enemy_idx].name.clone();
+
+        if self.enemies[enemy_idx].is_confused() {
+            let mut target_pos = None;
+            let blind_miss = is_blind_miss(
+                &self.enemies[enemy_idx],
+                Element::Physical,
+                self.turn_counter,
+            );
+            let power = self.enemies[enemy_idx].power;
+
+            if let Some(ally_idx) = self
+                .enemies
+                .iter()
+                .enumerate()
+                .position(|(i, e)| i != enemy_idx && e.is_alive())
+            {
+                let core_protected = self.is_core_protected(ally_idx);
+                let target = &mut self.enemies[ally_idx];
+                let raw = ((u32::from(power) * 3).saturating_sub(u32::from(target.defense))).max(1);
+                target_pos = Some((target.x_subpx, target.y_subpx));
+                apply_offensive_hit(
+                    target,
+                    core_protected,
+                    raw,
+                    Element::Physical,
+                    &[],
+                    blind_miss,
+                    &mut self.popups,
+                    queued_sfx,
+                );
+                self.collapse_orphaned_multipart_parts();
+            } else if let Some(p_idx) = self.pick_party_target(EnemyTargetPolicy::Rotating) {
+                let target = &mut self.party[p_idx];
+                let raw = ((u32::from(power) * 3).saturating_sub(u32::from(target.defense))).max(1);
+                target_pos = Some((target.x_subpx, target.y_subpx));
+                apply_offensive_hit(
+                    target,
+                    false,
+                    raw,
+                    Element::Physical,
+                    &[],
+                    blind_miss,
+                    &mut self.popups,
+                    queued_sfx,
+                );
+            }
+            queued_sfx.push("sfx.enemy_hit".to_string());
+            decrement_cooldowns(&mut self.enemies[enemy_idx].rule_cooldowns);
+            decrement_cooldowns(&mut self.enemies[enemy_idx].counter_cooldowns);
+            self.enemies[enemy_idx].ai_turns_taken =
+                self.enemies[enemy_idx].ai_turns_taken.saturating_add(1);
+            self.turn_counter = self.turn_counter.saturating_add(1);
+            let (tx, ty) = target_pos.unwrap_or((
+                self.enemies[enemy_idx].x_subpx,
+                self.enemies[enemy_idx].y_subpx,
+            ));
+            self.active_lunge = Some((CombatantSide::Enemy, enemy_idx, tx, ty));
+            self.phase = BattlePhase::ActionAnim {
+                actor_name,
+                label: "Confused Strike".to_string(),
+                ticks_remaining: ACTION_ANIM_TICKS,
+            };
+            return;
+        }
+
+        let ai_def = self.enemies[enemy_idx]
+            .ai_script
+            .as_deref()
+            .and_then(|id| db.enemy_ai.get(id));
+
+        let chosen = ai_def.and_then(|def| {
+            def.turn_rules
+                .iter()
+                .enumerate()
+                .find_map(|(rule_idx, rule)| {
+                    let cd = self.enemies[enemy_idx]
+                        .rule_cooldowns
+                        .get(&rule_idx)
+                        .copied()
+                        .unwrap_or(0);
+                    (cd == 0
+                        && self.eval_ai_condition(enemy_idx, &rule.condition, None)
+                        && self.is_ai_action_eligible(enemy_idx, &rule.action))
+                    .then_some((rule_idx, rule.cooldown_turns, rule.action.clone()))
+                })
+        });
+
+        decrement_cooldowns(&mut self.enemies[enemy_idx].rule_cooldowns);
+        decrement_cooldowns(&mut self.enemies[enemy_idx].counter_cooldowns);
+
+        let (label, target_pos) = if let Some((rule_idx, cooldown, action)) = chosen {
+            if cooldown > 0 {
+                self.enemies[enemy_idx]
+                    .rule_cooldowns
+                    .insert(rule_idx, cooldown);
+            }
+            self.execute_enemy_ai_action(enemy_idx, &action, queued_sfx)
+        } else {
+            let fallback = EnemyAiAction::Attack {
+                label: "Strike".to_string(),
+                power_pct: 100,
+                element: Element::Physical,
+                target: EnemyTargetPolicy::Rotating,
+                inflicts_status: Vec::new(),
+            };
+            self.execute_enemy_ai_action(enemy_idx, &fallback, queued_sfx)
+        };
+
+        self.enemies[enemy_idx].ai_turns_taken =
+            self.enemies[enemy_idx].ai_turns_taken.saturating_add(1);
+        self.turn_counter = self.turn_counter.saturating_add(1);
+        self.active_lunge = Some((CombatantSide::Enemy, enemy_idx, target_pos.0, target_pos.1));
+        self.phase = BattlePhase::ActionAnim {
+            actor_name,
+            label,
+            ticks_remaining: ACTION_ANIM_TICKS,
+        };
+    }
+
+    /// Evaluates enemy `counter_rules` immediately after surviving a party offensive hit.
+    pub(super) fn trigger_enemy_counter(
+        &mut self,
+        enemy_idx: usize,
+        hit_element: Element,
+        db: &GameDatabase,
+        queued_sfx: &mut Vec<String>,
+    ) {
+        let Some(enemy) = self.enemies.get(enemy_idx) else {
+            return;
+        };
+        if !enemy.is_alive() || enemy.is_incapacitated() || enemy.is_confused() {
+            return;
+        }
+        let Some(ai_def) = enemy
+            .ai_script
+            .as_deref()
+            .and_then(|id| db.enemy_ai.get(id))
+        else {
+            return;
+        };
+        let chosen = ai_def
+            .counter_rules
+            .iter()
+            .enumerate()
+            .find_map(|(idx, rule)| {
+                let cd = self.enemies[enemy_idx]
+                    .counter_cooldowns
+                    .get(&idx)
+                    .copied()
+                    .unwrap_or(0);
+                (cd == 0
+                    && self.eval_ai_condition(enemy_idx, &rule.condition, Some(hit_element))
+                    && self.is_ai_action_eligible(enemy_idx, &rule.action))
+                .then_some((idx, rule.cooldown_turns, rule.action.clone()))
+            });
+
+        if let Some((rule_idx, cooldown, action)) = chosen {
+            if cooldown > 0 {
+                self.enemies[enemy_idx]
+                    .counter_cooldowns
+                    .insert(rule_idx, cooldown);
+            }
+            self.execute_enemy_ai_action(enemy_idx, &action, queued_sfx);
+        }
+    }
+
+    fn execute_enemy_ai_action(
+        &mut self,
+        enemy_idx: usize,
+        action: &EnemyAiAction,
+        queued_sfx: &mut Vec<String>,
+    ) -> (String, (i32, i32)) {
+        let caster_x = self.enemies[enemy_idx].x_subpx;
+        let caster_y = self.enemies[enemy_idx].y_subpx;
+        let caster_px = self.enemies[enemy_idx].pos_px();
+        let caster_power = self.enemies[enemy_idx].power;
+        let caster_magic = self.enemies[enemy_idx].magic;
+
+        match action {
+            EnemyAiAction::Attack {
+                label,
+                power_pct,
+                element,
+                target,
+                inflicts_status,
+            } => {
+                let targets: Vec<usize> = if *target == EnemyTargetPolicy::AllParty {
+                    self.party
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(i, p)| p.is_alive().then_some(i))
+                        .collect()
+                } else {
+                    self.pick_party_target(*target).into_iter().collect()
+                };
+                let blind_miss =
+                    is_blind_miss(&self.enemies[enemy_idx], *element, self.turn_counter);
+                let mut primary_pos = (caster_x, caster_y);
+                for (n, p_idx) in targets.into_iter().enumerate() {
+                    let target_member = &mut self.party[p_idx];
+                    if n == 0 {
+                        primary_pos = (target_member.x_subpx, target_member.y_subpx);
+                    }
+                    let def = if *element == Element::Physical {
+                        target_member.defense
+                    } else {
+                        target_member.magic_defense
+                    };
+                    let base = u32::from(caster_power) * 3 * u32::from(*power_pct) / 100;
+                    let raw = base.saturating_sub(u32::from(def)).max(1);
+                    apply_offensive_hit(
+                        target_member,
+                        false,
+                        raw,
+                        *element,
+                        inflicts_status,
+                        blind_miss,
+                        &mut self.popups,
+                        queued_sfx,
+                    );
+                }
+                queued_sfx.push("sfx.enemy_hit".to_string());
+                (label.clone(), primary_pos)
+            }
+            EnemyAiAction::Skill {
+                label,
+                power,
+                element,
+                aoe,
+                target,
+                inflicts_status,
+            } => {
+                let primary_idx = self.pick_party_target(*target);
+                let mut primary_pos = (caster_x, caster_y);
+                if let Some(p_idx) = primary_idx {
+                    let primary_px = self.party[p_idx].pos_px();
+                    primary_pos = (self.party[p_idx].x_subpx, self.party[p_idx].y_subpx);
+                    let hit_indices = if *target == EnemyTargetPolicy::AllParty {
+                        self.party
+                            .iter()
+                            .enumerate()
+                            .filter_map(|(i, p)| p.is_alive().then_some(i))
+                            .collect()
+                    } else {
+                        Self::evaluate_aoe_targets(*aoe, caster_px, primary_px, &self.party, p_idx)
+                    };
+                    let blind_miss =
+                        is_blind_miss(&self.enemies[enemy_idx], *element, self.turn_counter);
+                    let raw_base = u32::from(*power) * 2
+                        + (u32::from(caster_power) + u32::from(caster_magic)) / 2;
+                    for idx in hit_indices {
+                        let target_member = &mut self.party[idx];
+                        let def = if *element == Element::Physical {
+                            u32::from(target_member.defense)
+                        } else {
+                            (u32::from(target_member.defense)
+                                + u32::from(target_member.magic_defense))
+                                / 2
+                        };
+                        let raw = raw_base.saturating_sub(def).max(2);
+                        apply_offensive_hit(
+                            target_member,
+                            false,
+                            raw,
+                            *element,
+                            inflicts_status,
+                            blind_miss,
+                            &mut self.popups,
+                            queued_sfx,
+                        );
+                    }
+                    queued_sfx.push("sfx.tech".to_string());
+                }
+                (label.clone(), primary_pos)
+            }
+            EnemyAiAction::Heal {
+                label,
+                power,
+                target,
+            } => {
+                let indices = self.pick_enemy_ally_targets(enemy_idx, *target);
+                let mut primary_pos = (caster_x, caster_y);
+                let heal_amount = (u32::from(*power) + u32::from(caster_magic) * 2).max(1);
+                for (n, e_idx) in indices.into_iter().enumerate() {
+                    let ally = &mut self.enemies[e_idx];
+                    if !ally.is_alive() {
+                        continue;
+                    }
+                    if n == 0 {
+                        primary_pos = (ally.x_subpx, ally.y_subpx);
+                    }
+                    let gained = (ally.hp.saturating_add(heal_amount)).min(ally.max_hp) - ally.hp;
+                    ally.hp = ally.hp.saturating_add(gained);
+                    self.popups.push(DamagePopup {
+                        value: gained,
+                        kind: PopupKind::Heal,
+                        x_subpx: ally.x_subpx,
+                        y_subpx: ally.y_subpx,
+                        age_ticks: 0,
+                        max_ticks: POPUP_MAX_TICKS,
+                    });
+                }
+                queued_sfx.push("sfx.heal".to_string());
+                (label.clone(), primary_pos)
+            }
+            EnemyAiAction::Buff {
+                label,
+                statuses,
+                target,
+            } => {
+                let indices = self.pick_enemy_ally_targets(enemy_idx, *target);
+                let mut primary_pos = (caster_x, caster_y);
+                for (n, e_idx) in indices.into_iter().enumerate() {
+                    let ally = &mut self.enemies[e_idx];
+                    if !ally.is_alive() {
+                        continue;
+                    }
+                    if n == 0 {
+                        primary_pos = (ally.x_subpx, ally.y_subpx);
+                    }
+                    for &status in statuses {
+                        if apply_status(ally, status) {
+                            self.popups.push(DamagePopup {
+                                value: 0,
+                                kind: PopupKind::Status(status_short_label(status).to_string()),
+                                x_subpx: ally.x_subpx,
+                                y_subpx: ally.y_subpx,
+                                age_ticks: 0,
+                                max_ticks: POPUP_MAX_TICKS,
+                            });
+                        }
+                    }
+                }
+                queued_sfx.push("sfx.tech".to_string());
+                (label.clone(), primary_pos)
+            }
+            EnemyAiAction::ReviveMultipartPart { label, hp_pct } => {
+                let mut primary_pos = (caster_x, caster_y);
+                if let Some(part_idx) = self.first_dead_multipart_part(enemy_idx) {
+                    let part = &mut self.enemies[part_idx];
+                    let revive_hp =
+                        ((u64::from(part.max_hp) * u64::from(*hp_pct)) / 100).max(1) as u32;
+                    part.hp = revive_hp.min(part.max_hp);
+                    part.atb = 0;
+                    clear_all_statuses(part);
+                    primary_pos = (part.x_subpx, part.y_subpx);
+                    self.popups.push(DamagePopup {
+                        value: part.hp,
+                        kind: PopupKind::Heal,
+                        x_subpx: part.x_subpx,
+                        y_subpx: part.y_subpx,
+                        age_ticks: 0,
+                        max_ticks: POPUP_MAX_TICKS,
+                    });
+                    queued_sfx.push("sfx.heal".to_string());
+                }
+                (label.clone(), primary_pos)
+            }
+        }
+    }
+
+    fn eval_ai_condition(
+        &self,
+        enemy_idx: usize,
+        condition: &EnemyAiCondition,
+        hit_element: Option<Element>,
+    ) -> bool {
+        let enemy = &self.enemies[enemy_idx];
+        match condition {
+            EnemyAiCondition::Always => true,
+            EnemyAiCondition::HpBelowPct { pct } => {
+                enemy.hp.saturating_mul(100) < enemy.max_hp.saturating_mul(u32::from(*pct))
+            }
+            EnemyAiCondition::HpAtOrAbovePct { pct } => {
+                enemy.hp.saturating_mul(100) >= enemy.max_hp.saturating_mul(u32::from(*pct))
+            }
+            EnemyAiCondition::TurnModulo { every, offset } => {
+                *every > 0 && (enemy.ai_turns_taken % *every) == (*offset % *every)
+            }
+            EnemyAiCondition::AliveAlliesLessThan { count } => {
+                self.enemies.iter().filter(|e| e.is_alive()).count() < *count
+            }
+            EnemyAiCondition::MultipartPartsAlive { min } => {
+                let alive_parts = enemy
+                    .multipart_group
+                    .as_ref()
+                    .map(|group| {
+                        self.enemies
+                            .iter()
+                            .filter(|e| {
+                                e.is_alive()
+                                    && e.multipart_role == MultipartRole::Part
+                                    && e.multipart_group.as_ref() == Some(group)
+                            })
+                            .count()
+                    })
+                    .unwrap_or(0);
+                alive_parts >= *min
+            }
+            EnemyAiCondition::MultipartPartsDead => {
+                let Some(group) = &enemy.multipart_group else {
+                    return false;
+                };
+                let has_dead_part = self.enemies.iter().any(|e| {
+                    !e.is_alive()
+                        && e.multipart_role == MultipartRole::Part
+                        && e.multipart_group.as_ref() == Some(group)
+                });
+                let any_alive_part = self.enemies.iter().any(|e| {
+                    e.is_alive()
+                        && e.multipart_role == MultipartRole::Part
+                        && e.multipart_group.as_ref() == Some(group)
+                });
+                has_dead_part && !any_alive_part
+            }
+            EnemyAiCondition::OnDamaged => hit_element.is_some(),
+            EnemyAiCondition::OnPhysicalHit => hit_element == Some(Element::Physical),
+            EnemyAiCondition::OnElementHit { element } => hit_element == Some(*element),
+        }
+    }
+
+    fn is_ai_action_eligible(&self, enemy_idx: usize, action: &EnemyAiAction) -> bool {
+        match action {
+            EnemyAiAction::ReviveMultipartPart { .. } => {
+                self.first_dead_multipart_part(enemy_idx).is_some()
+            }
+            EnemyAiAction::Heal { target, .. } => self
+                .pick_enemy_ally_targets(enemy_idx, *target)
+                .into_iter()
+                .any(|i| self.enemies[i].is_alive() && self.enemies[i].hp < self.enemies[i].max_hp),
+            _ => true,
+        }
+    }
+
+    fn first_dead_multipart_part(&self, enemy_idx: usize) -> Option<usize> {
+        let group = self.enemies[enemy_idx].multipart_group.as_ref()?;
+        self.enemies.iter().position(|e| {
+            !e.is_alive()
+                && e.multipart_role == MultipartRole::Part
+                && e.multipart_group.as_ref() == Some(group)
+        })
+    }
+
+    fn pick_party_target(&self, policy: EnemyTargetPolicy) -> Option<usize> {
+        let alive: Vec<usize> = self
+            .party
+            .iter()
+            .enumerate()
+            .filter_map(|(i, p)| p.is_alive().then_some(i))
+            .collect();
+        if alive.is_empty() {
+            return None;
+        }
+        match policy {
+            EnemyTargetPolicy::LowestHp => alive.into_iter().min_by_key(|&i| self.party[i].hp),
+            EnemyTargetPolicy::HighestHp => alive.into_iter().max_by_key(|&i| self.party[i].hp),
+            _ => alive
+                .get((self.turn_counter as usize) % alive.len())
+                .copied(),
+        }
+    }
+
+    fn pick_enemy_ally_targets(&self, enemy_idx: usize, policy: EnemyTargetPolicy) -> Vec<usize> {
+        let alive: Vec<usize> = self
+            .enemies
+            .iter()
+            .enumerate()
+            .filter_map(|(i, e)| e.is_alive().then_some(i))
+            .collect();
+        if alive.is_empty() {
+            return Vec::new();
+        }
+        match policy {
+            EnemyTargetPolicy::SelfTarget => vec![enemy_idx],
+            EnemyTargetPolicy::AllEnemies => alive,
+            EnemyTargetPolicy::LowestHp => alive
+                .into_iter()
+                .min_by_key(|&i| self.enemies[i].hp)
+                .into_iter()
+                .collect(),
+            EnemyTargetPolicy::HighestHp => alive
+                .into_iter()
+                .max_by_key(|&i| self.enemies[i].hp)
+                .into_iter()
+                .collect(),
+            _ => alive
+                .get((self.turn_counter as usize) % alive.len())
+                .copied()
+                .into_iter()
+                .collect(),
+        }
+    }
+}
+
+fn decrement_cooldowns(cooldowns: &mut BTreeMap<usize, u16>) {
+    cooldowns.retain(|_, turns| {
+        *turns = turns.saturating_sub(1);
+        *turns > 0
+    });
+}

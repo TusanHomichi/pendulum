@@ -10,6 +10,7 @@ pub use battle::{
     ACTION_ANIM_TICKS, ATB_MAX, BATTLE_INTRO_TICKS, BattleCombatant, BattleError, BattleMenuFocus,
     BattleMode, BattlePhase, BattleRewards, BattleState, BattleTickOutcome, CombatantSide,
     DamagePopup, POPUP_MAX_TICKS, PendingPartyAction, PopupKind, effective_character_stats,
+    learned_single_techs, status_short_label, tech_participant_mp_cost, unlocked_combo_techs,
 };
 pub use ppu::{
     PpuPlaneBuffer, TileSheet, TileSheetData, blend_pixel, eval_cycled_palette,

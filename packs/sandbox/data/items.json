@@ -22,6 +22,14 @@
     "revive": true,
     "description": "Revives a fallen ally with up to 100 HP."
   },
+  "item.panacea": {
+    "name": "Chrono Panacea",
+    "kind": "consumable",
+    "price": 65,
+    "power": 0,
+    "cures_status": ["poison", "sleep", "blind", "slow", "chaos", "lock"],
+    "description": "Clears poison, sleep, blind, slow, chaos, and lock for one ally."
+  },
   "item.iron_blade": {
     "name": "Iron Pendulum Blade",
     "kind": "weapon",

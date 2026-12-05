@@ -6,8 +6,10 @@ pub mod settings;
 pub mod sprite;
 
 pub use data::{
-    AoeGeometry, CharacterDef, CharacterStats, DialogueEntry, DialogueTable, EnemyDef, FlagDef,
-    ItemDef, ItemKind, RecordEntry, RecordTable, ShopDef, StatusEffect, TechDef, TechKind,
+    AoeGeometry, CharacterDef, CharacterStats, DialogueEntry, DialogueTable, Element,
+    ElementAffinity, EnemyAiAction, EnemyAiCondition, EnemyAiDef, EnemyAiRule, EnemyDef,
+    EnemyTargetPolicy, FlagDef, ItemDef, ItemKind, MultipartRole, RecordEntry, RecordTable,
+    ShopDef, StatusEffect, TechDef, TechKind, TechLearnEntry,
 };
 pub use map::{ActorSpawn, BlendMode, MapDef, MapExit, MapLayer, MapSpawn, TileCell};
 pub use pack::PackManifest;
@@ -35,6 +37,10 @@ pub fn generated_schemas() -> Vec<(&'static str, String)> {
         (
             "enemies.schema.json",
             schemars::schema_for!(RecordTable<EnemyDef>),
+        ),
+        (
+            "enemy_ai.schema.json",
+            schemars::schema_for!(RecordTable<EnemyAiDef>),
         ),
         (
             "techs.schema.json",

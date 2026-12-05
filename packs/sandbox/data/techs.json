@@ -11,6 +11,19 @@
     "participants": ["hero.traveler"],
     "description": "Spinning blade strike hitting all nearby foes."
   },
+  "tech.chrono_slash": {
+    "name": "Chrono Slash",
+    "kind": "single",
+    "mp_cost": 4,
+    "power": 28,
+    "aoe": {
+      "shape": "line",
+      "width_px": 28
+    },
+    "participants": ["hero.traveler"],
+    "element": "physical",
+    "description": "Linear blade cleave cutting through aligned foes."
+  },
   "tech.spark_bolt": {
     "name": "Spark Bolt",
     "kind": "single",
@@ -21,7 +34,22 @@
       "radius_px": 48
     },
     "participants": ["hero.tinkerer"],
+    "element": "lightning",
     "description": "Arcing brass-coil discharge shocking clustered foes."
+  },
+  "tech.stasis_field": {
+    "name": "Stasis Field",
+    "kind": "single",
+    "mp_cost": 4,
+    "power": 16,
+    "aoe": {
+      "shape": "circle",
+      "radius_px": 56
+    },
+    "participants": ["hero.tinkerer"],
+    "element": "lightning",
+    "inflicts_status": ["slow"],
+    "description": "Magnetic field slowing enemy gears."
   },
   "tech.mend_pulse": {
     "name": "Mend Pulse",
@@ -34,5 +62,63 @@
     "participants": ["hero.warden"],
     "is_heal": true,
     "description": "Steady chronometric pulse restoring an ally's HP."
+  },
+  "tech.aegis_ward": {
+    "name": "Aegis Ward",
+    "kind": "single",
+    "mp_cost": 4,
+    "power": 0,
+    "aoe": {
+      "shape": "single"
+    },
+    "participants": ["hero.warden"],
+    "targets_allies": true,
+    "inflicts_status": ["protect", "barrier"],
+    "description": "Raises Protect and Barrier around one ally."
+  },
+  "tech.volt_cyclone": {
+    "name": "Volt Cyclone",
+    "kind": "dual",
+    "mp_cost": 5,
+    "participant_mp_costs": [2, 3],
+    "power": 32,
+    "aoe": {
+      "shape": "all_screen"
+    },
+    "participants": ["hero.traveler", "hero.tinkerer"],
+    "required_techs": ["tech.whirlwind", "tech.spark_bolt"],
+    "element": "lightning",
+    "description": "Rowan and Mina unleash an electrified vortex across all foes."
+  },
+  "tech.bulwark_surge": {
+    "name": "Bulwark Surge",
+    "kind": "dual",
+    "mp_cost": 5,
+    "participant_mp_costs": [2, 3],
+    "power": 45,
+    "aoe": {
+      "shape": "all_screen"
+    },
+    "participants": ["hero.traveler", "hero.warden"],
+    "required_techs": ["tech.whirlwind", "tech.mend_pulse"],
+    "is_heal": true,
+    "targets_allies": true,
+    "cures_status": ["poison", "slow"],
+    "inflicts_status": ["protect"],
+    "description": "Rowan and Kael rally the party with HP healing, cures, and Protect."
+  },
+  "tech.pendulum_convergence": {
+    "name": "Pendulum Convergence",
+    "kind": "triple",
+    "mp_cost": 8,
+    "participant_mp_costs": [2, 3, 3],
+    "power": 52,
+    "aoe": {
+      "shape": "all_screen"
+    },
+    "participants": ["hero.traveler", "hero.tinkerer", "hero.warden"],
+    "required_techs": ["tech.whirlwind", "tech.spark_bolt", "tech.mend_pulse"],
+    "element": "lightning",
+    "description": "All three companions synchronize pendulum blades, arcs, and halberd."
   }
 }

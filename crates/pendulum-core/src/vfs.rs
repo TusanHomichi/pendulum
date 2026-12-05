@@ -3,8 +3,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use pendulum_schema::{
-    CharacterDef, DialogueEntry, EnemyDef, FlagDef, ItemDef, MapDef, PackManifest, PaletteDef,
-    RecordEntry, RecordTable, ShopDef, SpriteAnimDef, TechDef,
+    CharacterDef, DialogueEntry, EnemyAiAction, EnemyAiCondition, EnemyAiDef, EnemyDef, FlagDef,
+    ItemDef, MapDef, PackManifest, PaletteDef, RecordEntry, RecordTable, ShopDef, SpriteAnimDef,
+    TechDef, TechKind,
 };
 use serde::de::DeserializeOwned;
 use thiserror::Error;
@@ -40,12 +41,26 @@ pub enum ContentError {
     MissingEntryMap(String),
     #[error("character '{character}' references missing tech '{tech}'")]
     MissingTech { character: String, tech: String },
+    #[error("character '{character}' cannot learn tech '{tech}' via TP progression")]
+    InvalidLearnableTech { character: String, tech: String },
+    #[error("tech '{tech}' requires missing tech '{required}'")]
+    MissingRequiredTech { tech: String, required: String },
+    #[error("tech '{tech}' references missing participant '{character}'")]
+    MissingTechParticipant { tech: String, character: String },
+    #[error("tech '{tech}' lists duplicate participant '{character}'")]
+    DuplicateTechParticipant { tech: String, character: String },
+    #[error("tech '{tech}' participant_mp_costs length does not match participants length")]
+    InvalidTechMpCosts { tech: String },
     #[error("character '{character}' references missing starting equipment '{item}'")]
     MissingStartingEquipment { character: String, item: String },
     #[error("character '{character}' cannot equip starting equipment '{item}'")]
     InvalidStartingEquipment { character: String, item: String },
     #[error("enemy '{enemy}' references missing item '{item}'")]
     MissingDropItem { enemy: String, item: String },
+    #[error("enemy '{enemy}' references missing AI script '{ai_script}'")]
+    MissingEnemyAi { enemy: String, ai_script: String },
+    #[error("enemy AI '{ai_script}' has invalid rule: {reason}")]
+    InvalidEnemyAi { ai_script: String, reason: String },
     #[error("shop '{shop}' references missing item '{item}'")]
     MissingShopItem { shop: String, item: String },
     #[error("script '{script}' encounter '{encounter}' references missing enemy '{enemy}'")]
@@ -82,6 +97,7 @@ pub struct GameDatabase {
     pub entry_spawn: Option<String>,
     pub characters: BTreeMap<String, CharacterDef>,
     pub enemies: BTreeMap<String, EnemyDef>,
+    pub enemy_ai: BTreeMap<String, EnemyAiDef>,
     pub techs: BTreeMap<String, TechDef>,
     pub items: BTreeMap<String, ItemDef>,
     pub shops: BTreeMap<String, ShopDef>,
@@ -183,56 +199,14 @@ impl ContentStack {
         let characters: BTreeMap<String, CharacterDef> =
             self.merge_table("data/characters.json")?;
         let enemies: BTreeMap<String, EnemyDef> = self.merge_table("data/enemies.json")?;
+        let enemy_ai: BTreeMap<String, EnemyAiDef> = self.merge_table("data/enemy_ai.json")?;
         let techs: BTreeMap<String, TechDef> = self.merge_table("data/techs.json")?;
         let items: BTreeMap<String, ItemDef> = self.merge_table("data/items.json")?;
         let shops: BTreeMap<String, ShopDef> = self.merge_table("data/shops.json")?;
         let flags = self.merge_table("data/flags.json")?;
         let dialogue = self.merge_dialogue_dir("data/dialogue")?;
 
-        for (char_id, character) in &characters {
-            for tech_id in &character.starting_techs {
-                if !techs.contains_key(tech_id) {
-                    return Err(ContentError::MissingTech {
-                        character: char_id.clone(),
-                        tech: tech_id.clone(),
-                    });
-                }
-            }
-            for item_id in &character.starting_equipment {
-                let Some(item) = items.get(item_id) else {
-                    return Err(ContentError::MissingStartingEquipment {
-                        character: char_id.clone(),
-                        item: item_id.clone(),
-                    });
-                };
-                if !can_character_equip(item, char_id) {
-                    return Err(ContentError::InvalidStartingEquipment {
-                        character: char_id.clone(),
-                        item: item_id.clone(),
-                    });
-                }
-            }
-        }
-        for (enemy_id, enemy) in &enemies {
-            for item_id in [&enemy.drop_item, &enemy.charm_item].into_iter().flatten() {
-                if !items.contains_key(item_id) {
-                    return Err(ContentError::MissingDropItem {
-                        enemy: enemy_id.clone(),
-                        item: item_id.clone(),
-                    });
-                }
-            }
-        }
-        for (shop_id, shop) in &shops {
-            for item_id in &shop.items {
-                if !items.contains_key(item_id) {
-                    return Err(ContentError::MissingShopItem {
-                        shop: shop_id.clone(),
-                        item: item_id.clone(),
-                    });
-                }
-            }
-        }
+        validate_database_tables(&characters, &enemies, &enemy_ai, &techs, &items, &shops)?;
 
         let mut maps = BTreeMap::new();
         for (_stem, path) in self.collect_dir_files("maps", "json")? {
@@ -295,6 +269,7 @@ impl ContentStack {
             entry_spawn,
             characters,
             enemies,
+            enemy_ai,
             techs,
             items,
             shops,
@@ -403,6 +378,148 @@ fn validate_script_references(
                 validate_script_references(script_id, else_ops, enemies, shops)?;
             }
             _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn validate_database_tables(
+    characters: &BTreeMap<String, CharacterDef>,
+    enemies: &BTreeMap<String, EnemyDef>,
+    enemy_ai: &BTreeMap<String, EnemyAiDef>,
+    techs: &BTreeMap<String, TechDef>,
+    items: &BTreeMap<String, ItemDef>,
+    shops: &BTreeMap<String, ShopDef>,
+) -> Result<(), ContentError> {
+    for (char_id, character) in characters {
+        for tech_id in &character.starting_techs {
+            if !techs.contains_key(tech_id) {
+                return Err(ContentError::MissingTech {
+                    character: char_id.clone(),
+                    tech: tech_id.clone(),
+                });
+            }
+        }
+        for entry in &character.learnable_techs {
+            let Some(tech) = techs.get(&entry.tech_id) else {
+                return Err(ContentError::MissingTech {
+                    character: char_id.clone(),
+                    tech: entry.tech_id.clone(),
+                });
+            };
+            if tech.kind != TechKind::Single
+                || (!tech.participants.is_empty()
+                    && !tech.participants.iter().any(|p| p == char_id))
+            {
+                return Err(ContentError::InvalidLearnableTech {
+                    character: char_id.clone(),
+                    tech: entry.tech_id.clone(),
+                });
+            }
+        }
+        for item_id in &character.starting_equipment {
+            let Some(item) = items.get(item_id) else {
+                return Err(ContentError::MissingStartingEquipment {
+                    character: char_id.clone(),
+                    item: item_id.clone(),
+                });
+            };
+            if !can_character_equip(item, char_id) {
+                return Err(ContentError::InvalidStartingEquipment {
+                    character: char_id.clone(),
+                    item: item_id.clone(),
+                });
+            }
+        }
+    }
+    for (tech_id, tech) in techs {
+        for req_id in &tech.required_techs {
+            if !techs.contains_key(req_id) {
+                return Err(ContentError::MissingRequiredTech {
+                    tech: tech_id.clone(),
+                    required: req_id.clone(),
+                });
+            }
+        }
+        let mut seen_participants = Vec::with_capacity(tech.participants.len());
+        for participant in &tech.participants {
+            if !characters.contains_key(participant) {
+                return Err(ContentError::MissingTechParticipant {
+                    tech: tech_id.clone(),
+                    character: participant.clone(),
+                });
+            }
+            if seen_participants.contains(&participant) {
+                return Err(ContentError::DuplicateTechParticipant {
+                    tech: tech_id.clone(),
+                    character: participant.clone(),
+                });
+            }
+            seen_participants.push(participant);
+        }
+        if !tech.participant_mp_costs.is_empty()
+            && tech.participant_mp_costs.len() != tech.participants.len()
+        {
+            return Err(ContentError::InvalidTechMpCosts {
+                tech: tech_id.clone(),
+            });
+        }
+    }
+    for (enemy_id, enemy) in enemies {
+        for item_id in [&enemy.drop_item, &enemy.charm_item].into_iter().flatten() {
+            if !items.contains_key(item_id) {
+                return Err(ContentError::MissingDropItem {
+                    enemy: enemy_id.clone(),
+                    item: item_id.clone(),
+                });
+            }
+        }
+        if let Some(ai_id) = &enemy.ai_script
+            && !enemy_ai.contains_key(ai_id)
+        {
+            return Err(ContentError::MissingEnemyAi {
+                enemy: enemy_id.clone(),
+                ai_script: ai_id.clone(),
+            });
+        }
+    }
+    for (ai_id, ai_def) in enemy_ai {
+        for rule in ai_def.turn_rules.iter().chain(ai_def.counter_rules.iter()) {
+            match rule.condition {
+                EnemyAiCondition::TurnModulo { every: 0, .. } => {
+                    return Err(ContentError::InvalidEnemyAi {
+                        ai_script: ai_id.clone(),
+                        reason: "turn_modulo.every must be >= 1".to_string(),
+                    });
+                }
+                EnemyAiCondition::HpBelowPct { pct } | EnemyAiCondition::HpAtOrAbovePct { pct }
+                    if pct > 100 =>
+                {
+                    return Err(ContentError::InvalidEnemyAi {
+                        ai_script: ai_id.clone(),
+                        reason: format!("HP percentage {pct} exceeds 100"),
+                    });
+                }
+                _ => {}
+            }
+            if let EnemyAiAction::ReviveMultipartPart { hp_pct, .. } = rule.action
+                && (hp_pct == 0 || hp_pct > 100)
+            {
+                return Err(ContentError::InvalidEnemyAi {
+                    ai_script: ai_id.clone(),
+                    reason: format!("revive_multipart_part hp_pct {hp_pct} must be in 1..=100"),
+                });
+            }
+        }
+    }
+    for (shop_id, shop) in shops {
+        for item_id in &shop.items {
+            if !items.contains_key(item_id) {
+                return Err(ContentError::MissingShopItem {
+                    shop: shop_id.clone(),
+                    item: item_id.clone(),
+                });
+            }
         }
     }
     Ok(())
@@ -960,5 +1077,186 @@ mod tests {
             "unexpected error: {err:?}"
         );
         let _ = fs::remove_dir_all(&mod_unknown);
+    }
+
+    #[test]
+    fn rejects_invalid_learnable_tech_combo_refs_and_enemy_ai_rules() {
+        let base_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join("packs/sandbox");
+
+        let check_err =
+            |label: &str, rel_path: &str, json: &str, pred: &dyn Fn(&ContentError) -> bool| {
+                let mod_dir = temp_dir(label);
+                fs::create_dir_all(mod_dir.join("data")).unwrap();
+                fs::write(
+                    mod_dir.join("pack.json"),
+                    r#"{
+                  "id": "invalid_mod",
+                  "name": "Invalid Mod",
+                  "version": "0.1.0",
+                  "author": "Test",
+                  "dependencies": ["sandbox"]
+                }"#,
+                )
+                .unwrap();
+                fs::write(mod_dir.join(rel_path), json).unwrap();
+                let err = ContentStack::mount([&base_dir, &mod_dir])
+                    .expect("mount")
+                    .load_database()
+                    .expect_err("invalid mod must fail database load");
+                let _ = fs::remove_dir_all(&mod_dir);
+                assert!(pred(&err), "{label} produced unexpected error: {err:?}");
+            };
+
+        check_err(
+            "invalid-learnable-dual",
+            "data/characters.json",
+            r#"{
+              "hero.traveler": {
+                "name": "Rowan",
+                "sprite": "sprites/traveler",
+                "base_stats": {
+                  "hp": 96, "mp": 14, "power": 12, "speed": 12,
+                  "magic": 8, "defense": 10, "magic_defense": 8
+                },
+                "starting_techs": ["tech.whirlwind"],
+                "learnable_techs": [{ "tech_id": "tech.volt_cyclone", "tp_required": 4 }],
+                "starting_equipment": ["item.iron_blade"]
+              }
+            }"#,
+            &|e| matches!(e, ContentError::InvalidLearnableTech { character, tech } if character == "hero.traveler" && tech == "tech.volt_cyclone"),
+        );
+
+        check_err(
+            "missing-required-tech",
+            "data/techs.json",
+            r#"{
+              "tech.bad_combo": {
+                "name": "Bad Combo",
+                "kind": "dual",
+                "mp_cost": 4,
+                "power": 20,
+                "aoe": { "shape": "single" },
+                "participants": ["hero.traveler", "hero.tinkerer"],
+                "required_techs": ["tech.nonexistent"]
+              }
+            }"#,
+            &|e| matches!(e, ContentError::MissingRequiredTech { tech, required } if tech == "tech.bad_combo" && required == "tech.nonexistent"),
+        );
+
+        check_err(
+            "missing-participant",
+            "data/techs.json",
+            r#"{
+              "tech.bad_combo": {
+                "name": "Bad Combo",
+                "kind": "dual",
+                "mp_cost": 4,
+                "power": 20,
+                "aoe": { "shape": "single" },
+                "participants": ["hero.traveler", "hero.nobody"]
+              }
+            }"#,
+            &|e| matches!(e, ContentError::MissingTechParticipant { tech, character } if tech == "tech.bad_combo" && character == "hero.nobody"),
+        );
+
+        check_err(
+            "duplicate-participant",
+            "data/techs.json",
+            r#"{
+              "tech.bad_combo": {
+                "name": "Bad Combo",
+                "kind": "dual",
+                "mp_cost": 4,
+                "power": 20,
+                "aoe": { "shape": "single" },
+                "participants": ["hero.traveler", "hero.traveler"]
+              }
+            }"#,
+            &|e| matches!(e, ContentError::DuplicateTechParticipant { tech, character } if tech == "tech.bad_combo" && character == "hero.traveler"),
+        );
+
+        check_err(
+            "invalid-mp-costs",
+            "data/techs.json",
+            r#"{
+              "tech.bad_combo": {
+                "name": "Bad Combo",
+                "kind": "dual",
+                "mp_cost": 4,
+                "participant_mp_costs": [2],
+                "power": 20,
+                "aoe": { "shape": "single" },
+                "participants": ["hero.traveler", "hero.tinkerer"]
+              }
+            }"#,
+            &|e| matches!(e, ContentError::InvalidTechMpCosts { tech } if tech == "tech.bad_combo"),
+        );
+
+        check_err(
+            "missing-enemy-ai",
+            "data/enemies.json",
+            r#"{
+              "enemy.bad": {
+                "name": "Bad",
+                "sprite": "sprites/beetle",
+                "stats": { "hp": 20, "mp": 0, "power": 5, "speed": 5, "magic": 2, "defense": 3, "magic_defense": 3 },
+                "exp": 1,
+                "gold": 1,
+                "tech_points": 1,
+                "ai_script": "ai.nonexistent"
+              }
+            }"#,
+            &|e| matches!(e, ContentError::MissingEnemyAi { enemy, ai_script } if enemy == "enemy.bad" && ai_script == "ai.nonexistent"),
+        );
+
+        check_err(
+            "invalid-enemy-ai-modulo",
+            "data/enemy_ai.json",
+            r#"{
+              "ai.bad": {
+                "turn_rules": [
+                  {
+                    "condition": { "kind": "turn_modulo", "every": 0, "offset": 0 },
+                    "action": { "kind": "attack" }
+                  }
+                ]
+              }
+            }"#,
+            &|e| matches!(e, ContentError::InvalidEnemyAi { ai_script, .. } if ai_script == "ai.bad"),
+        );
+
+        check_err(
+            "invalid-enemy-ai-pct",
+            "data/enemy_ai.json",
+            r#"{
+              "ai.bad": {
+                "turn_rules": [
+                  {
+                    "condition": { "kind": "hp_below_pct", "pct": 120 },
+                    "action": { "kind": "attack" }
+                  }
+                ]
+              }
+            }"#,
+            &|e| matches!(e, ContentError::InvalidEnemyAi { ai_script, .. } if ai_script == "ai.bad"),
+        );
+
+        check_err(
+            "invalid-enemy-ai-revive-pct",
+            "data/enemy_ai.json",
+            r#"{
+              "ai.bad": {
+                "turn_rules": [
+                  {
+                    "condition": { "kind": "always" },
+                    "action": { "kind": "revive_multipart_part", "label": "Fix", "hp_pct": 0 }
+                  }
+                ]
+              }
+            }"#,
+            &|e| matches!(e, ContentError::InvalidEnemyAi { ai_script, .. } if ai_script == "ai.bad"),
+        );
     }
 }

@@ -1,5 +1,7 @@
-use pendulum_core::{EquipmentSlot, WorldSim};
-use pendulum_schema::CharacterStats;
+use pendulum_core::{EquipmentSlot, WorldSim, tech_participant_mp_cost};
+use pendulum_schema::{CharacterStats, TechKind};
+
+use crate::battle_ui::format_tech_mp_cost;
 
 use crate::menu_state::{
     FieldMenuState, MenuFocus, MenuTab, PartyChoice, ShopTab, ShopUiState, clamp_idx, party_choices,
@@ -253,10 +255,60 @@ fn render_techs_tab(menu: &FieldMenuState, sim: &WorldSim) -> String {
         for (idx, tech_id) in techs.iter().enumerate() {
             let marker = if sel_tech == Some(idx) { ">" } else { " " };
             if let Some(t) = sim.db().techs.get(tech_id) {
-                let kind_tag = if t.is_heal { "Heal" } else { "Battle" };
+                let kind_tag = if t.is_heal {
+                    "Heal"
+                } else if t.targets_allies {
+                    "Buff"
+                } else {
+                    "Battle"
+                };
                 lines.push(format!(
                     "{marker} {:<16} {:>2} MP  [{kind_tag}]  {}",
-                    t.name, t.mp_cost, t.description
+                    t.name,
+                    tech_participant_mp_cost(t, 0, true),
+                    t.description
+                ));
+            }
+        }
+    }
+
+    let current_tp = sim.party_vitals(hero_id).map_or(0, |v| v.tech_points);
+    for (tech_id, tp_req, unlocked) in sim.character_learnable_progress(hero_id) {
+        if !unlocked && let Some(t) = sim.db().techs.get(&tech_id) {
+            lines.push(format!(
+                "  Next Tech: {} (requires {tp_req} TP; current {current_tp} TP)",
+                t.name
+            ));
+        }
+    }
+
+    let combos = sim.active_party_combo_techs();
+    if !combos.is_empty() {
+        lines.push(String::new());
+        lines.push("Active Party Combos:".to_string());
+        for combo_id in combos {
+            if let Some(t) = sim.db().techs.get(&combo_id) {
+                let kind_badge = match t.kind {
+                    TechKind::Dual => "DUAL",
+                    TechKind::Triple => "TRIPLE",
+                    TechKind::Single => "SINGLE",
+                };
+                let actors: Vec<&str> = t
+                    .participants
+                    .iter()
+                    .map(|id| {
+                        sim.db()
+                            .characters
+                            .get(id)
+                            .map_or(id.as_str(), |c| c.name.as_str())
+                    })
+                    .collect();
+                lines.push(format!(
+                    "  [{kind_badge}] {} ({} | {}) - {}",
+                    t.name,
+                    actors.join("+"),
+                    format_tech_mp_cost(t),
+                    t.description
                 ));
             }
         }
@@ -505,4 +557,88 @@ fn format_stat_deltas(cur: CharacterStats, next: CharacterStats) -> String {
         fmt("MDF", cur.magic_defense, next.magic_defense),
     ]
     .join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::Path;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    use pendulum_core::ContentStack;
+
+    use super::*;
+
+    #[test]
+    fn legacy_combo_mp_cost_renders_single_aggregate_amount_in_menu_and_battle_hud() {
+        let sandbox = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join("packs/sandbox");
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock after epoch")
+            .as_nanos();
+        let overlay = std::env::temp_dir().join(format!("pendulum-legacy-combo-{nanos}"));
+        let save_dir = std::env::temp_dir().join(format!("pendulum-legacy-combo-saves-{nanos}"));
+        fs::create_dir_all(overlay.join("data")).expect("create overlay data");
+        fs::write(
+            overlay.join("pack.json"),
+            r#"{
+              "id": "legacy_combo_overlay",
+              "name": "Legacy Combo Overlay",
+              "version": "0.1.0",
+              "author": "Test",
+              "dependencies": ["sandbox"]
+            }"#,
+        )
+        .expect("write pack.json");
+        fs::write(
+            overlay.join("data/techs.json"),
+            r#"{
+              "tech.legacy_dual": {
+                "name": "Legacy Dual",
+                "kind": "dual",
+                "mp_cost": 6,
+                "power": 40,
+                "aoe": { "shape": "single" },
+                "participants": ["hero.traveler", "hero.tinkerer"],
+                "required_techs": ["tech.whirlwind", "tech.spark_bolt"],
+                "element": "lightning",
+                "description": "Legacy combo."
+              }
+            }"#,
+        )
+        .expect("write techs.json");
+
+        let stack = ContentStack::mount([&sandbox, &overlay]).expect("mount overlay");
+        let db = stack.load_database().expect("load overlay db");
+        let mut sim = WorldSim::new(db).expect("boot sim");
+        let mut save = sim.to_save_data();
+        save.party = vec!["hero.traveler".to_string(), "hero.tinkerer".to_string()];
+        save.roster = save.party.clone();
+        sim.restore_save(&save).expect("restore party");
+
+        let mut menu = FieldMenuState::new(&save_dir);
+        menu.open_default();
+        menu.switch_tab(1); // Equip
+        menu.switch_tab(1); // Techs
+        assert_eq!(menu.tab, MenuTab::Techs);
+
+        let (_, body, _) = render_field_menu(&menu, &sim);
+        assert!(body.contains("(Rowan+Mina | 6 MP)"), "body:\n{body}");
+        assert!(!body.contains("6+6 MP"), "body:\n{body}");
+        assert!(body.contains("(Rowan+Mina | 2+3 MP)"), "body:\n{body}");
+
+        assert_eq!(
+            format_tech_mp_cost(&sim.db().techs["tech.legacy_dual"]),
+            "6 MP"
+        );
+        assert_eq!(
+            format_tech_mp_cost(&sim.db().techs["tech.volt_cyclone"]),
+            "2+3 MP"
+        );
+
+        let _ = fs::remove_dir_all(&overlay);
+        let _ = fs::remove_dir_all(&save_dir);
+    }
 }
