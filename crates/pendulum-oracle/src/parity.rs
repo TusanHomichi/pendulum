@@ -281,7 +281,9 @@ pub fn run_battle_math_parity(
         oracle.step_frame(0, max_instructions_per_frame)?;
 
         let oracle_kind = oracle.bus().peek_u8(layout.out_outcome_kind_addr);
-        let oracle_amount = u32::from(oracle.bus().peek_u16(layout.out_amount_addr));
+        let oracle_lo = u32::from(oracle.bus().peek_u16(layout.out_amount_addr));
+        let oracle_hi = u32::from(oracle.bus().peek_u16(layout.out_amount_addr + 2));
+        let oracle_amount = oracle_lo | (oracle_hi << 16);
 
         let (core_kind, core_amount) = evaluate_core_battle_math(case);
         if oracle_kind != core_kind {

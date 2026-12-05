@@ -184,6 +184,29 @@ impl Cpu65816 {
         }
     }
 
+    fn wrap_dp_emulation(&self) -> bool {
+        self.emulation && (self.d & 0x00FF) == 0
+    }
+
+    fn dp_indexed_addr(&self, off: u32, idx: u32) -> u32 {
+        if self.wrap_dp_emulation() {
+            u32::from(self.d & 0xFF00) | ((off + idx) & 0xFF)
+        } else {
+            (u32::from(self.d) + off + idx) & 0xFFFF
+        }
+    }
+
+    fn read_dp_ptr16(&self, bus: &mut SnesBus, dp: u32) -> u32 {
+        let lo = u32::from(bus.read_u8(dp));
+        let hi_addr = if self.wrap_dp_emulation() {
+            (dp & 0xFF00) | ((dp + 1) & 0xFF)
+        } else {
+            (dp + 1) & 0xFFFF
+        };
+        let hi = u32::from(bus.read_u8(hi_addr));
+        lo | (hi << 8)
+    }
+
     fn resolve_addr(&mut self, bus: &mut SnesBus, mode: AddrMode, width_bytes: u16) -> (u32, bool) {
         let mut indexed_penalty = false;
         let addr = match mode {
@@ -198,11 +221,11 @@ impl Cpu65816 {
             }
             AddrMode::DpX => {
                 let off = u32::from(self.fetch_u8(bus));
-                (u32::from(self.d) + off + u32::from(self.eff_x())) & 0xFFFF
+                self.dp_indexed_addr(off, u32::from(self.eff_x()))
             }
             AddrMode::DpY => {
                 let off = u32::from(self.fetch_u8(bus));
-                (u32::from(self.d) + off + u32::from(self.eff_y())) & 0xFFFF
+                self.dp_indexed_addr(off, u32::from(self.eff_y()))
             }
             AddrMode::Abs => {
                 let off = u32::from(self.fetch_u16(bus));
@@ -224,12 +247,12 @@ impl Cpu65816 {
             AddrMode::LongX => (self.fetch_u24(bus) + u32::from(self.eff_x())) & 0xFF_FFFF,
             AddrMode::DpInd => {
                 let dp = (u32::from(self.d) + u32::from(self.fetch_u8(bus))) & 0xFFFF;
-                let ptr = u32::from(bus.read_u16(dp));
+                let ptr = self.read_dp_ptr16(bus, dp);
                 (u32::from(self.dbr) << 16) | ptr
             }
             AddrMode::DpIndY => {
                 let dp = (u32::from(self.d) + u32::from(self.fetch_u8(bus))) & 0xFFFF;
-                let ptr = u32::from(bus.read_u16(dp));
+                let ptr = self.read_dp_ptr16(bus, dp);
                 let sum = ptr + u32::from(self.eff_y());
                 indexed_penalty = !self.is_8bit_xy() || (ptr & 0xFF00) != (sum & 0xFF00);
                 ((u32::from(self.dbr) << 16) + sum) & 0xFF_FFFF
@@ -483,12 +506,18 @@ impl Cpu65816 {
     }
 
     fn sbc_bcd16(&mut self, operand: u16) {
+        let a = self.a;
         let mut res = 0u16;
         let mut borrow = 1i16 - i16::from((self.p & FLAG_C) != 0);
+        let mut v_flag = false;
         for shift in [0u32, 4, 8, 12] {
-            let da = ((self.a >> shift) & 0xF) as i16;
+            let da = ((a >> shift) & 0xF) as i16;
             let db = ((operand >> shift) & 0xF) as i16;
             let mut d = da - db - borrow;
+            if shift == 12 {
+                let bin_hi = ((d as u16) & 0xF) << 12;
+                v_flag = ((a ^ operand) & (a ^ bin_hi) & 0x8000) != 0;
+            }
             if d < 0 {
                 d += 10;
                 borrow = 1;
@@ -499,6 +528,7 @@ impl Cpu65816 {
         }
         self.a = res;
         self.set_flag(FLAG_C, borrow == 0);
+        self.set_flag(FLAG_V, v_flag);
         self.update_nz16(res);
     }
 

@@ -100,6 +100,13 @@ impl Asm65816 {
         self.abs16_fixups.push((patch_at, target_label.to_string()));
     }
 
+    fn jsr_abs_label(&mut self, target_label: &str) {
+        self.bytes.push(0x20);
+        let patch_at = self.bytes.len();
+        self.bytes.extend_from_slice(&[0, 0]);
+        self.abs16_fixups.push((patch_at, target_label.to_string()));
+    }
+
     fn finish(mut self) -> Vec<u8> {
         for (pos, target) in self.rel8_fixups {
             let target_pc = *self
@@ -397,8 +404,8 @@ pub fn build_battle_math_test_rom() -> Vec<u8> {
     nmi.jmp_abs_label("nmi_end");
     nmi.label("run_math");
 
-    // Clear trigger flag and compute power * 3 via 5A22 hardware multiplier ($4202/$4203)
-    // plus high-byte shifted term: power_lo * 3 + ((power_hi * 3) << 8).
+    // Clear trigger flag and compute full 32-bit `power * 3` into DP ($10=lo, $12=hi)
+    // via 5A22 hardware multiplier ($4202/$4203): power_lo * 3 + ((power_hi * 3) << 8).
     nmi.op_u8(0xA9, 0);
     nmi.op_u24(0x8F, BATTLE_LAYOUT.trigger_flag_addr);
 
@@ -417,24 +424,35 @@ pub fn build_battle_math_test_rom() -> Vec<u8> {
     nmi.op_u16(0x8D, 0x4203);
     nmi.op_u8(0xC2, 0x20); // 16-bit A
     nmi.op_u16(0xAD, 0x4216); // hi * 3
-    nmi.op(0xEB); // XBA -> (hi * 3) << 8 (supports power up to ~20,000)
+    nmi.op(0xEB); // XBA -> hi byte in bits 0..7, lo byte in bits 8..15
+    nmi.op_u8(0x85, 0x12);
     nmi.op_u16(0x29, 0xFF00);
-    nmi.op(0x18);
-    nmi.op_u8(0x65, 0x10); // raw = power * 3 in A
+    nmi.op(0x18); // CLC
+    nmi.op_u8(0x65, 0x10); // low 16 bits of power * 3 (carry sets high word carry)
+    nmi.op_u8(0x85, 0x10); // DP $10 = raw_lo
+    nmi.op_u8(0xA5, 0x12);
+    nmi.op_u16(0x29, 0x00FF); // AND preserves Carry
+    nmi.op_u16(0x69, 0x0000); // ADC #0 -> high 16 bits of power * 3
+    nmi.op_u8(0x85, 0x12); // DP $12 = raw_hi
 
-    // raw = raw.saturating_sub(defense).max(1)
-    nmi.op_u24(0xCF, BATTLE_LAYOUT.target_defense_addr);
-    nmi.branch(0x90, "clamp_raw_one"); // BCC if raw < defense
-    nmi.branch(0xF0, "clamp_raw_one"); // BEQ if raw == defense
+    // 32-bit raw = raw.saturating_sub(defense).max(1)
     nmi.op(0x38); // SEC
+    nmi.op_u8(0xA5, 0x10);
     nmi.op_u24(0xEF, BATTLE_LAYOUT.target_defense_addr);
-    nmi.branch(0x80, "have_raw");
+    nmi.op_u8(0x85, 0x10);
+    nmi.op_u8(0xA5, 0x12);
+    nmi.op_u16(0xE9, 0x0000);
+    nmi.op_u8(0x85, 0x12);
+    nmi.branch(0x90, "clamp_raw_one"); // BCC if borrow (raw < defense)
+    nmi.op_u8(0x05, 0x10); // ORA $10 -> Z=1 iff raw == 0
+    nmi.branch(0xD0, "have_raw");
 
     nmi.label("clamp_raw_one");
     nmi.op_u16(0xA9, 1);
+    nmi.op_u8(0x85, 0x10);
+    nmi.op_u8(0x64, 0x12); // STZ $12
 
     nmi.label("have_raw");
-    nmi.op_u8(0x85, 0x12); // DP $12 = raw (>= 1)
 
     // Switch to 8-bit check on affinity code ($7E1005):
     // 0=Normal, 1=Weak, 2=Resist, 3=Immune, 4=Absorb
@@ -449,10 +467,12 @@ pub fn build_battle_math_test_rom() -> Vec<u8> {
     nmi.op_u8(0xC9, 2);
     nmi.branch(0xF0, "is_resist");
 
-    // Normal
+    // Normal: dmg = raw (32-bit $14/$16)
     nmi.op_u8(0xC2, 0x20);
+    nmi.op_u8(0xA5, 0x10);
+    nmi.op_u8(0x85, 0x14);
     nmi.op_u8(0xA5, 0x12);
-    nmi.op_u8(0x85, 0x14); // DP $14 = dmg
+    nmi.op_u8(0x85, 0x16);
     nmi.branch(0x80, "chk_protect");
 
     nmi.label("is_immune");
@@ -461,31 +481,36 @@ pub fn build_battle_math_test_rom() -> Vec<u8> {
     nmi.op_u8(0xC2, 0x20);
     nmi.op_u16(0xA9, 0);
     nmi.op_u24(0x8F, BATTLE_LAYOUT.out_amount_addr);
+    nmi.op_u24(0x8F, BATTLE_LAYOUT.out_amount_addr + 2);
     nmi.jmp_abs_label("nmi_end_16");
 
     nmi.label("is_absorb");
     nmi.op_u8(0xA9, 2);
     nmi.op_u24(0x8F, BATTLE_LAYOUT.out_outcome_kind_addr);
     nmi.op_u8(0xC2, 0x20);
-    nmi.op_u8(0xA5, 0x12);
+    nmi.op_u8(0xA5, 0x10);
     nmi.op_u24(0x8F, BATTLE_LAYOUT.out_amount_addr);
+    nmi.op_u8(0xA5, 0x12);
+    nmi.op_u24(0x8F, BATTLE_LAYOUT.out_amount_addr + 2);
     nmi.jmp_abs_label("nmi_end_16");
 
     nmi.label("is_weak");
     nmi.op_u8(0xC2, 0x20);
-    nmi.op_u8(0xA5, 0x12);
+    nmi.op_u8(0xA5, 0x10);
     nmi.op(0x0A); // ASL A
     nmi.op_u8(0x85, 0x14);
+    nmi.op_u8(0xA5, 0x12);
+    nmi.op(0x2A); // ROL A
+    nmi.op_u8(0x85, 0x16);
     nmi.branch(0x80, "chk_protect");
 
     nmi.label("is_resist");
     nmi.op_u8(0xC2, 0x20);
-    nmi.op_u8(0xA5, 0x12);
-    nmi.op(0x4A); // LSR A
-    nmi.branch(0xD0, "resist_nz");
-    nmi.op_u16(0xA9, 1);
-    nmi.label("resist_nz");
+    nmi.op_u8(0xA5, 0x10);
     nmi.op_u8(0x85, 0x14);
+    nmi.op_u8(0xA5, 0x12);
+    nmi.op_u8(0x85, 0x16);
+    nmi.jsr_abs_label("halve_dmg_32");
 
     // Protect: only when element_code == 0 and protect == 1
     nmi.label("chk_protect");
@@ -495,12 +520,7 @@ pub fn build_battle_math_test_rom() -> Vec<u8> {
     nmi.op_u24(0xAF, BATTLE_LAYOUT.target_protect_addr);
     nmi.branch(0xF0, "chk_core");
     nmi.op_u8(0xC2, 0x20);
-    nmi.op_u8(0xA5, 0x14);
-    nmi.op(0x4A);
-    nmi.branch(0xD0, "prot_nz");
-    nmi.op_u16(0xA9, 1);
-    nmi.label("prot_nz");
-    nmi.op_u8(0x85, 0x14);
+    nmi.jsr_abs_label("halve_dmg_32");
     nmi.branch(0x80, "chk_core");
 
     // Barrier: when element_code != 0 and barrier == 1
@@ -508,12 +528,7 @@ pub fn build_battle_math_test_rom() -> Vec<u8> {
     nmi.op_u24(0xAF, BATTLE_LAYOUT.target_barrier_addr);
     nmi.branch(0xF0, "chk_core");
     nmi.op_u8(0xC2, 0x20);
-    nmi.op_u8(0xA5, 0x14);
-    nmi.op(0x4A);
-    nmi.branch(0xD0, "bar_nz");
-    nmi.op_u16(0xA9, 1);
-    nmi.label("bar_nz");
-    nmi.op_u8(0x85, 0x14);
+    nmi.jsr_abs_label("halve_dmg_32");
 
     // Core protection: when core_protected == 1
     nmi.label("chk_core");
@@ -521,12 +536,7 @@ pub fn build_battle_math_test_rom() -> Vec<u8> {
     nmi.op_u24(0xAF, BATTLE_LAYOUT.core_protected_addr);
     nmi.branch(0xF0, "emit_dmg");
     nmi.op_u8(0xC2, 0x20);
-    nmi.op_u8(0xA5, 0x14);
-    nmi.op(0x4A);
-    nmi.branch(0xD0, "core_nz");
-    nmi.op_u16(0xA9, 1);
-    nmi.label("core_nz");
-    nmi.op_u8(0x85, 0x14);
+    nmi.jsr_abs_label("halve_dmg_32");
 
     nmi.label("emit_dmg");
     nmi.op_u8(0xE2, 0x20);
@@ -535,12 +545,26 @@ pub fn build_battle_math_test_rom() -> Vec<u8> {
     nmi.op_u8(0xC2, 0x20);
     nmi.op_u8(0xA5, 0x14);
     nmi.op_u24(0x8F, BATTLE_LAYOUT.out_amount_addr);
+    nmi.op_u8(0xA5, 0x16);
+    nmi.op_u24(0x8F, BATTLE_LAYOUT.out_amount_addr + 2);
 
     nmi.label("nmi_end_16");
     nmi.op_u8(0xE2, 0x20);
     nmi.label("nmi_end");
     nmi.op_u16(0xAD, 0x4210);
     nmi.op(0x40);
+
+    // Subroutine: 32-bit ($16:$14) = (($16:$14) >> 1).max(1) in 16-bit A mode.
+    nmi.label("halve_dmg_32");
+    nmi.op_u8(0x46, 0x16); // LSR $16
+    nmi.op_u8(0x66, 0x14); // ROR $14
+    nmi.op_u8(0xA5, 0x14);
+    nmi.op_u8(0x05, 0x16); // ORA $16
+    nmi.branch(0xD0, "halve_done");
+    nmi.op_u16(0xA9, 1);
+    nmi.op_u8(0x85, 0x14);
+    nmi.label("halve_done");
+    nmi.op(0x60); // RTS
     let nmi_bytes = nmi.finish();
 
     build_hirom_4mb(

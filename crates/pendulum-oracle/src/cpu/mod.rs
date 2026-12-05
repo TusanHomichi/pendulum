@@ -762,4 +762,105 @@ mod tests {
         }
         assert_eq!(deltas, expected_clocks);
     }
+
+    #[test]
+    fn wraps_direct_page_indexed_and_indirect_pointers_in_emulation_mode() {
+        let code: [u8; 19] = [
+            0xA2, 0x02, // LDX #$02
+            0xB5, 0xFE, // LDA $FE,X -> emulation $0000 = 0x02 (not $0100 = 0x03)
+            0xA0, 0x02, // LDY #$02
+            0xB6, 0xFF, // LDX $FF,Y -> emulation $0001 = 0xCC (not $0101 = 0xDD)
+            0xB2, 0xFF, // LDA ($FF) -> ptr at $FF/$00 = $0234 => 0x5A (not $0334)
+            0xA0, 0x01, // LDY #$01
+            0xB1, 0xFF, // LDA ($FF),Y -> $0234 + 1 = $0235 => 0x6B (not $0335)
+            0x18, 0xFB, // CLC; XCE -> native mode
+            0xE2, 0x30, // SEP #$30 -> 8-bit A/X/Y, D=$0000
+            // Next 4 bytes appended below: LDX #$02; LDA $FE,X -> native $0100 = 0x03
+            0xEA,
+        ];
+        let mut full = code[..18].to_vec();
+        full.extend_from_slice(&[0xA2, 0x02, 0xB5, 0xFE]);
+
+        let mut bus = test_bus_with_reset(0x8000, &full);
+        bus.write_u8(0x00_0000, 0x02);
+        bus.write_u8(0x00_0100, 0x03);
+        bus.write_u8(0x00_0001, 0xCC);
+        bus.write_u8(0x00_0101, 0xDD);
+        bus.write_u8(0x00_00FF, 0x34);
+        bus.write_u8(0x00_0234, 0x5A);
+        bus.write_u8(0x00_0334, 0x99);
+        bus.write_u8(0x00_0235, 0x6B);
+        bus.write_u8(0x00_0335, 0x77);
+
+        let mut cpu = Cpu65816::default();
+        cpu.reset(&mut bus);
+
+        cpu.step(&mut bus).expect("LDX #2");
+        cpu.step(&mut bus).expect("LDA $FE,X (emu)");
+        assert_eq!(cpu.a & 0xFF, 0x02, "emulation DpX must wrap within page");
+
+        cpu.step(&mut bus).expect("LDY #2");
+        cpu.step(&mut bus).expect("LDX $FF,Y (emu)");
+        assert_eq!(cpu.x & 0xFF, 0xCC, "emulation DpY must wrap within page");
+
+        cpu.step(&mut bus).expect("LDA ($FF) (emu)");
+        assert_eq!(cpu.a & 0xFF, 0x5A, "emulation DpInd pointer must wrap");
+
+        cpu.step(&mut bus).expect("LDY #1");
+        cpu.step(&mut bus).expect("LDA ($FF),Y (emu)");
+        assert_eq!(cpu.a & 0xFF, 0x6B, "emulation DpIndY pointer must wrap");
+
+        for _ in 0..5 {
+            cpu.step(&mut bus).expect("native step");
+        }
+        assert!(!cpu.emulation);
+        assert_eq!(cpu.a & 0xFF, 0x03, "native DpX must cross into $0100");
+    }
+
+    #[test]
+    fn sets_overflow_flag_for_16bit_decimal_subtraction() {
+        let code: [u8; 28] = [
+            0x18, 0xFB, // CLC; XCE -> native
+            0xC2, 0x30, // REP #$30 -> 16-bit A/X/Y
+            0xF8, // SED -> decimal mode
+            // Case 1: $8000 - $0001 = $7999, C=1, V=1
+            0xB8, // CLV
+            0x38, // SEC
+            0xA9, 0x00, 0x80, // LDA #$8000
+            0xE9, 0x01, 0x00, // SBC #$0001
+            // Case 2: $5000 - $2000 = $3000, C=1, V=0 (clears prior V!)
+            0x38, // SEC
+            0xA9, 0x00, 0x50, // LDA #$5000
+            0xE9, 0x00, 0x20, // SBC #$2000
+            // Case 3: $7999 - $8000 = $9999, C=0, V=1
+            0x38, // SEC
+            0xA9, 0x99, 0x79, // LDA #$7999
+            0xE9, 0x00, 0x80, // SBC #$8000
+            0xEA, // pad
+        ];
+        let mut bus = test_bus_with_reset(0x8000, &code[..27]);
+        let mut cpu = Cpu65816::default();
+        cpu.reset(&mut bus);
+
+        for _ in 0..8 {
+            cpu.step(&mut bus).expect("case 1");
+        }
+        assert_eq!(cpu.a, 0x7999);
+        assert_ne!(cpu.p & FLAG_C, 0);
+        assert_ne!(cpu.p & FLAG_V, 0, "expected V=1 on $8000 - $0001");
+
+        for _ in 0..3 {
+            cpu.step(&mut bus).expect("case 2");
+        }
+        assert_eq!(cpu.a, 0x3000);
+        assert_ne!(cpu.p & FLAG_C, 0);
+        assert_eq!(cpu.p & FLAG_V, 0, "expected V=0 on $5000 - $2000");
+
+        for _ in 0..3 {
+            cpu.step(&mut bus).expect("case 3");
+        }
+        assert_eq!(cpu.a, 0x9999);
+        assert_eq!(cpu.p & FLAG_C, 0);
+        assert_ne!(cpu.p & FLAG_V, 0, "expected V=1 on $7999 - $8000");
+    }
 }

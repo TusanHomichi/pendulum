@@ -124,6 +124,66 @@ mod tests {
     }
 
     #[test]
+    fn battle_math_parity_preserves_full_width_u32_damage_above_16bit() {
+        let mut battle_oracle = SnesOracle::from_hirom_bytes(build_battle_math_test_rom());
+        battle_oracle.boot(DEFAULT_BOOT_MAX_STEPS).expect("boot");
+
+        let high_power_cases = vec![
+            BattleMathCase {
+                label: "power_30000_normal".to_string(),
+                attacker_power: 30_000,
+                target_defense: 100,
+                element: pendulum_schema::Element::Physical,
+                affinity: pendulum_schema::ElementAffinity::Normal,
+                protect: false,
+                barrier: false,
+                core_protected: false,
+            },
+            BattleMathCase {
+                label: "power_65535_weak".to_string(),
+                attacker_power: 65_535,
+                target_defense: 0,
+                element: pendulum_schema::Element::Lightning,
+                affinity: pendulum_schema::ElementAffinity::Weak,
+                protect: false,
+                barrier: false,
+                core_protected: false,
+            },
+            BattleMathCase {
+                label: "power_65535_absorb".to_string(),
+                attacker_power: 65_535,
+                target_defense: 500,
+                element: pendulum_schema::Element::Shadow,
+                affinity: pendulum_schema::ElementAffinity::Absorb,
+                protect: false,
+                barrier: false,
+                core_protected: false,
+            },
+            BattleMathCase {
+                label: "power_40000_protect_core".to_string(),
+                attacker_power: 40_000,
+                target_defense: 1_000,
+                element: pendulum_schema::Element::Physical,
+                affinity: pendulum_schema::ElementAffinity::Normal,
+                protect: true,
+                barrier: false,
+                core_protected: true,
+            },
+        ];
+
+        let report = run_battle_math_parity(
+            &mut battle_oracle,
+            &high_power_cases,
+            &battle_math_memory_map(),
+            ParityTolerance::default(),
+            DEFAULT_FRAME_MAX_STEPS,
+        )
+        .expect("run high power battle math");
+        assert!(report.is_clean(), "{}", report.format_summary());
+        assert_eq!(report.checks_passed, 4);
+    }
+
+    #[test]
     fn oracle_is_strictly_dev_only_and_excluded_from_shipped_crates() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         for shipped in [

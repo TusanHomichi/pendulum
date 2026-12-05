@@ -52,6 +52,7 @@ pub struct BattleMathMemoryMap {
     pub core_protected_addr: u32,
     pub trigger_flag_addr: u32,
     pub out_outcome_kind_addr: u32,
+    /// 4-byte little-endian unsigned (`u32`) damage/heal output address.
     pub out_amount_addr: u32,
 }
 
