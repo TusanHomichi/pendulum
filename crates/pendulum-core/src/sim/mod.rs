@@ -285,6 +285,14 @@ impl WorldSim {
     pub fn restore_save(&mut self, save: &SaveData) -> Result<(), SimError> {
         validate_save_for_db(save, &self.db)?;
         self.flags = save.flags.clone();
+        self.enter_map(&save.map_id, None)?;
+        self.tick = save.tick;
+        self.player_x_subpx = save.player_x_subpx;
+        self.player_y_subpx = save.player_y_subpx;
+        self.prev_player_x_subpx = save.player_x_subpx;
+        self.prev_player_y_subpx = save.player_y_subpx;
+        self.facing = save.facing;
+        self.flags = save.flags.clone();
         let mut party = Vec::new();
         for id in &save.party {
             if !party.contains(id) && party.len() < MAX_PARTY_SIZE {
@@ -302,14 +310,6 @@ impl WorldSim {
             }
         }
         self.roster = roster;
-        self.enter_map(&save.map_id, None)?;
-        self.tick = save.tick;
-        self.player_x_subpx = save.player_x_subpx;
-        self.player_y_subpx = save.player_y_subpx;
-        self.prev_player_x_subpx = save.player_x_subpx;
-        self.prev_player_y_subpx = save.player_y_subpx;
-        self.facing = save.facing;
-        self.flags = save.flags.clone();
         self.inventory = save
             .inventory
             .iter()

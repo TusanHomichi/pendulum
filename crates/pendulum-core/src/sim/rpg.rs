@@ -1029,4 +1029,35 @@ mod tests {
         assert_eq!(v.mp, 14);
         assert_eq!(sim.item_count("item.phoenix_elixir"), 0);
     }
+
+    #[test]
+    fn restore_save_preserves_party_and_roster_when_map_init_mutates_party() {
+        let mut sim = WorldSim::new(test_db()).expect("boot sim");
+        sim.swap_party_member("pc_3", 1)
+            .expect("swap pc_3 into slot 1");
+        sim.remove_from_active_party("pc_2")
+            .expect("remove pc_2 from active party");
+        assert_eq!(sim.party(), &["pc_0", "pc_3"]);
+        assert_eq!(sim.roster(), &["pc_0", "pc_1", "pc_2", "pc_3"]);
+        assert_eq!(sim.followers().len(), 1);
+
+        let save = sim.to_save_data();
+        let mut reloaded = WorldSim::new(test_db()).expect("boot fresh sim");
+        reloaded.restore_save(&save).expect("restore save");
+        assert_eq!(reloaded.party(), &["pc_0", "pc_3"]);
+        assert_eq!(reloaded.roster(), &["pc_0", "pc_1", "pc_2", "pc_3"]);
+        assert_eq!(reloaded.followers().len(), 1);
+
+        let mut solo_save = save;
+        solo_save.party = vec!["pc_0".to_string()];
+        solo_save.roster = vec!["pc_0".to_string()];
+        solo_save.party_vitals.retain(|id, _| id == "pc_0");
+        solo_save.equipment.retain(|id, _| id == "pc_0");
+
+        let mut solo = WorldSim::new(test_db()).expect("boot third sim");
+        solo.restore_save(&solo_save).expect("restore solo save");
+        assert_eq!(solo.party(), &["pc_0"]);
+        assert_eq!(solo.roster(), &["pc_0"]);
+        assert!(solo.followers().is_empty());
+    }
 }
