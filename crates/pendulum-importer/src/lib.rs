@@ -21,7 +21,10 @@ pub use rom::{
     HIROM_4MB_SIZE, RomError, RomImage, RomInfo, SMC_HEADER_SIZE, US_V1_CHECKSUM, US_V1_COMPLEMENT,
     US_V1_SHA256,
 };
-pub use sprites::{ExtractedSprites, extract_sprites};
+pub use sprites::{
+    ENEMY_GFX_PACKET_COUNT, ENEMY_GFX_PACKET_STRIDE, ENEMY_GFX_PACKETS_OFFSET, ExtractedSprites,
+    extract_enemy_sprite_anims, extract_sprites,
+};
 pub use tables::{
     extract_characters, extract_enemies, extract_items, extract_shops, extract_techs,
 };

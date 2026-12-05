@@ -26,6 +26,14 @@ pub const SPRITE_ANIM_DURS_PTRS_OFFSET: usize = 0x24_2800;
 /// Number of sprites with animation clips.
 pub const SPRITE_ANIM_COUNT: usize = 194;
 
+/// Verified US v1.0 file offset of 10-byte enemy graphics packet records
+/// (`[gfx_slot, asm_slot, palette_slot, anim_slot, ...]`).
+pub const ENEMY_GFX_PACKETS_OFFSET: usize = 0x24_F600;
+/// Number of enemy graphics packet entries.
+pub const ENEMY_GFX_PACKET_COUNT: usize = 256;
+/// Byte stride of each enemy graphics packet entry.
+pub const ENEMY_GFX_PACKET_STRIDE: usize = 10;
+
 const BANK_24_BASE: usize = 0x24_0000;
 const PC_BYTE_LENGTHS: [usize; PC_SPRITE_COUNT] = [36160, 31808, 38080, 33728, 27456, 35840, 29376];
 const DIRECTIONS: [&str; 4] = ["down", "up", "left", "right"];
@@ -81,9 +89,73 @@ pub fn extract_sprites(
         });
 
         if idx < SPRITE_ANIM_COUNT
-            && let Some(anim) = extract_sprite_anim(rom, idx, &id, width, height)?
+            && let Some(anim) = extract_sprite_anim(
+                rom,
+                SpriteAnimTarget {
+                    id: &id,
+                    sheet_id: &id,
+                    anim_idx: idx,
+                    asm_idx: idx,
+                    pal_idx: idx,
+                    sheet_w: width,
+                    sheet_h: height,
+                    emit_when_empty: false,
+                },
+            )?
         {
             out.anims.push(anim);
+        }
+    }
+
+    Ok(out)
+}
+
+/// Extracts [`SpriteAnimDef`] records (`enemy_NNN`) linking each enemy record
+/// to its graphics sheet, palette, and directional clips via the enemy graphics packet table.
+pub fn extract_enemy_sprite_anims(
+    rom: &RomImage,
+    enemy_indices: impl IntoIterator<Item = usize>,
+    sheets: &[IndexedImage],
+) -> Result<Vec<SpriteAnimDef>, ImportError> {
+    let sheet_dims: BTreeMap<&str, (u32, u32)> = sheets
+        .iter()
+        .map(|s| (s.id.as_str(), (s.width, s.height)))
+        .collect();
+    let mut out = Vec::new();
+
+    for enemy_idx in enemy_indices {
+        if enemy_idx >= ENEMY_GFX_PACKET_COUNT {
+            continue;
+        }
+        let pkt = rom.slice(
+            ENEMY_GFX_PACKETS_OFFSET + enemy_idx * ENEMY_GFX_PACKET_STRIDE,
+            ENEMY_GFX_PACKET_STRIDE,
+        )?;
+        let gfx_idx = usize::from(pkt[0]);
+        let asm_idx = usize::from(pkt[1]);
+        let pal_idx = usize::from(pkt[2]);
+        let anim_idx = usize::from(pkt[3]);
+
+        let sheet_id = sprite_id(gfx_idx);
+        let Some(&(sheet_w, sheet_h)) = sheet_dims.get(sheet_id.as_str()) else {
+            continue;
+        };
+
+        let id = format!("enemy_{enemy_idx:03}");
+        if let Some(anim) = extract_sprite_anim(
+            rom,
+            SpriteAnimTarget {
+                id: &id,
+                sheet_id: &sheet_id,
+                anim_idx,
+                asm_idx,
+                pal_idx,
+                sheet_w,
+                sheet_h,
+                emit_when_empty: true,
+            },
+        )? {
+            out.push(anim);
         }
     }
 
@@ -128,62 +200,37 @@ fn load_sprite_tiles_raw(
     }
 }
 
-fn extract_sprite_anim(
-    rom: &RomImage,
-    idx: usize,
-    id: &str,
+struct SpriteAnimTarget<'a> {
+    id: &'a str,
+    sheet_id: &'a str,
+    anim_idx: usize,
+    asm_idx: usize,
+    pal_idx: usize,
     sheet_w: u32,
     sheet_h: u32,
+    emit_when_empty: bool,
+}
+
+fn extract_sprite_anim(
+    rom: &RomImage,
+    target: SpriteAnimTarget<'_>,
 ) -> Result<Option<SpriteAnimDef>, ImportError> {
-    let frames_start = usize::from(rom.read_u16(SPRITE_ANIM_FRAMES_PTRS_OFFSET + idx * 2)?);
-    let frames_next = usize::from(rom.read_u16(SPRITE_ANIM_FRAMES_PTRS_OFFSET + (idx + 1) * 2)?);
-    let durs_start = usize::from(rom.read_u16(SPRITE_ANIM_DURS_PTRS_OFFSET + idx * 2)?);
+    let clips = extract_directional_clips(
+        rom,
+        target.anim_idx,
+        target.asm_idx,
+        target.sheet_w,
+        target.sheet_h,
+    )?;
 
-    let frames_end = if idx + 1 < SPRITE_ANIM_COUNT && frames_next > frames_start {
-        frames_next
-    } else {
-        // Last entry or unpopulated sentinel: derive clip length up to 1024 bytes when valid.
-        if frames_next > frames_start && frames_next <= 0xA800 {
-            frames_next
-        } else {
-            return Ok(None);
-        }
-    };
-
-    if frames_start < 0x3000 || frames_end > 0xA800 || durs_start < 0xA800 {
-        return Ok(None);
-    }
-    let total_frame_bytes = frames_end - frames_start;
-    let dir_len = total_frame_bytes / 4;
-    if dir_len == 0 {
-        return Ok(None);
-    }
-
-    let frames_off = BANK_24_BASE + frames_start;
-    let durs_off = BANK_24_BASE + durs_start;
-    if durs_off + dir_len > rom.bytes().len() || frames_off + dir_len * 4 > rom.bytes().len() {
-        return Ok(None);
-    }
-
-    let durs = rom.slice(durs_off, dir_len)?;
-    let asm_base = resolve_asm_base(rom, idx)?;
-
-    let mut clips = BTreeMap::new();
-    for (dir_idx, dir_name) in DIRECTIONS.iter().enumerate() {
-        let dir_frames = rom.slice(frames_off + dir_idx * dir_len, dir_len)?;
-        parse_directional_clips(
-            rom, asm_base, dir_frames, durs, dir_name, sheet_w, sheet_h, &mut clips,
-        )?;
-    }
-
-    if clips.is_empty() {
+    if clips.is_empty() && !target.emit_when_empty {
         return Ok(None);
     }
 
     Ok(Some(SpriteAnimDef {
-        id: id.to_string(),
-        sheet: format!("assets/sprites/{id}.png"),
-        palette: Some(format!("spr_{idx:03}")),
+        id: target.id.to_string(),
+        sheet: format!("assets/sprites/{}.png", target.sheet_id),
+        palette: Some(format!("spr_{:03}", target.pal_idx)),
         hitbox: Some(SpriteHitbox {
             x: -8,
             y: -12,
@@ -192,6 +239,57 @@ fn extract_sprite_anim(
         }),
         clips,
     }))
+}
+
+fn extract_directional_clips(
+    rom: &RomImage,
+    anim_idx: usize,
+    asm_idx: usize,
+    sheet_w: u32,
+    sheet_h: u32,
+) -> Result<BTreeMap<String, SpriteClip>, ImportError> {
+    let mut clips = BTreeMap::new();
+    if anim_idx >= SPRITE_ANIM_COUNT {
+        return Ok(clips);
+    }
+
+    let frames_start = usize::from(rom.read_u16(SPRITE_ANIM_FRAMES_PTRS_OFFSET + anim_idx * 2)?);
+    let frames_next =
+        usize::from(rom.read_u16(SPRITE_ANIM_FRAMES_PTRS_OFFSET + (anim_idx + 1) * 2)?);
+    let durs_start = usize::from(rom.read_u16(SPRITE_ANIM_DURS_PTRS_OFFSET + anim_idx * 2)?);
+
+    let frames_end = if frames_next > frames_start && frames_next <= 0xA800 {
+        frames_next
+    } else {
+        return Ok(clips);
+    };
+
+    if frames_start < 0x3000 || durs_start < 0xA800 {
+        return Ok(clips);
+    }
+    let total_frame_bytes = frames_end - frames_start;
+    let dir_len = total_frame_bytes / 4;
+    if dir_len == 0 {
+        return Ok(clips);
+    }
+
+    let frames_off = BANK_24_BASE + frames_start;
+    let durs_off = BANK_24_BASE + durs_start;
+    if durs_off + dir_len > rom.bytes().len() || frames_off + dir_len * 4 > rom.bytes().len() {
+        return Ok(clips);
+    }
+
+    let durs = rom.slice(durs_off, dir_len)?;
+    let asm_base = resolve_asm_base(rom, asm_idx)?;
+
+    for (dir_idx, dir_name) in DIRECTIONS.iter().enumerate() {
+        let dir_frames = rom.slice(frames_off + dir_idx * dir_len, dir_len)?;
+        parse_directional_clips(
+            rom, asm_base, dir_frames, durs, dir_name, sheet_w, sheet_h, &mut clips,
+        )?;
+    }
+
+    Ok(clips)
 }
 
 fn resolve_asm_base(rom: &RomImage, idx: usize) -> Result<Option<usize>, ImportError> {
@@ -384,5 +482,80 @@ mod tests {
         let json = serde_json::to_string(anim).expect("serialize anim");
         let parsed: SpriteAnimDef = serde_json::from_str(&json).expect("roundtrip anim");
         assert_eq!(&parsed, anim);
+    }
+
+    #[test]
+    fn extracts_enemy_sprite_anims_from_graphics_packets() {
+        let mut bytes = vec![0u8; HIROM_4MB_SIZE];
+
+        // PC 0 uncompressed 4bpp tile at 0x1272C0 (SNES 0xD272C0).
+        bytes[SPRITE_GFX_PTRS_OFFSET..SPRITE_GFX_PTRS_OFFSET + 3]
+            .copy_from_slice(&[0xC0, 0x72, 0xD2]);
+        bytes[0x12_72C0] = 0xAA;
+
+        // NPC/enemy sheet slot 79 (spr_079) LZSS 4bpp tile at 0x290000 (SNES 0xE90000).
+        let mut tile = [0u8; 32];
+        tile[0] = 0x55;
+        let lz = wrap_lzss_literals(&tile);
+        bytes[0x29_0000..0x29_0000 + lz.len()].copy_from_slice(&lz);
+        bytes[SPRITE_GFX_PTRS_OFFSET + 79 * 3..SPRITE_GFX_PTRS_OFFSET + 79 * 3 + 3]
+            .copy_from_slice(&[0x00, 0x00, 0xE9]);
+
+        // Distinct frame assembly slot 34 at 0x1C3000 (SNES 0xDC3000).
+        bytes[SPRITE_ASM_PTRS_OFFSET + 34 * 3..SPRITE_ASM_PTRS_OFFSET + 34 * 3 + 3]
+            .copy_from_slice(&[0x00, 0x30, 0xDC]);
+        let f2 = 0x1C_3000 + 2 * 40;
+        bytes[f2..f2 + 2].copy_from_slice(&0x8003u16.to_le_bytes());
+        bytes[f2 + 32] = (-4i8) as u8;
+        bytes[f2 + 33] = (-10i8) as u8;
+
+        // Distinct animation slot 26 (4 dirs x 4 bytes: frames 0x3100..0x3110, durs 0xA820).
+        bytes[SPRITE_ANIM_FRAMES_PTRS_OFFSET + 26 * 2..SPRITE_ANIM_FRAMES_PTRS_OFFSET + 26 * 2 + 2]
+            .copy_from_slice(&0x3100u16.to_le_bytes());
+        bytes[SPRITE_ANIM_FRAMES_PTRS_OFFSET + 27 * 2..SPRITE_ANIM_FRAMES_PTRS_OFFSET + 27 * 2 + 2]
+            .copy_from_slice(&0x3110u16.to_le_bytes());
+        bytes[SPRITE_ANIM_DURS_PTRS_OFFSET + 26 * 2..SPRITE_ANIM_DURS_PTRS_OFFSET + 26 * 2 + 2]
+            .copy_from_slice(&0xA820u16.to_le_bytes());
+        bytes[0x24_3100..0x24_3102].copy_from_slice(&[0x02, 0xFF]);
+        bytes[0x24_3104..0x24_3106].copy_from_slice(&[0x02, 0xFF]);
+        bytes[0x24_3108..0x24_310A].copy_from_slice(&[0x02, 0xFF]);
+        bytes[0x24_310C..0x24_310E].copy_from_slice(&[0x02, 0xFF]);
+        bytes[0x24_A820] = 9;
+
+        // Enemy 0 packet -> gfx=79 (spr_079), asm=34, pal=16 (spr_016), anim=26.
+        let p0 = ENEMY_GFX_PACKETS_OFFSET;
+        bytes[p0..p0 + 4].copy_from_slice(&[79, 34, 16, 26]);
+
+        // Enemy 1 packet -> gfx=0 (pc_0), asm=0, pal=215, anim=193 (no anim clips, still links sheet).
+        let p1 = ENEMY_GFX_PACKETS_OFFSET + ENEMY_GFX_PACKET_STRIDE;
+        bytes[p1..p1 + 4].copy_from_slice(&[0, 0, 215, 193]);
+
+        // Enemy 2 packet -> gfx=120 (unexported sheet) -> skipped cleanly.
+        let p2 = ENEMY_GFX_PACKETS_OFFSET + 2 * ENEMY_GFX_PACKET_STRIDE;
+        bytes[p2..p2 + 4].copy_from_slice(&[120, 0, 0, 0]);
+
+        let rom = RomImage::from_bytes(bytes).expect("synthetic rom");
+        let extracted = extract_sprites(&rom, &[]).expect("extract sprites");
+        let enemy_anims = extract_enemy_sprite_anims(&rom, [0, 1, 2], &extracted.sheets)
+            .expect("extract enemy anims");
+
+        assert_eq!(enemy_anims.len(), 2);
+
+        let e0 = &enemy_anims[0];
+        assert_eq!(e0.id, "enemy_000");
+        assert_eq!(e0.sheet, "assets/sprites/spr_079.png");
+        assert_eq!(e0.palette.as_deref(), Some("spr_016"));
+        let frame = &e0.clips["idle_down"].frames[0];
+        assert_eq!(frame.x, 24);
+        assert!(frame.flip_y);
+        assert_eq!(frame.offset_x, -4);
+        assert_eq!(frame.offset_y, -10);
+        assert_eq!(frame.duration_ticks, 9);
+
+        let e1 = &enemy_anims[1];
+        assert_eq!(e1.id, "enemy_001");
+        assert_eq!(e1.sheet, "assets/sprites/pc_0.png");
+        assert_eq!(e1.palette.as_deref(), Some("spr_215"));
+        assert!(e1.clips.is_empty());
     }
 }

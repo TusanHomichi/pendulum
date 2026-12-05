@@ -11,7 +11,7 @@ use crate::graphics::{
 use crate::lzss::LzssError;
 use crate::maps::extract_maps;
 use crate::rom::{RomError, RomImage};
-use crate::sprites::extract_sprites;
+use crate::sprites::{extract_enemy_sprite_anims, extract_sprites};
 use crate::tables::{
     extract_characters, extract_enemies, extract_items, extract_shops, extract_techs,
 };
@@ -90,7 +90,17 @@ pub fn export_base_pack(
     let (l12_assemblies, l3_assemblies) = extract_tile_assemblies(rom)?;
     let tilesets = extract_tilesets(rom, &location_palettes)?;
     let font_8x8 = extract_font_8x8(rom)?;
-    let sprites = extract_sprites(rom, &sprite_palettes)?;
+    let mut sprites = extract_sprites(rom, &sprite_palettes)?;
+    let enemy_indices: Vec<usize> = enemies
+        .0
+        .keys()
+        .filter_map(|id| id.strip_prefix("enemy_")?.parse::<usize>().ok())
+        .collect();
+    sprites.anims.extend(extract_enemy_sprite_anims(
+        rom,
+        enemy_indices,
+        &sprites.sheets,
+    )?);
     let maps = extract_maps(rom, &l12_assemblies, &l3_assemblies)?;
 
     let data_dir = out_dir.join("data");
@@ -231,8 +241,8 @@ mod tests {
     use crate::maps::{LOCATION_TABLE_OFFSET, MAP_PTRS_OFFSET};
     use crate::rom::HIROM_4MB_SIZE;
     use crate::sprites::{
-        SPRITE_ANIM_DURS_PTRS_OFFSET, SPRITE_ANIM_FRAMES_PTRS_OFFSET, SPRITE_ASM_PTRS_OFFSET,
-        SPRITE_GFX_PTRS_OFFSET,
+        ENEMY_GFX_PACKETS_OFFSET, SPRITE_ANIM_DURS_PTRS_OFFSET, SPRITE_ANIM_FRAMES_PTRS_OFFSET,
+        SPRITE_ASM_PTRS_OFFSET, SPRITE_GFX_PTRS_OFFSET,
     };
     use crate::tilesets::tests::wrap_lzss_literals;
     use crate::tilesets::{
@@ -331,6 +341,27 @@ mod tests {
         bytes[0x24_3000..0x24_3002].copy_from_slice(&[0x00, 0xFF]);
         bytes[0x24_A800] = 6;
 
+        // Enemy sheet slot 79 (spr_079) + assembly 34 + anim 26 + enemy_000 packet -> spr_016 pal.
+        let mut enemy_tile = [0u8; 32];
+        enemy_tile[0] = 0x55;
+        let lz_enemy = wrap_lzss_literals(&enemy_tile);
+        bytes[0x29_0000..0x29_0000 + lz_enemy.len()].copy_from_slice(&lz_enemy);
+        bytes[SPRITE_GFX_PTRS_OFFSET + 79 * 3..SPRITE_GFX_PTRS_OFFSET + 79 * 3 + 3]
+            .copy_from_slice(&[0x00, 0x00, 0xE9]);
+        bytes[SPRITE_ASM_PTRS_OFFSET + 34 * 3..SPRITE_ASM_PTRS_OFFSET + 34 * 3 + 3]
+            .copy_from_slice(&[0x00, 0x30, 0xDC]);
+        bytes[0x1C_3000] = 0x01;
+        bytes[SPRITE_ANIM_FRAMES_PTRS_OFFSET + 26 * 2..SPRITE_ANIM_FRAMES_PTRS_OFFSET + 26 * 2 + 2]
+            .copy_from_slice(&0x3100u16.to_le_bytes());
+        bytes[SPRITE_ANIM_FRAMES_PTRS_OFFSET + 27 * 2..SPRITE_ANIM_FRAMES_PTRS_OFFSET + 27 * 2 + 2]
+            .copy_from_slice(&0x3110u16.to_le_bytes());
+        bytes[SPRITE_ANIM_DURS_PTRS_OFFSET + 26 * 2..SPRITE_ANIM_DURS_PTRS_OFFSET + 26 * 2 + 2]
+            .copy_from_slice(&0xA820u16.to_le_bytes());
+        bytes[0x24_3100..0x24_3102].copy_from_slice(&[0x00, 0xFF]);
+        bytes[0x24_A820] = 8;
+        bytes[ENEMY_GFX_PACKETS_OFFSET..ENEMY_GFX_PACKETS_OFFSET + 4]
+            .copy_from_slice(&[79, 34, 16, 26]);
+
         // Raw map 1 (16x16 L1/L2) at 0x2A0000, bound to location 0 (bounds 0..3 x 0..3).
         // Map 0 stays unpopulated so untouched location slots skip cleanly.
         let mut raw_map = vec![0u8; 6 + 256 * 2];
@@ -398,14 +429,16 @@ mod tests {
         assert_eq!(summary.sprite_palettes, 256);
         assert_eq!(summary.tilesets, 2);
         assert_eq!(summary.fonts, 1);
-        assert_eq!(summary.sprites, 1);
-        assert_eq!(summary.sprite_anims, 1);
+        assert_eq!(summary.sprites, 2);
+        assert_eq!(summary.sprite_anims, 2);
         assert_eq!(summary.maps, 1);
 
         assert!(out_dir.join("assets/tilesets/ts_l12_000.png").is_file());
         assert!(out_dir.join("assets/tilesets/ts_l3_00.png").is_file());
         assert!(out_dir.join("assets/fonts/font_8x8.png").is_file());
         assert!(out_dir.join("assets/sprites/pc_0.png").is_file());
+        assert!(out_dir.join("assets/sprites/spr_079.png").is_file());
+        assert!(out_dir.join("assets/sprites/enemy_000.anim.json").is_file());
 
         // Standalone mount without sandbox pack.
         let stack = ContentStack::mount([&out_dir]).expect("mount standalone exported pack");
@@ -421,6 +454,17 @@ mod tests {
         assert!(db.palettes.contains_key("spr_000"));
         assert!(db.sprite_anims.contains_key("pc_0"));
         assert!(db.maps.contains_key("loc_000"));
+
+        let enemy = &db.enemies["enemy_000"];
+        let enemy_anim = db
+            .sprite_anims
+            .get(&enemy.sprite)
+            .expect("enemy_000 sprite anim linked");
+        assert_eq!(enemy_anim.sheet, "assets/sprites/spr_079.png");
+        assert!(stack.resolve_file(&enemy_anim.sheet).is_some());
+        assert_eq!(enemy_anim.palette.as_deref(), Some("spr_016"));
+        assert!(db.palettes.contains_key("spr_016"));
+        assert!(enemy_anim.clips.contains_key("idle_down"));
 
         let sim = WorldSim::new(db).expect("boot standalone WorldSim");
         assert_eq!(sim.current_map().id, "loc_000");
