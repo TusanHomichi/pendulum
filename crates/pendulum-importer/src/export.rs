@@ -145,7 +145,12 @@ pub fn export_base_pack(
     let audio_sfx_dir = assets_dir.join("audio/sfx");
     let maps_dir = out_dir.join("maps");
 
+    let manifest_path = out_dir.join("pack.json");
+    let manifest_tmp = out_dir.join("pack.json.tmp");
+
     create_dir(&data_dir)?;
+    remove_if_exists(&manifest_path)?;
+    remove_if_exists(&manifest_tmp)?;
     reset_dir(&dialogue_dir)?;
     reset_dir(&palettes_dir)?;
     reset_dir(&tilesets_dir)?;
@@ -155,15 +160,6 @@ pub fn export_base_pack(
     reset_dir(&audio_sfx_dir)?;
     reset_dir(&maps_dir)?;
 
-    let mut manifest = base_pack_manifest(rom.info());
-    manifest.entry_map = maps
-        .iter()
-        .find(|m| m.id == "loc_001")
-        .or_else(|| maps.first())
-        .map(|m| m.id.clone());
-    manifest.entry_spawn = manifest.entry_map.as_ref().map(|_| "default".to_string());
-
-    write_json(&out_dir.join("pack.json"), &manifest)?;
     write_json(&data_dir.join("characters.json"), &characters)?;
     write_json(&data_dir.join("enemies.json"), &enemies)?;
     write_json(&data_dir.join("techs.json"), &techs)?;
@@ -241,6 +237,20 @@ pub fn export_base_pack(
         write_json(&maps_dir.join(format!("{}.json", map.id)), map)?;
     }
 
+    let mut manifest = base_pack_manifest(rom.info());
+    manifest.entry_map = maps
+        .iter()
+        .find(|m| m.id == "loc_001")
+        .or_else(|| maps.first())
+        .map(|m| m.id.clone());
+    manifest.entry_spawn = manifest.entry_map.as_ref().map(|_| "default".to_string());
+
+    write_json(&manifest_tmp, &manifest)?;
+    fs::rename(&manifest_tmp, &manifest_path).map_err(|source| ImportError::Io {
+        path: manifest_path,
+        source,
+    })?;
+
     Ok(ExportSummary {
         characters: characters.0.len(),
         enemies: enemies.0.len(),
@@ -277,6 +287,16 @@ fn reset_dir(path: &Path) -> Result<(), ImportError> {
         })?;
     }
     create_dir(path)
+}
+
+fn remove_if_exists(path: &Path) -> Result<(), ImportError> {
+    if path.exists() {
+        fs::remove_file(path).map_err(|source| ImportError::Io {
+            path: path.to_path_buf(),
+            source,
+        })?;
+    }
+    Ok(())
 }
 
 fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), ImportError> {
@@ -534,6 +554,8 @@ mod tests {
         assert!(out_dir.join("assets/audio/sfx/sfx_bank_1.bin").is_file());
         assert!(out_dir.join("assets/audio/sfx/sfx_samples.brr").is_file());
         assert!(out_dir.join("assets/audio/sfx/sfx_banks.json").is_file());
+        assert!(out_dir.join("pack.json").is_file());
+        assert!(!out_dir.join("pack.json.tmp").exists());
 
         // Standalone mount without sandbox pack.
         let stack = ContentStack::mount([&out_dir]).expect("mount standalone exported pack");

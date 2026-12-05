@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use bevy::prelude::*;
 use pendulum_core::{ContentStack, WorldSim};
 use pendulum_importer::{ExportOptions, RomImage, export_base_pack};
+use pendulum_schema::PackManifest;
 
 use crate::settings_store::SettingsState;
 use crate::world::SimResource;
@@ -58,6 +59,30 @@ struct LauncherListText;
 #[derive(Component)]
 struct LauncherStatusText;
 
+/// Returns `true` when `pack_dir` contains a valid `pack.json` and entry map file.
+pub fn has_bootable_manifest(pack_dir: &Path) -> bool {
+    let Ok(text) = fs::read_to_string(pack_dir.join("pack.json")) else {
+        return false;
+    };
+    let Ok(manifest) = serde_json::from_str::<PackManifest>(&text) else {
+        return false;
+    };
+    let maps_dir = pack_dir.join("maps");
+    if let Some(entry_map) = manifest.entry_map {
+        return maps_dir.join(format!("{entry_map}.json")).is_file();
+    }
+    fs::read_dir(maps_dir).is_ok_and(|entries| {
+        entries.flatten().any(|entry| {
+            let path = entry.path();
+            path.is_file()
+                && path
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+        })
+    })
+}
+
 /// Resolves initial content pack directories and whether the first-launch overlay opens on boot.
 pub fn select_startup_packs(
     explicit_packs: &[PathBuf],
@@ -67,10 +92,42 @@ pub fn select_startup_packs(
     if !explicit_packs.is_empty() {
         return (explicit_packs.to_vec(), false);
     }
-    if base_dir.join("pack.json").is_file() {
+    if has_bootable_manifest(base_dir) {
         return (vec![base_dir.to_path_buf()], false);
     }
     (vec![sandbox_dir.to_path_buf()], true)
+}
+
+fn mount_sim(pack_dirs: &[PathBuf]) -> Result<(ContentStack, WorldSim), String> {
+    let stack = ContentStack::mount(pack_dirs).map_err(|err| err.to_string())?;
+    let db = stack.load_database().map_err(|err| err.to_string())?;
+    let sim = WorldSim::new(db).map_err(|err| err.to_string())?;
+    Ok((stack, sim))
+}
+
+/// Mounts the startup packs and falls back to `sandbox_dir` with recovery UI if `base_dir` fails.
+pub fn boot_startup_sim(
+    explicit_packs: &[PathBuf],
+    base_dir: &Path,
+    sandbox_dir: &Path,
+) -> Result<(ContentStack, WorldSim, bool, Option<String>), String> {
+    let (pack_dirs, open_launcher) = select_startup_packs(explicit_packs, base_dir, sandbox_dir);
+    if !explicit_packs.is_empty() || open_launcher {
+        let (stack, sim) = mount_sim(&pack_dirs)?;
+        return Ok((stack, sim, open_launcher, None));
+    }
+
+    match mount_sim(&pack_dirs) {
+        Ok((stack, sim)) => Ok((stack, sim, false, None)),
+        Err(base_err) => {
+            let (stack, sim) = mount_sim(&[sandbox_dir.to_path_buf()])?;
+            let notice = format!(
+                "Base pack at '{}' could not be loaded ({base_err}); opened launcher for recovery.",
+                base_dir.display()
+            );
+            Ok((stack, sim, true, Some(notice)))
+        }
+    }
 }
 
 /// Scans `dirs` non-recursively for valid 4 MiB `.sfc`/`.smc` HiROM images.
@@ -144,9 +201,9 @@ impl LauncherState {
         state
     }
 
-    /// Re-scans the ROM folder and refreshes whether `base_dir/pack.json` exists.
+    /// Re-scans the ROM folder and refreshes whether `base_dir` holds a bootable pack.
     pub fn rescan(&mut self) {
-        self.base_ready = self.base_dir.join("pack.json").is_file();
+        self.base_ready = has_bootable_manifest(&self.base_dir);
         self.candidates = scan_rom_candidates(&[self.rom_dir.clone(), PathBuf::from(".")]);
         let row_count = self.rows().len();
         if row_count > 0 && self.selected_row >= row_count {
@@ -179,6 +236,16 @@ impl LauncherState {
                 self.rom_dir.display()
             )
         };
+    }
+
+    /// Marks the base pack invalid and displays a startup recovery notice in the launcher.
+    pub fn apply_recovery_notice(&mut self, notice: String) {
+        self.base_ready = false;
+        let row_count = self.rows().len();
+        if row_count > 0 && self.selected_row >= row_count {
+            self.selected_row = row_count - 1;
+        }
+        self.status_message = notice;
     }
 
     /// Returns ordered launcher menu rows and their associated actions.
@@ -361,9 +428,7 @@ fn handle_launcher_input(
 }
 
 fn apply_pack_switch(pack_dirs: &[PathBuf], sim_res: &mut SimResource) -> Result<(), String> {
-    let stack = ContentStack::mount(pack_dirs).map_err(|err| err.to_string())?;
-    let db = stack.load_database().map_err(|err| err.to_string())?;
-    let sim = WorldSim::new(db).map_err(|err| err.to_string())?;
+    let (stack, sim) = mount_sim(pack_dirs)?;
     sim_res.sim = sim;
     sim_res.stack = stack;
     sim_res.rendered_map_id.clear();
@@ -417,6 +482,7 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     use pendulum_importer::HIROM_4MB_SIZE;
+    use pendulum_schema::{MapDef, MapSpawn};
 
     use super::*;
 
@@ -428,6 +494,53 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("pendulum-launcher-{tag}-{nanos}"));
         fs::create_dir_all(&dir).expect("create temp test dir");
         dir
+    }
+
+    fn write_minimal_pack(dir: &Path, id: &str) {
+        fs::create_dir_all(dir.join("maps")).unwrap();
+        let manifest = PackManifest {
+            id: id.to_string(),
+            name: format!("Test {id}"),
+            version: "0.1.0".to_string(),
+            author: "Test".to_string(),
+            description: String::new(),
+            schema_version: 1,
+            replaces_base: false,
+            dependencies: Vec::new(),
+            entry_map: Some("room".to_string()),
+            entry_spawn: Some("default".to_string()),
+        };
+        let map = MapDef {
+            id: "room".to_string(),
+            name: "Room".to_string(),
+            width: 1,
+            height: 1,
+            tile_size: 16,
+            tileset: None,
+            palette: None,
+            music: None,
+            script: None,
+            layers: Vec::new(),
+            collision: vec![false],
+            spawns: vec![MapSpawn {
+                id: "default".to_string(),
+                tile_x: 0,
+                tile_y: 0,
+                facing: "down".to_string(),
+            }],
+            exits: Vec::new(),
+            actors: Vec::new(),
+        };
+        fs::write(
+            dir.join("pack.json"),
+            serde_json::to_string_pretty(&manifest).unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("maps/room.json"),
+            serde_json::to_string_pretty(&map).unwrap(),
+        )
+        .unwrap();
     }
 
     #[test]
@@ -449,7 +562,18 @@ mod tests {
             (vec![sandbox.clone()], true)
         );
 
-        fs::write(base.join("pack.json"), "{}").unwrap();
+        // Partial directory with only pack.json and no entry map falls back to recovery launcher.
+        fs::write(
+            base.join("pack.json"),
+            r#"{"id":"base","name":"Base","version":"0.1.0","author":"Test","entry_map":"room"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            select_startup_packs(&[], &base, &sandbox),
+            (vec![sandbox.clone()], true)
+        );
+
+        write_minimal_pack(&base, "base");
         assert_eq!(
             select_startup_packs(&[], &base, &sandbox),
             (vec![base], false)
@@ -521,7 +645,7 @@ mod tests {
         assert!(!state.open);
 
         // Once base pack exists, rescan exposes LaunchBase as the first action.
-        fs::write(base.join("pack.json"), "{}").unwrap();
+        write_minimal_pack(&base, "base");
         state.open = true;
         state.selected_row = 0;
         state.rescan();
@@ -532,6 +656,41 @@ mod tests {
             Some(LauncherOutcome::SwitchPacks(vec![base]))
         );
         assert!(!state.open);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn boot_startup_sim_recovers_to_sandbox_when_base_pack_is_corrupt() {
+        let root = temp_test_dir("recovery");
+        let base = root.join("base");
+        let sandbox = root.join("sandbox");
+        let roms = root.join("roms");
+        fs::create_dir_all(&roms).unwrap();
+        write_minimal_pack(&sandbox, "sandbox");
+        write_minimal_pack(&base, "base");
+
+        // Valid base pack boots without opening the recovery launcher.
+        let (stack, _sim, open, notice) =
+            boot_startup_sim(&[], &base, &sandbox).expect("boot valid base");
+        assert_eq!(stack.packs()[0].manifest.id, "base");
+        assert!(!open);
+        assert!(notice.is_none());
+
+        // Corrupt data table triggers automatic Sandbox fallback with launcher open.
+        fs::create_dir_all(base.join("data")).unwrap();
+        fs::write(base.join("data/items.json"), "{not-valid-json").unwrap();
+        let (stack, _sim, open, notice) =
+            boot_startup_sim(&[], &base, &sandbox).expect("recover via sandbox");
+        assert_eq!(stack.packs()[0].manifest.id, "sandbox");
+        assert!(open);
+        let msg = notice.expect("recovery notice");
+        assert!(msg.contains("recovery"));
+
+        let mut launcher_state = LauncherState::new(open, base, sandbox, roms);
+        launcher_state.apply_recovery_notice(msg.clone());
+        assert!(!launcher_state.base_ready);
+        assert_eq!(launcher_state.status_message, msg);
 
         let _ = fs::remove_dir_all(&root);
     }

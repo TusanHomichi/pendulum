@@ -10,8 +10,7 @@ use std::process::ExitCode;
 use bevy::prelude::*;
 use bevy::window::PresentMode;
 use clap::{Parser, Subcommand};
-use launcher::{LauncherState, select_startup_packs};
-use pendulum_core::{ContentStack, WorldSim};
+use launcher::LauncherState;
 use pendulum_importer::{ExportOptions, RomImage, export_base_pack};
 use settings_store::SettingsState;
 use world::SimResource;
@@ -90,15 +89,14 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         None => {}
     }
 
-    let (pack_dirs, open_launcher) =
-        select_startup_packs(&cli.packs, &cli.base_dir, &cli.sandbox_dir);
-
-    let stack = ContentStack::mount(&pack_dirs)?;
-    let db = stack.load_database()?;
-    let sim = WorldSim::new(db)?;
+    let (stack, sim, open_launcher, recovery_notice) =
+        launcher::boot_startup_sim(&cli.packs, &cli.base_dir, &cli.sandbox_dir)?;
     let settings = SettingsState::load_or_default(&cli.settings);
-    let launcher_state =
+    let mut launcher_state =
         LauncherState::new(open_launcher, cli.base_dir, cli.sandbox_dir, cli.rom_dir);
+    if let Some(notice) = recovery_notice {
+        launcher_state.apply_recovery_notice(notice);
+    }
 
     let present_mode = if settings.settings.graphics.vsync {
         PresentMode::AutoVsync
