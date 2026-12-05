@@ -1,6 +1,7 @@
 mod battle_ui;
 mod crt_overlay;
 mod launcher;
+mod ppu_render;
 mod settings_store;
 mod ui;
 mod world;
@@ -121,12 +122,14 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     .insert_resource(SimResource {
         sim,
         stack,
+        pack_generation: 0,
         rendered_map_id: String::new(),
         queued_confirm: false,
         queued_cancel: false,
     })
     .add_plugins((
         world::plugin,
+        ppu_render::plugin,
         crt_overlay::plugin,
         ui::plugin,
         battle_ui::plugin,

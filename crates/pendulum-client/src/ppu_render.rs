@@ -1,0 +1,673 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::File;
+use std::io::BufReader;
+use std::path::Path;
+
+use bevy::asset::RenderAssetUsages;
+use bevy::image::ImageSampler;
+use bevy::prelude::*;
+use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+use pendulum_core::{
+    CombatantSide, Direction, IndexedTileSheet, palette_cycle_signature, rasterize_map_planes,
+    rasterize_sprite_sheet_rgba, render_portal_distortion_rgba, resolve_sprite_frame,
+};
+use pendulum_schema::{Rgba8, SpriteAnimDef};
+
+use crate::world::{
+    ActorSprite, BattleCombatantSprite, MainCamera, PartyFollowerSprite, PlayerSprite, SimResource,
+    WorldSyncSet,
+};
+
+const PORTAL_TEX_WIDTH: u32 = 128;
+const PORTAL_TEX_HEIGHT: u32 = 112;
+
+#[derive(Component)]
+pub(crate) struct PpuPlaneEntity {
+    parallax_x: f32,
+    parallax_y: f32,
+    base_x: f32,
+    base_y: f32,
+}
+
+#[derive(Component)]
+struct PortalOverlay;
+
+struct SpawnedPpuPlane {
+    entity: Entity,
+    image: Handle<Image>,
+    width: u32,
+    height: u32,
+    z: f32,
+    parallax_x: f32,
+    parallax_y: f32,
+}
+
+#[derive(Resource, Default)]
+struct PpuRenderState {
+    rendered_pack_generation: u64,
+    rendered_map_id: String,
+    last_palette_sig: u64,
+    tilesets: BTreeMap<String, IndexedTileSheet>,
+    sprite_handles: BTreeMap<String, Handle<Image>>,
+    planes: Vec<SpawnedPpuPlane>,
+    portal_image: Option<Handle<Image>>,
+}
+
+pub fn plugin(app: &mut App) {
+    app.init_resource::<PpuRenderState>()
+        .add_systems(Startup, setup_portal_overlay)
+        .add_systems(
+            Update,
+            (
+                sync_map_ppu_planes,
+                sync_parallax_planes.after(WorldSyncSet),
+                sync_animated_sprites.after(WorldSyncSet),
+                sync_portal_distortion,
+            ),
+        );
+}
+
+fn setup_portal_overlay(
+    mut commands: Commands,
+    mut images: ResMut<Assets<Image>>,
+    mut state: ResMut<PpuRenderState>,
+) {
+    let blank = vec![0u8; (PORTAL_TEX_WIDTH * PORTAL_TEX_HEIGHT * 4) as usize];
+    let handle = images.add(rgba_to_bevy_image(
+        PORTAL_TEX_WIDTH,
+        PORTAL_TEX_HEIGHT,
+        blank,
+    ));
+    state.portal_image = Some(handle.clone());
+
+    commands.spawn((
+        PortalOverlay,
+        ImageNode::new(handle),
+        Node {
+            position_type: PositionType::Absolute,
+            width: Val::Percent(100.0),
+            height: Val::Percent(100.0),
+            ..default()
+        },
+        Visibility::Hidden,
+        GlobalZIndex(14),
+    ));
+}
+
+fn sync_map_ppu_planes(
+    mut commands: Commands,
+    sim_res: Res<SimResource>,
+    mut images: ResMut<Assets<Image>>,
+    mut state: ResMut<PpuRenderState>,
+) {
+    let map = sim_res.sim.current_map();
+    let palette = map
+        .palette
+        .as_deref()
+        .and_then(|id| sim_res.sim.db().palettes.get(id));
+    let tick = sim_res.sim.tick_count();
+    let pal_sig = palette_cycle_signature(palette, tick);
+
+    let pack_changed = state.rendered_pack_generation != sim_res.pack_generation
+        || state.rendered_map_id.is_empty();
+    let map_changed = state.rendered_map_id != map.id;
+    let palette_changed = state.last_palette_sig != pal_sig;
+
+    if !pack_changed && !map_changed && !palette_changed {
+        return;
+    }
+
+    if pack_changed {
+        state.tilesets.clear();
+        state.sprite_handles.clear();
+    }
+
+    if pack_changed || map_changed {
+        let mut needed_tilesets: BTreeSet<String> = BTreeSet::new();
+        if let Some(id) = &map.tileset {
+            needed_tilesets.insert(id.clone());
+        }
+        for layer in &map.layers {
+            if let Some(id) = &layer.tileset {
+                needed_tilesets.insert(id.clone());
+            }
+        }
+        for ts_id in needed_tilesets {
+            if state.tilesets.contains_key(&ts_id) {
+                continue;
+            }
+            let path = sim_res
+                .stack
+                .resolve_file(format!("assets/tilesets/{ts_id}.png"))
+                .or_else(|| sim_res.stack.resolve_file(&ts_id));
+            if let Some(path) = path {
+                let bpp = if ts_id.contains("_l3_") { 2 } else { 4 };
+                if let Ok(sheet) = decode_indexed_png(&path, bpp) {
+                    state.tilesets.insert(ts_id, sheet);
+                }
+            }
+        }
+    }
+
+    let planes = rasterize_map_planes(map, palette, tick, &state.tilesets);
+    let tile_px = f32::from(map.tile_size);
+    let base_x = f32::from(map.width) * tile_px * 0.5;
+    let base_y = f32::from(map.height) * tile_px * 0.5;
+
+    let layout_matches = !pack_changed
+        && !map_changed
+        && state.planes.len() == planes.len()
+        && state.planes.iter().zip(&planes).all(|(old, new)| {
+            old.width == new.width
+                && old.height == new.height
+                && (old.z - new.z).abs() < f32::EPSILON
+                && (old.parallax_x - new.parallax_x).abs() < f32::EPSILON
+                && (old.parallax_y - new.parallax_y).abs() < f32::EPSILON
+        });
+
+    if layout_matches {
+        for (spawned, plane) in state.planes.iter().zip(planes) {
+            if let Some(mut img) = images.get_mut(&spawned.image) {
+                img.data = Some(plane.pixels);
+            }
+        }
+    } else {
+        for spawned in state.planes.drain(..) {
+            commands.entity(spawned.entity).despawn();
+        }
+        for plane in planes {
+            let handle = images.add(rgba_to_bevy_image(plane.width, plane.height, plane.pixels));
+            let entity = commands
+                .spawn((
+                    PpuPlaneEntity {
+                        parallax_x: plane.parallax_x,
+                        parallax_y: plane.parallax_y,
+                        base_x,
+                        base_y,
+                    },
+                    Sprite::from_image(handle.clone()),
+                    Transform::from_xyz(base_x, base_y, plane.z),
+                ))
+                .id();
+            state.planes.push(SpawnedPpuPlane {
+                entity,
+                image: handle,
+                width: plane.width,
+                height: plane.height,
+                z: plane.z,
+                parallax_x: plane.parallax_x,
+                parallax_y: plane.parallax_y,
+            });
+        }
+    }
+
+    state.rendered_pack_generation = sim_res.pack_generation;
+    state.rendered_map_id = map.id.clone();
+    state.last_palette_sig = pal_sig;
+}
+
+type CameraPosQuery<'w, 's> =
+    Query<'w, 's, &'static Transform, (With<MainCamera>, Without<PpuPlaneEntity>)>;
+type ParallaxPlaneQuery<'w, 's> =
+    Query<'w, 's, (&'static PpuPlaneEntity, &'static mut Transform), Without<MainCamera>>;
+
+fn sync_parallax_planes(camera_q: CameraPosQuery, mut planes_q: ParallaxPlaneQuery) {
+    let Ok(cam_tf) = camera_q.single() else {
+        return;
+    };
+    for (plane, mut tf) in &mut planes_q {
+        if (plane.parallax_x - 1.0).abs() > f32::EPSILON
+            || (plane.parallax_y - 1.0).abs() > f32::EPSILON
+        {
+            tf.translation.x =
+                plane.base_x + (cam_tf.translation.x - plane.base_x) * (1.0 - plane.parallax_x);
+            tf.translation.y =
+                plane.base_y + (cam_tf.translation.y - plane.base_y) * (1.0 - plane.parallax_y);
+        }
+    }
+}
+
+type PlayerAnimQuery<'w, 's> = Query<
+    'w,
+    's,
+    &'static mut Sprite,
+    (
+        With<PlayerSprite>,
+        Without<ActorSprite>,
+        Without<PartyFollowerSprite>,
+        Without<BattleCombatantSprite>,
+    ),
+>;
+type ActorAnimQuery<'w, 's> = Query<
+    'w,
+    's,
+    (&'static ActorSprite, &'static mut Sprite),
+    (
+        Without<PlayerSprite>,
+        Without<PartyFollowerSprite>,
+        Without<BattleCombatantSprite>,
+    ),
+>;
+type FollowerAnimQuery<'w, 's> = Query<
+    'w,
+    's,
+    (&'static PartyFollowerSprite, &'static mut Sprite),
+    (
+        Without<PlayerSprite>,
+        Without<ActorSprite>,
+        Without<BattleCombatantSprite>,
+    ),
+>;
+type BattleAnimQuery<'w, 's> = Query<
+    'w,
+    's,
+    (&'static BattleCombatantSprite, &'static mut Sprite),
+    (
+        Without<PlayerSprite>,
+        Without<ActorSprite>,
+        Without<PartyFollowerSprite>,
+    ),
+>;
+
+#[allow(clippy::too_many_arguments)]
+fn sync_animated_sprites(
+    sim_res: Res<SimResource>,
+    mut images: ResMut<Assets<Image>>,
+    mut state: ResMut<PpuRenderState>,
+    mut player_q: PlayerAnimQuery,
+    mut actor_q: ActorAnimQuery,
+    mut follower_q: FollowerAnimQuery,
+    mut battle_q: BattleAnimQuery,
+) {
+    let tick = sim_res.sim.tick_count();
+    let db = sim_res.sim.db();
+
+    if let Ok(mut sprite) = player_q.single_mut() {
+        let leader_sprite = sim_res
+            .sim
+            .party()
+            .first()
+            .and_then(|id| db.characters.get(id))
+            .map(|c| c.sprite.as_str())
+            .unwrap_or("sprites/hero");
+        let clip = clip_for_motion(
+            sim_res.sim.facing(),
+            sim_res.sim.player_pos_px() != sim_res.sim.player_pos_interpolated_px(0.0),
+        );
+        if let Some(anim) = db.sprite_anims.get(leader_sprite).cloned() {
+            apply_anim_to_sprite(
+                &sim_res,
+                &mut images,
+                &mut state.sprite_handles,
+                &anim,
+                &clip,
+                tick,
+                &mut sprite,
+            );
+        }
+    }
+
+    for (marker, mut sprite) in &mut actor_q {
+        if let Some(actor) = sim_res.sim.actors().iter().find(|a| a.id == marker.id)
+            && let Some(anim) = db.sprite_anims.get(&actor.sprite).cloned()
+        {
+            let clip = clip_for_motion(
+                actor.facing,
+                actor.pos_px() != actor.pos_interpolated_px(0.0),
+            );
+            apply_anim_to_sprite(
+                &sim_res,
+                &mut images,
+                &mut state.sprite_handles,
+                &anim,
+                &clip,
+                tick,
+                &mut sprite,
+            );
+        }
+    }
+
+    for (marker, mut sprite) in &mut follower_q {
+        if let Some(follower) = sim_res.sim.followers().get(marker.index)
+            && let Some(anim) = db.sprite_anims.get(&follower.sprite).cloned()
+        {
+            let clip = clip_for_motion(
+                follower.facing,
+                follower.pos_px() != follower.pos_interpolated_px(0.0),
+            );
+            apply_anim_to_sprite(
+                &sim_res,
+                &mut images,
+                &mut state.sprite_handles,
+                &anim,
+                &clip,
+                tick,
+                &mut sprite,
+            );
+        }
+    }
+
+    if let Some(battle) = sim_res.sim.active_battle() {
+        for (marker, mut sprite) in &mut battle_q {
+            let combatant = match marker.side {
+                CombatantSide::Party => battle.party.get(marker.index),
+                CombatantSide::Enemy => battle.enemies.get(marker.index),
+            };
+            if let Some(c) = combatant
+                && let Some(anim) = db.sprite_anims.get(&c.sprite).cloned()
+            {
+                let moving = c.pos_px() != c.pos_interpolated_px(0.0);
+                let dir = match marker.side {
+                    CombatantSide::Party => Direction::Right,
+                    CombatantSide::Enemy => Direction::Left,
+                };
+                let clip = clip_for_motion(dir, moving);
+                apply_anim_to_sprite(
+                    &sim_res,
+                    &mut images,
+                    &mut state.sprite_handles,
+                    &anim,
+                    &clip,
+                    tick,
+                    &mut sprite,
+                );
+            }
+        }
+    }
+}
+
+fn apply_anim_to_sprite(
+    sim_res: &SimResource,
+    images: &mut Assets<Image>,
+    sprite_handles: &mut BTreeMap<String, Handle<Image>>,
+    anim: &SpriteAnimDef,
+    clip_name: &str,
+    tick: u64,
+    sprite: &mut Sprite,
+) {
+    let Some(handle) = ensure_sprite_image(sim_res, images, sprite_handles, anim, tick) else {
+        return;
+    };
+    let Some(frame) = resolve_sprite_frame(anim, clip_name, tick) else {
+        return;
+    };
+
+    sprite.image = handle;
+    sprite.color = Color::WHITE;
+    sprite.flip_x = frame.flip_x;
+    sprite.flip_y = frame.flip_y;
+    sprite.rect = Some(Rect::new(
+        f32::from(frame.x),
+        f32::from(frame.y),
+        f32::from(frame.x.saturating_add(frame.width)),
+        f32::from(frame.y.saturating_add(frame.height)),
+    ));
+    sprite.custom_size = Some(Vec2::new(f32::from(frame.width), f32::from(frame.height)));
+}
+
+fn ensure_sprite_image(
+    sim_res: &SimResource,
+    images: &mut Assets<Image>,
+    sprite_handles: &mut BTreeMap<String, Handle<Image>>,
+    anim: &SpriteAnimDef,
+    tick: u64,
+) -> Option<Handle<Image>> {
+    if let Some(handle) = sprite_handles.get(&anim.id) {
+        return Some(handle.clone());
+    }
+    let path = sim_res.stack.resolve_file(&anim.sheet)?;
+    let sheet = decode_indexed_png(&path, 4).ok()?;
+    let palette = anim
+        .palette
+        .as_deref()
+        .and_then(|id| sim_res.sim.db().palettes.get(id));
+    let rgba = rasterize_sprite_sheet_rgba(&sheet, palette, tick);
+    let handle = images.add(rgba_to_bevy_image(sheet.width, sheet.height, rgba));
+    sprite_handles.insert(anim.id.clone(), handle.clone());
+    Some(handle)
+}
+
+fn clip_for_motion(facing: Direction, moving: bool) -> String {
+    let prefix = if moving { "walk" } else { "idle" };
+    let dir = match facing {
+        Direction::Up => "up",
+        Direction::Down => "down",
+        Direction::Left => "left",
+        Direction::Right => "right",
+    };
+    format!("{prefix}_{dir}")
+}
+
+fn sync_portal_distortion(
+    sim_res: Res<SimResource>,
+    state: Res<PpuRenderState>,
+    mut images: ResMut<Assets<Image>>,
+    mut overlay_q: Query<&mut Visibility, With<PortalOverlay>>,
+) {
+    let Some(progress) = sim_res.sim.screen_effect().portal_progress() else {
+        for mut vis in &mut overlay_q {
+            *vis = Visibility::Hidden;
+        }
+        return;
+    };
+
+    if let Some(handle) = &state.portal_image
+        && let Some(mut img) = images.get_mut(handle)
+    {
+        img.data = Some(render_portal_distortion_rgba(
+            PORTAL_TEX_WIDTH,
+            PORTAL_TEX_HEIGHT,
+            progress,
+            sim_res.sim.tick_count(),
+        ));
+    }
+    for mut vis in &mut overlay_q {
+        *vis = Visibility::Visible;
+    }
+}
+
+/// Decodes an indexed-color PNG file into an 8-bit [`IndexedTileSheet`] preserving `PLTE` + `tRNS`.
+pub fn decode_indexed_png(path: &Path, bpp: u8) -> Result<IndexedTileSheet, String> {
+    let file = File::open(path).map_err(|err| format!("open {}: {err}", path.display()))?;
+    let mut decoder = png::Decoder::new(BufReader::new(file));
+    decoder.set_transformations(png::Transformations::IDENTITY);
+
+    let mut reader = decoder
+        .read_info()
+        .map_err(|err| format!("read PNG header {}: {err}", path.display()))?;
+
+    let (width, height, bit_depth, color_type, fallback_palette) = {
+        let info = reader.info();
+        if info.color_type != png::ColorType::Indexed {
+            return Err(format!(
+                "{}: expected indexed PNG, got {:?}",
+                path.display(),
+                info.color_type
+            ));
+        }
+        let palette = decode_plte_trns(info.palette.as_deref(), info.trns.as_deref());
+        (
+            info.width,
+            info.height,
+            info.bit_depth,
+            info.color_type,
+            palette,
+        )
+    };
+    let _ = color_type;
+
+    let buf_len = reader
+        .output_buffer_size()
+        .ok_or_else(|| format!("{}: unknown PNG output buffer size", path.display()))?;
+    let mut raw = vec![0u8; buf_len];
+    let frame_info = reader
+        .next_frame(&mut raw)
+        .map_err(|err| format!("decode PNG pixels {}: {err}", path.display()))?;
+
+    let indices =
+        unpack_indexed_pixels(&raw[..frame_info.buffer_size()], width, height, bit_depth)?;
+
+    Ok(IndexedTileSheet {
+        width,
+        height,
+        indices,
+        bpp,
+        fallback_palette,
+    })
+}
+
+fn decode_plte_trns(plte: Option<&[u8]>, trns: Option<&[u8]>) -> Vec<Rgba8> {
+    let Some(plte) = plte else {
+        return Vec::new();
+    };
+    plte.as_chunks::<3>()
+        .0
+        .iter()
+        .enumerate()
+        .map(|(idx, rgb)| {
+            let default_alpha = if idx == 0 { 0 } else { 255 };
+            let alpha = trns
+                .and_then(|t| t.get(idx))
+                .copied()
+                .unwrap_or(default_alpha);
+            Rgba8 {
+                r: rgb[0],
+                g: rgb[1],
+                b: rgb[2],
+                a: alpha,
+            }
+        })
+        .collect()
+}
+
+fn unpack_indexed_pixels(
+    raw: &[u8],
+    width: u32,
+    height: u32,
+    bit_depth: png::BitDepth,
+) -> Result<Vec<u8>, String> {
+    let w = usize::try_from(width).map_err(|_| "PNG width overflow".to_string())?;
+    let h = usize::try_from(height).map_err(|_| "PNG height overflow".to_string())?;
+    let expected = w
+        .checked_mul(h)
+        .ok_or_else(|| "PNG pixel count overflow".to_string())?;
+
+    match bit_depth {
+        png::BitDepth::Eight => {
+            if raw.len() < expected {
+                return Err(format!(
+                    "PNG pixel buffer too short: {} < {expected}",
+                    raw.len()
+                ));
+            }
+            Ok(raw[..expected].to_vec())
+        }
+        png::BitDepth::Four | png::BitDepth::Two | png::BitDepth::One => {
+            let bits_per_pixel = match bit_depth {
+                png::BitDepth::Four => 4usize,
+                png::BitDepth::Two => 2usize,
+                png::BitDepth::One => 1usize,
+                _ => unreachable!(),
+            };
+            let mask = (1u8 << bits_per_pixel) - 1;
+            let row_bytes = (w * bits_per_pixel).div_ceil(8);
+            if raw.len() < row_bytes * h {
+                return Err(format!(
+                    "packed indexed PNG buffer too short: {} < {}",
+                    raw.len(),
+                    row_bytes * h
+                ));
+            }
+            let mut out = Vec::with_capacity(expected);
+            for row in raw.chunks_exact(row_bytes).take(h) {
+                for x in 0..w {
+                    let bit_offset = x * bits_per_pixel;
+                    let byte = row[bit_offset / 8];
+                    let shift = 8 - bits_per_pixel - (bit_offset % 8);
+                    out.push((byte >> shift) & mask);
+                }
+            }
+            Ok(out)
+        }
+        other => Err(format!("unsupported indexed PNG bit depth: {other:?}")),
+    }
+}
+
+pub fn rgba_to_bevy_image(width: u32, height: u32, rgba: Vec<u8>) -> Image {
+    let mut image = Image::new(
+        Extent3d {
+            width: width.max(1),
+            height: height.max(1),
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        rgba,
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
+    );
+    image.sampler = ImageSampler::nearest();
+    image
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    use super::*;
+
+    #[test]
+    fn decodes_indexed_png_with_palette_and_transparency() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock after epoch")
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!("pendulum-ppu-test-{nanos}.png"));
+
+        let indices = vec![0, 1, 2, 1, 0, 2, 1, 0];
+        let palette_rgb = [0u8, 0, 0, 250, 80, 40, 20, 180, 220];
+        let trns = [0u8, 255, 160];
+
+        {
+            let file = File::create(&path).expect("create temp png");
+            let mut encoder = png::Encoder::new(file, 4, 2);
+            encoder.set_color(png::ColorType::Indexed);
+            encoder.set_depth(png::BitDepth::Eight);
+            encoder.set_palette(&palette_rgb);
+            encoder.set_trns(&trns);
+            let mut writer = encoder.write_header().expect("write png header");
+            writer.write_image_data(&indices).expect("write png pixels");
+        }
+
+        let decoded = decode_indexed_png(&path, 4).expect("decode indexed png");
+        let _ = fs::remove_file(&path);
+
+        assert_eq!(decoded.width, 4);
+        assert_eq!(decoded.height, 2);
+        assert_eq!(decoded.bpp, 4);
+        assert_eq!(decoded.indices, indices);
+        assert_eq!(
+            decoded.fallback_palette,
+            vec![
+                Rgba8 {
+                    r: 0,
+                    g: 0,
+                    b: 0,
+                    a: 0
+                },
+                Rgba8 {
+                    r: 250,
+                    g: 80,
+                    b: 40,
+                    a: 255
+                },
+                Rgba8 {
+                    r: 20,
+                    g: 180,
+                    b: 220,
+                    a: 160
+                },
+            ]
+        );
+    }
+}
