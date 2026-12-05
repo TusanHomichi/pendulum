@@ -11,8 +11,8 @@ use crate::rom::RomImage;
 pub const LOCATION_PALETTES_OFFSET: usize = 0x36_24C0;
 /// Each location palette holds 7 sub-palettes of 15 BGR555 colors (210 bytes).
 pub const LOCATION_PALETTE_STRIDE: usize = 210;
-/// Number of location palette records in the table.
-pub const LOCATION_PALETTE_COUNT: usize = 106;
+/// Number of location palette records in the table (`loc_000`..`loc_087`).
+pub const LOCATION_PALETTE_COUNT: usize = 88;
 
 /// Verified US v1.0 file offset of uncompressed sprite palettes.
 pub const SPRITE_PALETTES_OFFSET: usize = 0x24_0000;
@@ -72,7 +72,7 @@ pub fn decode_palette_bgr555(bytes: &[u8], transparent_zero: bool) -> Vec<Rgba8>
         .collect()
 }
 
-/// Extracts all 106 location palettes as 128-color (`8 x 16`) [`PaletteDef`] records.
+/// Extracts all 88 location palettes as 128-color (`8 x 16`) [`PaletteDef`] records.
 pub fn extract_location_palettes(rom: &RomImage) -> Result<Vec<PaletteDef>, ImportError> {
     let mut palettes = Vec::with_capacity(LOCATION_PALETTE_COUNT);
     let transparent = Rgba8 {

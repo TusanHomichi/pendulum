@@ -10,8 +10,6 @@ pub enum LzssError {
     OutputLimitExceeded { max_bytes: usize },
     #[error("LZSS main segment ended at offset {position}, expected {expected}")]
     MisalignedSegmentEnd { position: usize, expected: usize },
-    #[error("LZSS tail command count {count} exceeds 8")]
-    InvalidTailCount { count: usize },
 }
 
 /// Decompressed LZSS payload along with the exact number of input bytes consumed.
@@ -29,9 +27,9 @@ pub struct LzssOutput {
 ///   `1` = 2-byte LE back-reference).
 /// - Byte `2+hdr` and any trailing segments: mode/tail descriptor byte where bit 6
 ///   (`0x40`) selects 11-bit distance / 5-bit length (`length = raw + 3`, otherwise
-///   12-bit distance / 4-bit length) and bits `0..6` specify the trailing bit count
-///   (`0` terminates the block; `1..=8` is followed by a 2-byte offset, 1 flag byte,
-///   and that many commands).
+///   12-bit distance / 4-bit length) and bits `0..6` specify the trailing command count
+///   (`0` terminates the block; `1..=63` is followed by a 2-byte offset, one or more
+///   8-bit control bytes, and that many commands).
 pub fn decompress_lzss_with_stats(input: &[u8], max_bytes: usize) -> Result<LzssOutput, LzssError> {
     if input.len() < 3 {
         return Err(LzssError::UnexpectedEof {
@@ -89,26 +87,31 @@ pub fn decompress_lzss_with_stats(input: &[u8], max_bytes: usize) -> Result<Lzss
         if count == 0 {
             break;
         }
-        if count > 8 {
-            return Err(LzssError::InvalidTailCount { count });
-        }
-        if pos + 2 >= input.len() {
+        if pos + 2 > input.len() {
             return Err(LzssError::UnexpectedEof { offset: pos });
         }
-        // Skip 2-byte continuation offset, then read the partial control byte.
+        // Skip 2-byte continuation offset, then process `count` commands across control bytes.
         pos += 2;
-        let ctrl = input[pos];
-        pos += 1;
-        for bit in 0..count {
-            decode_command(
-                input,
-                &mut pos,
-                (ctrl & (1 << bit)) != 0,
-                dist_mask,
-                len_shift,
-                &mut out,
-                max_bytes,
-            )?;
+        let mut remaining = count;
+        while remaining > 0 {
+            if pos >= input.len() {
+                return Err(LzssError::UnexpectedEof { offset: pos });
+            }
+            let ctrl = input[pos];
+            pos += 1;
+            let bits = remaining.min(8);
+            for bit in 0..bits {
+                decode_command(
+                    input,
+                    &mut pos,
+                    (ctrl & (1 << bit)) != 0,
+                    dist_mask,
+                    len_shift,
+                    &mut out,
+                    max_bytes,
+                )?;
+            }
+            remaining -= bits;
         }
     }
 
@@ -151,6 +154,8 @@ fn decode_command(
     *pos += 2;
 
     let distance = usize::from(word & dist_mask);
+    // Both 11-bit/5-bit and 12-bit/4-bit modes copy `encoded_length + 3` bytes
+    // (65816 `MVN` copies `A + 1` bytes, with `A = encoded_length + 2`).
     let length = usize::from(word >> len_shift) + 3;
     if distance == 0 || distance > out.len() {
         return Err(LzssError::InvalidBackReference {
@@ -225,6 +230,34 @@ mod tests {
         let mut expected = b"XY".repeat(10);
         expected.extend_from_slice(b"ZZZZ!");
         assert_eq!(decoded.data, expected);
+        assert_eq!(decoded.bytes_consumed, stream.len());
+    }
+
+    #[test]
+    fn decompresses_trailer_segment_with_more_than_eight_commands() {
+        let mut stream = Vec::new();
+        // Main body: 1 control byte (all 8 literals) + "ABCDEFGH".
+        stream.extend_from_slice(&9u16.to_le_bytes());
+        stream.push(0x00);
+        stream.extend_from_slice(b"ABCDEFGH");
+
+        // Trailer segment: 10 commands across 2 control bytes in 12-bit mode.
+        stream.push(10);
+        let next_ptr = (stream.len() + 2 + 1 + 9 + 1 + 3) as u16;
+        stream.extend_from_slice(&next_ptr.to_le_bytes());
+        // Control byte 1 (8 commands): backref(dist=4, len=3 -> "EFG"), then 7 literals "!123456".
+        stream.push(0b0000_0001);
+        stream.extend_from_slice(&4u16.to_le_bytes());
+        stream.extend_from_slice(b"!123456");
+        // Control byte 2 (2 commands): literal '?', backref(dist=2, len=4 -> "6?6?").
+        stream.push(0b0000_0010);
+        stream.push(b'?');
+        let ref_word = (1u16 << 12) | 2u16;
+        stream.extend_from_slice(&ref_word.to_le_bytes());
+        stream.push(0x00); // terminator
+
+        let decoded = decompress_lzss_with_stats(&stream, 64).expect("valid >8 tail stream");
+        assert_eq!(decoded.data, b"ABCDEFGHEFG!123456?6?6?");
         assert_eq!(decoded.bytes_consumed, stream.len());
     }
 

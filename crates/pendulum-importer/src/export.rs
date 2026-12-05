@@ -240,7 +240,7 @@ mod tests {
         assert_eq!(summary.shops, 1);
         assert_eq!(summary.dialogue_tables, 1);
         assert_eq!(summary.dialogue_entries, 2);
-        assert_eq!(summary.location_palettes, 106);
+        assert_eq!(summary.location_palettes, 88);
         assert_eq!(summary.sprite_palettes, 256);
 
         let sandbox_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
