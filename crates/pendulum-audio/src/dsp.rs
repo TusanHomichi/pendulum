@@ -324,18 +324,13 @@ impl Dsp {
 
             let vol_l = i32::from(self.regs[base] as i8);
             let vol_r = i32::from(self.regs[base + 1] as i8);
-            main_l += (voice_out * vol_l) >> 7;
-            main_r += (voice_out * vol_r) >> 7;
+            main_l = (main_l + ((voice_out * vol_l) >> 7)).clamp(-32_768, 32_767);
+            main_r = (main_r + ((voice_out * vol_r) >> 7)).clamp(-32_768, 32_767);
             if (eon & mask) != 0 {
-                echo_in_l += (voice_out * vol_l) >> 7;
-                echo_in_r += (voice_out * vol_r) >> 7;
+                echo_in_l = (echo_in_l + ((voice_out * vol_l) >> 7)).clamp(-32_768, 32_767);
+                echo_in_r = (echo_in_r + ((voice_out * vol_r) >> 7)).clamp(-32_768, 32_767);
             }
         }
-
-        main_l = main_l.clamp(-32_768, 32_767);
-        main_r = main_r.clamp(-32_768, 32_767);
-        echo_in_l = echo_in_l.clamp(-32_768, 32_767);
-        echo_in_r = echo_in_r.clamp(-32_768, 32_767);
 
         let esa = u16::from(self.regs[0x6D]) << 8;
         let echo_addr = esa.wrapping_add(self.echo_pos as u16);
@@ -701,5 +696,61 @@ mod tests {
             dsp.voices[1].sample_pos + 0x1_0000 - pos_hi_before
         };
         assert_eq!(hi_delta, 0x3FFF);
+    }
+
+    #[test]
+    fn accumulators_clip_after_each_voice() {
+        let mut aram = [0u8; 65_536];
+        // DIR at $1E00: SRCN 0 = constant positive wave at $2000.
+        aram[0x1E00..0x1E04].copy_from_slice(&[0x00, 0x20, 0x00, 0x20]);
+        // Filter 0, shift 12, loop+end, nibbles = +7 -> constant +14336 (15-bit) -> ~+28448 (16-bit).
+        aram[0x2000] = (12 << 4) | 0x03;
+        aram[0x2001..0x2009].fill(0x77);
+
+        let mut dsp = Dsp::new();
+        dsp.write_reg(0x5D, 0x1E); // DIR = $1E00
+        dsp.write_reg(0x6C, 0x00); // Unmute, echo writes enabled
+        dsp.write_reg(0x0C, 0x7F); // MVOL_L = +127
+        dsp.write_reg(0x1C, 0x7F); // MVOL_R = +127
+        dsp.write_reg(0x2C, 0x00); // EVOL_L = 0
+        dsp.write_reg(0x3C, 0x00); // EVOL_R = 0
+        dsp.write_reg(0x0D, 0x00); // EFB = 0
+        dsp.write_reg(0x6D, 0x40); // ESA = $4000
+        dsp.write_reg(0x7D, 0x01); // EDL = 1
+        dsp.write_reg(0x4D, 0x07); // EON voices 0, 1, 2
+
+        for (v, vol) in [(0, 0x7F), (1, 0x7F), (2, 0x80)] {
+            let base = (v as u8) * 0x10;
+            dsp.write_reg(base, vol);
+            dsp.write_reg(base + 1, vol);
+            dsp.write_reg(base + 2, 0x00);
+            dsp.write_reg(base + 3, 0x10);
+            dsp.write_reg(base + 4, 0x00);
+            dsp.write_reg(base + 5, 0x00);
+            dsp.write_reg(base + 7, 0x7F);
+        }
+        dsp.write_reg(0x4C, 0x07); // KON voices 0, 1, 2
+
+        // Pre-warm four samples so each voice's 4-point Gaussian window sits inside constant +14336.
+        for _ in 0..4 {
+            let _ = dsp.step_sample(&mut aram);
+        }
+        let echo_offset = dsp.echo_pos;
+        let (mixed_l, mixed_r) = dsp.step_sample(&mut aram);
+
+        let echo_addr = 0x4000u16.wrapping_add(echo_offset as u16);
+        let echo_l = read_aram_u16(&aram, echo_addr) as i16;
+        let echo_r = read_aram_u16(&aram, echo_addr.wrapping_add(2)) as i16;
+
+        assert!(
+            (3_500..=5_500).contains(&mixed_l),
+            "expected per-voice clipped main L near +4285, got {mixed_l}"
+        );
+        assert_eq!(mixed_l, mixed_r);
+        assert!(
+            (3_500..=5_500).contains(&echo_l),
+            "expected per-voice clipped echo L near +4318, got {echo_l}"
+        );
+        assert_eq!(echo_l, echo_r);
     }
 }
