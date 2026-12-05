@@ -380,6 +380,17 @@ pub struct SaveData {
 pub enum SimError {
     #[error("map '{0}' does not exist in loaded database")]
     UnknownMap(String),
+    #[error(
+        "save requires missing pack(s) [{}]; loaded packs are [{}]",
+        missing.join(", "),
+        loaded.join(", ")
+    )]
+    IncompatiblePacks {
+        missing: Vec<String>,
+        loaded: Vec<String>,
+    },
+    #[error("character '{0}' in save does not exist in loaded database")]
+    UnknownCharacter(String),
 }
 
 pub(crate) const fn tile_center_subpx(tile: i32, tile_px: i32) -> i32 {

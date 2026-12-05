@@ -432,8 +432,13 @@ fn render_save_tab(menu: &FieldMenuState, sim: &WorldSim) -> String {
     for (idx, summary) in slots.iter().enumerate() {
         let marker = if idx == selected_slot { ">" } else { " " };
         if summary.occupied {
+            let compat = if summary.compatible {
+                ""
+            } else {
+                "  [Incompatible]"
+            };
             lines.push(format!(
-                "{marker} Slot {}: {}  |  {} Lv.{}  |  {} GP  |  {}s",
+                "{marker} Slot {}: {}  |  {} Lv.{}  |  {} GP  |  {}s{compat}",
                 summary.slot,
                 summary.map_name,
                 summary.leader_name,

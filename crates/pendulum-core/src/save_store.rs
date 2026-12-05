@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::sim::{SaveData, SimError, WorldSim};
+use crate::sim::{SaveData, SimError, WorldSim, validate_save_for_db};
 use crate::vfs::GameDatabase;
 
 /// Fixed number of manual save slots exposed by the JRPG Save/Load menu.
@@ -15,6 +15,7 @@ pub const SAVE_SLOT_COUNT: u8 = 3;
 pub struct SaveSlotSummary {
     pub slot: u8,
     pub occupied: bool,
+    pub compatible: bool,
     pub map_id: String,
     pub map_name: String,
     pub leader_name: String,
@@ -117,6 +118,7 @@ impl SaveStore {
         let empty = SaveSlotSummary {
             slot,
             occupied: false,
+            compatible: false,
             map_id: String::new(),
             map_name: String::new(),
             leader_name: String::new(),
@@ -134,6 +136,7 @@ impl SaveStore {
         let Ok(data) = serde_json::from_str::<SaveData>(&raw) else {
             return empty;
         };
+        let compatible = validate_save_for_db(&data, db).is_ok();
         let map_name = db
             .maps
             .get(&data.map_id)
@@ -149,6 +152,7 @@ impl SaveStore {
         SaveSlotSummary {
             slot,
             occupied: true,
+            compatible,
             map_id: data.map_id,
             map_name,
             leader_name,
@@ -207,7 +211,9 @@ mod tests {
         let slots = store.list_slots(&db);
         assert_eq!(slots.len(), usize::from(SAVE_SLOT_COUNT));
         assert!(slots[0].occupied);
+        assert!(slots[0].compatible);
         assert!(!slots[1].occupied);
+        assert!(!slots[1].compatible);
         assert_eq!(slots[0].map_id, "clockwork_square");
         assert_eq!(slots[0].play_seconds, 2);
 
@@ -238,6 +244,92 @@ mod tests {
         store.load_slot(1, &mut fresh).expect("load slot 1");
         assert_eq!(fresh.tick_count(), 120);
         assert_eq!(fresh.current_map().id, "clockwork_square");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rejects_incompatible_pack_or_missing_character_save_without_mutating_sim() {
+        let pack = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join("packs/sandbox");
+        let stack = ContentStack::mount([&pack]).expect("mount sandbox");
+        let db = stack.load_database().expect("load sandbox db");
+        let mut sim = WorldSim::new(db.clone()).expect("boot sim");
+        let baseline_party = sim.party().to_vec();
+        let baseline_roster = sim.roster().to_vec();
+        let baseline_gold = sim.gold();
+
+        let dir = temp_save_dir("compat");
+        let store = SaveStore::new(&dir);
+
+        // Slot 1: save created with an extra pack that is no longer loaded.
+        let mut removed_pack_save = sim.to_save_data();
+        removed_pack_save.pack_ids = vec!["sandbox".to_string(), "removed_mod".to_string()];
+        removed_pack_save.gold = 777;
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            store.slot_path(1).unwrap(),
+            serde_json::to_string(&removed_pack_save).unwrap(),
+        )
+        .unwrap();
+
+        let err = store
+            .load_slot(1, &mut sim)
+            .expect_err("missing required pack must be rejected before restore");
+        assert!(matches!(
+            err,
+            SaveStoreError::Sim(SimError::IncompatiblePacks { ref missing, .. })
+            if missing == &["removed_mod".to_string()]
+        ));
+        assert_eq!(sim.gold(), baseline_gold);
+        assert_eq!(sim.party(), baseline_party.as_slice());
+
+        // Slot 2: pack_ids matches loaded database, but references a missing modded hero.
+        let mut missing_char_save = sim.to_save_data();
+        missing_char_save
+            .party
+            .push("hero.removed_mod_ally".to_string());
+        missing_char_save
+            .roster
+            .push("hero.removed_mod_ally".to_string());
+        fs::write(
+            store.slot_path(2).unwrap(),
+            serde_json::to_string(&missing_char_save).unwrap(),
+        )
+        .unwrap();
+
+        let err = store
+            .load_slot(2, &mut sim)
+            .expect_err("missing saved character must be rejected before restore");
+        assert!(matches!(
+            err,
+            SaveStoreError::Sim(SimError::UnknownCharacter(ref id))
+            if id == "hero.removed_mod_ally"
+        ));
+        assert_eq!(sim.party(), baseline_party.as_slice());
+        assert_eq!(sim.roster(), baseline_roster.as_slice());
+
+        // Additive packs still load base saves cleanly.
+        let listed = store.list_slots(&db);
+        assert!(listed[0].occupied && !listed[0].compatible);
+        assert!(listed[1].occupied && !listed[1].compatible);
+
+        let mut additive_db = db;
+        additive_db.pack_ids.push("extra_music".to_string());
+        let additive_listed = store.list_slots(&additive_db);
+        let mut additive_sim = WorldSim::new(additive_db).expect("boot additive sim");
+        let base_save = sim.to_save_data();
+        fs::write(
+            store.slot_path(3).unwrap(),
+            serde_json::to_string(&base_save).unwrap(),
+        )
+        .unwrap();
+        assert!(!additive_listed[2].occupied);
+        store
+            .load_slot(3, &mut additive_sim)
+            .expect("base save should load into additive pack stack");
+        assert!(store.list_slots(additive_sim.db())[2].compatible);
 
         let _ = fs::remove_dir_all(&dir);
     }

@@ -282,9 +282,7 @@ impl WorldSim {
     }
 
     pub fn restore_save(&mut self, save: &SaveData) -> Result<(), SimError> {
-        if !self.db.maps.contains_key(&save.map_id) {
-            return Err(SimError::UnknownMap(save.map_id.clone()));
-        }
+        validate_save_for_db(save, &self.db)?;
         self.flags = save.flags.clone();
         let mut party = Vec::new();
         for id in &save.party {
@@ -848,6 +846,30 @@ impl WorldSim {
             self.active_music = fallback_music;
         }
     }
+}
+
+pub(crate) fn validate_save_for_db(save: &SaveData, db: &GameDatabase) -> Result<(), SimError> {
+    let missing: Vec<String> = save
+        .pack_ids
+        .iter()
+        .filter(|pack_id| !db.pack_ids.contains(pack_id))
+        .cloned()
+        .collect();
+    if !missing.is_empty() {
+        return Err(SimError::IncompatiblePacks {
+            missing,
+            loaded: db.pack_ids.clone(),
+        });
+    }
+    if !db.maps.contains_key(&save.map_id) {
+        return Err(SimError::UnknownMap(save.map_id.clone()));
+    }
+    for char_id in save.party.iter().chain(save.roster.iter()) {
+        if !db.characters.contains_key(char_id) {
+            return Err(SimError::UnknownCharacter(char_id.clone()));
+        }
+    }
+    Ok(())
 }
 
 fn initial_party(db: &GameDatabase) -> Vec<String> {
