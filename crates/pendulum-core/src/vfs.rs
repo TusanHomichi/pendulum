@@ -9,7 +9,7 @@ use pendulum_schema::{
 use serde::de::DeserializeOwned;
 use thiserror::Error;
 
-use crate::script::{ScriptError, ScriptProgram};
+use crate::script::{ScriptError, ScriptOp, ScriptProgram};
 
 #[derive(Debug, Error)]
 pub enum ContentError {
@@ -39,6 +39,14 @@ pub enum ContentError {
     MissingEntryMap(String),
     #[error("character '{character}' references missing tech '{tech}'")]
     MissingTech { character: String, tech: String },
+    #[error("enemy '{enemy}' references missing item '{item}'")]
+    MissingDropItem { enemy: String, item: String },
+    #[error("script '{script}' encounter '{encounter}' references missing enemy '{enemy}'")]
+    MissingEnemy {
+        script: String,
+        encounter: String,
+        enemy: String,
+    },
 }
 
 /// One mounted pack directory with its validated manifest.
@@ -165,9 +173,9 @@ impl ContentStack {
     pub fn load_database(&self) -> Result<GameDatabase, ContentError> {
         let characters: BTreeMap<String, CharacterDef> =
             self.merge_table("data/characters.json")?;
-        let enemies = self.merge_table("data/enemies.json")?;
+        let enemies: BTreeMap<String, EnemyDef> = self.merge_table("data/enemies.json")?;
         let techs: BTreeMap<String, TechDef> = self.merge_table("data/techs.json")?;
-        let items = self.merge_table("data/items.json")?;
+        let items: BTreeMap<String, ItemDef> = self.merge_table("data/items.json")?;
         let shops = self.merge_table("data/shops.json")?;
         let flags = self.merge_table("data/flags.json")?;
         let dialogue = self.merge_dialogue_dir("data/dialogue")?;
@@ -178,6 +186,16 @@ impl ContentStack {
                     return Err(ContentError::MissingTech {
                         character: char_id.clone(),
                         tech: tech_id.clone(),
+                    });
+                }
+            }
+        }
+        for (enemy_id, enemy) in &enemies {
+            for item_id in [&enemy.drop_item, &enemy.charm_item].into_iter().flatten() {
+                if !items.contains_key(item_id) {
+                    return Err(ContentError::MissingDropItem {
+                        enemy: enemy_id.clone(),
+                        item: item_id.clone(),
                     });
                 }
             }
@@ -198,6 +216,11 @@ impl ContentStack {
             let program = ScriptProgram::parse(&src)
                 .map_err(|source| ContentError::Script { path, source })?;
             scripts.insert(stem, program);
+        }
+        for (script_id, program) in &scripts {
+            for ops in program.handlers().values() {
+                validate_script_battle_enemies(script_id, ops, &enemies)?;
+            }
         }
 
         let mut palettes = BTreeMap::new();
@@ -308,6 +331,39 @@ fn apply_record_table<T>(target: &mut BTreeMap<String, T>, table: RecordTable<T>
             }
         }
     }
+}
+
+fn validate_script_battle_enemies(
+    script_id: &str,
+    ops: &[ScriptOp],
+    enemies: &BTreeMap<String, EnemyDef>,
+) -> Result<(), ContentError> {
+    for op in ops {
+        match op {
+            ScriptOp::StartBattle {
+                encounter_id,
+                enemies: encounter_enemies,
+            } => {
+                for enemy_id in encounter_enemies {
+                    if !enemies.contains_key(enemy_id) {
+                        return Err(ContentError::MissingEnemy {
+                            script: script_id.to_string(),
+                            encounter: encounter_id.clone(),
+                            enemy: enemy_id.clone(),
+                        });
+                    }
+                }
+            }
+            ScriptOp::IfFlag {
+                then_ops, else_ops, ..
+            } => {
+                validate_script_battle_enemies(script_id, then_ops, enemies)?;
+                validate_script_battle_enemies(script_id, else_ops, enemies)?;
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T, ContentError> {
@@ -448,6 +504,125 @@ mod tests {
                     ref character,
                     ref tech
                 } if character == "hero.traveler" && tech == "tech.whirlwind"
+            ),
+            "unexpected error: {err:?}"
+        );
+
+        let _ = fs::remove_dir_all(&mod_dir);
+    }
+
+    #[test]
+    fn rejects_enemy_with_missing_drop_item() {
+        let base_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join("packs/sandbox");
+        let mod_dir = temp_dir("missing-drop");
+        fs::create_dir_all(mod_dir.join("data")).unwrap();
+
+        fs::write(
+            mod_dir.join("pack.json"),
+            r#"{
+              "id": "broken_drop_mod",
+              "name": "Broken Drop Mod",
+              "version": "0.1.0",
+              "author": "Test",
+              "dependencies": ["sandbox"]
+            }"#,
+        )
+        .unwrap();
+
+        fs::write(
+            mod_dir.join("data/items.json"),
+            r#"{
+              "item.tonic": { "_delete": true }
+            }"#,
+        )
+        .unwrap();
+
+        fs::write(
+            mod_dir.join("data/enemies.json"),
+            r#"{
+              "enemy.clockwork_beetle": {
+                "name": "Clockwork Beetle",
+                "sprite": "sprites/beetle",
+                "stats": {
+                  "hp": 42,
+                  "mp": 0,
+                  "power": 9,
+                  "speed": 8,
+                  "magic": 4,
+                  "defense": 7,
+                  "magic_defense": 5
+                },
+                "exp": 12,
+                "gold": 25,
+                "tech_points": 2,
+                "drop_item": "item.tonic"
+              }
+            }"#,
+        )
+        .unwrap();
+
+        let stack = ContentStack::mount([&base_dir, &mod_dir]).expect("mount stack");
+        let err = stack
+            .load_database()
+            .expect_err("enemy drop_item deleted by mod must fail database load");
+        assert!(
+            matches!(
+                err,
+                ContentError::MissingDropItem {
+                    ref enemy,
+                    ref item
+                } if enemy == "enemy.clockwork_beetle" && item == "item.tonic"
+            ),
+            "unexpected error: {err:?}"
+        );
+
+        let _ = fs::remove_dir_all(&mod_dir);
+    }
+
+    #[test]
+    fn rejects_script_start_battle_with_missing_enemy() {
+        let base_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join("packs/sandbox");
+        let mod_dir = temp_dir("missing-enemy");
+        fs::create_dir_all(mod_dir.join("data")).unwrap();
+
+        fs::write(
+            mod_dir.join("pack.json"),
+            r#"{
+              "id": "broken_enemy_mod",
+              "name": "Broken Enemy Mod",
+              "version": "0.1.0",
+              "author": "Test",
+              "dependencies": ["sandbox"]
+            }"#,
+        )
+        .unwrap();
+
+        fs::write(
+            mod_dir.join("data/enemies.json"),
+            r#"{
+              "enemy.clockwork_beetle": { "_delete": true }
+            }"#,
+        )
+        .unwrap();
+
+        let stack = ContentStack::mount([&base_dir, &mod_dir]).expect("mount stack");
+        let err = stack
+            .load_database()
+            .expect_err("deleting a script-referenced enemy must fail database load");
+        assert!(
+            matches!(
+                err,
+                ContentError::MissingEnemy {
+                    ref script,
+                    ref encounter,
+                    ref enemy
+                } if script == "fairground_plaza"
+                    && encounter == "fairground_beetles"
+                    && enemy == "enemy.clockwork_beetle"
             ),
             "unexpected error: {err:?}"
         );

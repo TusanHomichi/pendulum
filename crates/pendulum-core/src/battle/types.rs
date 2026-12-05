@@ -1,4 +1,21 @@
+use thiserror::Error;
+
 use crate::sim::SUBPIXELS_PER_PIXEL;
+
+/// Errors raised when starting a battle with invalid or incomplete database state.
+#[derive(Debug, Error, Clone, PartialEq, Eq)]
+pub enum BattleError {
+    #[error("cannot start battle with an empty party")]
+    EmptyParty,
+    #[error("encounter '{0}' has no enemies")]
+    EmptyEncounter(String),
+    #[error("party character '{0}' was not found in database")]
+    MissingCharacter(String),
+    #[error("encounter enemy '{0}' was not found in database")]
+    MissingEnemy(String),
+    #[error("enemy '{enemy}' references missing drop item '{item}'")]
+    MissingDropItem { enemy: String, item: String },
+}
 
 /// Maximum ATB gauge value before a combatant's turn triggers.
 pub const ATB_MAX: u16 = 1000;

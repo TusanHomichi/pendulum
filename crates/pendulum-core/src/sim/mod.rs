@@ -74,10 +74,9 @@ impl WorldSim {
         let party = initial_party(&db);
         let mut party_vitals = BTreeMap::new();
         for id in &party {
-            party_vitals.insert(
-                id.clone(),
-                compute_party_vitals(db.characters.get(id), None),
-            );
+            if let Some(def) = db.characters.get(id) {
+                party_vitals.insert(id.clone(), compute_party_vitals(def, None));
+            }
         }
         let entry_map = db.entry_map.clone();
         let entry_spawn = db.entry_spawn.clone();
@@ -747,10 +746,11 @@ impl WorldSim {
     }
 
     pub(super) fn ensure_party_vitals(&mut self, character_id: &str) {
-        let existing = self.party_vitals.get(character_id).cloned();
-        let computed =
-            compute_party_vitals(self.db.characters.get(character_id), existing.as_ref());
-        self.party_vitals.insert(character_id.to_string(), computed);
+        if let Some(def) = self.db.characters.get(character_id) {
+            let existing = self.party_vitals.get(character_id).cloned();
+            let computed = compute_party_vitals(def, existing.as_ref());
+            self.party_vitals.insert(character_id.to_string(), computed);
+        }
     }
 
     fn apply_battle_victory(&mut self, battle: &BattleState, rewards: &BattleRewards) {
@@ -776,25 +776,25 @@ impl WorldSim {
                 exp,
                 tech_points: member.tech_points.saturating_add(rewards.tech_points),
             };
-            let mut updated =
-                compute_party_vitals(self.db.characters.get(&member.def_id), Some(&base_vitals));
-            if level > member.level {
-                updated.hp = updated.max_hp;
-                updated.mp = updated.max_mp;
+            if let Some(def) = self.db.characters.get(&member.def_id) {
+                let mut updated = compute_party_vitals(def, Some(&base_vitals));
+                if level > member.level {
+                    updated.hp = updated.max_hp;
+                    updated.mp = updated.max_mp;
+                }
+                self.party_vitals.insert(member.def_id.clone(), updated);
             }
-            self.party_vitals.insert(member.def_id.clone(), updated);
         }
     }
 
     fn apply_battle_defeat(&mut self, battle: &BattleState) {
         for member in &battle.party {
-            let mut vitals = compute_party_vitals(
-                self.db.characters.get(&member.def_id),
-                self.party_vitals.get(&member.def_id),
-            );
-            vitals.hp = (vitals.max_hp / 2).max(1);
-            vitals.mp = vitals.mp.max(vitals.max_mp / 2);
-            self.party_vitals.insert(member.def_id.clone(), vitals);
+            if let Some(def) = self.db.characters.get(&member.def_id) {
+                let mut vitals = compute_party_vitals(def, self.party_vitals.get(&member.def_id));
+                vitals.hp = (vitals.max_hp / 2).max(1);
+                vitals.mp = vitals.mp.max(vitals.max_mp / 2);
+                self.party_vitals.insert(member.def_id.clone(), vitals);
+            }
         }
         let map_id = self.map_id.clone();
         let fallback_music = self.pre_battle_music.take();

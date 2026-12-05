@@ -318,9 +318,7 @@ impl WorldSim {
                     for follower in &self.followers {
                         party_starts.push((follower.x_subpx, follower.y_subpx));
                     }
-                    self.pre_battle_music = self.active_music.clone();
-                    self.active_music = Some("battle_theme".to_string());
-                    self.active_battle = Some(BattleState::start(
+                    match BattleState::start(
                         encounter_id,
                         &enemies,
                         self.battle_mode,
@@ -330,8 +328,19 @@ impl WorldSim {
                         self.facing,
                         self.current_map(),
                         &self.db,
-                    ));
-                    return;
+                    ) {
+                        Ok(battle) => {
+                            self.pre_battle_music = self.active_music.clone();
+                            self.active_music = Some("battle_theme".to_string());
+                            self.active_battle = Some(battle);
+                            return;
+                        }
+                        Err(_) => {
+                            self.queued_sfx.push("sfx.buzzer".to_string());
+                            self.pending_ops.clear();
+                            return;
+                        }
+                    }
                 }
                 ScriptOp::IfFlag {
                     flag,

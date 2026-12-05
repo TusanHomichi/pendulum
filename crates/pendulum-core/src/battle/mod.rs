@@ -9,9 +9,9 @@ use crate::sim::{Direction, InputFrame, PartyVitals, SUBPIXELS_PER_PIXEL};
 use crate::vfs::GameDatabase;
 
 pub use types::{
-    ACTION_ANIM_TICKS, ATB_MAX, BATTLE_INTRO_TICKS, BattleCombatant, BattleMenuFocus, BattleMode,
-    BattlePhase, BattleRewards, BattleTickOutcome, CombatantSide, DamagePopup, POPUP_MAX_TICKS,
-    PendingPartyAction, PopupKind,
+    ACTION_ANIM_TICKS, ATB_MAX, BATTLE_INTRO_TICKS, BattleCombatant, BattleError, BattleMenuFocus,
+    BattleMode, BattlePhase, BattleRewards, BattleTickOutcome, CombatantSide, DamagePopup,
+    POPUP_MAX_TICKS, PendingPartyAction, PopupKind,
 };
 
 const PARTY_SPREAD_PX: i32 = 22;
@@ -20,19 +20,11 @@ const ENEMY_ENGAGE_DIST_PX: i32 = 48;
 
 /// Computes scaled combat vitals for a party character at their saved level, keeping level 1 at base stats.
 pub(crate) fn compute_party_vitals(
-    def: Option<&CharacterDef>,
+    def: &CharacterDef,
     existing: Option<&PartyVitals>,
 ) -> PartyVitals {
-    let base = def.map(|c| c.base_stats).unwrap_or(CharacterStats {
-        hp: 80,
-        mp: 10,
-        power: 10,
-        speed: 10,
-        magic: 8,
-        defense: 8,
-        magic_defense: 8,
-    });
-    let default_level = def.map_or(1, |c| c.level.max(1));
+    let base = def.base_stats;
+    let default_level = def.level.max(1);
     let level = existing.map_or(default_level, |v| v.level.max(1));
     let ups = level.saturating_sub(1);
     let max_hp = base.hp + u32::from(ups) * 18;
@@ -65,16 +57,8 @@ pub(crate) fn exp_for_next_level(level: u8) -> u32 {
     20 * u32::from(level.max(1)).pow(2)
 }
 
-fn scaled_character_stats(def: Option<&CharacterDef>, level: u8) -> CharacterStats {
-    let base = def.map(|c| c.base_stats).unwrap_or(CharacterStats {
-        hp: 80,
-        mp: 10,
-        power: 10,
-        speed: 10,
-        magic: 8,
-        defense: 8,
-        magic_defense: 8,
-    });
+fn scaled_character_stats(def: &CharacterDef, level: u8) -> CharacterStats {
+    let base = def.base_stats;
     let ups = level.saturating_sub(1);
     CharacterStats {
         hp: base.hp + u32::from(ups) * 18,
@@ -114,7 +98,15 @@ impl BattleState {
         facing: Direction,
         map: &MapDef,
         db: &GameDatabase,
-    ) -> Self {
+    ) -> Result<Self, BattleError> {
+        let encounter_id = encounter_id.into();
+        if party_ids.is_empty() {
+            return Err(BattleError::EmptyParty);
+        }
+        if enemy_ids.is_empty() {
+            return Err(BattleError::EmptyEncounter(encounter_id));
+        }
+
         let tile_subpx = i32::from(map.tile_size) * SUBPIXELS_PER_PIXEL;
         let map_w_subpx = i32::from(map.width) * tile_subpx;
         let map_h_subpx = i32::from(map.height) * tile_subpx;
@@ -140,16 +132,12 @@ impl BattleState {
         let perp_x = -dir_y;
         let perp_y = dir_x;
 
-        let effective_party: Vec<String> = if party_ids.is_empty() {
-            vec!["hero.traveler".to_string()]
-        } else {
-            party_ids.to_vec()
-        };
-
-        let mut party = Vec::with_capacity(effective_party.len());
-        let p_count = effective_party.len() as i32;
-        for (idx, char_id) in effective_party.iter().enumerate() {
-            let def = db.characters.get(char_id);
+        let mut party = Vec::with_capacity(party_ids.len());
+        let p_count = party_ids.len() as i32;
+        for (idx, char_id) in party_ids.iter().enumerate() {
+            let Some(def) = db.characters.get(char_id) else {
+                return Err(BattleError::MissingCharacter(char_id.clone()));
+            };
             let vitals = compute_party_vitals(def, party_vitals.get(char_id));
             let stats = scaled_character_stats(def, vitals.level);
             let offset =
@@ -172,8 +160,8 @@ impl BattleState {
             party.push(BattleCombatant {
                 id: format!("party_{idx}"),
                 def_id: char_id.clone(),
-                name: def.map_or_else(|| char_id.clone(), |c| c.name.clone()),
-                sprite: def.map_or_else(|| "sprites/hero".to_string(), |c| c.sprite.clone()),
+                name: def.name.clone(),
+                sprite: def.sprite.clone(),
                 side: CombatantSide::Party,
                 level: vitals.level,
                 exp: vitals.exp,
@@ -197,7 +185,7 @@ impl BattleState {
                 start_x_subpx: sx,
                 start_y_subpx: sy,
                 tint,
-                techs: def.map(|c| c.starting_techs.clone()).unwrap_or_default(),
+                techs: def.starting_techs.clone(),
                 exp_reward: 0,
                 gold_reward: 0,
                 tp_reward: 0,
@@ -210,36 +198,37 @@ impl BattleState {
         let e_count = enemy_ids.len() as i32;
         let mut enemies = Vec::with_capacity(enemy_ids.len());
         for (idx, enemy_id) in enemy_ids.iter().enumerate() {
-            let def = db.enemies.get(enemy_id);
-            let stats = def.map(|e| e.stats).unwrap_or(CharacterStats {
-                hp: 30,
-                mp: 0,
-                power: 7,
-                speed: 6,
-                magic: 4,
-                defense: 4,
-                magic_defense: 4,
-            });
+            let Some(def) = db.enemies.get(enemy_id) else {
+                return Err(BattleError::MissingEnemy(enemy_id.clone()));
+            };
+            if let Some(drop_id) = &def.drop_item
+                && !db.items.contains_key(drop_id)
+            {
+                return Err(BattleError::MissingDropItem {
+                    enemy: enemy_id.clone(),
+                    item: drop_id.clone(),
+                });
+            }
+            let stats = def.stats;
             let offset =
                 (idx as i32 * 2 - (e_count - 1)) * (ENEMY_SPREAD_PX * SUBPIXELS_PER_PIXEL) / 2;
             let (hx, hy) = clamp_pos(
                 enemy_center_x + perp_x * offset,
                 enemy_center_y + perp_y * offset,
             );
-            let base_name = def.map_or_else(|| enemy_id.clone(), |e| e.name.clone());
             let display_name = if enemy_ids.len() > 1 {
                 let suffix = (b'A' + (idx as u8 % 26)) as char;
-                format!("{base_name} {suffix}")
+                format!("{} {suffix}", def.name)
             } else {
-                base_name
+                def.name.clone()
             };
             enemies.push(BattleCombatant {
                 id: format!("enemy_{idx}"),
                 def_id: enemy_id.clone(),
                 name: display_name,
-                sprite: def.map_or_else(|| "sprites/enemy".to_string(), |e| e.sprite.clone()),
+                sprite: def.sprite.clone(),
                 side: CombatantSide::Enemy,
-                level: def.map_or(1, |e| e.level.max(1)),
+                level: def.level.max(1),
                 exp: 0,
                 tech_points: 0,
                 hp: stats.hp.max(1),
@@ -262,15 +251,15 @@ impl BattleState {
                 start_y_subpx: hy,
                 tint: [225, 100, 95, 255],
                 techs: Vec::new(),
-                exp_reward: def.map_or(10, |e| e.exp),
-                gold_reward: def.map_or(15, |e| e.gold),
-                tp_reward: def.map_or(1, |e| e.tech_points),
-                drop_item: def.and_then(|e| e.drop_item.clone()),
+                exp_reward: def.exp,
+                gold_reward: def.gold,
+                tp_reward: def.tech_points,
+                drop_item: def.drop_item.clone(),
             });
         }
 
-        Self {
-            encounter_id: encounter_id.into(),
+        Ok(Self {
+            encounter_id,
             mode,
             phase: BattlePhase::Intro {
                 ticks_remaining: BATTLE_INTRO_TICKS,
@@ -282,7 +271,7 @@ impl BattleState {
             popups: Vec::new(),
             turn_counter: 0,
             active_lunge: None,
-        }
+        })
     }
 
     pub fn active_actor(&self) -> Option<&BattleCombatant> {
@@ -980,13 +969,13 @@ mod tests {
         let mut vitals = BTreeMap::new();
         vitals.insert(
             "hero.a".to_string(),
-            compute_party_vitals(Some(&db.characters["hero.a"]), None),
+            compute_party_vitals(&db.characters["hero.a"], None),
         );
         vitals.insert(
             "hero.b".to_string(),
             PartyVitals {
                 hp: 30,
-                ..compute_party_vitals(Some(&db.characters["hero.b"]), None)
+                ..compute_party_vitals(&db.characters["hero.b"], None)
             },
         );
         let mut inv = BTreeMap::new();
@@ -1003,7 +992,8 @@ mod tests {
             Direction::Right,
             map,
             &db,
-        );
+        )
+        .expect("start battle");
 
         // Slide intro to completion.
         for _ in 0..BATTLE_INTRO_TICKS {
@@ -1228,7 +1218,8 @@ mod tests {
             Direction::Right,
             map,
             &db,
-        );
+        )
+        .expect("start doomed battle");
         doomed.phase = BattlePhase::Active;
         doomed.party[0].hp = 1;
         doomed.enemies[0].atb = ATB_MAX;
@@ -1263,7 +1254,7 @@ mod tests {
         let mut vitals = BTreeMap::new();
         vitals.insert(
             "hero.a".to_string(),
-            compute_party_vitals(Some(&db.characters["hero.a"]), None),
+            compute_party_vitals(&db.characters["hero.a"], None),
         );
         let mut inv = BTreeMap::new();
         let mut sfx = Vec::new();
@@ -1278,7 +1269,8 @@ mod tests {
             Direction::Right,
             map,
             &db,
-        );
+        )
+        .expect("start battle");
         battle.phase = BattlePhase::Active;
         battle.party[0].atb = ATB_MAX;
         battle.active_turn_party_idx = Some(0);
@@ -1330,5 +1322,99 @@ mod tests {
         assert_eq!(battle.party[0].atb, ATB_MAX);
         assert_eq!(battle.party[0].mp, initial_mp);
         assert!(battle.popups.is_empty());
+    }
+
+    #[test]
+    fn rejects_unresolved_enemy_or_missing_drop_item_on_battle_start() {
+        let mut db = test_db();
+        let map = db.maps["field"].clone();
+        let mut vitals = BTreeMap::new();
+        vitals.insert(
+            "hero.a".to_string(),
+            compute_party_vitals(&db.characters["hero.a"], None),
+        );
+
+        let err = BattleState::start(
+            "bad_enemy",
+            &["enemy.missing".to_string()],
+            BattleMode::Active,
+            &["hero.a".to_string()],
+            &vitals,
+            &[(140 * 16, 120 * 16)],
+            Direction::Right,
+            &map,
+            &db,
+        )
+        .expect_err("missing enemy must error");
+        assert_eq!(err, BattleError::MissingEnemy("enemy.missing".to_string()));
+
+        db.items.remove("item.tonic");
+        let err = BattleState::start(
+            "bad_drop",
+            &["enemy.beetle".to_string()],
+            BattleMode::Active,
+            &["hero.a".to_string()],
+            &vitals,
+            &[(140 * 16, 120 * 16)],
+            Direction::Right,
+            &map,
+            &db,
+        )
+        .expect_err("missing enemy drop item must error");
+        assert_eq!(
+            err,
+            BattleError::MissingDropItem {
+                enemy: "enemy.beetle".to_string(),
+                item: "item.tonic".to_string(),
+            }
+        );
+
+        let err = BattleState::start(
+            "bad_char",
+            &["enemy.beetle".to_string()],
+            BattleMode::Active,
+            &["hero.missing".to_string()],
+            &vitals,
+            &[(140 * 16, 120 * 16)],
+            Direction::Right,
+            &map,
+            &db,
+        )
+        .expect_err("missing party character must error");
+        assert_eq!(
+            err,
+            BattleError::MissingCharacter("hero.missing".to_string())
+        );
+
+        let err = BattleState::start(
+            "empty_party",
+            &["enemy.beetle".to_string()],
+            BattleMode::Active,
+            &[],
+            &vitals,
+            &[],
+            Direction::Right,
+            &map,
+            &db,
+        )
+        .expect_err("empty party must error");
+        assert_eq!(err, BattleError::EmptyParty);
+
+        let err = BattleState::start(
+            "empty_encounter",
+            &[],
+            BattleMode::Active,
+            &["hero.a".to_string()],
+            &vitals,
+            &[(140 * 16, 120 * 16)],
+            Direction::Right,
+            &map,
+            &db,
+        )
+        .expect_err("empty encounter must error");
+        assert_eq!(
+            err,
+            BattleError::EmptyEncounter("empty_encounter".to_string())
+        );
     }
 }

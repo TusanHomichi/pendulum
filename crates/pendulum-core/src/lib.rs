@@ -5,9 +5,9 @@ pub mod vfs;
 pub mod viewport;
 
 pub use battle::{
-    ACTION_ANIM_TICKS, ATB_MAX, BATTLE_INTRO_TICKS, BattleCombatant, BattleMenuFocus, BattleMode,
-    BattlePhase, BattleRewards, BattleState, BattleTickOutcome, CombatantSide, DamagePopup,
-    POPUP_MAX_TICKS, PendingPartyAction, PopupKind,
+    ACTION_ANIM_TICKS, ATB_MAX, BATTLE_INTRO_TICKS, BattleCombatant, BattleError, BattleMenuFocus,
+    BattleMode, BattlePhase, BattleRewards, BattleState, BattleTickOutcome, CombatantSide,
+    DamagePopup, POPUP_MAX_TICKS, PendingPartyAction, PopupKind,
 };
 pub use script::{ScriptError, ScriptHandlerKind, ScriptOp, ScriptProgram};
 pub use sim::{
