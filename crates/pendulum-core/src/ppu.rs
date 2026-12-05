@@ -626,14 +626,17 @@ pub fn render_portal_distortion_rgba(width: u32, height: u32, progress: f32, tic
     let t = tick as f32;
     let w = width as f32;
     let h = height as f32;
+    let half_w = w * 0.5;
+    let half_h = h * 0.5;
+    let scale = half_w.max(half_h);
     let max_radius = 0.15 + p * 1.45;
     let core_glow = (p * std::f32::consts::PI).sin().max(0.25 * p);
 
     let mut out = Vec::with_capacity((width * height * 4) as usize);
     for y in 0..height {
-        let ny = ((y as f32 + 0.5) / h) * 2.0 - 1.0;
+        let ny = (y as f32 + 0.5 - half_h) / scale;
         for x in 0..width {
-            let nx = ((x as f32 + 0.5) / w) * 2.0 - 1.0;
+            let nx = (x as f32 + 0.5 - half_w) / scale;
             let r = (nx * nx + ny * ny).sqrt();
             if r > max_radius {
                 out.extend_from_slice(&[0, 0, 0, 0]);
@@ -1001,6 +1004,23 @@ mod tests {
         // Center pixel has non-zero alpha at midpoint.
         let center_alpha = mid_a[((16 * 32 + 16) * 4 + 3) as usize];
         assert!(center_alpha > 0);
+    }
+
+    #[test]
+    fn portal_distortion_preserves_circular_rings_in_rectangular_buffers() {
+        let width = 128;
+        let height = 64;
+        // max_radius = 0.15 + 0.2 * 1.45 = 0.44
+        let rgba = render_portal_distortion_rgba(width, height, 0.2, 5);
+        let alpha_at = |x: u32, y: u32| rgba[((y * width + x) * 4 + 3) as usize];
+
+        // At equal pixel distance (~0.383 < 0.44), both axes stay inside the ring.
+        assert!(alpha_at(64 + 24, 32) > 0);
+        assert!(alpha_at(64, 32 + 24) > 0);
+
+        // Beyond max_radius (~0.477 > 0.44), both axes fall outside the ring equally.
+        assert_eq!(alpha_at(64 + 30, 32), 0);
+        assert_eq!(alpha_at(64, 32 + 30), 0);
     }
 
     #[test]

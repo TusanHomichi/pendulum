@@ -4,6 +4,7 @@ use std::io::Cursor;
 use std::path::Path;
 
 use bevy::asset::{AssetPath, RenderAssetUsages, embedded_asset, embedded_path};
+use bevy::camera::ScalingMode;
 use bevy::image::ImageSampler;
 use bevy::mesh::MeshVertexBufferLayoutRef;
 use bevy::prelude::*;
@@ -27,8 +28,8 @@ use crate::world::{
     WorldSyncSet,
 };
 
-const PORTAL_TEX_WIDTH: u32 = 128;
-const PORTAL_TEX_HEIGHT: u32 = 112;
+const PORTAL_TEX_SIZE: u32 = 128;
+const PORTAL_Z: f32 = 30.0;
 
 #[derive(Component)]
 pub(crate) struct PpuPlaneEntity {
@@ -173,7 +174,7 @@ pub fn plugin(app: &mut App) {
                 sync_map_ppu_planes,
                 sync_parallax_planes.after(WorldSyncSet),
                 sync_animated_sprites.after(WorldSyncSet),
-                sync_portal_distortion,
+                sync_portal_distortion.after(WorldSyncSet),
             ),
         );
 }
@@ -183,25 +184,19 @@ fn setup_portal_overlay(
     mut images: ResMut<Assets<Image>>,
     mut state: ResMut<PpuRenderState>,
 ) {
-    let blank = vec![0u8; (PORTAL_TEX_WIDTH * PORTAL_TEX_HEIGHT * 4) as usize];
-    let handle = images.add(rgba_to_bevy_image(
-        PORTAL_TEX_WIDTH,
-        PORTAL_TEX_HEIGHT,
-        blank,
-    ));
+    let blank = vec![0u8; (PORTAL_TEX_SIZE * PORTAL_TEX_SIZE * 4) as usize];
+    let handle = images.add(rgba_to_bevy_image(PORTAL_TEX_SIZE, PORTAL_TEX_SIZE, blank));
     state.portal_image = Some(handle.clone());
 
     commands.spawn((
         PortalOverlay,
-        ImageNode::new(handle),
-        Node {
-            position_type: PositionType::Absolute,
-            width: Val::Percent(100.0),
-            height: Val::Percent(100.0),
+        Sprite {
+            image: handle,
+            custom_size: Some(Vec2::new(256.0, 256.0)),
             ..default()
         },
+        Transform::from_xyz(0.0, 0.0, PORTAL_Z),
         Visibility::Hidden,
-        GlobalZIndex(14),
     ));
 }
 
@@ -636,16 +631,50 @@ fn clip_for_motion(facing: Direction, moving: bool) -> String {
     format!("{prefix}_{dir}")
 }
 
+type PortalCameraQuery<'w, 's> = Query<
+    'w,
+    's,
+    (&'static Camera, &'static Projection, &'static Transform),
+    (With<MainCamera>, Without<PortalOverlay>),
+>;
+type PortalSpriteQuery<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static mut Transform,
+        &'static mut Sprite,
+        &'static mut Visibility,
+    ),
+    (With<PortalOverlay>, Without<MainCamera>),
+>;
+
+fn portal_quad_world_size(
+    logical_w: f32,
+    logical_h: f32,
+    viewport_phys_w: u32,
+    viewport_phys_h: u32,
+) -> Vec2 {
+    let vp_w = viewport_phys_w.max(1) as f32;
+    let vp_h = viewport_phys_h.max(1) as f32;
+    let cover = vp_w.max(vp_h);
+    Vec2::new(logical_w * (cover / vp_w), logical_h * (cover / vp_h))
+}
+
 fn sync_portal_distortion(
     sim_res: Res<SimResource>,
     state: Res<PpuRenderState>,
     mut images: ResMut<Assets<Image>>,
-    mut overlay_q: Query<&mut Visibility, With<PortalOverlay>>,
+    camera_q: PortalCameraQuery,
+    mut overlay_q: PortalSpriteQuery,
 ) {
     let Some(progress) = sim_res.sim.screen_effect().portal_progress() else {
-        for mut vis in &mut overlay_q {
+        for (_, _, mut vis) in &mut overlay_q {
             *vis = Visibility::Hidden;
         }
+        return;
+    };
+
+    let Ok((camera, projection, cam_tf)) = camera_q.single() else {
         return;
     };
 
@@ -653,13 +682,34 @@ fn sync_portal_distortion(
         && let Some(mut img) = images.get_mut(handle)
     {
         img.data = Some(render_portal_distortion_rgba(
-            PORTAL_TEX_WIDTH,
-            PORTAL_TEX_HEIGHT,
+            PORTAL_TEX_SIZE,
+            PORTAL_TEX_SIZE,
             progress,
             sim_res.sim.tick_count(),
         ));
     }
-    for mut vis in &mut overlay_q {
+
+    let (logical_w, logical_h) = match projection {
+        Projection::Orthographic(ortho) => match ortho.scaling_mode {
+            ScalingMode::Fixed { width, height } => (width.max(1.0), height.max(1.0)),
+            _ => (ortho.area.width().max(1.0), ortho.area.height().max(1.0)),
+        },
+        _ => (256.0, 224.0),
+    };
+    let (vp_w, vp_h) = camera
+        .viewport
+        .as_ref()
+        .map(|vp| (vp.physical_size.x, vp.physical_size.y))
+        .or_else(|| camera.physical_viewport_size().map(|s| (s.x, s.y)))
+        .unwrap_or((
+            logical_w.round().max(1.0) as u32,
+            logical_h.round().max(1.0) as u32,
+        ));
+    let quad_size = portal_quad_world_size(logical_w, logical_h, vp_w, vp_h);
+
+    for (mut tf, mut sprite, mut vis) in &mut overlay_q {
+        tf.translation = Vec3::new(cam_tf.translation.x, cam_tf.translation.y, PORTAL_Z);
+        sprite.custom_size = Some(quad_size);
         *vis = Visibility::Visible;
     }
 }
@@ -1115,5 +1165,73 @@ mod tests {
             images.get(&handle).expect("img").data.as_deref(),
             Some(&[200u8, 40, 50, 255][..])
         );
+    }
+
+    #[test]
+    fn portal_quad_world_size_preserves_square_display_aspect_across_viewports() {
+        use pendulum_core::compute_viewport;
+        use pendulum_schema::{AspectMode, ScalingFilter};
+
+        let assert_square_and_covering = |logical_w: f32, logical_h: f32, vp_w: u32, vp_h: u32| {
+            let size = portal_quad_world_size(logical_w, logical_h, vp_w, vp_h);
+            assert!(
+                size.x >= logical_w - 1e-4 && size.y >= logical_h - 1e-4,
+                "portal quad {size:?} must cover logical viewport ({logical_w}, {logical_h})"
+            );
+            let phys_w = (size.x / logical_w) * (vp_w as f32);
+            let phys_h = (size.y / logical_h) * (vp_h as f32);
+            assert!(
+                (phys_w - phys_h).abs() < 1e-3,
+                "expected 1:1 physical aspect, got {phys_w}x{phys_h}"
+            );
+        };
+
+        let square = compute_viewport(
+            1280,
+            720,
+            512,
+            512,
+            AspectMode::FourByThreeSquare,
+            ScalingFilter::SharpBilinear,
+        );
+        assert_square_and_covering(
+            square.logical_width,
+            square.logical_height,
+            square.output_rect.width,
+            square.output_rect.height,
+        );
+
+        let crt = compute_viewport(
+            1280,
+            800,
+            512,
+            512,
+            AspectMode::FourByThreeSnesCrt,
+            ScalingFilter::Integer,
+        );
+        assert_square_and_covering(
+            crt.logical_width,
+            crt.logical_height,
+            crt.output_rect.width,
+            crt.output_rect.height,
+        );
+
+        let wide = compute_viewport(
+            1280,
+            720,
+            640,
+            512,
+            AspectMode::Widescreen,
+            ScalingFilter::SharpBilinear,
+        );
+        assert_square_and_covering(
+            wide.logical_width,
+            wide.logical_height,
+            wide.output_rect.width,
+            wide.output_rect.height,
+        );
+
+        // Tall portrait viewport (vp_h > vp_w).
+        assert_square_and_covering(256.0, 224.0, 720, 1280);
     }
 }
