@@ -184,7 +184,8 @@ fn build_sequencer_spc(
     }
 
     // Build original clean-room SPC700 sequencer starting at $0200.
-    // DP $00 = step_byte_offset (0..step_count*4, step by 4), DP $01 = tick_counter, DP $02 = kon_mask.
+    // DP $00 = step_byte_offset (0..step_count*4, step by 4), DP $01 = tick_counter,
+    // DP $02 = kon_mask, DP $03 = kof_mask.
     let mut asm = SpcAsm::new(0x0200);
     asm.dsp_write(0x5D, DIR_ARAM_PAGE);
     asm.dsp_write(0x0C, 0x6F); // MVOLL
@@ -225,37 +226,48 @@ fn build_sequencer_spc(
 
     asm.mov_dp_imm(0x01, tempo_divider.max(1));
     asm.mov_dp_imm(0x02, 0x00); // clear KON mask
+    asm.mov_dp_imm(0x03, 0x00); // clear KOF mask
     asm.emit(&[0xF8, 0x00]); // MOV X, $00
 
-    // Load lead pitch (X .. X+1) -> Voice 0 pitch if high byte != 0
-    asm.emit(&[0xF5, SEQ_ARAM_BASE as u8, (SEQ_ARAM_BASE >> 8) as u8]); // MOV A, !$3000+X
-    asm.mov_dp_imm(0xF2, 0x02);
-    asm.emit(&[0xC4, 0xF3]); // MOV $F3, A
+    // Load lead pitch (X .. X+1): key off Voice 0 when high byte == 0; otherwise write pitch & key on
+    asm.emit(&[0xF5, SEQ_ARAM_BASE as u8, (SEQ_ARAM_BASE >> 8) as u8]); // MOV A, !$3000+X (lo)
+    asm.emit(&[0xFD]); // MOV Y, A
     asm.emit(&[0x3D]); // INC X
-    asm.emit(&[0xF5, SEQ_ARAM_BASE as u8, (SEQ_ARAM_BASE >> 8) as u8]); // MOV A, !$3000+X
-    asm.branch(0xF0, "skip_v0");
-    asm.mov_dp_imm(0xF2, 0x03);
+    asm.emit(&[0xF5, SEQ_ARAM_BASE as u8, (SEQ_ARAM_BASE >> 8) as u8]); // MOV A, !$3000+X (hi)
+    asm.branch(0xF0, "rest_v0"); // BEQ rest_v0
+    asm.mov_dp_imm(0xF2, 0x03); // V0PITCHH
     asm.emit(&[0xC4, 0xF3]); // MOV $F3, A
-    asm.emit(&[0x02, 0x02]); // SET1 $02.0
-    asm.label("skip_v0");
-    asm.emit(&[0x3D]); // INC X
-
-    // Load bass pitch -> Voice 1 pitch if high byte != 0
-    asm.emit(&[0xF5, SEQ_ARAM_BASE as u8, (SEQ_ARAM_BASE >> 8) as u8]); // MOV A, !$3000+X
-    asm.mov_dp_imm(0xF2, 0x12);
-    asm.emit(&[0xC4, 0xF3]); // MOV $F3, A
-    asm.emit(&[0x3D]); // INC X
-    asm.emit(&[0xF5, SEQ_ARAM_BASE as u8, (SEQ_ARAM_BASE >> 8) as u8]); // MOV A, !$3000+X
-    asm.branch(0xF0, "skip_v1");
-    asm.mov_dp_imm(0xF2, 0x13);
-    asm.emit(&[0xC4, 0xF3]); // MOV $F3, A
-    asm.emit(&[0x22, 0x02]); // SET1 $02.1
-    asm.label("skip_v1");
+    asm.mov_dp_imm(0xF2, 0x02); // V0PITCHL
+    asm.emit(&[0xCB, 0xF3]); // MOV $F3, Y
+    asm.emit(&[0x02, 0x02]); // SET1 $02.0 (KON voice 0)
+    asm.branch(0x2F, "done_v0"); // BRA done_v0
+    asm.label("rest_v0");
+    asm.emit(&[0x02, 0x03]); // SET1 $03.0 (KOF voice 0)
+    asm.label("done_v0");
     asm.emit(&[0x3D]); // INC X
 
-    // Trigger KON for keyed voices
+    // Load bass pitch -> Voice 1: key off when high byte == 0; otherwise write pitch & key on
+    asm.emit(&[0xF5, SEQ_ARAM_BASE as u8, (SEQ_ARAM_BASE >> 8) as u8]); // MOV A, !$3000+X (lo)
+    asm.emit(&[0xFD]); // MOV Y, A
+    asm.emit(&[0x3D]); // INC X
+    asm.emit(&[0xF5, SEQ_ARAM_BASE as u8, (SEQ_ARAM_BASE >> 8) as u8]); // MOV A, !$3000+X (hi)
+    asm.branch(0xF0, "rest_v1"); // BEQ rest_v1
+    asm.mov_dp_imm(0xF2, 0x13); // V1PITCHH
+    asm.emit(&[0xC4, 0xF3]); // MOV $F3, A
+    asm.mov_dp_imm(0xF2, 0x12); // V1PITCHL
+    asm.emit(&[0xCB, 0xF3]); // MOV $F3, Y
+    asm.emit(&[0x22, 0x02]); // SET1 $02.1 (KON voice 1)
+    asm.branch(0x2F, "done_v1"); // BRA done_v1
+    asm.label("rest_v1");
+    asm.emit(&[0x22, 0x03]); // SET1 $03.1 (KOF voice 1)
+    asm.label("done_v1");
+    asm.emit(&[0x3D]); // INC X
+
+    // Write KOF for resting voices before triggering KON for active voices
+    asm.mov_dp_imm(0xF2, 0x5C);
+    asm.emit(&[0xFA, 0x03, 0xF3]); // MOV $F3, $03 (KOF)
     asm.mov_dp_imm(0xF2, 0x4C);
-    asm.emit(&[0xFA, 0x02, 0xF3]); // MOV $F3, $02
+    asm.emit(&[0xFA, 0x02, 0xF3]); // MOV $F3, $02 (KON)
 
     // Advance step offset X; wrap at step_count * 4
     asm.emit(&[0x7D]); // MOV A, X
@@ -490,4 +502,59 @@ pub fn generate_sandbox_audio_files() -> Vec<(String, Vec<u8>)> {
     ));
 
     files
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{SpcApu, SpcSynthesizer};
+
+    #[test]
+    fn sequencer_keys_off_voices_and_preserves_pitch_on_rest_steps() {
+        let notes = [(440.0, 220.0), (0.0, 0.0), (523.25, 196.0)];
+        let spc_bytes = build_sequencer_spc("Rest Test", 0, 1, &notes);
+        let mut apu = SpcApu::from_spc_bytes(&spc_bytes).expect("parse generated spc");
+
+        // Step 0 triggers at ~960 samples (30 ms Timer 0 tick). Render 1,200 frames to enter step 0.
+        let mut buf = vec![0.0f32; 1_200 * 2];
+        apu.render_stereo(&mut buf);
+        assert!(apu.cpu().dsp.voice_active(0));
+        assert!(apu.cpu().dsp.voice_active(1));
+        assert_eq!(apu.cpu().dsp.read_reg(0x5C), 0x00);
+        let v0_pitch_lo = apu.cpu().dsp.read_reg(0x02);
+        let v1_pitch_lo = apu.cpu().dsp.read_reg(0x12);
+        assert_ne!(v0_pitch_lo, 0);
+        assert_ne!(v1_pitch_lo, 0);
+
+        // Step 1 (rest) triggers at ~1,920 samples; Release reaches zero ~256 samples later.
+        // Render 1,300 more frames (total 2,500 frames, still well before step 2 at ~2,880).
+        let mut rest_buf = vec![0.0f32; 1_300 * 2];
+        apu.render_stereo(&mut rest_buf);
+        assert_eq!(
+            apu.cpu().dsp.read_reg(0x5C),
+            0x03,
+            "expected KOF bits for both resting voices"
+        );
+        assert_eq!(
+            apu.cpu().dsp.read_reg(0x02),
+            v0_pitch_lo,
+            "rest step must not overwrite voice 0 low pitch byte"
+        );
+        assert_eq!(
+            apu.cpu().dsp.read_reg(0x12),
+            v1_pitch_lo,
+            "rest step must not overwrite voice 1 low pitch byte"
+        );
+        assert!(
+            !apu.cpu().dsp.voice_active(0) && !apu.cpu().dsp.voice_active(1),
+            "both voices should finish releasing and go inactive during rest step"
+        );
+
+        // Step 2 re-triggers both voices cleanly after the rest (render 700 frames -> total 3,200).
+        let mut resume_buf = vec![0.0f32; 700 * 2];
+        apu.render_stereo(&mut resume_buf);
+        assert_eq!(apu.cpu().dsp.read_reg(0x5C), 0x00);
+        assert!(apu.cpu().dsp.voice_active(0));
+        assert!(apu.cpu().dsp.voice_active(1));
+    }
 }
