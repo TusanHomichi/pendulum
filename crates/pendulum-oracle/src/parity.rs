@@ -130,6 +130,10 @@ impl SnesOracle {
 
     /// Executes one 60Hz VBlank frame (until `WAI`/`STP` or `NTSC_FRAME_MASTER_CLOCKS`) with
     /// `joypad1` latched in `$4218/$4219`, returning elapsed SNES master clocks.
+    ///
+    /// When the CPU enters `WAI`/`STP` before the end of the frame, `master_clocks` advances across
+    /// the idle remainder to `NTSC_FRAME_MASTER_CLOCKS` while `cycles` continues to count executed
+    /// CPU cycles only.
     pub fn step_frame(&mut self, joypad1: u16, max_instructions: usize) -> Result<u64, CpuError> {
         let start_clocks = self.cpu.master_clocks;
         self.bus.joypad1 = joypad1;
@@ -158,6 +162,10 @@ impl SnesOracle {
             executed += 1;
         }
         self.bus.set_vblank(false);
+        let frame_end = start_clocks.saturating_add(NTSC_FRAME_MASTER_CLOCKS);
+        if (self.cpu.waiting_for_irq || self.cpu.stopped) && self.cpu.master_clocks < frame_end {
+            self.cpu.master_clocks = frame_end;
+        }
         Ok(self.cpu.master_clocks.saturating_sub(start_clocks))
     }
 }

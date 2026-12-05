@@ -443,4 +443,30 @@ mod tests {
             "FastROM ({fast_iters} iters) should run more work per NTSC frame than SlowROM ({slow_d1} iters)"
         );
     }
+
+    #[test]
+    fn step_frame_advances_wai_idle_remainder_to_ntsc_frame_boundary() {
+        let mut oracle = SnesOracle::from_hirom_bytes(build_world_parity_test_rom());
+        oracle.boot(DEFAULT_BOOT_MAX_STEPS).expect("boot");
+        assert!(oracle.cpu().waiting_for_irq);
+
+        let before_clocks = oracle.cpu().master_clocks;
+        let before_cycles = oracle.cpu().cycles;
+
+        for frame_idx in 0..3 {
+            let clocks = oracle
+                .step_frame(0, DEFAULT_FRAME_MAX_STEPS)
+                .expect("wai frame step");
+            assert_eq!(
+                clocks, NTSC_FRAME_MASTER_CLOCKS,
+                "frame {frame_idx} must advance full NTSC frame boundary across WAI idle"
+            );
+        }
+
+        assert_eq!(
+            oracle.cpu().master_clocks - before_clocks,
+            3 * NTSC_FRAME_MASTER_CLOCKS
+        );
+        assert!(oracle.cpu().cycles > before_cycles);
+    }
 }
