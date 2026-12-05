@@ -485,6 +485,7 @@ fn sync_entities_and_camera(
     let pacing = settings.settings.graphics.frame_pacing;
     let overstep = fixed_time.overstep_fraction();
     let in_battle = sim_res.sim.active_battle().is_some();
+    let in_flight = sim_res.sim.is_mode7_flight_active();
 
     let (px, py) = paced_coords(
         pacing,
@@ -495,7 +496,7 @@ fn sync_entities_and_camera(
     if let Ok((mut transform, mut visibility)) = player_q.single_mut() {
         transform.translation.x = px;
         transform.translation.y = map_h_px - py;
-        *visibility = visibility_for(!in_battle);
+        *visibility = visibility_for(!in_battle && !in_flight);
     }
 
     for (sprite, mut transform, mut visibility) in &mut actor_q {
@@ -504,12 +505,15 @@ fn sync_entities_and_camera(
                 paced_coords(pacing, actor.pos_px(), actor.pos_interpolated_px(overstep));
             transform.translation.x = ax;
             transform.translation.y = map_h_px - ay;
-            *visibility = visibility_for(actor.visible);
+            *visibility = visibility_for(!in_flight && actor.visible);
         }
     }
 
     for (follower_sprite, mut transform, mut visibility) in &mut follower_q {
-        if !in_battle && let Some(follower) = sim_res.sim.followers().get(follower_sprite.index) {
+        if !in_battle
+            && !in_flight
+            && let Some(follower) = sim_res.sim.followers().get(follower_sprite.index)
+        {
             let (fx, fy) = paced_coords(
                 pacing,
                 follower.pos_px(),

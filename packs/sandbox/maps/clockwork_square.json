@@ -1059,7 +1059,10 @@
           "tile": 1
         },
         {
-          "tile": 1
+          "tile": 2
+        },
+        {
+          "tile": 2
         },
         {
           "tile": 1
@@ -1092,9 +1095,6 @@
           "tile": 1
         },
         {
-          "tile": 1
-        },
-        {
           "tile": 4
         },
         {
@@ -1131,10 +1131,10 @@
           "tile": 4
         },
         {
-          "tile": 4
+          "tile": 2
         },
         {
-          "tile": 4
+          "tile": 2
         },
         {
           "tile": 4
@@ -3873,8 +3873,8 @@
     true,
     true,
     true,
-    true,
-    true,
+    false,
+    false,
     true,
     true,
     true,
@@ -3905,6 +3905,12 @@
       "tile_x": 6,
       "tile_y": 9,
       "facing": "down"
+    },
+    {
+      "id": "from_overworld",
+      "tile_x": 11,
+      "tile_y": 13,
+      "facing": "up"
     }
   ],
   "exits": [
@@ -3915,6 +3921,15 @@
       "width": 1,
       "height": 2,
       "target_map": "fairground_plaza",
+      "target_spawn": "from_square"
+    },
+    {
+      "id": "to_overworld",
+      "tile_x": 11,
+      "tile_y": 15,
+      "width": 2,
+      "height": 1,
+      "target_map": "clockwork_overworld",
       "target_spawn": "from_square"
     }
   ],

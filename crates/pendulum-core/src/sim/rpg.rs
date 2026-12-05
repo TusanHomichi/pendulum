@@ -577,7 +577,7 @@ fn decrement_inventory(inventory: &mut BTreeMap<String, u16>, item_id: &str, cou
 mod tests {
     use pendulum_schema::{
         AoeGeometry, CharacterDef, CharacterStats, DialogueEntry, Element, ItemKind, MapDef,
-        MapSpawn, MultipartRole, ShopDef, TechDef, TechKind,
+        MapKind, MapSpawn, MultipartRole, ShopDef, TechDef, TechKind,
     };
 
     use crate::battle::{BattleMode, BattleState};
@@ -770,6 +770,8 @@ mod tests {
                 width: 8,
                 height: 8,
                 tile_size: 16,
+                kind: MapKind::Interior,
+                mode7: None,
                 tileset: None,
                 palette: None,
                 music: None,

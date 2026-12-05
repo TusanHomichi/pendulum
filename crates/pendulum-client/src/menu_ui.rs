@@ -142,7 +142,7 @@ fn handle_menu_and_shop_input(
     mut shop_ui: ResMut<ShopUiState>,
     mut sim_res: ResMut<SimResource>,
 ) {
-    if launcher.open || settings.menu_open {
+    if launcher.open || settings.menu_open || sim_res.sim.is_mode7_flight_active() {
         menu.open = false;
         return;
     }
@@ -156,6 +156,7 @@ fn handle_menu_and_shop_input(
 
     if (keys.just_pressed(KeyCode::Tab) || keys.just_pressed(KeyCode::KeyM))
         && !sim_res.sim.is_script_busy()
+        && !sim_res.sim.is_mode7_flight_active()
     {
         menu.mark_world_input_locked();
         if menu.open {

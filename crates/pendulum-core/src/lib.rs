@@ -1,4 +1,5 @@
 pub mod battle;
+pub mod mode7;
 pub mod ppu;
 pub mod save_store;
 pub mod script;
@@ -11,6 +12,10 @@ pub use battle::{
     BattleMode, BattlePhase, BattleRewards, BattleState, BattleTickOutcome, CombatantSide,
     DamagePopup, POPUP_MAX_TICKS, PendingPartyAction, PopupKind, effective_character_stats,
     learned_single_techs, status_short_label, tech_participant_mp_cost, unlocked_combo_techs,
+};
+pub use mode7::{
+    FLIGHT_TRANSITION_TICKS, FlightPhase, MODE7_CRAFT_SCREEN_V, Mode7Camera, OverworldFlightState,
+    composite_mode7_ground_rgba, mode7_project_world, mode7_unproject_uv, rasterize_mode7_frame,
 };
 pub use ppu::{
     PpuPlaneBuffer, TileSheet, TileSheetData, blend_pixel, eval_cycled_palette,

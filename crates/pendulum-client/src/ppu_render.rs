@@ -31,6 +31,9 @@ use crate::world::{
 const PORTAL_TEX_SIZE: u32 = 128;
 const PORTAL_Z: f32 = 30.0;
 
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct PpuSyncSet;
+
 #[derive(Component)]
 pub(crate) struct PpuPlaneEntity {
     parallax_x: f32,
@@ -152,11 +155,11 @@ struct CachedSpriteTexture {
 }
 
 #[derive(Resource, Default)]
-struct PpuRenderState {
+pub(crate) struct PpuRenderState {
     rendered_pack_generation: u64,
     rendered_map_id: String,
     last_palette_sig: u64,
-    tilesets: BTreeMap<String, TileSheet>,
+    pub(crate) tilesets: BTreeMap<String, TileSheet>,
     sprite_handles: BTreeMap<String, CachedSpriteTexture>,
     planes: Vec<SpawnedPpuPlane>,
     portal_image: Option<Handle<Image>>,
@@ -171,7 +174,7 @@ pub fn plugin(app: &mut App) {
         .add_systems(
             Update,
             (
-                sync_map_ppu_planes,
+                sync_map_ppu_planes.in_set(PpuSyncSet),
                 sync_parallax_planes.after(WorldSyncSet),
                 sync_animated_sprites.after(WorldSyncSet),
                 sync_portal_distortion.after(WorldSyncSet),
@@ -344,16 +347,33 @@ fn sync_map_ppu_planes(
 
 type CameraPosQuery<'w, 's> =
     Query<'w, 's, &'static Transform, (With<MainCamera>, Without<PpuPlaneEntity>)>;
-type ParallaxPlaneQuery<'w, 's> =
-    Query<'w, 's, (&'static PpuPlaneEntity, &'static mut Transform), Without<MainCamera>>;
+type ParallaxPlaneQuery<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static PpuPlaneEntity,
+        &'static mut Transform,
+        &'static mut Visibility,
+    ),
+    Without<MainCamera>,
+>;
 
-fn sync_parallax_planes(camera_q: CameraPosQuery, mut planes_q: ParallaxPlaneQuery) {
-    let Ok(cam_tf) = camera_q.single() else {
-        return;
-    };
-    for (plane, mut tf) in &mut planes_q {
-        if (plane.parallax_x - 1.0).abs() > f32::EPSILON
-            || (plane.parallax_y - 1.0).abs() > f32::EPSILON
+fn sync_parallax_planes(
+    sim_res: Res<SimResource>,
+    camera_q: CameraPosQuery,
+    mut planes_q: ParallaxPlaneQuery,
+) {
+    let hide_for_mode7 = sim_res.sim.is_mode7_flight_active();
+    let cam_tf = camera_q.single().ok();
+    for (plane, mut tf, mut vis) in &mut planes_q {
+        *vis = if hide_for_mode7 {
+            Visibility::Hidden
+        } else {
+            Visibility::Inherited
+        };
+        if let Some(cam_tf) = cam_tf
+            && ((plane.parallax_x - 1.0).abs() > f32::EPSILON
+                || (plane.parallax_y - 1.0).abs() > f32::EPSILON)
         {
             tf.translation.x =
                 plane.base_x + (cam_tf.translation.x - plane.base_x) * (1.0 - plane.parallax_x);

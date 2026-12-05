@@ -71,6 +71,8 @@ pub enum ContentError {
     },
     #[error("script '{script}' references missing shop '{shop}'")]
     MissingShop { script: String, shop: String },
+    #[error("map '{map}' has invalid Mode 7 configuration: {reason}")]
+    InvalidMode7Config { map: String, reason: String },
 }
 
 /// One mounted pack directory with its validated manifest.
@@ -211,6 +213,7 @@ impl ContentStack {
         let mut maps = BTreeMap::new();
         for (_stem, path) in self.collect_dir_files("maps", "json")? {
             let map: MapDef = read_json(&path)?;
+            validate_map_mode7(&map)?;
             maps.insert(map.id.clone(), map);
         }
 
@@ -520,6 +523,61 @@ fn validate_database_tables(
                     item: item_id.clone(),
                 });
             }
+        }
+    }
+    Ok(())
+}
+
+fn validate_map_mode7(map: &MapDef) -> Result<(), ContentError> {
+    let Some(cfg) = &map.mode7 else {
+        return Ok(());
+    };
+    let err = |reason: String| ContentError::InvalidMode7Config {
+        map: map.id.clone(),
+        reason,
+    };
+    if !cfg.horizon_fraction.is_finite() || !(0.05..=0.75).contains(&cfg.horizon_fraction) {
+        return Err(err(format!(
+            "horizon_fraction {} must be in 0.05..=0.75",
+            cfg.horizon_fraction
+        )));
+    }
+    if !cfg.focal_length.is_finite() || cfg.focal_length <= 0.0 {
+        return Err(err(format!(
+            "focal_length {} must be positive and finite",
+            cfg.focal_length
+        )));
+    }
+    if !cfg.cruise_altitude_px.is_finite() || cfg.cruise_altitude_px <= 0.0 {
+        return Err(err(format!(
+            "cruise_altitude_px {} must be positive and finite",
+            cfg.cruise_altitude_px
+        )));
+    }
+    if !cfg.fog_strength.is_finite() || !(0.0..=1.0).contains(&cfg.fog_strength) {
+        return Err(err(format!(
+            "fog_strength {} must be in 0.0..=1.0",
+            cfg.fog_strength
+        )));
+    }
+    if let Some([vx, vy]) = cfg.vehicle_spawn
+        && (vx >= map.width || vy >= map.height)
+    {
+        return Err(err(format!(
+            "vehicle_spawn [{vx}, {vy}] exceeds map bounds {}x{}",
+            map.width, map.height
+        )));
+    }
+    for zone in &cfg.landing_zones {
+        if zone.width == 0
+            || zone.height == 0
+            || u32::from(zone.tile_x) + u32::from(zone.width) > u32::from(map.width)
+            || u32::from(zone.tile_y) + u32::from(zone.height) > u32::from(map.height)
+        {
+            return Err(err(format!(
+                "landing zone '{}' at ({}, {}) {}x{} exceeds map bounds {}x{}",
+                zone.id, zone.tile_x, zone.tile_y, zone.width, zone.height, map.width, map.height
+            )));
         }
     }
     Ok(())
@@ -1257,6 +1315,63 @@ mod tests {
               }
             }"#,
             &|e| matches!(e, ContentError::InvalidEnemyAi { ai_script, .. } if ai_script == "ai.bad"),
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_mode7_map_configs() {
+        let base_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join("packs/sandbox");
+        let check_map_err = |label: &str, mode7_json: &str| {
+            let mod_dir = temp_dir(label);
+            fs::create_dir_all(mod_dir.join("maps")).unwrap();
+            fs::write(
+                mod_dir.join("pack.json"),
+                format!(
+                    r#"{{
+                      "id": "{label}",
+                      "name": "{label}",
+                      "version": "0.1.0",
+                      "author": "Test",
+                      "dependencies": ["sandbox"]
+                    }}"#
+                ),
+            )
+            .unwrap();
+            fs::write(
+                mod_dir.join("maps/bad_overworld.json"),
+                format!(
+                    r#"{{
+                      "id": "bad_overworld",
+                      "name": "Bad Overworld",
+                      "width": 8,
+                      "height": 8,
+                      "tile_size": 16,
+                      "kind": "overworld",
+                      "mode7": {mode7_json},
+                      "layers": [],
+                      "collision": [{}]
+                    }}"#,
+                    vec!["false"; 64].join(",")
+                ),
+            )
+            .unwrap();
+
+            let stack = ContentStack::mount([&base_dir, &mod_dir]).expect("mount");
+            let err = stack.load_database().expect_err("expected invalid mode7");
+            let _ = fs::remove_dir_all(&mod_dir);
+            assert!(
+                matches!(err, ContentError::InvalidMode7Config { ref map, .. } if map == "bad_overworld"),
+                "unexpected error for {label}: {err}"
+            );
+        };
+
+        check_map_err("mode7-bad-horizon", r#"{"horizon_fraction": 0.9}"#);
+        check_map_err("mode7-bad-spawn", r#"{"vehicle_spawn": [8, 2]}"#);
+        check_map_err(
+            "mode7-bad-zone",
+            r#"{"landing_zones": [{"id": "z", "tile_x": 6, "tile_y": 6, "width": 3, "height": 1}]}"#,
         );
     }
 }

@@ -93,5 +93,20 @@
     "lines": [
       "Once the rotors' shield dropped, our combined techs cracked its core!"
     ]
+  },
+  "skyward_obelisk.first": {
+    "speaker": "Skyward Obelisk",
+    "lines": [
+      "A wind-swept monolith overlooks the Central Sea from Skyward Isle!",
+      "No bridge reaches these cliffs by foot—only Mode 7 flight brings travelers here.",
+      "Found an Ether tucked into the pedestal's brass alcove."
+    ]
+  },
+  "skyward_obelisk.again": {
+    "speaker": "Skyward Obelisk",
+    "lines": [
+      "The Central Sea shimmers far below toward Clockwork Square.",
+      "Board your Brass Glider at any time to soar across the overworld!"
+    ]
   }
 }

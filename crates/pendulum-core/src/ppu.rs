@@ -667,7 +667,7 @@ pub fn render_portal_distortion_rgba(width: u32, height: u32, progress: f32, tic
 mod tests {
     use std::path::Path;
 
-    use pendulum_schema::{PaletteCycle, SpriteClip, TileCell};
+    use pendulum_schema::{MapKind, PaletteCycle, SpriteClip, TileCell};
 
     use crate::vfs::ContentStack;
 
@@ -817,6 +817,8 @@ mod tests {
             width: 2,
             height: 1,
             tile_size: 8,
+            kind: MapKind::Interior,
+            mode7: None,
             tileset: Some("ts_4bpp".to_string()),
             palette: Some("test_pal".to_string()),
             music: None,
@@ -1050,6 +1052,8 @@ mod tests {
             width: 2,
             height: 1,
             tile_size: 8,
+            kind: MapKind::Interior,
+            mode7: None,
             tileset: None,
             palette: Some("pal".to_string()),
             music: None,
@@ -1135,6 +1139,8 @@ mod tests {
             width: 2,
             height: 1,
             tile_size: 8,
+            kind: MapKind::Interior,
+            mode7: None,
             tileset: Some("ts_rgba".to_string()),
             palette: None,
             music: None,
@@ -1207,6 +1213,8 @@ mod tests {
             width: 1,
             height: 1,
             tile_size: 8,
+            kind: MapKind::Interior,
+            mode7: None,
             tileset: None,
             palette: Some("pal".to_string()),
             music: None,

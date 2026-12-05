@@ -90,6 +90,7 @@ pub enum ScriptOp {
     OpenShop {
         shop_id: String,
     },
+    BoardVehicle,
     IfFlag {
         flag: String,
         negated: bool,
@@ -408,6 +409,10 @@ fn parse_statement(line_no: usize, line: &str) -> Result<ScriptOp, ScriptError> 
             Ok(ScriptOp::OpenShop {
                 shop_id: unquote(line_no, args[0])?,
             })
+        }
+        "board_vehicle" => {
+            expect_argc(line_no, name, &args, 0)?;
+            Ok(ScriptOp::BoardVehicle)
         }
         other => Err(ScriptError::Syntax {
             line: line_no,

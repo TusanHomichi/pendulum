@@ -901,8 +901,8 @@ fn step_alive(list: &[BattleCombatant], current: usize, delta: i8) -> Option<usi
 #[cfg(test)]
 mod tests {
     use pendulum_schema::{
-        AoeGeometry, Element, EnemyDef, ItemDef, ItemKind, MapSpawn, MultipartRole, TechDef,
-        TechKind,
+        AoeGeometry, Element, EnemyDef, ItemDef, ItemKind, MapKind, MapSpawn, MultipartRole,
+        TechDef, TechKind,
     };
 
     use super::*;
@@ -1063,6 +1063,8 @@ mod tests {
             width: 24,
             height: 16,
             tile_size: 16,
+            kind: MapKind::Interior,
+            mode7: None,
             tileset: None,
             palette: None,
             music: None,

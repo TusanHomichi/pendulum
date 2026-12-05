@@ -484,7 +484,7 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     use pendulum_importer::HIROM_4MB_SIZE;
-    use pendulum_schema::{MapDef, MapSpawn};
+    use pendulum_schema::{MapDef, MapKind, MapSpawn};
 
     use super::*;
 
@@ -518,6 +518,8 @@ mod tests {
             width: 1,
             height: 1,
             tile_size: 16,
+            kind: MapKind::Interior,
+            mode7: None,
             tileset: None,
             palette: None,
             music: None,
