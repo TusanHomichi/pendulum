@@ -13,8 +13,9 @@ pub use memory_map::{
     BattleMathMemoryMap, FlagBinding, OracleMemoryMap, input_frame_to_snes_joypad,
 };
 pub use parity::{
-    BattleMathCase, DEFAULT_FRAME_MAX_STEPS, ParityMismatch, ParityReport, ParityTolerance,
-    SnesOracle, run_battle_math_parity, run_world_parity,
+    BattleMathCase, DEFAULT_BOOT_MAX_STEPS, DEFAULT_FRAME_MAX_STEPS, NTSC_FRAME_CPU_CYCLES,
+    ParityMismatch, ParityReport, ParityTolerance, SnesOracle, run_battle_math_parity,
+    run_world_parity,
 };
 pub use synth::{
     battle_math_memory_map, build_battle_math_test_rom, build_parity_world_sim,
@@ -146,5 +147,205 @@ mod tests {
                 );
             }
         }
+    }
+
+    fn build_minimal_4mb_hirom(reset_code: &[u8], nmi_code: &[u8]) -> Vec<u8> {
+        let mut rom = vec![0u8; pendulum_importer::HIROM_4MB_SIZE];
+        rom[0x8000..0x8000 + reset_code.len()].copy_from_slice(reset_code);
+        rom[0x8400..0x8400 + nmi_code.len()].copy_from_slice(nmi_code);
+        rom[0xFFFC..0xFFFE].copy_from_slice(&0x8000u16.to_le_bytes());
+        rom[0xFFEA..0xFFEC].copy_from_slice(&0x8400u16.to_le_bytes());
+        rom[0xFFFA..0xFFFC].copy_from_slice(&0x8400u16.to_le_bytes());
+        rom
+    }
+
+    fn push_frames(inputs: &mut Vec<InputFrame>, count: usize, proto: InputFrame) {
+        for _ in 0..count {
+            inputs.push(proto);
+        }
+    }
+
+    fn assert_world_activation_case(label: &str, inputs: &[InputFrame], expected_flag: bool) {
+        let mut oracle = SnesOracle::from_hirom_bytes(build_world_parity_test_rom());
+        oracle.boot(DEFAULT_BOOT_MAX_STEPS).expect("boot");
+        let (mut sim, mem_map) = build_parity_world_sim();
+        let report = run_world_parity(
+            &mut oracle,
+            &mut sim,
+            &mem_map,
+            inputs,
+            ParityTolerance::default(),
+            DEFAULT_FRAME_MAX_STEPS,
+        )
+        .expect("run world parity");
+        assert!(report.is_clean(), "{label}: {}", report.format_summary());
+        assert_eq!(
+            sim.flag("beacon_triggered"),
+            expected_flag,
+            "{label}: core beacon_triggered mismatch"
+        );
+        assert_eq!(
+            oracle.bus().read_flag_at(0x7F_0010, 0),
+            expected_flag,
+            "{label}: oracle $7F0010 bit 0 mismatch"
+        );
+    }
+
+    #[test]
+    fn world_parity_beacon_activation_matches_core_probe_on_both_axes() {
+        let right = InputFrame {
+            move_x: 1,
+            ..InputFrame::default()
+        };
+        let left = InputFrame {
+            move_x: -1,
+            ..InputFrame::default()
+        };
+        let up = InputFrame {
+            move_y: -1,
+            ..InputFrame::default()
+        };
+        let down = InputFrame {
+            move_y: 1,
+            ..InputFrame::default()
+        };
+        let confirm = InputFrame {
+            confirm_pressed: true,
+            ..InputFrame::default()
+        };
+
+        // 1. Facing Right at valid position (712, 640) reaches beacon probe at (968, 640).
+        let mut case1 = Vec::new();
+        push_frames(&mut case1, 3, right);
+        case1.push(confirm);
+        assert_world_activation_case("facing_right_at_712_640", &case1, true);
+
+        // 2. Facing Right at unrelated Y (880, 160) must NOT activate despite X overlap.
+        let mut case2 = Vec::new();
+        push_frames(&mut case2, 20, up);
+        push_frames(&mut case2, 10, right);
+        case2.push(confirm);
+        assert_world_activation_case("facing_right_at_880_160_wrong_y", &case2, false);
+
+        // 3. Facing Up from below beacon activates via Y probe.
+        let mut case3 = Vec::new();
+        push_frames(&mut case3, 15, down);
+        push_frames(&mut case3, 21, right);
+        push_frames(&mut case3, 1, up);
+        case3.push(confirm);
+        assert_world_activation_case("facing_up_from_below", &case3, true);
+
+        // 4. Facing Down from above beacon activates via Y probe.
+        let mut case4 = Vec::new();
+        push_frames(&mut case4, 15, up);
+        push_frames(&mut case4, 21, right);
+        push_frames(&mut case4, 1, down);
+        case4.push(confirm);
+        assert_world_activation_case("facing_down_from_above", &case4, true);
+
+        // 5. West wall confirm (x=88, probe_x wraps negative in 16-bit) must NOT activate,
+        //    then walking around to right side facing Left activates via -X probe.
+        let mut case5 = Vec::new();
+        push_frames(&mut case5, 25, left);
+        case5.push(confirm);
+        push_frames(&mut case5, 15, up);
+        push_frames(&mut case5, 59, right);
+        push_frames(&mut case5, 15, down);
+        push_frames(&mut case5, 1, left);
+        case5.push(confirm);
+        assert_world_activation_case("west_wall_wrap_and_facing_left", &case5, true);
+    }
+
+    #[test]
+    fn boot_respects_small_instruction_cap_without_running_default_minimum() {
+        // Endless loop without WAI: NOP; BRA -3
+        let rom = build_minimal_4mb_hirom(&[0xEA, 0x80, 0xFD], &[0x40]);
+        let mut oracle = SnesOracle::from_hirom_bytes(rom.clone());
+        let executed = oracle.boot(12).expect("bounded boot succeeds");
+        assert_eq!(executed, 12);
+        assert!(!oracle.cpu().waiting_for_irq);
+
+        let mut zero_cap = SnesOracle::from_hirom_bytes(rom);
+        assert_eq!(zero_cap.boot(0).expect("zero boot cap"), 0);
+
+        let mut world_small_cap = SnesOracle::from_hirom_bytes(build_world_parity_test_rom());
+        let stepped = world_small_cap.boot(3).expect("small world boot");
+        assert_eq!(stepped, 3);
+        assert!(!world_small_cap.cpu().waiting_for_irq);
+    }
+
+    #[test]
+    fn step_frame_enforces_ntsc_cycle_budget_and_reports_instruction_cap_exhaustion() {
+        // Boot into native 16-bit mode, enable NMI, then spin without WAI incrementing $7E0000:
+        //   CLC; XCE; SEP #$20; LDA #$80; STA $4200; REP #$30; INC $00; BRA -4
+        let reset_code: [u8; 13] = [
+            0x18, 0xFB, // CLC; XCE
+            0xE2, 0x20, // SEP #$20
+            0xA9, 0x80, // LDA #$80
+            0x8D, 0x00, 0x42, // STA $4200
+            0xC2, 0x30, // REP #$30
+            0xE6, 0x00, // INC $00
+        ];
+        // Extend with BRA -4 after reset_code in a mutable vec
+        let mut reset = reset_code.to_vec();
+        reset.extend_from_slice(&[0x80, 0xFC]); // BRA -4 -> loops INC $00 (6c) + BRA (3c) = 9 cycles/iter
+
+        // NMI: PHP; SEP #$20; LDA $4212; STA $7E0302; LDA $4210; REP #$20; INC $0300; PLP; RTI
+        let nmi: [u8; 18] = [
+            0x08, // PHP
+            0xE2, 0x20, // SEP #$20
+            0xAD, 0x12, 0x42, // LDA $4212
+            0x8F, 0x02, 0x03, 0x7E, // STA $7E0302 (records HVBJOY VBlank flag at NMI entry)
+            0xAD, 0x10, 0x42, // LDA $4210 (acknowledge RDNMI)
+            0xC2, 0x20, // REP #$20
+            0xEE, 0x00, 0x03, // INC $0300 ($7E0300 frame counter)
+        ];
+        let mut nmi_full = nmi.to_vec();
+        nmi_full.extend_from_slice(&[0x28, 0x40]); // PLP; RTI
+
+        let rom = build_minimal_4mb_hirom(&reset, &nmi_full);
+        let mut oracle = SnesOracle::from_hirom_bytes(rom);
+        assert_eq!(oracle.boot(20).expect("boot 20"), 20);
+
+        let cap_err = oracle
+            .step_frame(0, 25)
+            .expect_err("small instruction cap without WAI must error");
+        assert!(matches!(
+            cap_err,
+            CpuError::InstructionLimitExceeded { limit: 25, .. }
+        ));
+        assert_eq!(
+            oracle.bus_mut().read_u8(0x00_4212) & 0x80,
+            0,
+            "VBlank must be cleared even when frame hits instruction limit"
+        );
+
+        let before_main = oracle.bus().peek_u16(0x7E_0000);
+        let before_nmi = oracle.bus().peek_u16(0x7E_0300);
+
+        let frame1_cycles = oracle
+            .step_frame(0, DEFAULT_FRAME_MAX_STEPS)
+            .expect("frame 1 finishes NTSC cycle budget");
+        assert!(frame1_cycles >= NTSC_FRAME_CPU_CYCLES);
+        assert!(frame1_cycles < NTSC_FRAME_CPU_CYCLES + 32);
+        assert_eq!(oracle.bus().peek_u8(0x7E_0302) & 0x80, 0x80);
+        assert_eq!(oracle.bus_mut().read_u8(0x00_4212) & 0x80, 0);
+        assert_eq!(oracle.bus().peek_u16(0x7E_0300), before_nmi + 1);
+        let after_f1_main = oracle.bus().peek_u16(0x7E_0000);
+        assert!(after_f1_main > before_main);
+
+        let frame2_cycles = oracle
+            .step_frame(0, DEFAULT_FRAME_MAX_STEPS)
+            .expect("frame 2 finishes NTSC cycle budget");
+        assert!(frame2_cycles >= NTSC_FRAME_CPU_CYCLES);
+        assert!(frame2_cycles < NTSC_FRAME_CPU_CYCLES + 32);
+        assert_eq!(oracle.bus().peek_u16(0x7E_0300), before_nmi + 2);
+        let after_f2_main = oracle.bus().peek_u16(0x7E_0000);
+        let d1 = after_f1_main.wrapping_sub(before_main);
+        let d2 = after_f2_main.wrapping_sub(after_f1_main);
+        assert!(
+            d1.abs_diff(d2) <= 2,
+            "main loop progress should match frame budget: d1={d1}, d2={d2}"
+        );
     }
 }

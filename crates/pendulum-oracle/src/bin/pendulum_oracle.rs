@@ -3,7 +3,9 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 use pendulum_importer::RomImage;
-use pendulum_oracle::{DEFAULT_FRAME_MAX_STEPS, SnesOracle, run_builtin_self_test};
+use pendulum_oracle::{
+    DEFAULT_BOOT_MAX_STEPS, DEFAULT_FRAME_MAX_STEPS, SnesOracle, run_builtin_self_test,
+};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -72,7 +74,7 @@ fn run(cli: Cli) -> Result<bool, Box<dyn std::error::Error>> {
                 .into());
             }
             let mut oracle = SnesOracle::from_rom(&image);
-            oracle.boot(DEFAULT_FRAME_MAX_STEPS)?;
+            oracle.boot(DEFAULT_BOOT_MAX_STEPS)?;
             for _ in 0..frames {
                 oracle.step_frame(0, DEFAULT_FRAME_MAX_STEPS)?;
             }

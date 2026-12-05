@@ -11,8 +11,12 @@ use crate::bus::SnesBus;
 use crate::cpu::{Cpu65816, CpuError};
 use crate::memory_map::{BattleMathMemoryMap, OracleMemoryMap, input_frame_to_snes_joypad};
 
-const DEFAULT_BOOT_MAX_STEPS: usize = 50_000;
+pub const DEFAULT_BOOT_MAX_STEPS: usize = 50_000;
 pub const DEFAULT_FRAME_MAX_STEPS: usize = 50_000;
+/// FastROM 65C816 CPU cycles per 60Hz NTSC frame (262 scanlines * 1364 master clocks / 6).
+pub const NTSC_FRAME_CPU_CYCLES: u64 = 59_561;
+/// FastROM 65C816 CPU cycles spent inside the 37-scanline NTSC vertical blank window.
+const NTSC_VBLANK_CPU_CYCLES: u64 = 8_411;
 
 /// Acceptable numeric tolerance when comparing oracle RAM against `pendulum-core`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -111,10 +115,10 @@ impl SnesOracle {
         &mut self.bus
     }
 
-    /// Runs initial reset sequence until the ROM enters its first `WAI` loop or instruction cap.
+    /// Runs initial reset sequence until the ROM enters its first `WAI` loop or reaches `max_instructions`.
     pub fn boot(&mut self, max_instructions: usize) -> Result<usize, CpuError> {
         let mut executed = 0usize;
-        for _ in 0..max_instructions.max(DEFAULT_BOOT_MAX_STEPS) {
+        for _ in 0..max_instructions {
             if self.cpu.waiting_for_irq || self.cpu.stopped {
                 break;
             }
@@ -124,7 +128,7 @@ impl SnesOracle {
         Ok(executed)
     }
 
-    /// Executes one 60Hz VBlank frame with `joypad1` latched in `$4218/$4219`.
+    /// Executes one 60Hz VBlank frame (until `WAI`/`STP` or `NTSC_FRAME_CPU_CYCLES`) with `joypad1` latched in `$4218/$4219`.
     pub fn step_frame(&mut self, joypad1: u16, max_instructions: usize) -> Result<u64, CpuError> {
         let start_cycles = self.cpu.cycles;
         self.bus.joypad1 = joypad1;
@@ -132,11 +136,25 @@ impl SnesOracle {
         if self.bus.nmi_enabled() {
             self.cpu.trigger_nmi(&mut self.bus);
         }
-        for _ in 0..max_instructions {
-            if self.cpu.waiting_for_irq || self.cpu.stopped {
+        let mut executed = 0usize;
+        while !self.cpu.waiting_for_irq && !self.cpu.stopped {
+            let elapsed = self.cpu.cycles.saturating_sub(start_cycles);
+            if elapsed >= NTSC_VBLANK_CPU_CYCLES {
+                self.bus.set_vblank(false);
+            }
+            if elapsed >= NTSC_FRAME_CPU_CYCLES {
                 break;
             }
+            if executed >= max_instructions {
+                self.bus.set_vblank(false);
+                return Err(CpuError::InstructionLimitExceeded {
+                    limit: max_instructions,
+                    pbr: self.cpu.pbr,
+                    pc: self.cpu.pc,
+                });
+            }
             self.cpu.step(&mut self.bus)?;
+            executed += 1;
         }
         self.bus.set_vblank(false);
         Ok(self.cpu.cycles.saturating_sub(start_cycles))

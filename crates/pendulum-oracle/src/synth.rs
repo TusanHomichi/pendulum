@@ -11,8 +11,8 @@ use pendulum_schema::{
 use crate::cpu::CpuError;
 use crate::memory_map::{BattleMathMemoryMap, FlagBinding, OracleMemoryMap};
 use crate::parity::{
-    BattleMathCase, DEFAULT_FRAME_MAX_STEPS, ParityReport, ParityTolerance, SnesOracle,
-    run_battle_math_parity, run_world_parity,
+    BattleMathCase, DEFAULT_BOOT_MAX_STEPS, DEFAULT_FRAME_MAX_STEPS, ParityReport, ParityTolerance,
+    SnesOracle, run_battle_math_parity, run_world_parity,
 };
 
 const HIROM_HEADER_OFFSET: usize = 0xFFC0;
@@ -289,18 +289,71 @@ pub fn build_world_parity_test_rom() -> Vec<u8> {
     nmi.op_u8(0xA5, 0x06);
     nmi.op_u24(0x8F, WORLD_Y_ADDR);
 
-    // Confirm (JOY_A = $0080) activates beacon if facing Right (3) with x in [768, 1024] & y in [512, 768].
+    // Confirm (JOY_A = $0080) probes one tile (256 subpx) ahead along facing and checks both axes
+    // against beacon at (1152, 640) with reach 256 (x in [896, 1408], y in [384, 896]),
+    // matching `WorldSim::try_activate_in_front`.
+    // DP scratch: $08=probe_x, $0A=probe_y
     nmi.label("chk_confirm");
     nmi.op_u16(0xAD, 0x0100);
     nmi.op_u16(0x89, 0x0080); // BIT #$0080
-    nmi.branch(0xF0, "nmi_done");
+    nmi.branch(0xD0, "confirm_probe");
+    nmi.jmp_abs_label("nmi_done");
+
+    nmi.label("confirm_probe");
+    nmi.op_u24(0xAF, WORLD_X_ADDR);
+    nmi.op_u8(0x85, 0x08);
+    nmi.op_u24(0xAF, WORLD_Y_ADDR);
+    nmi.op_u8(0x85, 0x0A);
+
     nmi.op_u24(0xAF, WORLD_FACING_ADDR);
+    nmi.branch(0xD0, "chk_face_down");
+    // facing == 0 (Up): probe_y -= 256
+    nmi.op_u8(0xA5, 0x0A);
+    nmi.op(0x38); // SEC
+    nmi.op_u16(0xE9, 256);
+    nmi.op_u8(0x85, 0x0A);
+    nmi.branch(0x80, "chk_probe_bounds");
+
+    nmi.label("chk_face_down");
+    nmi.op_u16(0xC9, 1);
+    nmi.branch(0xD0, "chk_face_left");
+    // facing == 1 (Down): probe_y += 256
+    nmi.op_u8(0xA5, 0x0A);
+    nmi.op(0x18); // CLC
+    nmi.op_u16(0x69, 256);
+    nmi.op_u8(0x85, 0x0A);
+    nmi.branch(0x80, "chk_probe_bounds");
+
+    nmi.label("chk_face_left");
+    nmi.op_u16(0xC9, 2);
+    nmi.branch(0xD0, "chk_face_right");
+    // facing == 2 (Left): probe_x -= 256
+    nmi.op_u8(0xA5, 0x08);
+    nmi.op(0x38); // SEC
+    nmi.op_u16(0xE9, 256);
+    nmi.op_u8(0x85, 0x08);
+    nmi.branch(0x80, "chk_probe_bounds");
+
+    nmi.label("chk_face_right");
     nmi.op_u16(0xC9, 3);
     nmi.branch(0xD0, "nmi_done");
-    nmi.op_u24(0xAF, WORLD_X_ADDR);
-    nmi.op_u16(0xC9, 768);
+    // facing == 3 (Right): probe_x += 256
+    nmi.op_u8(0xA5, 0x08);
+    nmi.op(0x18); // CLC
+    nmi.op_u16(0x69, 256);
+    nmi.op_u8(0x85, 0x08);
+
+    // Beacon (1152, 640), reach 256 => unsigned bounds check rejects any wrapped negative probe.
+    nmi.label("chk_probe_bounds");
+    nmi.op_u8(0xA5, 0x08);
+    nmi.op_u16(0xC9, 896);
     nmi.branch(0x90, "nmi_done");
-    nmi.op_u16(0xC9, 1025);
+    nmi.op_u16(0xC9, 1409);
+    nmi.branch(0xB0, "nmi_done");
+    nmi.op_u8(0xA5, 0x0A);
+    nmi.op_u16(0xC9, 384);
+    nmi.branch(0x90, "nmi_done");
+    nmi.op_u16(0xC9, 897);
     nmi.branch(0xB0, "nmi_done");
     // Set story flag $7F0010 bit 0 (rom_7f0010_b0).
     nmi.op_u8(0xE2, 0x20); // SEP #$20
@@ -739,7 +792,7 @@ pub fn run_builtin_self_test() -> Result<(ParityReport, ParityReport), CpuError>
         .expect("synthetic world test ROM valid");
     assert!(world_rom.info().checksum_valid);
     let mut world_oracle = SnesOracle::from_rom(&world_rom);
-    world_oracle.boot(DEFAULT_FRAME_MAX_STEPS)?;
+    world_oracle.boot(DEFAULT_BOOT_MAX_STEPS)?;
     let (mut world_sim, mem_map) = build_parity_world_sim();
     let world_report = run_world_parity(
         &mut world_oracle,
@@ -754,7 +807,7 @@ pub fn run_builtin_self_test() -> Result<(ParityReport, ParityReport), CpuError>
         .expect("synthetic battle test ROM valid");
     assert!(battle_rom.info().checksum_valid);
     let mut battle_oracle = SnesOracle::from_rom(&battle_rom);
-    battle_oracle.boot(DEFAULT_FRAME_MAX_STEPS)?;
+    battle_oracle.boot(DEFAULT_BOOT_MAX_STEPS)?;
     let battle_report = run_battle_math_parity(
         &mut battle_oracle,
         &default_battle_math_cases(),

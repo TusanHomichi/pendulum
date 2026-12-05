@@ -19,6 +19,8 @@ pub enum CpuError {
     UnimplementedOpcode { pbr: u8, pc: u16, opcode: u8 },
     #[error("CPU executed STP and halted")]
     Stopped,
+    #[error("frame instruction cap ({limit}) exhausted at {pbr:02X}:{pc:04X}")]
+    InstructionLimitExceeded { limit: usize, pbr: u8, pc: u16 },
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -140,56 +142,111 @@ impl Cpu65816 {
     }
 
     fn exec_opcode(&mut self, bus: &mut SnesBus, op: u8, op_pc: u16) -> Result<u32, CpuError> {
-        match op {
-            0xEA => {} // NOP
-            0xCB => self.waiting_for_irq = true,
-            0xDB => self.stopped = true,
-            0x18 => self.set_flag(FLAG_C, false),
-            0x38 => self.set_flag(FLAG_C, true),
-            0x58 => self.set_flag(FLAG_I, false),
-            0x78 => self.set_flag(FLAG_I, true),
-            0xB8 => self.set_flag(FLAG_V, false),
-            0xD8 => self.set_flag(FLAG_D, false),
-            0xF8 => self.set_flag(FLAG_D, true),
+        let x16 = !self.is_8bit_xy();
+        let cycles = match op {
+            0xEA => 2, // NOP
+            0xCB => {
+                self.waiting_for_irq = true;
+                3
+            }
+            0xDB => {
+                self.stopped = true;
+                3
+            }
+            0x18 => {
+                self.set_flag(FLAG_C, false);
+                2
+            }
+            0x38 => {
+                self.set_flag(FLAG_C, true);
+                2
+            }
+            0x58 => {
+                self.set_flag(FLAG_I, false);
+                2
+            }
+            0x78 => {
+                self.set_flag(FLAG_I, true);
+                2
+            }
+            0xB8 => {
+                self.set_flag(FLAG_V, false);
+                2
+            }
+            0xD8 => {
+                self.set_flag(FLAG_D, false);
+                2
+            }
+            0xF8 => {
+                self.set_flag(FLAG_D, true);
+                2
+            }
             0xC2 => {
                 let mask = self.fetch_u8(bus);
                 self.p &= !mask;
                 self.enforce_register_widths();
+                3
             }
             0xE2 => {
                 let mask = self.fetch_u8(bus);
                 self.p |= mask;
                 self.enforce_register_widths();
+                3
             }
             0xFB => {
                 let old_c = (self.p & FLAG_C) != 0;
                 self.set_flag(FLAG_C, self.emulation);
                 self.emulation = old_c;
                 self.enforce_register_widths();
+                2
             }
 
             // Transfers & Stack
-            0xAA => self.transfer_to_xy(self.a, true),
-            0xA8 => self.transfer_to_xy(self.a, false),
-            0x8A => self.transfer_to_a(self.x),
-            0x98 => self.transfer_to_a(self.y),
-            0x9B => self.transfer_to_xy(self.x, false),
-            0xBB => self.transfer_to_xy(self.y, true),
+            0xAA => {
+                self.transfer_to_xy(self.a, true);
+                2
+            }
+            0xA8 => {
+                self.transfer_to_xy(self.a, false);
+                2
+            }
+            0x8A => {
+                self.transfer_to_a(self.x);
+                2
+            }
+            0x98 => {
+                self.transfer_to_a(self.y);
+                2
+            }
+            0x9B => {
+                self.transfer_to_xy(self.x, false);
+                2
+            }
+            0xBB => {
+                self.transfer_to_xy(self.y, true);
+                2
+            }
             0x9A => {
                 self.s = if self.emulation {
                     0x0100 | (self.x & 0x00FF)
                 } else {
                     self.x
                 };
+                2
             }
-            0xBA => self.transfer_to_xy(self.s, true),
+            0xBA => {
+                self.transfer_to_xy(self.s, true);
+                2
+            }
             0x5B => {
                 self.d = self.a;
                 self.update_nz16(self.d);
+                2
             }
             0x7B => {
                 self.a = self.d;
                 self.update_nz16(self.a);
+                2
             }
             0x1B => {
                 self.s = if self.emulation {
@@ -197,42 +254,67 @@ impl Cpu65816 {
                 } else {
                     self.a
                 };
+                2
             }
             0x3B => {
                 self.a = self.s;
                 self.update_nz16(self.a);
+                2
             }
             0xEB => {
                 let lo = self.a & 0x00FF;
                 let hi = self.a >> 8;
                 self.a = (lo << 8) | hi;
                 self.update_nz8(hi as u8);
+                3
             }
             0x48 => self.push_a(bus),
             0x68 => self.pull_a(bus),
             0xDA => self.push_xy(bus, self.x),
-            0xFA => self.x = self.pull_xy(bus),
+            0xFA => {
+                self.x = self.pull_xy(bus);
+                4 + u32::from(x16)
+            }
             0x5A => self.push_xy(bus, self.y),
-            0x7A => self.y = self.pull_xy(bus),
-            0x08 => self.push_u8(bus, self.p),
+            0x7A => {
+                self.y = self.pull_xy(bus);
+                4 + u32::from(x16)
+            }
+            0x08 => {
+                self.push_u8(bus, self.p);
+                3
+            }
             0x28 => {
                 self.p = self.pull_u8(bus);
                 self.enforce_register_widths();
+                4
             }
-            0x8B => self.push_u8(bus, self.dbr),
+            0x8B => {
+                self.push_u8(bus, self.dbr);
+                3
+            }
             0xAB => {
                 self.dbr = self.pull_u8(bus);
                 self.update_nz8(self.dbr);
+                4
             }
-            0x0B => self.push_u16(bus, self.d),
+            0x0B => {
+                self.push_u16(bus, self.d);
+                4
+            }
             0x2B => {
                 self.d = self.pull_u16(bus);
                 self.update_nz16(self.d);
+                5
             }
-            0x4B => self.push_u8(bus, self.pbr),
+            0x4B => {
+                self.push_u8(bus, self.pbr);
+                3
+            }
             0xF4 => {
                 let val = self.fetch_u16(bus);
                 self.push_u16(bus, val);
+                5
             }
 
             // LDA
@@ -360,10 +442,22 @@ impl Cpu65816 {
             0xD6 => self.op_inc_dec_mem(bus, AddrMode::DpX, -1),
             0xCE => self.op_inc_dec_mem(bus, AddrMode::Abs, -1),
             0xDE => self.op_inc_dec_mem(bus, AddrMode::AbsX, -1),
-            0xE8 => self.x = self.inc_dec_xy(self.x, 1),
-            0xCA => self.x = self.inc_dec_xy(self.x, -1),
-            0xC8 => self.y = self.inc_dec_xy(self.y, 1),
-            0x88 => self.y = self.inc_dec_xy(self.y, -1),
+            0xE8 => {
+                self.x = self.inc_dec_xy(self.x, 1);
+                2
+            }
+            0xCA => {
+                self.x = self.inc_dec_xy(self.x, -1);
+                2
+            }
+            0xC8 => {
+                self.y = self.inc_dec_xy(self.y, 1);
+                2
+            }
+            0x88 => {
+                self.y = self.inc_dec_xy(self.y, -1);
+                2
+            }
 
             0x0A => self.op_shift_a(ShiftOp::Asl),
             0x06 => self.op_shift_mem(bus, AddrMode::Dp, ShiftOp::Asl),
@@ -383,6 +477,7 @@ impl Cpu65816 {
             0x82 => {
                 let rel = self.fetch_u16(bus) as i16;
                 self.pc = self.pc.wrapping_add_signed(rel);
+                4
             }
             0xF0 => self.branch(bus, (self.p & FLAG_Z) != 0),
             0xD0 => self.branch(bus, (self.p & FLAG_Z) == 0),
@@ -392,21 +487,27 @@ impl Cpu65816 {
             0x10 => self.branch(bus, (self.p & FLAG_N) == 0),
             0x70 => self.branch(bus, (self.p & FLAG_V) != 0),
             0x50 => self.branch(bus, (self.p & FLAG_V) == 0),
-            0x4C => self.pc = self.fetch_u16(bus),
+            0x4C => {
+                self.pc = self.fetch_u16(bus);
+                3
+            }
             0x5C => {
                 let target = self.fetch_u24(bus);
                 self.pc = (target & 0xFFFF) as u16;
                 self.pbr = ((target >> 16) & 0xFF) as u8;
+                4
             }
             0x6C => {
                 let ptr = self.fetch_u16(bus);
                 self.pc = bus.read_u16(u32::from(ptr));
+                5
             }
             0x20 => {
                 let target = self.fetch_u16(bus);
                 let ret = self.pc.wrapping_sub(1);
                 self.push_u16(bus, ret);
                 self.pc = target;
+                6
             }
             0x22 => {
                 let target = self.fetch_u24(bus);
@@ -415,23 +516,28 @@ impl Cpu65816 {
                 self.push_u16(bus, ret);
                 self.pc = (target & 0xFFFF) as u16;
                 self.pbr = ((target >> 16) & 0xFF) as u8;
+                8
             }
             0x60 => {
                 let ret = self.pull_u16(bus);
                 self.pc = ret.wrapping_add(1);
+                6
             }
             0x6B => {
                 let ret = self.pull_u16(bus);
                 self.pbr = self.pull_u8(bus);
                 self.pc = ret.wrapping_add(1);
+                6
             }
             0x40 => {
+                let was_emulation = self.emulation;
                 self.p = self.pull_u8(bus);
                 self.pc = self.pull_u16(bus);
-                if !self.emulation {
+                if !was_emulation {
                     self.pbr = self.pull_u8(bus);
                 }
                 self.enforce_register_widths();
+                if was_emulation { 6 } else { 7 }
             }
 
             opcode => {
@@ -441,8 +547,8 @@ impl Cpu65816 {
                     opcode,
                 });
             }
-        }
-        Ok(3)
+        };
+        Ok(cycles)
     }
 }
 
@@ -528,5 +634,45 @@ mod tests {
                 opcode: 0x42
             }
         );
+    }
+
+    #[test]
+    fn tracks_instruction_specific_65c816_cycles() {
+        // $8000: CLC; XCE; REP #$30; NOP; LDA #$1234; STA $7E0200; BEQ +2 (not taken); BRA +1; NOP; JSR $8020
+        // $8020: RTS
+        let mut rom = vec![0u8; 0x1_0000];
+        let main: [u8; 19] = [
+            0x18, // CLC (2)
+            0xFB, // XCE (2)
+            0xC2, 0x30, // REP #$30 (3) -> 16-bit A/X/Y
+            0xEA, // NOP (2)
+            0xA9, 0x34, 0x12, // LDA #$1234 (3 in 16-bit)
+            0x8F, 0x00, 0x02, 0x7E, // STA $7E0200 (6 in 16-bit long)
+            0xF0, 0x02, // BEQ +2 (2, untaken since A != 0)
+            0x80, 0x01, // BRA +1 (3, taken, skips NOP)
+            0xEA, // skipped NOP
+            0x20, 0x20, // placeholder for 3-byte JSR $8020 (need 20 20 80)
+        ];
+        rom[0x8000..0x8000 + 17].copy_from_slice(&main[..17]);
+        rom[0x8011..0x8014].copy_from_slice(&[0x20, 0x20, 0x80]); // JSR $8020 (6)
+        rom[0x8020] = 0x60; // RTS (6)
+        rom[0xFFFC] = 0x00;
+        rom[0xFFFD] = 0x80;
+
+        let mut bus = SnesBus::new(rom);
+        let mut cpu = Cpu65816::default();
+        cpu.reset(&mut bus);
+
+        let expected = [2, 2, 3, 2, 3, 6, 2, 3, 6, 6];
+        let actual: Vec<u32> = (0..expected.len())
+            .map(|_| cpu.step(&mut bus).expect("cpu step"))
+            .collect();
+        assert_eq!(actual, expected);
+        assert_eq!(
+            cpu.cycles,
+            expected.iter().map(|&c| u64::from(c)).sum::<u64>()
+        );
+        assert_eq!(bus.read_u16(0x7E_0200), 0x1234);
+        assert_eq!(cpu.pc, 0x8014);
     }
 }
