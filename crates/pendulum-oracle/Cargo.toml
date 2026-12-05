@@ -1,0 +1,24 @@
+[package]
+name = "pendulum-oracle"
+description = "Dev-only headless SNES 65C816 parity verification harness for Pendulum (never linked by client or release builds)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[[bin]]
+name = "pendulum-oracle"
+path = "src/bin/pendulum_oracle.rs"
+
+[dependencies]
+clap.workspace = true
+pendulum-core.workspace = true
+pendulum-importer.workspace = true
+pendulum-schema.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

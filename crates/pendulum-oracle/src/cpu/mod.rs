@@ -1,0 +1,532 @@
+mod ops;
+
+use thiserror::Error;
+
+use crate::bus::SnesBus;
+
+pub(super) const FLAG_C: u8 = 0x01;
+pub(super) const FLAG_Z: u8 = 0x02;
+pub(super) const FLAG_I: u8 = 0x04;
+pub(super) const FLAG_D: u8 = 0x08;
+pub(super) const FLAG_X: u8 = 0x10;
+pub(super) const FLAG_M: u8 = 0x20;
+pub(super) const FLAG_V: u8 = 0x40;
+pub(super) const FLAG_N: u8 = 0x80;
+
+#[derive(Debug, Error, Clone, PartialEq, Eq)]
+pub enum CpuError {
+    #[error("unimplemented 65C816 opcode 0x{opcode:02X} at {pbr:02X}:{pc:04X}")]
+    UnimplementedOpcode { pbr: u8, pc: u16, opcode: u8 },
+    #[error("CPU executed STP and halted")]
+    Stopped,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) enum AddrMode {
+    Imm,
+    Dp,
+    DpX,
+    DpY,
+    Abs,
+    AbsX,
+    AbsY,
+    Long,
+    LongX,
+    DpInd,
+    DpIndY,
+    DpIndLong,
+    DpIndLongY,
+    SrS,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) enum ShiftOp {
+    Asl,
+    Lsr,
+    Rol,
+    Ror,
+}
+
+/// Pure-Rust deterministic WDC 65C816 CPU supporting 8-bit emulation and 16-bit native modes.
+#[derive(Debug, Clone)]
+pub struct Cpu65816 {
+    pub a: u16,
+    pub x: u16,
+    pub y: u16,
+    pub s: u16,
+    pub d: u16,
+    pub dbr: u8,
+    pub pbr: u8,
+    pub pc: u16,
+    pub p: u8,
+    pub emulation: bool,
+    pub waiting_for_irq: bool,
+    pub stopped: bool,
+    pub cycles: u64,
+}
+
+impl Default for Cpu65816 {
+    fn default() -> Self {
+        Self {
+            a: 0,
+            x: 0,
+            y: 0,
+            s: 0x01FF,
+            d: 0,
+            dbr: 0,
+            pbr: 0,
+            pc: 0,
+            p: FLAG_M | FLAG_X | FLAG_I,
+            emulation: true,
+            waiting_for_irq: false,
+            stopped: false,
+            cycles: 0,
+        }
+    }
+}
+
+impl Cpu65816 {
+    pub fn reset(&mut self, bus: &mut SnesBus) {
+        *self = Self::default();
+        self.pc = bus.read_u16(0x00_FFFC);
+    }
+
+    pub fn is_8bit_a(&self) -> bool {
+        self.emulation || (self.p & FLAG_M) != 0
+    }
+
+    pub fn is_8bit_xy(&self) -> bool {
+        self.emulation || (self.p & FLAG_X) != 0
+    }
+
+    pub fn trigger_nmi(&mut self, bus: &mut SnesBus) {
+        if self.stopped {
+            return;
+        }
+        self.waiting_for_irq = false;
+        if self.emulation {
+            self.push_u16(bus, self.pc);
+            self.push_u8(bus, self.p & !FLAG_X);
+            self.set_flag(FLAG_I, true);
+            self.set_flag(FLAG_D, false);
+            self.pbr = 0;
+            self.pc = bus.read_u16(0x00_FFFA);
+        } else {
+            self.push_u8(bus, self.pbr);
+            self.push_u16(bus, self.pc);
+            self.push_u8(bus, self.p);
+            self.set_flag(FLAG_I, true);
+            self.set_flag(FLAG_D, false);
+            self.pbr = 0;
+            self.pc = bus.read_u16(0x00_FFEA);
+        }
+        self.cycles += 8;
+    }
+
+    pub fn step(&mut self, bus: &mut SnesBus) -> Result<u32, CpuError> {
+        if self.stopped {
+            return Err(CpuError::Stopped);
+        }
+        if self.waiting_for_irq {
+            self.cycles += 2;
+            return Ok(2);
+        }
+
+        let op_pc = self.pc;
+        let op = self.fetch_u8(bus);
+        let cycles = self.exec_opcode(bus, op, op_pc)?;
+        self.cycles += u64::from(cycles);
+        Ok(cycles)
+    }
+
+    fn exec_opcode(&mut self, bus: &mut SnesBus, op: u8, op_pc: u16) -> Result<u32, CpuError> {
+        match op {
+            0xEA => {} // NOP
+            0xCB => self.waiting_for_irq = true,
+            0xDB => self.stopped = true,
+            0x18 => self.set_flag(FLAG_C, false),
+            0x38 => self.set_flag(FLAG_C, true),
+            0x58 => self.set_flag(FLAG_I, false),
+            0x78 => self.set_flag(FLAG_I, true),
+            0xB8 => self.set_flag(FLAG_V, false),
+            0xD8 => self.set_flag(FLAG_D, false),
+            0xF8 => self.set_flag(FLAG_D, true),
+            0xC2 => {
+                let mask = self.fetch_u8(bus);
+                self.p &= !mask;
+                self.enforce_register_widths();
+            }
+            0xE2 => {
+                let mask = self.fetch_u8(bus);
+                self.p |= mask;
+                self.enforce_register_widths();
+            }
+            0xFB => {
+                let old_c = (self.p & FLAG_C) != 0;
+                self.set_flag(FLAG_C, self.emulation);
+                self.emulation = old_c;
+                self.enforce_register_widths();
+            }
+
+            // Transfers & Stack
+            0xAA => self.transfer_to_xy(self.a, true),
+            0xA8 => self.transfer_to_xy(self.a, false),
+            0x8A => self.transfer_to_a(self.x),
+            0x98 => self.transfer_to_a(self.y),
+            0x9B => self.transfer_to_xy(self.x, false),
+            0xBB => self.transfer_to_xy(self.y, true),
+            0x9A => {
+                self.s = if self.emulation {
+                    0x0100 | (self.x & 0x00FF)
+                } else {
+                    self.x
+                };
+            }
+            0xBA => self.transfer_to_xy(self.s, true),
+            0x5B => {
+                self.d = self.a;
+                self.update_nz16(self.d);
+            }
+            0x7B => {
+                self.a = self.d;
+                self.update_nz16(self.a);
+            }
+            0x1B => {
+                self.s = if self.emulation {
+                    0x0100 | (self.a & 0x00FF)
+                } else {
+                    self.a
+                };
+            }
+            0x3B => {
+                self.a = self.s;
+                self.update_nz16(self.a);
+            }
+            0xEB => {
+                let lo = self.a & 0x00FF;
+                let hi = self.a >> 8;
+                self.a = (lo << 8) | hi;
+                self.update_nz8(hi as u8);
+            }
+            0x48 => self.push_a(bus),
+            0x68 => self.pull_a(bus),
+            0xDA => self.push_xy(bus, self.x),
+            0xFA => self.x = self.pull_xy(bus),
+            0x5A => self.push_xy(bus, self.y),
+            0x7A => self.y = self.pull_xy(bus),
+            0x08 => self.push_u8(bus, self.p),
+            0x28 => {
+                self.p = self.pull_u8(bus);
+                self.enforce_register_widths();
+            }
+            0x8B => self.push_u8(bus, self.dbr),
+            0xAB => {
+                self.dbr = self.pull_u8(bus);
+                self.update_nz8(self.dbr);
+            }
+            0x0B => self.push_u16(bus, self.d),
+            0x2B => {
+                self.d = self.pull_u16(bus);
+                self.update_nz16(self.d);
+            }
+            0x4B => self.push_u8(bus, self.pbr),
+            0xF4 => {
+                let val = self.fetch_u16(bus);
+                self.push_u16(bus, val);
+            }
+
+            // LDA
+            0xA9 => self.op_lda(bus, AddrMode::Imm),
+            0xA5 => self.op_lda(bus, AddrMode::Dp),
+            0xB5 => self.op_lda(bus, AddrMode::DpX),
+            0xAD => self.op_lda(bus, AddrMode::Abs),
+            0xBD => self.op_lda(bus, AddrMode::AbsX),
+            0xB9 => self.op_lda(bus, AddrMode::AbsY),
+            0xAF => self.op_lda(bus, AddrMode::Long),
+            0xBF => self.op_lda(bus, AddrMode::LongX),
+            0xB2 => self.op_lda(bus, AddrMode::DpInd),
+            0xB1 => self.op_lda(bus, AddrMode::DpIndY),
+            0xA7 => self.op_lda(bus, AddrMode::DpIndLong),
+            0xB7 => self.op_lda(bus, AddrMode::DpIndLongY),
+            0xA3 => self.op_lda(bus, AddrMode::SrS),
+
+            // LDX / LDY
+            0xA2 => self.op_ldxy(bus, AddrMode::Imm, true),
+            0xA6 => self.op_ldxy(bus, AddrMode::Dp, true),
+            0xB6 => self.op_ldxy(bus, AddrMode::DpY, true),
+            0xAE => self.op_ldxy(bus, AddrMode::Abs, true),
+            0xBE => self.op_ldxy(bus, AddrMode::AbsY, true),
+            0xA0 => self.op_ldxy(bus, AddrMode::Imm, false),
+            0xA4 => self.op_ldxy(bus, AddrMode::Dp, false),
+            0xB4 => self.op_ldxy(bus, AddrMode::DpX, false),
+            0xAC => self.op_ldxy(bus, AddrMode::Abs, false),
+            0xBC => self.op_ldxy(bus, AddrMode::AbsX, false),
+
+            // STA / STX / STY / STZ
+            0x85 => self.op_sta(bus, AddrMode::Dp),
+            0x95 => self.op_sta(bus, AddrMode::DpX),
+            0x8D => self.op_sta(bus, AddrMode::Abs),
+            0x9D => self.op_sta(bus, AddrMode::AbsX),
+            0x99 => self.op_sta(bus, AddrMode::AbsY),
+            0x8F => self.op_sta(bus, AddrMode::Long),
+            0x9F => self.op_sta(bus, AddrMode::LongX),
+            0x92 => self.op_sta(bus, AddrMode::DpInd),
+            0x91 => self.op_sta(bus, AddrMode::DpIndY),
+            0x87 => self.op_sta(bus, AddrMode::DpIndLong),
+            0x97 => self.op_sta(bus, AddrMode::DpIndLongY),
+            0x83 => self.op_sta(bus, AddrMode::SrS),
+            0x86 => self.op_stxy(bus, AddrMode::Dp, self.x),
+            0x96 => self.op_stxy(bus, AddrMode::DpY, self.x),
+            0x8E => self.op_stxy(bus, AddrMode::Abs, self.x),
+            0x84 => self.op_stxy(bus, AddrMode::Dp, self.y),
+            0x94 => self.op_stxy(bus, AddrMode::DpX, self.y),
+            0x8C => self.op_stxy(bus, AddrMode::Abs, self.y),
+            0x64 => self.op_stz(bus, AddrMode::Dp),
+            0x74 => self.op_stz(bus, AddrMode::DpX),
+            0x9C => self.op_stz(bus, AddrMode::Abs),
+            0x9E => self.op_stz(bus, AddrMode::AbsX),
+
+            // ADC / SBC
+            0x69 => self.op_adc(bus, AddrMode::Imm),
+            0x65 => self.op_adc(bus, AddrMode::Dp),
+            0x75 => self.op_adc(bus, AddrMode::DpX),
+            0x6D => self.op_adc(bus, AddrMode::Abs),
+            0x7D => self.op_adc(bus, AddrMode::AbsX),
+            0x79 => self.op_adc(bus, AddrMode::AbsY),
+            0x6F => self.op_adc(bus, AddrMode::Long),
+            0x7F => self.op_adc(bus, AddrMode::LongX),
+            0xE9 => self.op_sbc(bus, AddrMode::Imm),
+            0xE5 => self.op_sbc(bus, AddrMode::Dp),
+            0xF5 => self.op_sbc(bus, AddrMode::DpX),
+            0xED => self.op_sbc(bus, AddrMode::Abs),
+            0xFD => self.op_sbc(bus, AddrMode::AbsX),
+            0xF9 => self.op_sbc(bus, AddrMode::AbsY),
+            0xEF => self.op_sbc(bus, AddrMode::Long),
+            0xFF => self.op_sbc(bus, AddrMode::LongX),
+
+            // AND / ORA / EOR / BIT
+            0x29 => self.op_logic(bus, AddrMode::Imm, |a, b| a & b),
+            0x25 => self.op_logic(bus, AddrMode::Dp, |a, b| a & b),
+            0x35 => self.op_logic(bus, AddrMode::DpX, |a, b| a & b),
+            0x2D => self.op_logic(bus, AddrMode::Abs, |a, b| a & b),
+            0x3D => self.op_logic(bus, AddrMode::AbsX, |a, b| a & b),
+            0x39 => self.op_logic(bus, AddrMode::AbsY, |a, b| a & b),
+            0x2F => self.op_logic(bus, AddrMode::Long, |a, b| a & b),
+            0x09 => self.op_logic(bus, AddrMode::Imm, |a, b| a | b),
+            0x05 => self.op_logic(bus, AddrMode::Dp, |a, b| a | b),
+            0x15 => self.op_logic(bus, AddrMode::DpX, |a, b| a | b),
+            0x0D => self.op_logic(bus, AddrMode::Abs, |a, b| a | b),
+            0x1D => self.op_logic(bus, AddrMode::AbsX, |a, b| a | b),
+            0x19 => self.op_logic(bus, AddrMode::AbsY, |a, b| a | b),
+            0x0F => self.op_logic(bus, AddrMode::Long, |a, b| a | b),
+            0x49 => self.op_logic(bus, AddrMode::Imm, |a, b| a ^ b),
+            0x45 => self.op_logic(bus, AddrMode::Dp, |a, b| a ^ b),
+            0x55 => self.op_logic(bus, AddrMode::DpX, |a, b| a ^ b),
+            0x4D => self.op_logic(bus, AddrMode::Abs, |a, b| a ^ b),
+            0x5D => self.op_logic(bus, AddrMode::AbsX, |a, b| a ^ b),
+            0x59 => self.op_logic(bus, AddrMode::AbsY, |a, b| a ^ b),
+            0x4F => self.op_logic(bus, AddrMode::Long, |a, b| a ^ b),
+            0x89 => self.op_bit_imm(bus),
+            0x24 => self.op_bit_mem(bus, AddrMode::Dp),
+            0x2C => self.op_bit_mem(bus, AddrMode::Abs),
+            0x04 => self.op_tsb_trb(bus, AddrMode::Dp, true),
+            0x0C => self.op_tsb_trb(bus, AddrMode::Abs, true),
+            0x14 => self.op_tsb_trb(bus, AddrMode::Dp, false),
+            0x1C => self.op_tsb_trb(bus, AddrMode::Abs, false),
+
+            // CMP / CPX / CPY
+            0xC9 => self.op_cmp_a(bus, AddrMode::Imm),
+            0xC5 => self.op_cmp_a(bus, AddrMode::Dp),
+            0xD5 => self.op_cmp_a(bus, AddrMode::DpX),
+            0xCD => self.op_cmp_a(bus, AddrMode::Abs),
+            0xDD => self.op_cmp_a(bus, AddrMode::AbsX),
+            0xD9 => self.op_cmp_a(bus, AddrMode::AbsY),
+            0xCF => self.op_cmp_a(bus, AddrMode::Long),
+            0xE0 => self.op_cmp_xy(bus, AddrMode::Imm, self.x),
+            0xE4 => self.op_cmp_xy(bus, AddrMode::Dp, self.x),
+            0xEC => self.op_cmp_xy(bus, AddrMode::Abs, self.x),
+            0xC0 => self.op_cmp_xy(bus, AddrMode::Imm, self.y),
+            0xC4 => self.op_cmp_xy(bus, AddrMode::Dp, self.y),
+            0xCC => self.op_cmp_xy(bus, AddrMode::Abs, self.y),
+
+            // INC / DEC / Shifts
+            0x1A => self.op_inc_dec_a(1),
+            0x3A => self.op_inc_dec_a(-1),
+            0xE6 => self.op_inc_dec_mem(bus, AddrMode::Dp, 1),
+            0xF6 => self.op_inc_dec_mem(bus, AddrMode::DpX, 1),
+            0xEE => self.op_inc_dec_mem(bus, AddrMode::Abs, 1),
+            0xFE => self.op_inc_dec_mem(bus, AddrMode::AbsX, 1),
+            0xC6 => self.op_inc_dec_mem(bus, AddrMode::Dp, -1),
+            0xD6 => self.op_inc_dec_mem(bus, AddrMode::DpX, -1),
+            0xCE => self.op_inc_dec_mem(bus, AddrMode::Abs, -1),
+            0xDE => self.op_inc_dec_mem(bus, AddrMode::AbsX, -1),
+            0xE8 => self.x = self.inc_dec_xy(self.x, 1),
+            0xCA => self.x = self.inc_dec_xy(self.x, -1),
+            0xC8 => self.y = self.inc_dec_xy(self.y, 1),
+            0x88 => self.y = self.inc_dec_xy(self.y, -1),
+
+            0x0A => self.op_shift_a(ShiftOp::Asl),
+            0x06 => self.op_shift_mem(bus, AddrMode::Dp, ShiftOp::Asl),
+            0x0E => self.op_shift_mem(bus, AddrMode::Abs, ShiftOp::Asl),
+            0x4A => self.op_shift_a(ShiftOp::Lsr),
+            0x46 => self.op_shift_mem(bus, AddrMode::Dp, ShiftOp::Lsr),
+            0x4E => self.op_shift_mem(bus, AddrMode::Abs, ShiftOp::Lsr),
+            0x2A => self.op_shift_a(ShiftOp::Rol),
+            0x26 => self.op_shift_mem(bus, AddrMode::Dp, ShiftOp::Rol),
+            0x2E => self.op_shift_mem(bus, AddrMode::Abs, ShiftOp::Rol),
+            0x6A => self.op_shift_a(ShiftOp::Ror),
+            0x66 => self.op_shift_mem(bus, AddrMode::Dp, ShiftOp::Ror),
+            0x6E => self.op_shift_mem(bus, AddrMode::Abs, ShiftOp::Ror),
+
+            // Branches & Control Flow
+            0x80 => self.branch(bus, true),
+            0x82 => {
+                let rel = self.fetch_u16(bus) as i16;
+                self.pc = self.pc.wrapping_add_signed(rel);
+            }
+            0xF0 => self.branch(bus, (self.p & FLAG_Z) != 0),
+            0xD0 => self.branch(bus, (self.p & FLAG_Z) == 0),
+            0xB0 => self.branch(bus, (self.p & FLAG_C) != 0),
+            0x90 => self.branch(bus, (self.p & FLAG_C) == 0),
+            0x30 => self.branch(bus, (self.p & FLAG_N) != 0),
+            0x10 => self.branch(bus, (self.p & FLAG_N) == 0),
+            0x70 => self.branch(bus, (self.p & FLAG_V) != 0),
+            0x50 => self.branch(bus, (self.p & FLAG_V) == 0),
+            0x4C => self.pc = self.fetch_u16(bus),
+            0x5C => {
+                let target = self.fetch_u24(bus);
+                self.pc = (target & 0xFFFF) as u16;
+                self.pbr = ((target >> 16) & 0xFF) as u8;
+            }
+            0x6C => {
+                let ptr = self.fetch_u16(bus);
+                self.pc = bus.read_u16(u32::from(ptr));
+            }
+            0x20 => {
+                let target = self.fetch_u16(bus);
+                let ret = self.pc.wrapping_sub(1);
+                self.push_u16(bus, ret);
+                self.pc = target;
+            }
+            0x22 => {
+                let target = self.fetch_u24(bus);
+                let ret = self.pc.wrapping_sub(1);
+                self.push_u8(bus, self.pbr);
+                self.push_u16(bus, ret);
+                self.pc = (target & 0xFFFF) as u16;
+                self.pbr = ((target >> 16) & 0xFF) as u8;
+            }
+            0x60 => {
+                let ret = self.pull_u16(bus);
+                self.pc = ret.wrapping_add(1);
+            }
+            0x6B => {
+                let ret = self.pull_u16(bus);
+                self.pbr = self.pull_u8(bus);
+                self.pc = ret.wrapping_add(1);
+            }
+            0x40 => {
+                self.p = self.pull_u8(bus);
+                self.pc = self.pull_u16(bus);
+                if !self.emulation {
+                    self.pbr = self.pull_u8(bus);
+                }
+                self.enforce_register_widths();
+            }
+
+            opcode => {
+                return Err(CpuError::UnimplementedOpcode {
+                    pbr: self.pbr,
+                    pc: op_pc,
+                    opcode,
+                });
+            }
+        }
+        Ok(3)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_bus_with_reset(code_addr: u16, bytes: &[u8]) -> SnesBus {
+        let mut rom = vec![0u8; 0x1_0000];
+        let base = usize::from(code_addr);
+        rom[base..base + bytes.len()].copy_from_slice(bytes);
+        let [lo, hi] = code_addr.to_le_bytes();
+        rom[0xFFFC] = lo;
+        rom[0xFFFD] = hi;
+        SnesBus::new(rom)
+    }
+
+    #[test]
+    fn cpu_switches_to_native_16bit_runs_hw_multiply_and_handles_vblank_nmi() {
+        let code: Vec<u8> = vec![
+            0x18, // CLC
+            0xFB, // XCE -> native mode
+            0xC2, 0x30, // REP #$30 -> 16-bit A/X/Y
+            0x18, // CLC (XCE leaves old E=1 in C)
+            0xA9, 0x34, 0x12, // LDA #$1234
+            0x69, 0xCC, 0x00, // ADC #$00CC -> #$1300
+            0x8F, 0x00, 0x00, 0x7F, // STA $7F0000
+            0xE2, 0x20, // SEP #$20 -> 8-bit A
+            0xA9, 0x0E, // LDA #14
+            0x8D, 0x02, 0x42, // STA $4202
+            0xA9, 0x03, // LDA #3
+            0x8D, 0x03, 0x42, // STA $4203 -> rdmpy = 42
+            0xC2, 0x20, // REP #$20
+            0xAD, 0x16, 0x42, // LDA $4216 -> 42
+            0x8F, 0x02, 0x00, 0x7F, // STA $7F0002
+            0xCB, // WAI (wakes on NMI)
+            0x80, 0xFE, // BRA self
+        ];
+        let mut bus = test_bus_with_reset(0x8000, &code);
+        let nmi_code: [u8; 7] = [0xA9, 0xAA, 0x00, 0x8F, 0x04, 0x00, 0x7F];
+        let mut rom = bus.rom().to_vec();
+        rom[0x9000..0x9007].copy_from_slice(&nmi_code);
+        rom[0x9007] = 0x40; // RTI
+        rom[0xFFEA] = 0x00;
+        rom[0xFFEB] = 0x90;
+        bus = SnesBus::new(rom);
+
+        let mut cpu = Cpu65816::default();
+        cpu.reset(&mut bus);
+        assert!(cpu.emulation);
+        assert_eq!(cpu.pc, 0x8000);
+
+        for _ in 0..20 {
+            cpu.step(&mut bus).expect("cpu step");
+            if cpu.waiting_for_irq {
+                break;
+            }
+        }
+        assert!(cpu.waiting_for_irq);
+        assert!(!cpu.emulation);
+        assert_eq!(bus.read_u16(0x7F_0000), 0x1300);
+        assert_eq!(bus.read_u16(0x7F_0002), 42);
+
+        cpu.trigger_nmi(&mut bus);
+        assert!(!cpu.waiting_for_irq);
+        for _ in 0..5 {
+            cpu.step(&mut bus).expect("nmi step");
+        }
+        assert_eq!(bus.read_u8(0x7F_0004), 0xAA);
+    }
+
+    #[test]
+    fn reports_unimplemented_opcode_with_address_context() {
+        let mut bus = test_bus_with_reset(0x8000, &[0x42]); // WDM
+        let mut cpu = Cpu65816::default();
+        cpu.reset(&mut bus);
+        let err = cpu.step(&mut bus).expect_err("expected unimplemented");
+        assert_eq!(
+            err,
+            CpuError::UnimplementedOpcode {
+                pbr: 0,
+                pc: 0x8000,
+                opcode: 0x42
+            }
+        );
+    }
+}

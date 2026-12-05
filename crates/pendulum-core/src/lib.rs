@@ -10,8 +10,9 @@ pub mod viewport;
 pub use battle::{
     ACTION_ANIM_TICKS, ATB_MAX, BATTLE_INTRO_TICKS, BattleCombatant, BattleError, BattleMenuFocus,
     BattleMode, BattlePhase, BattleRewards, BattleState, BattleTickOutcome, CombatantSide,
-    DamagePopup, POPUP_MAX_TICKS, PendingPartyAction, PopupKind, effective_character_stats,
-    learned_single_techs, status_short_label, tech_participant_mp_cost, unlocked_combo_techs,
+    DamagePopup, ElementalOutcome, POPUP_MAX_TICKS, PendingPartyAction, PopupKind,
+    effective_character_stats, learned_single_techs, physical_attack_raw_damage,
+    resolve_elemental_damage, status_short_label, tech_participant_mp_cost, unlocked_combo_techs,
 };
 pub use mode7::{
     FLIGHT_TRANSITION_TICKS, FlightPhase, MODE7_CRAFT_SCREEN_V, Mode7Camera, OverworldFlightState,
