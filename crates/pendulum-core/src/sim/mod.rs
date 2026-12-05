@@ -294,12 +294,12 @@ impl WorldSim {
             return;
         }
 
-        self.apply_movement(input.move_x, input.move_y);
+        let bumped_actor = self.apply_movement(input.move_x, input.move_y);
 
         if input.confirm_pressed {
             self.try_activate_in_front();
             self.drain_script_queue();
-        } else if !self.try_touch_underfoot() {
+        } else if !self.try_touch_contact(bumped_actor) {
             self.check_map_exits();
         }
     }
@@ -394,11 +394,11 @@ impl WorldSim {
         }
     }
 
-    fn apply_movement(&mut self, move_x: i8, move_y: i8) {
+    fn apply_movement(&mut self, move_x: i8, move_y: i8) -> Option<String> {
         let dx = i32::from(move_x.clamp(-1, 1));
         let dy = i32::from(move_y.clamp(-1, 1));
         if dx == 0 && dy == 0 {
-            return;
+            return None;
         }
 
         if dx < 0 {
@@ -413,23 +413,33 @@ impl WorldSim {
 
         let old_x = self.player_x_subpx;
         let old_y = self.player_y_subpx;
+        let mut bumped_actor = None;
 
-        let cand_x = self.player_x_subpx + dx * WALK_SPEED_SUBPX;
-        if !self.is_blocked(cand_x, self.player_y_subpx) {
-            self.player_x_subpx = cand_x;
+        if dx != 0 {
+            let cand_x = self.player_x_subpx + dx * WALK_SPEED_SUBPX;
+            if let Some(actor_id) = self.blocking_actor_at(cand_x, self.player_y_subpx) {
+                bumped_actor = Some(actor_id);
+            } else if !self.is_map_blocked(cand_x, self.player_y_subpx) {
+                self.player_x_subpx = cand_x;
+            }
         }
 
-        let cand_y = self.player_y_subpx + dy * WALK_SPEED_SUBPX;
-        if !self.is_blocked(self.player_x_subpx, cand_y) {
-            self.player_y_subpx = cand_y;
+        if dy != 0 {
+            let cand_y = self.player_y_subpx + dy * WALK_SPEED_SUBPX;
+            if let Some(actor_id) = self.blocking_actor_at(self.player_x_subpx, cand_y) {
+                bumped_actor.get_or_insert(actor_id);
+            } else if !self.is_map_blocked(self.player_x_subpx, cand_y) {
+                self.player_y_subpx = cand_y;
+            }
         }
 
         if self.player_x_subpx != old_x || self.player_y_subpx != old_y {
             self.record_player_trail();
         }
+        bumped_actor
     }
 
-    fn is_blocked(&self, x_subpx: i32, y_subpx: i32) -> bool {
+    fn is_map_blocked(&self, x_subpx: i32, y_subpx: i32) -> bool {
         let map = self.current_map();
         let tile_subpx = i32::from(map.tile_size) * SUBPIXELS_PER_PIXEL;
         let half_box = tile_subpx / 3;
@@ -456,19 +466,21 @@ impl WorldSim {
             }
         }
 
-        let actor_radius = (tile_subpx * 3) / 4;
-        for actor in &self.actors {
-            if !actor.visible || !actor.solid {
-                continue;
-            }
-            if (actor.x_subpx - x_subpx).abs() < actor_radius
-                && (actor.y_subpx - y_subpx).abs() < actor_radius
-            {
-                return true;
-            }
-        }
-
         false
+    }
+
+    fn blocking_actor_at(&self, x_subpx: i32, y_subpx: i32) -> Option<String> {
+        let tile_subpx = i32::from(self.current_map().tile_size) * SUBPIXELS_PER_PIXEL;
+        let actor_radius = (tile_subpx * 3) / 4;
+        self.actors
+            .iter()
+            .find(|actor| {
+                actor.visible
+                    && actor.solid
+                    && (actor.x_subpx - x_subpx).abs() < actor_radius
+                    && (actor.y_subpx - y_subpx).abs() < actor_radius
+            })
+            .map(|actor| actor.id.clone())
     }
 
     fn try_activate_in_front(&mut self) {
@@ -498,8 +510,20 @@ impl WorldSim {
         }
     }
 
-    fn try_touch_underfoot(&mut self) -> bool {
+    fn has_handler(&self, script_id: Option<&str>, kind: &ScriptHandlerKind, target: &str) -> bool {
+        let Some(script_id) = script_id else {
+            return false;
+        };
+        self.db
+            .scripts
+            .get(script_id)
+            .and_then(|prog| prog.handler(kind, target))
+            .is_some_and(|ops| !ops.is_empty())
+    }
+
+    fn try_touch_contact(&mut self, bumped_actor: Option<String>) -> bool {
         let map = self.current_map().clone();
+        let script_id = map.script.as_deref();
         let tile_subpx = i32::from(map.tile_size) * SUBPIXELS_PER_PIXEL;
         let touch_radius = tile_subpx / 2;
 
@@ -511,8 +535,12 @@ impl WorldSim {
                     && !a.solid
                     && (a.x_subpx - self.player_x_subpx).abs() <= touch_radius
                     && (a.y_subpx - self.player_y_subpx).abs() <= touch_radius
+                    && self.has_handler(script_id, &ScriptHandlerKind::Touch, &a.id)
             })
-            .map(|a| a.id.clone());
+            .map(|a| a.id.clone())
+            .or_else(|| {
+                bumped_actor.filter(|id| self.has_handler(script_id, &ScriptHandlerKind::Touch, id))
+            });
 
         let Some(actor_id) = touched_id else {
             self.last_touched_actor = None;
@@ -524,7 +552,7 @@ impl WorldSim {
         }
         self.last_touched_actor = Some(actor_id.clone());
 
-        if self.enqueue_handler(map.script.as_deref(), ScriptHandlerKind::Touch, &actor_id) {
+        if self.enqueue_handler(script_id, ScriptHandlerKind::Touch, &actor_id) {
             self.drain_script_queue();
             return true;
         }
@@ -924,5 +952,151 @@ mod tests {
         sim.restore_save(&legacy_save).expect("restore legacy save");
         assert_eq!(sim.party(), &["hero.traveler"]);
         assert!(sim.followers().is_empty());
+    }
+
+    #[test]
+    fn solid_actor_touch_handler_triggers_on_contact_and_debounces() {
+        use pendulum_schema::{ActorSpawn, DialogueEntry, MapSpawn};
+
+        use crate::script::ScriptProgram;
+
+        let map = MapDef {
+            id: "arena".to_string(),
+            name: "Arena".to_string(),
+            width: 8,
+            height: 6,
+            tile_size: 16,
+            tileset: None,
+            palette: None,
+            music: None,
+            script: Some("arena".to_string()),
+            layers: Vec::new(),
+            collision: vec![false; 8 * 6],
+            spawns: vec![MapSpawn {
+                id: "default".to_string(),
+                tile_x: 2,
+                tile_y: 2,
+                facing: "right".to_string(),
+            }],
+            exits: Vec::new(),
+            actors: vec![ActorSpawn {
+                id: "sentry".to_string(),
+                name: "Sentry".to_string(),
+                sprite: "npc_001".to_string(),
+                tile_x: 4,
+                tile_y: 2,
+                solid: true,
+                tint: [255, 200, 100, 255],
+            }],
+        };
+
+        let script = ScriptProgram::parse(
+            r#"
+            handler touch("sentry") {
+                say("sentry.bump")
+                set_flag("bumped", true)
+            }
+            "#,
+        )
+        .expect("parse script");
+
+        let mut maps = BTreeMap::new();
+        maps.insert("arena".to_string(), map);
+        let mut scripts = BTreeMap::new();
+        scripts.insert("arena".to_string(), script);
+        let mut dialogue = BTreeMap::new();
+        dialogue.insert(
+            "sentry.bump".to_string(),
+            DialogueEntry {
+                speaker: Some("Sentry".to_string()),
+                portrait: None,
+                lines: vec!["Halt!".to_string()],
+            },
+        );
+
+        let db = GameDatabase {
+            pack_ids: vec!["test".to_string()],
+            entry_map: "arena".to_string(),
+            entry_spawn: Some("default".to_string()),
+            characters: BTreeMap::new(),
+            enemies: BTreeMap::new(),
+            techs: BTreeMap::new(),
+            items: BTreeMap::new(),
+            shops: BTreeMap::new(),
+            flags: BTreeMap::new(),
+            dialogue,
+            maps,
+            scripts,
+            palettes: BTreeMap::new(),
+            sprite_anims: BTreeMap::new(),
+        };
+
+        let mut sim = WorldSim::new(db).expect("boot arena sim");
+
+        // Walk east into the solid sentry until contact fires its touch handler.
+        for _ in 0..30 {
+            if sim.active_dialogue().is_some() {
+                break;
+            }
+            sim.tick(InputFrame {
+                move_x: 1,
+                move_y: 0,
+                confirm_pressed: false,
+            });
+        }
+        assert!(sim.player_pos_px().0 < 4.0 * 16.0);
+        assert_eq!(
+            sim.active_dialogue()
+                .expect("contact opens sentry touch dialogue")
+                .dialogue_id,
+            "sentry.bump"
+        );
+
+        // Confirm dialogue -> flag sets.
+        sim.tick(InputFrame {
+            confirm_pressed: true,
+            ..InputFrame::default()
+        });
+        assert!(sim.active_dialogue().is_none());
+        assert!(sim.flag("bumped"));
+
+        // Holding movement into the same solid actor stays debounced without re-opening dialogue.
+        sim.tick(InputFrame {
+            move_x: 1,
+            move_y: 0,
+            confirm_pressed: false,
+        });
+        assert!(sim.active_dialogue().is_none());
+
+        // Releasing movement clears contact so pushing into the sentry again re-triggers touch.
+        sim.tick(InputFrame::default());
+        sim.tick(InputFrame {
+            move_x: 1,
+            move_y: 0,
+            confirm_pressed: false,
+        });
+        assert_eq!(
+            sim.active_dialogue()
+                .expect("re-entering contact re-triggers touch")
+                .dialogue_id,
+            "sentry.bump"
+        );
+        sim.tick(InputFrame {
+            confirm_pressed: true,
+            ..InputFrame::default()
+        });
+
+        // Hiding the actor prevents both blocking and touch dispatch.
+        sim.actors[0].visible = false;
+        sim.tick(InputFrame::default());
+        for _ in 0..30 {
+            sim.tick(InputFrame {
+                move_x: 1,
+                move_y: 0,
+                confirm_pressed: false,
+            });
+        }
+        assert!(sim.active_dialogue().is_none());
+        assert!(sim.player_pos_px().0 > 4.0 * 16.0);
     }
 }
