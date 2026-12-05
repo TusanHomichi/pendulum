@@ -1,7 +1,7 @@
 use bevy::prelude::*;
 use pendulum_core::{
     BattleMenuFocus, BattleMode, BattlePhase, BattleState, GameDatabase, PopupKind,
-    status_short_label, tech_participant_mp_cost,
+    status_short_label,
 };
 use pendulum_schema::{AoeGeometry, Element, FontStyle, MultipartRole, TechDef, TechKind};
 
@@ -322,12 +322,14 @@ fn format_status_badges(
     format!(" [{}]", tags.join(" "))
 }
 
-fn format_tech_mp_cost(tech: &TechDef) -> String {
-    if tech.kind == TechKind::Single || tech.participant_mp_costs.is_empty() {
+pub(crate) fn format_tech_mp_cost(tech: &TechDef) -> String {
+    if tech.participant_mp_costs.is_empty() {
         return format!("{} MP", tech.mp_cost);
     }
-    let costs: Vec<String> = (0..tech.participants.len())
-        .map(|idx| tech_participant_mp_cost(tech, idx).to_string())
+    let costs: Vec<String> = tech
+        .participant_mp_costs
+        .iter()
+        .map(u16::to_string)
         .collect();
     format!("{} MP", costs.join("+"))
 }

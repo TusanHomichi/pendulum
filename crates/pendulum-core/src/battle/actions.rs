@@ -69,12 +69,21 @@ pub fn unlocked_combo_techs(
     combos
 }
 
-/// Returns the MP cost paid by participant at `participant_idx` for `tech`.
-pub fn tech_participant_mp_cost(tech: &TechDef, participant_idx: usize) -> u16 {
-    tech.participant_mp_costs
-        .get(participant_idx)
-        .copied()
-        .unwrap_or(tech.mp_cost)
+/// Returns the MP cost paid by participant at `participant_idx` for `tech`,
+/// where `is_caster` indicates the party member who selected the technique.
+///
+/// When `tech.participant_mp_costs` is populated, each participant pays its
+/// indexed entry. When omitted (single techs or legacy combo definitions),
+/// the aggregate `tech.mp_cost` is charged once to the selecting actor only.
+pub fn tech_participant_mp_cost(tech: &TechDef, participant_idx: usize, is_caster: bool) -> u16 {
+    if !tech.participant_mp_costs.is_empty() {
+        return tech
+            .participant_mp_costs
+            .get(participant_idx)
+            .copied()
+            .unwrap_or(0);
+    }
+    if is_caster { tech.mp_cost } else { 0 }
 }
 
 impl BattleState {
@@ -123,10 +132,11 @@ impl BattleState {
         };
         for (slot, &idx) in indices.iter().enumerate() {
             let member = &self.party[idx];
+            let mp_cost = tech_participant_mp_cost(tech, slot, idx == party_idx);
             if !member.is_ready()
                 || member.is_locked()
                 || member.is_confused()
-                || member.mp < tech_participant_mp_cost(tech, slot)
+                || member.mp < mp_cost
             {
                 return false;
             }
@@ -224,9 +234,9 @@ impl BattleState {
             .join(" + ")
     }
 
-    fn consume_tech_participants(&mut self, indices: &[usize], tech: &TechDef) {
+    fn consume_tech_participants(&mut self, party_idx: usize, indices: &[usize], tech: &TechDef) {
         for (slot, &idx) in indices.iter().enumerate() {
-            let mp_cost = tech_participant_mp_cost(tech, slot);
+            let mp_cost = tech_participant_mp_cost(tech, slot, idx == party_idx);
             let member = &mut self.party[idx];
             member.mp = member.mp.saturating_sub(mp_cost);
             member.atb = 0;
@@ -377,7 +387,7 @@ impl BattleState {
                 };
 
                 let tech_ref = tech.clone();
-                self.consume_tech_participants(&participants, &tech_ref);
+                self.consume_tech_participants(party_idx, &participants, &tech_ref);
 
                 let hit_indices = Self::evaluate_aoe_targets(
                     aoe,
@@ -493,7 +503,7 @@ impl BattleState {
         }
 
         let tech_cloned = tech.clone();
-        self.consume_tech_participants(&participants, &tech_cloned);
+        self.consume_tech_participants(party_idx, &participants, &tech_cloned);
 
         for (idx, gained) in plans {
             let target = &mut self.party[idx];

@@ -2364,6 +2364,130 @@ mod tests {
     }
 
     #[test]
+    fn legacy_combo_without_participant_mp_costs_charges_actor_once() {
+        let mut db = sandbox_battle_db();
+        db.techs.insert(
+            "tech.legacy_dual".to_string(),
+            TechDef {
+                name: "Legacy Dual".to_string(),
+                kind: TechKind::Dual,
+                mp_cost: 6,
+                power: 40,
+                aoe: AoeGeometry::Single,
+                participants: vec!["hero.traveler".to_string(), "hero.tinkerer".to_string()],
+                required_techs: vec!["tech.whirlwind".to_string(), "tech.spark_bolt".to_string()],
+                participant_mp_costs: Vec::new(),
+                element: Element::Lightning,
+                inflicts_status: Vec::new(),
+                cures_status: Vec::new(),
+                description: "Legacy combo.".to_string(),
+                is_heal: false,
+                targets_allies: false,
+            },
+        );
+        let legacy_tech = &db.techs["tech.legacy_dual"];
+        assert_eq!(tech_participant_mp_cost(legacy_tech, 0, true), 6);
+        assert_eq!(tech_participant_mp_cost(legacy_tech, 1, false), 0);
+        assert_eq!(tech_participant_mp_cost(legacy_tech, 0, false), 0);
+        assert_eq!(tech_participant_mp_cost(legacy_tech, 1, true), 6);
+
+        let split_tech = &db.techs["tech.volt_cyclone"];
+        assert_eq!(tech_participant_mp_cost(split_tech, 0, true), 2);
+        assert_eq!(tech_participant_mp_cost(split_tech, 1, false), 3);
+
+        let vitals = sandbox_vitals(&db, 0);
+        let mut inv = BTreeMap::new();
+        let mut sfx = Vec::new();
+        let mut battle = BattleState::start(
+            "legacy_combo_test",
+            &["enemy.sentinel_core".to_string()],
+            BattleMode::Wait,
+            &["hero.traveler".to_string(), "hero.tinkerer".to_string()],
+            &vitals,
+            &BTreeMap::new(),
+            &[(100 * 16, 100 * 16), (110 * 16, 110 * 16)],
+            Direction::Right,
+            &db.maps["fairground_plaza"],
+            &db,
+        )
+        .expect("start battle");
+
+        // Case A: selecting actor is slot 0 (hero.traveler); partner has < mp_cost (1 < 6).
+        battle.phase = BattlePhase::Active;
+        battle.party[0].atb = ATB_MAX;
+        battle.party[1].atb = ATB_MAX;
+        battle.party[0].mp = 6;
+        battle.party[1].mp = 1;
+        battle.active_turn_party_idx = Some(0);
+
+        assert!(battle.can_cast_tech(0, "tech.legacy_dual", &db));
+        assert!(!battle.can_cast_tech(1, "tech.legacy_dual", &db));
+
+        let idx_a = battle
+            .selectable_techs(0, &db)
+            .iter()
+            .position(|t| t == "tech.legacy_dual")
+            .expect("legacy_dual selectable for slot 0");
+        battle.menu = Some(BattleMenuFocus::TechSelect { selected: idx_a });
+        for _ in 0..2 {
+            battle.tick_battle(
+                InputFrame {
+                    confirm_pressed: true,
+                    ..InputFrame::default()
+                },
+                0,
+                0,
+                &db,
+                &mut inv,
+                &mut sfx,
+            );
+        }
+        assert_eq!(battle.party[0].mp, 0);
+        assert_eq!(battle.party[1].mp, 1);
+        assert_eq!(battle.party[0].atb, 0);
+        assert_eq!(battle.party[1].atb, 0);
+
+        for _ in 0..ACTION_ANIM_TICKS {
+            battle.tick_battle(InputFrame::default(), 0, 0, &db, &mut inv, &mut sfx);
+        }
+
+        // Case B: selecting actor is slot 1 (hero.tinkerer); slot 0 partner has 0 MP.
+        battle.phase = BattlePhase::Active;
+        battle.party[0].atb = ATB_MAX;
+        battle.party[1].atb = ATB_MAX;
+        battle.party[0].mp = 0;
+        battle.party[1].mp = 6;
+        battle.active_turn_party_idx = Some(1);
+
+        assert!(battle.can_cast_tech(1, "tech.legacy_dual", &db));
+        assert!(!battle.can_cast_tech(0, "tech.legacy_dual", &db));
+
+        let idx_b = battle
+            .selectable_techs(1, &db)
+            .iter()
+            .position(|t| t == "tech.legacy_dual")
+            .expect("legacy_dual selectable for slot 1");
+        battle.menu = Some(BattleMenuFocus::TechSelect { selected: idx_b });
+        for _ in 0..2 {
+            battle.tick_battle(
+                InputFrame {
+                    confirm_pressed: true,
+                    ..InputFrame::default()
+                },
+                0,
+                0,
+                &db,
+                &mut inv,
+                &mut sfx,
+            );
+        }
+        assert_eq!(battle.party[1].mp, 0);
+        assert_eq!(battle.party[0].mp, 0);
+        assert_eq!(battle.party[0].atb, 0);
+        assert_eq!(battle.party[1].atb, 0);
+    }
+
+    #[test]
     fn all_ten_status_effects_and_panacea_and_ally_buffs_work_deterministically() {
         use pendulum_schema::StatusEffect;
 

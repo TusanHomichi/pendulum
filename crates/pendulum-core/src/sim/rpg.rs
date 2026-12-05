@@ -238,11 +238,12 @@ impl WorldSim {
         self.ensure_party_vitals(caster_id);
         self.ensure_party_vitals(target_char_id);
 
+        let mp_cost = crate::battle::tech_participant_mp_cost(&tech, 0, true);
         let caster_vitals = &self.party_vitals[caster_id];
         if caster_vitals.hp == 0 {
             return Err(RpgActionError::TargetKnockedOut);
         }
-        if caster_vitals.mp < tech.mp_cost {
+        if caster_vitals.mp < mp_cost {
             return Err(RpgActionError::NotEnoughMp);
         }
 
@@ -262,7 +263,7 @@ impl WorldSim {
         self.party_vitals
             .get_mut(caster_id)
             .expect("caster vitals exist")
-            .mp -= tech.mp_cost;
+            .mp -= mp_cost;
 
         let target = self
             .party_vitals

@@ -1,6 +1,8 @@
 use pendulum_core::{EquipmentSlot, WorldSim, tech_participant_mp_cost};
 use pendulum_schema::{CharacterStats, TechKind};
 
+use crate::battle_ui::format_tech_mp_cost;
+
 use crate::menu_state::{
     FieldMenuState, MenuFocus, MenuTab, PartyChoice, ShopTab, ShopUiState, clamp_idx, party_choices,
 };
@@ -262,7 +264,9 @@ fn render_techs_tab(menu: &FieldMenuState, sim: &WorldSim) -> String {
                 };
                 lines.push(format!(
                     "{marker} {:<16} {:>2} MP  [{kind_tag}]  {}",
-                    t.name, t.mp_cost, t.description
+                    t.name,
+                    tech_participant_mp_cost(t, 0, true),
+                    t.description
                 ));
             }
         }
@@ -299,14 +303,11 @@ fn render_techs_tab(menu: &FieldMenuState, sim: &WorldSim) -> String {
                             .map_or(id.as_str(), |c| c.name.as_str())
                     })
                     .collect();
-                let costs: Vec<String> = (0..t.participants.len())
-                    .map(|idx| tech_participant_mp_cost(t, idx).to_string())
-                    .collect();
                 lines.push(format!(
-                    "  [{kind_badge}] {} ({} | {} MP) - {}",
+                    "  [{kind_badge}] {} ({} | {}) - {}",
                     t.name,
                     actors.join("+"),
-                    costs.join("+"),
+                    format_tech_mp_cost(t),
                     t.description
                 ));
             }
@@ -556,4 +557,88 @@ fn format_stat_deltas(cur: CharacterStats, next: CharacterStats) -> String {
         fmt("MDF", cur.magic_defense, next.magic_defense),
     ]
     .join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::Path;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    use pendulum_core::ContentStack;
+
+    use super::*;
+
+    #[test]
+    fn legacy_combo_mp_cost_renders_single_aggregate_amount_in_menu_and_battle_hud() {
+        let sandbox = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join("packs/sandbox");
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock after epoch")
+            .as_nanos();
+        let overlay = std::env::temp_dir().join(format!("pendulum-legacy-combo-{nanos}"));
+        let save_dir = std::env::temp_dir().join(format!("pendulum-legacy-combo-saves-{nanos}"));
+        fs::create_dir_all(overlay.join("data")).expect("create overlay data");
+        fs::write(
+            overlay.join("pack.json"),
+            r#"{
+              "id": "legacy_combo_overlay",
+              "name": "Legacy Combo Overlay",
+              "version": "0.1.0",
+              "author": "Test",
+              "dependencies": ["sandbox"]
+            }"#,
+        )
+        .expect("write pack.json");
+        fs::write(
+            overlay.join("data/techs.json"),
+            r#"{
+              "tech.legacy_dual": {
+                "name": "Legacy Dual",
+                "kind": "dual",
+                "mp_cost": 6,
+                "power": 40,
+                "aoe": { "shape": "single" },
+                "participants": ["hero.traveler", "hero.tinkerer"],
+                "required_techs": ["tech.whirlwind", "tech.spark_bolt"],
+                "element": "lightning",
+                "description": "Legacy combo."
+              }
+            }"#,
+        )
+        .expect("write techs.json");
+
+        let stack = ContentStack::mount([&sandbox, &overlay]).expect("mount overlay");
+        let db = stack.load_database().expect("load overlay db");
+        let mut sim = WorldSim::new(db).expect("boot sim");
+        let mut save = sim.to_save_data();
+        save.party = vec!["hero.traveler".to_string(), "hero.tinkerer".to_string()];
+        save.roster = save.party.clone();
+        sim.restore_save(&save).expect("restore party");
+
+        let mut menu = FieldMenuState::new(&save_dir);
+        menu.open_default();
+        menu.switch_tab(1); // Equip
+        menu.switch_tab(1); // Techs
+        assert_eq!(menu.tab, MenuTab::Techs);
+
+        let (_, body, _) = render_field_menu(&menu, &sim);
+        assert!(body.contains("(Rowan+Mina | 6 MP)"), "body:\n{body}");
+        assert!(!body.contains("6+6 MP"), "body:\n{body}");
+        assert!(body.contains("(Rowan+Mina | 2+3 MP)"), "body:\n{body}");
+
+        assert_eq!(
+            format_tech_mp_cost(&sim.db().techs["tech.legacy_dual"]),
+            "6 MP"
+        );
+        assert_eq!(
+            format_tech_mp_cost(&sim.db().techs["tech.volt_cyclone"]),
+            "2+3 MP"
+        );
+
+        let _ = fs::remove_dir_all(&overlay);
+        let _ = fs::remove_dir_all(&save_dir);
+    }
 }
