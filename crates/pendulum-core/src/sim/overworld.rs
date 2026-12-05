@@ -431,7 +431,7 @@ mod tests {
             "sea must block walking across to Skyward Isle, got tile_x={tile_x_before_flight}"
         );
 
-        // Walk East onto Chrono Glider parked at tile (12, 15); verify steering and East heading.
+        // Walk East onto Brass Glider parked at tile (12, 15); verify steering and East heading.
         sim.enter_map("clockwork_overworld", Some("from_square"))
             .expect("reset to from_square");
         hold(&mut sim, 1, 0, 22);
@@ -512,7 +512,7 @@ mod tests {
         let parked_tile_x = (save.parked_vehicles["clockwork_overworld"].0 / (16 * 16)) as u16;
         assert!((21..=25).contains(&parked_tile_x));
 
-        // Walk/warp back to square and re-enter overworld: parked Chrono Glider stays on Skyward Isle.
+        // Walk/warp back to square and re-enter overworld: parked Brass Glider stays on Skyward Isle.
         sim.enter_map("clockwork_square", Some("default"))
             .expect("enter town");
         assert!(!sim.is_mode7_flight_active());

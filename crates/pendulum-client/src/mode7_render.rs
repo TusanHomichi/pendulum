@@ -506,7 +506,7 @@ mod tests {
         }
 
         let hud_clear = format_flight_hud(&sim).expect("hud while cruising over plains");
-        assert!(hud_clear.contains("Chrono Glider"), "{hud_clear}");
+        assert!(hud_clear.contains("Brass Glider"), "{hud_clear}");
         assert!(hud_clear.contains("Heading: E"), "{hud_clear}");
         assert!(hud_clear.contains("Alt: 44px"), "{hud_clear}");
         assert!(hud_clear.contains("Land (Clear)"), "{hud_clear}");

@@ -24,7 +24,7 @@
     "default_value": false
   },
   "visited_skyward_isle": {
-    "description": "Player flew the Chrono Glider across the Central Sea and activated the Skyward Obelisk.",
+    "description": "Player flew the Brass Glider across the Central Sea and activated the Skyward Obelisk.",
     "default_value": false
   }
 }
