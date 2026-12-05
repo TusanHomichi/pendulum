@@ -65,6 +65,7 @@ pub struct Cpu65816 {
     pub waiting_for_irq: bool,
     pub stopped: bool,
     pub cycles: u64,
+    pub master_clocks: u64,
 }
 
 impl Default for Cpu65816 {
@@ -83,6 +84,7 @@ impl Default for Cpu65816 {
             waiting_for_irq: false,
             stopped: false,
             cycles: 0,
+            master_clocks: 0,
         }
     }
 }
@@ -106,13 +108,15 @@ impl Cpu65816 {
             return;
         }
         self.waiting_for_irq = false;
-        if self.emulation {
+        bus.begin_cpu_step();
+        let nmi_cycles: u32 = if self.emulation {
             self.push_u16(bus, self.pc);
             self.push_u8(bus, self.p & !FLAG_X);
             self.set_flag(FLAG_I, true);
             self.set_flag(FLAG_D, false);
             self.pbr = 0;
             self.pc = bus.read_u16(0x00_FFFA);
+            7
         } else {
             self.push_u8(bus, self.pbr);
             self.push_u16(bus, self.pc);
@@ -121,8 +125,12 @@ impl Cpu65816 {
             self.set_flag(FLAG_D, false);
             self.pbr = 0;
             self.pc = bus.read_u16(0x00_FFEA);
-        }
-        self.cycles += 8;
+            8
+        };
+        let (bus_accesses, bus_clocks) = bus.take_cpu_step_clocks();
+        let internal = nmi_cycles.saturating_sub(bus_accesses);
+        self.cycles += u64::from(nmi_cycles);
+        self.master_clocks += bus_clocks + u64::from(internal) * 6;
     }
 
     pub fn step(&mut self, bus: &mut SnesBus) -> Result<u32, CpuError> {
@@ -131,13 +139,18 @@ impl Cpu65816 {
         }
         if self.waiting_for_irq {
             self.cycles += 2;
+            self.master_clocks += 12;
             return Ok(2);
         }
 
+        bus.begin_cpu_step();
         let op_pc = self.pc;
         let op = self.fetch_u8(bus);
         let cycles = self.exec_opcode(bus, op, op_pc)?;
+        let (bus_accesses, bus_clocks) = bus.take_cpu_step_clocks();
+        let internal = cycles.saturating_sub(bus_accesses);
         self.cycles += u64::from(cycles);
+        self.master_clocks += bus_clocks + u64::from(internal) * 6;
         Ok(cycles)
     }
 
@@ -713,5 +726,40 @@ mod tests {
             .collect();
         assert_eq!(actual, expected);
         assert_eq!(cpu.a, 0xCAFE);
+    }
+
+    #[test]
+    fn tracks_snes_master_clocks_for_slow_fast_xslow_and_memsel() {
+        let mut rom = vec![0u8; pendulum_importer::HIROM_4MB_SIZE];
+        // SlowROM bank $00 at $8000: NOP (14); LDA $4016 (36); LDA $4218 (30); JML $808020 (32)
+        let bank00: [u8; 11] = [
+            0xEA, // NOP
+            0xAD, 0x16, 0x40, // LDA $4016 (XSlow 12 master clocks)
+            0xAD, 0x18, 0x42, // LDA $4218 (Fast 6 master clocks)
+            0x5C, 0x20, 0x80, 0x80, // JML $808020
+        ];
+        rom[0x8000..0x8000 + bank00.len()].copy_from_slice(&bank00);
+        // HiROM bank $80 mirror at $80:8020: NOP (14 before MEMSEL); LDA #$01 (16); STA $420D (30); NOP (12 after MEMSEL)
+        let bank80: [u8; 7] = [
+            0xEA, // NOP (MEMSEL=0 => 8+6=14)
+            0xA9, 0x01, // LDA #$01 (2*8=16)
+            0x8D, 0x0D, 0x42, // STA $420D (3*8+6=30, enables FastROM!)
+            0xEA, // NOP (MEMSEL=1 => 6+6=12)
+        ];
+        rom[0x8020..0x8020 + bank80.len()].copy_from_slice(&bank80);
+        rom[0xFFFC..0xFFFE].copy_from_slice(&0x8000u16.to_le_bytes());
+
+        let mut bus = SnesBus::new(rom);
+        let mut cpu = Cpu65816::default();
+        cpu.reset(&mut bus);
+
+        let expected_clocks = [14u64, 36, 30, 32, 14, 16, 30, 12];
+        let mut deltas = Vec::with_capacity(expected_clocks.len());
+        for _ in expected_clocks {
+            let before = cpu.master_clocks;
+            cpu.step(&mut bus).expect("cpu step");
+            deltas.push(cpu.master_clocks.saturating_sub(before));
+        }
+        assert_eq!(deltas, expected_clocks);
     }
 }

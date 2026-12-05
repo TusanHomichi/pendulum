@@ -13,10 +13,10 @@ use crate::memory_map::{BattleMathMemoryMap, OracleMemoryMap, input_frame_to_sne
 
 pub const DEFAULT_BOOT_MAX_STEPS: usize = 50_000;
 pub const DEFAULT_FRAME_MAX_STEPS: usize = 50_000;
-/// FastROM 65C816 CPU cycles per 60Hz NTSC frame (262 scanlines * 1364 master clocks / 6).
-pub const NTSC_FRAME_CPU_CYCLES: u64 = 59_561;
-/// FastROM 65C816 CPU cycles spent inside the 37-scanline NTSC vertical blank window.
-const NTSC_VBLANK_CPU_CYCLES: u64 = 8_411;
+/// Total SNES master clocks per 60Hz NTSC frame (262 scanlines * 1,364 master clocks).
+pub const NTSC_FRAME_MASTER_CLOCKS: u64 = 262 * 1_364;
+/// SNES master clocks spent inside the 37-scanline NTSC vertical blank window.
+const NTSC_VBLANK_MASTER_CLOCKS: u64 = 37 * 1_364;
 
 /// Acceptable numeric tolerance when comparing oracle RAM against `pendulum-core`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -128,9 +128,10 @@ impl SnesOracle {
         Ok(executed)
     }
 
-    /// Executes one 60Hz VBlank frame (until `WAI`/`STP` or `NTSC_FRAME_CPU_CYCLES`) with `joypad1` latched in `$4218/$4219`.
+    /// Executes one 60Hz VBlank frame (until `WAI`/`STP` or `NTSC_FRAME_MASTER_CLOCKS`) with
+    /// `joypad1` latched in `$4218/$4219`, returning elapsed SNES master clocks.
     pub fn step_frame(&mut self, joypad1: u16, max_instructions: usize) -> Result<u64, CpuError> {
-        let start_cycles = self.cpu.cycles;
+        let start_clocks = self.cpu.master_clocks;
         self.bus.joypad1 = joypad1;
         self.bus.set_vblank(true);
         if self.bus.nmi_enabled() {
@@ -138,11 +139,11 @@ impl SnesOracle {
         }
         let mut executed = 0usize;
         while !self.cpu.waiting_for_irq && !self.cpu.stopped {
-            let elapsed = self.cpu.cycles.saturating_sub(start_cycles);
-            if elapsed >= NTSC_VBLANK_CPU_CYCLES {
+            let elapsed = self.cpu.master_clocks.saturating_sub(start_clocks);
+            if elapsed >= NTSC_VBLANK_MASTER_CLOCKS {
                 self.bus.set_vblank(false);
             }
-            if elapsed >= NTSC_FRAME_CPU_CYCLES {
+            if elapsed >= NTSC_FRAME_MASTER_CLOCKS {
                 break;
             }
             if executed >= max_instructions {
@@ -157,7 +158,7 @@ impl SnesOracle {
             executed += 1;
         }
         self.bus.set_vblank(false);
-        Ok(self.cpu.cycles.saturating_sub(start_cycles))
+        Ok(self.cpu.master_clocks.saturating_sub(start_clocks))
     }
 }
 

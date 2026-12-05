@@ -31,6 +31,7 @@ pub struct SnesBus {
     sram: Vec<u8>,
     pub joypad1: u16,
     nmitimen: u8,
+    memsel_fastrom: bool,
     rdnmi_flag: bool,
     in_vblank: bool,
     wmadd: u32,
@@ -38,6 +39,8 @@ pub struct SnesBus {
     wrdiv: u16,
     rddiv: u16,
     rdmpy: u16,
+    step_bus_accesses: u32,
+    step_bus_master_clocks: u64,
 }
 
 impl SnesBus {
@@ -49,6 +52,7 @@ impl SnesBus {
             sram: vec![0; SRAM_SIZE],
             joypad1: 0,
             nmitimen: 0,
+            memsel_fastrom: false,
             rdnmi_flag: false,
             in_vblank: false,
             wmadd: 0,
@@ -56,6 +60,8 @@ impl SnesBus {
             wrdiv: 0xFFFF,
             rddiv: 0,
             rdmpy: 0,
+            step_bus_accesses: 0,
+            step_bus_master_clocks: 0,
         }
     }
 
@@ -73,6 +79,57 @@ impl SnesBus {
 
     pub fn nmi_enabled(&self) -> bool {
         (self.nmitimen & 0x80) != 0
+    }
+
+    pub fn memsel_fastrom(&self) -> bool {
+        self.memsel_fastrom
+    }
+
+    /// SNES 5A22 master clocks per bus access based on bank/address region and `$420D` MEMSEL.
+    pub fn access_master_clocks(&self, addr24: u32) -> u64 {
+        let bank = ((addr24 >> 16) & 0xFF) as u8;
+        let off = (addr24 & 0xFFFF) as u16;
+        match bank {
+            0x40..=0x7F => 8,
+            0xC0..=0xFF => {
+                if self.memsel_fastrom {
+                    6
+                } else {
+                    8
+                }
+            }
+            0x00..=0x3F | 0x80..=0xBF => match off {
+                0x0000..=0x1FFF => 8,
+                0x2000..=0x3FFF => 6,
+                0x4000..=0x41FF => 12,
+                0x4200..=0x5FFF => 6,
+                0x6000..=0x7FFF => 8,
+                0x8000..=0xFFFF => {
+                    if bank >= 0x80 && self.memsel_fastrom {
+                        6
+                    } else {
+                        8
+                    }
+                }
+            },
+        }
+    }
+
+    pub(crate) fn begin_cpu_step(&mut self) {
+        self.step_bus_accesses = 0;
+        self.step_bus_master_clocks = 0;
+    }
+
+    pub(crate) fn take_cpu_step_clocks(&mut self) -> (u32, u64) {
+        let out = (self.step_bus_accesses, self.step_bus_master_clocks);
+        self.step_bus_accesses = 0;
+        self.step_bus_master_clocks = 0;
+        out
+    }
+
+    fn record_bus_access(&mut self, addr24: u32) {
+        self.step_bus_accesses = self.step_bus_accesses.saturating_add(1);
+        self.step_bus_master_clocks += self.access_master_clocks(addr24);
     }
 
     pub fn set_vblank(&mut self, active: bool) {
@@ -104,6 +161,7 @@ impl SnesBus {
 
     pub fn read_u8(&mut self, addr24: u32) -> u8 {
         let addr24 = addr24 & 0xFF_FFFF;
+        self.record_bus_access(addr24);
         let bank = ((addr24 >> 16) & 0xFF) as u8;
         let off = (addr24 & 0xFFFF) as usize;
 
@@ -153,6 +211,7 @@ impl SnesBus {
 
     pub fn write_u8(&mut self, addr24: u32, val: u8) {
         let addr24 = addr24 & 0xFF_FFFF;
+        self.record_bus_access(addr24);
         let bank = ((addr24 >> 16) & 0xFF) as u8;
         let off = (addr24 & 0xFFFF) as usize;
 
@@ -301,6 +360,7 @@ impl SnesBus {
                     self.rdmpy = self.wrdiv % divisor;
                 }
             }
+            0x420D => self.memsel_fastrom = (val & 0x01) != 0,
             _ => {}
         }
     }

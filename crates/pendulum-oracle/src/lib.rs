@@ -13,7 +13,7 @@ pub use memory_map::{
     BattleMathMemoryMap, FlagBinding, OracleMemoryMap, input_frame_to_snes_joypad,
 };
 pub use parity::{
-    BattleMathCase, DEFAULT_BOOT_MAX_STEPS, DEFAULT_FRAME_MAX_STEPS, NTSC_FRAME_CPU_CYCLES,
+    BattleMathCase, DEFAULT_BOOT_MAX_STEPS, DEFAULT_FRAME_MAX_STEPS, NTSC_FRAME_MASTER_CLOCKS,
     ParityMismatch, ParityReport, ParityTolerance, SnesOracle, run_battle_math_parity,
     run_world_parity,
 };
@@ -323,29 +323,64 @@ mod tests {
         let before_main = oracle.bus().peek_u16(0x7E_0000);
         let before_nmi = oracle.bus().peek_u16(0x7E_0300);
 
-        let frame1_cycles = oracle
+        let frame1_clocks = oracle
             .step_frame(0, DEFAULT_FRAME_MAX_STEPS)
-            .expect("frame 1 finishes NTSC cycle budget");
-        assert!(frame1_cycles >= NTSC_FRAME_CPU_CYCLES);
-        assert!(frame1_cycles < NTSC_FRAME_CPU_CYCLES + 32);
+            .expect("frame 1 finishes NTSC master clock budget");
+        assert!(frame1_clocks >= NTSC_FRAME_MASTER_CLOCKS);
+        assert!(frame1_clocks < NTSC_FRAME_MASTER_CLOCKS + 256);
         assert_eq!(oracle.bus().peek_u8(0x7E_0302) & 0x80, 0x80);
         assert_eq!(oracle.bus_mut().read_u8(0x00_4212) & 0x80, 0);
         assert_eq!(oracle.bus().peek_u16(0x7E_0300), before_nmi + 1);
         let after_f1_main = oracle.bus().peek_u16(0x7E_0000);
         assert!(after_f1_main > before_main);
 
-        let frame2_cycles = oracle
+        let frame2_clocks = oracle
             .step_frame(0, DEFAULT_FRAME_MAX_STEPS)
-            .expect("frame 2 finishes NTSC cycle budget");
-        assert!(frame2_cycles >= NTSC_FRAME_CPU_CYCLES);
-        assert!(frame2_cycles < NTSC_FRAME_CPU_CYCLES + 32);
+            .expect("frame 2 finishes NTSC master clock budget");
+        assert!(frame2_clocks >= NTSC_FRAME_MASTER_CLOCKS);
+        assert!(frame2_clocks < NTSC_FRAME_MASTER_CLOCKS + 256);
         assert_eq!(oracle.bus().peek_u16(0x7E_0300), before_nmi + 2);
         let after_f2_main = oracle.bus().peek_u16(0x7E_0000);
-        let d1 = after_f1_main.wrapping_sub(before_main);
-        let d2 = after_f2_main.wrapping_sub(after_f1_main);
+        let slow_d1 = after_f1_main.wrapping_sub(before_main);
+        let slow_d2 = after_f2_main.wrapping_sub(after_f1_main);
         assert!(
-            d1.abs_diff(d2) <= 2,
-            "main loop progress should match frame budget: d1={d1}, d2={d2}"
+            slow_d1.abs_diff(slow_d2) <= 4,
+            "main loop progress should match frame budget: d1={slow_d1}, d2={slow_d2}"
+        );
+        // SlowROM INC dp + BRA takes 76 master clocks (~4,699 iterations/frame, well below FastROM 5,956 assumption).
+        assert!(
+            slow_d1 <= 4_800,
+            "SlowROM frame must respect SlowROM master clocks (got {slow_d1} iterations)"
+        );
+
+        // FastROM variant enabling $420D and branching to $80:8020 must execute more iterations in one NTSC frame.
+        let fast_reset: [u8; 17] = [
+            0x18, 0xFB, // CLC; XCE
+            0xE2, 0x20, // SEP #$20
+            0xA9, 0x01, // LDA #$01
+            0x8D, 0x0D, 0x42, // STA $420D (enable FastROM for banks $80..$FF)
+            0xA9, 0x80, // LDA #$80
+            0x8D, 0x00, 0x42, // STA $4200
+            0xC2, 0x30, // REP #$30
+            0x5C, // JML opcode (address appended below)
+        ];
+        let mut fast_rom = build_minimal_4mb_hirom(&fast_reset, &nmi_full);
+        fast_rom[0x8011..0x8014].copy_from_slice(&[0x20, 0x80, 0x80]); // JML $808020
+        fast_rom[0x8020..0x8024].copy_from_slice(&[0xE6, 0x00, 0x80, 0xFC]); // INC $00; BRA -4
+        let mut fast_oracle = SnesOracle::from_hirom_bytes(fast_rom);
+        assert_eq!(fast_oracle.boot(20).expect("fast boot 20"), 20);
+        let fast_before = fast_oracle.bus().peek_u16(0x7E_0000);
+        let fast_clocks = fast_oracle
+            .step_frame(0, DEFAULT_FRAME_MAX_STEPS)
+            .expect("fast frame finishes NTSC master clock budget");
+        assert!(fast_clocks >= NTSC_FRAME_MASTER_CLOCKS);
+        let fast_iters = fast_oracle
+            .bus()
+            .peek_u16(0x7E_0000)
+            .wrapping_sub(fast_before);
+        assert!(
+            fast_iters > slow_d1,
+            "FastROM ({fast_iters} iters) should run more work per NTSC frame than SlowROM ({slow_d1} iters)"
         );
     }
 }

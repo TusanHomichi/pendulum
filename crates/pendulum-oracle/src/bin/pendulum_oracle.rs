@@ -80,10 +80,11 @@ fn run(cli: Cli) -> Result<bool, Box<dyn std::error::Error>> {
             }
             let flags = oracle.bus().dump_nonzero_story_flags(0x0200);
             println!(
-                "Stepped {frames} frame(s); PC={:02X}:{:04X}, cycles={}, active $7F flags={}",
+                "Stepped {frames} frame(s); PC={:02X}:{:04X}, cycles={}, master_clocks={}, active $7F flags={}",
                 oracle.cpu().pbr,
                 oracle.cpu().pc,
                 oracle.cpu().cycles,
+                oracle.cpu().master_clocks,
                 flags.len()
             );
             for (name, val) in flags {
