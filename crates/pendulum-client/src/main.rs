@@ -1,4 +1,5 @@
 mod crt_overlay;
+mod launcher;
 mod settings_store;
 mod ui;
 mod world;
@@ -8,8 +9,9 @@ use std::process::ExitCode;
 
 use bevy::prelude::*;
 use bevy::window::PresentMode;
-use clap::Parser;
-use pendulum_core::{ContentStack, WorldSim};
+use clap::{Parser, Subcommand};
+use launcher::LauncherState;
+use pendulum_importer::{ExportOptions, RomImage, export_base_pack};
 use settings_store::SettingsState;
 use world::SimResource;
 
@@ -19,6 +21,9 @@ use world::SimResource;
     about = "Pendulum: MIT-licensed Rust + Bevy native 16-bit time-travel ATB RPG engine"
 )]
 struct Cli {
+    #[command(subcommand)]
+    command: Option<Command>,
+
     /// Content pack directories in load order (earliest = lowest priority).
     #[arg(long = "pack")]
     packs: Vec<PathBuf>,
@@ -26,6 +31,32 @@ struct Cli {
     /// Path to the persisted player settings file.
     #[arg(long, default_value = "settings.json")]
     settings: PathBuf,
+
+    /// Base pack directory used for ROM import and auto-detection.
+    #[arg(long, default_value = "packs/base")]
+    base_dir: PathBuf,
+
+    /// Fallback sandbox pack directory when no base pack is installed.
+    #[arg(long, default_value = "packs/sandbox")]
+    sandbox_dir: PathBuf,
+
+    /// Directory scanned for user-supplied ROM files in the launcher.
+    #[arg(long, default_value = "roms")]
+    rom_dir: PathBuf,
+}
+
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// Inspect and verify a 4 MiB SNES HiROM file without modifying it.
+    Verify { rom: PathBuf },
+    /// Extract a user-supplied 4 MiB SNES HiROM into a Pendulum base pack.
+    Import {
+        rom: PathBuf,
+        #[arg(long, default_value = "packs/base")]
+        out: PathBuf,
+        #[arg(long)]
+        allow_unverified: bool,
+    },
 }
 
 fn main() -> ExitCode {
@@ -39,16 +70,33 @@ fn main() -> ExitCode {
 }
 
 fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
-    let pack_dirs = if cli.packs.is_empty() {
-        vec![PathBuf::from("packs/sandbox")]
-    } else {
-        cli.packs
-    };
+    match cli.command {
+        Some(Command::Verify { rom }) => {
+            let image = RomImage::from_file(&rom)?;
+            println!("{}", image.info().format_report());
+            return Ok(());
+        }
+        Some(Command::Import {
+            rom,
+            out,
+            allow_unverified,
+        }) => {
+            let image = RomImage::from_file(&rom)?;
+            let summary = export_base_pack(&image, &out, ExportOptions { allow_unverified })?;
+            println!("{}", summary.format_report(&out));
+            return Ok(());
+        }
+        None => {}
+    }
 
-    let stack = ContentStack::mount(&pack_dirs)?;
-    let db = stack.load_database()?;
-    let sim = WorldSim::new(db)?;
+    let (stack, sim, open_launcher, recovery_notice) =
+        launcher::boot_startup_sim(&cli.packs, &cli.base_dir, &cli.sandbox_dir)?;
     let settings = SettingsState::load_or_default(&cli.settings);
+    let mut launcher_state =
+        LauncherState::new(open_launcher, cli.base_dir, cli.sandbox_dir, cli.rom_dir);
+    if let Some(notice) = recovery_notice {
+        launcher_state.apply_recovery_notice(notice);
+    }
 
     let present_mode = if settings.settings.graphics.vsync {
         PresentMode::AutoVsync
@@ -68,13 +116,19 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     }))
     .insert_resource(ClearColor(Color::BLACK))
     .insert_resource(settings)
+    .insert_resource(launcher_state)
     .insert_resource(SimResource {
         sim,
         stack,
         rendered_map_id: String::new(),
         queued_confirm: false,
     })
-    .add_plugins((world::plugin, crt_overlay::plugin, ui::plugin));
+    .add_plugins((
+        world::plugin,
+        crt_overlay::plugin,
+        ui::plugin,
+        launcher::plugin,
+    ));
 
     app.run();
     Ok(())

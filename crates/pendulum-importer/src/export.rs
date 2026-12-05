@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 use thiserror::Error;
 
+use crate::audio::extract_audio;
 use crate::base_pack_manifest;
 use crate::graphics::{
     GraphicsError, extract_location_palettes, extract_sprite_palettes, write_indexed_png,
@@ -64,6 +65,35 @@ pub struct ExportSummary {
     pub sprite_anims: usize,
     pub maps: usize,
     pub exits: usize,
+    pub music_tracks: usize,
+    pub sfx_banks: usize,
+}
+
+impl ExportSummary {
+    /// Formats a human-readable export summary for CLI output.
+    pub fn format_report(&self, out_dir: &Path) -> String {
+        format!(
+            "Exported base pack to {}\n  characters:        {}\n  enemies:           {}\n  techs:             {}\n  items:             {}\n  shops:             {}\n  dialogue:          {} tables ({} entries)\n  location palettes: {}\n  sprite palettes:   {}\n  tilesets:          {}\n  fonts:             {}\n  sprites:           {}\n  sprite anims:      {}\n  maps:              {}\n  exits:             {}\n  music tracks:      {}\n  sfx banks:         {}",
+            out_dir.display(),
+            self.characters,
+            self.enemies,
+            self.techs,
+            self.items,
+            self.shops,
+            self.dialogue_tables,
+            self.dialogue_entries,
+            self.location_palettes,
+            self.sprite_palettes,
+            self.tilesets,
+            self.fonts,
+            self.sprites,
+            self.sprite_anims,
+            self.maps,
+            self.exits,
+            self.music_tracks,
+            self.sfx_banks,
+        )
+    }
 }
 
 /// Extracts palettes, tilesets, fonts, sprites, maps, RPG tables, and dialogue into `out_dir`.
@@ -102,6 +132,7 @@ pub fn export_base_pack(
         &sprites.sheets,
     )?);
     let maps = extract_maps(rom, &l12_assemblies, &l3_assemblies)?;
+    let audio = extract_audio(rom)?;
 
     let data_dir = out_dir.join("data");
     let dialogue_dir = data_dir.join("dialogue");
@@ -110,25 +141,25 @@ pub fn export_base_pack(
     let tilesets_dir = assets_dir.join("tilesets");
     let fonts_dir = assets_dir.join("fonts");
     let sprites_dir = assets_dir.join("sprites");
+    let audio_music_dir = assets_dir.join("audio/music");
+    let audio_sfx_dir = assets_dir.join("audio/sfx");
     let maps_dir = out_dir.join("maps");
 
+    let manifest_path = out_dir.join("pack.json");
+    let manifest_tmp = out_dir.join("pack.json.tmp");
+
     create_dir(&data_dir)?;
+    remove_if_exists(&manifest_path)?;
+    remove_if_exists(&manifest_tmp)?;
     reset_dir(&dialogue_dir)?;
     reset_dir(&palettes_dir)?;
     reset_dir(&tilesets_dir)?;
     reset_dir(&fonts_dir)?;
     reset_dir(&sprites_dir)?;
+    reset_dir(&audio_music_dir)?;
+    reset_dir(&audio_sfx_dir)?;
     reset_dir(&maps_dir)?;
 
-    let mut manifest = base_pack_manifest(rom.info());
-    manifest.entry_map = maps
-        .iter()
-        .find(|m| m.id == "loc_001")
-        .or_else(|| maps.first())
-        .map(|m| m.id.clone());
-    manifest.entry_spawn = manifest.entry_map.as_ref().map(|_| "default".to_string());
-
-    write_json(&out_dir.join("pack.json"), &manifest)?;
     write_json(&data_dir.join("characters.json"), &characters)?;
     write_json(&data_dir.join("enemies.json"), &enemies)?;
     write_json(&data_dir.join("techs.json"), &techs)?;
@@ -177,11 +208,48 @@ pub fn export_base_pack(
         write_json(&sprites_dir.join(format!("{}.anim.json", anim.id)), anim)?;
     }
 
+    for track in &audio.music_tracks {
+        write_bytes(
+            &audio_music_dir.join(format!("{}.spc", track.id)),
+            &track.bytes,
+        )?;
+    }
+
+    let sfx_banks = if let Some(sfx) = &audio.sfx {
+        if !sfx.bank_0.is_empty() {
+            write_bytes(&audio_sfx_dir.join("sfx_bank_0.bin"), &sfx.bank_0)?;
+        }
+        if !sfx.bank_1.is_empty() {
+            write_bytes(&audio_sfx_dir.join("sfx_bank_1.bin"), &sfx.bank_1)?;
+        }
+        if !sfx.samples_brr.is_empty() {
+            write_bytes(&audio_sfx_dir.join("sfx_samples.brr"), &sfx.samples_brr)?;
+        }
+        write_json(&audio_sfx_dir.join("sfx_banks.json"), &sfx.manifest)?;
+        sfx.manifest.banks.len()
+    } else {
+        0
+    };
+
     let mut exits = 0usize;
     for map in &maps {
         exits += map.exits.len();
         write_json(&maps_dir.join(format!("{}.json", map.id)), map)?;
     }
+
+    let mut manifest = base_pack_manifest(rom.info());
+    manifest.entry_map = maps
+        .iter()
+        .find(|m| m.id == "loc_001")
+        .or_else(|| maps.first())
+        .map(|m| m.id.clone());
+    manifest.entry_spawn = manifest.entry_map.as_ref().map(|_| "default".to_string());
+
+    write_json(&manifest_tmp, &manifest)?;
+    fs::rename(&manifest_tmp, &manifest_path).map_err(|source| ImportError::Io {
+        path: manifest_path,
+        source,
+    })?;
 
     Ok(ExportSummary {
         characters: characters.0.len(),
@@ -199,6 +267,8 @@ pub fn export_base_pack(
         sprite_anims: sprites.anims.len(),
         maps: maps.len(),
         exits,
+        music_tracks: audio.music_tracks.len(),
+        sfx_banks,
     })
 }
 
@@ -219,13 +289,27 @@ fn reset_dir(path: &Path) -> Result<(), ImportError> {
     create_dir(path)
 }
 
+fn remove_if_exists(path: &Path) -> Result<(), ImportError> {
+    if path.exists() {
+        fs::remove_file(path).map_err(|source| ImportError::Io {
+            path: path.to_path_buf(),
+            source,
+        })?;
+    }
+    Ok(())
+}
+
 fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), ImportError> {
     let mut text = serde_json::to_string_pretty(value).map_err(|source| ImportError::Json {
         path: path.to_path_buf(),
         source,
     })?;
     text.push('\n');
-    fs::write(path, text).map_err(|source| ImportError::Io {
+    write_bytes(path, text.as_bytes())
+}
+
+fn write_bytes(path: &Path, bytes: &[u8]) -> Result<(), ImportError> {
+    fs::write(path, bytes).map_err(|source| ImportError::Io {
         path: path.to_path_buf(),
         source,
     })
@@ -238,6 +322,10 @@ mod tests {
     use pendulum_core::{ContentStack, WorldSim};
 
     use super::*;
+    use crate::audio::{
+        AUDIO_BANK_BASE, AUDIO_IPL_DST_TABLE_OFFSET, AUDIO_IPL_SRC_TABLE_OFFSET, SFX_BANK_0_OFFSET,
+        SFX_BANK_1_OFFSET, SONG_PTRS_OFFSET,
+    };
     use crate::maps::{LOCATION_TABLE_OFFSET, MAP_PTRS_OFFSET};
     use crate::rom::HIROM_4MB_SIZE;
     use crate::sprites::{
@@ -392,6 +480,26 @@ mod tests {
         bytes[0x38_000A..0x38_000A + d1.len()].copy_from_slice(&d1);
         bytes[0x38_000A + d1.len()] = 0x00;
 
+        // Audio: song 0x1E (matching loc_000 music) + SFX banks 0/1 + BRR sample block.
+        bytes[AUDIO_IPL_SRC_TABLE_OFFSET + 4..AUDIO_IPL_SRC_TABLE_OFFSET + 6]
+            .copy_from_slice(&0x40B4u16.to_le_bytes());
+        bytes[AUDIO_IPL_DST_TABLE_OFFSET + 4..AUDIO_IPL_DST_TABLE_OFFSET + 6]
+            .copy_from_slice(&0x4700u16.to_le_bytes());
+        let sfx_brr_off = AUDIO_BANK_BASE + 0x40B4;
+        bytes[sfx_brr_off..sfx_brr_off + 2].copy_from_slice(&9u16.to_le_bytes());
+        bytes[sfx_brr_off + 2..sfx_brr_off + 11]
+            .copy_from_slice(&[0xB0, 1, 2, 3, 4, 5, 6, 7, 0x01]);
+        bytes[SFX_BANK_0_OFFSET..SFX_BANK_0_OFFSET + 2].copy_from_slice(&4u16.to_le_bytes());
+        bytes[SFX_BANK_0_OFFSET + 2..SFX_BANK_0_OFFSET + 6].copy_from_slice(&[1, 2, 3, 4]);
+        bytes[SFX_BANK_1_OFFSET..SFX_BANK_1_OFFSET + 2].copy_from_slice(&4u16.to_le_bytes());
+        bytes[SFX_BANK_1_OFFSET + 2..SFX_BANK_1_OFFSET + 6].copy_from_slice(&[5, 6, 7, 8]);
+
+        let song_id = 0x1Eusize;
+        bytes[SONG_PTRS_OFFSET + song_id * 3..SONG_PTRS_OFFSET + song_id * 3 + 3]
+            .copy_from_slice(&[0x00, 0x00, 0xCB]);
+        bytes[0x0B_0000..0x0B_0002].copy_from_slice(&4u16.to_le_bytes());
+        bytes[0x0B_0002..0x0B_0006].copy_from_slice(&[1, 2, 3, 4]);
+
         RomImage::from_bytes(bytes).expect("synthetic export rom")
     }
 
@@ -432,6 +540,8 @@ mod tests {
         assert_eq!(summary.sprites, 2);
         assert_eq!(summary.sprite_anims, 2);
         assert_eq!(summary.maps, 1);
+        assert_eq!(summary.music_tracks, 1);
+        assert_eq!(summary.sfx_banks, 2);
 
         assert!(out_dir.join("assets/tilesets/ts_l12_000.png").is_file());
         assert!(out_dir.join("assets/tilesets/ts_l3_00.png").is_file());
@@ -439,9 +549,21 @@ mod tests {
         assert!(out_dir.join("assets/sprites/pc_0.png").is_file());
         assert!(out_dir.join("assets/sprites/spr_079.png").is_file());
         assert!(out_dir.join("assets/sprites/enemy_000.anim.json").is_file());
+        assert!(out_dir.join("assets/audio/music/track_1e.spc").is_file());
+        assert!(out_dir.join("assets/audio/sfx/sfx_bank_0.bin").is_file());
+        assert!(out_dir.join("assets/audio/sfx/sfx_bank_1.bin").is_file());
+        assert!(out_dir.join("assets/audio/sfx/sfx_samples.brr").is_file());
+        assert!(out_dir.join("assets/audio/sfx/sfx_banks.json").is_file());
+        assert!(out_dir.join("pack.json").is_file());
+        assert!(!out_dir.join("pack.json.tmp").exists());
 
         // Standalone mount without sandbox pack.
         let stack = ContentStack::mount([&out_dir]).expect("mount standalone exported pack");
+        assert!(
+            stack
+                .resolve_file("assets/audio/music/track_1e.spc")
+                .is_some()
+        );
         let db = stack.load_database().expect("load exported database");
 
         assert!(db.characters.contains_key("pc_0"));
@@ -487,6 +609,8 @@ mod tests {
             out_dir.join("assets/sprites/stale.png"),
             out_dir.join("assets/sprites/stale.anim.json"),
             out_dir.join("assets/fonts/stale.png"),
+            out_dir.join("assets/audio/music/stale.spc"),
+            out_dir.join("assets/audio/sfx/stale.bin"),
             out_dir.join("maps/stale.json"),
         ];
 
@@ -511,8 +635,10 @@ mod tests {
         )
         .unwrap();
         fs::write(&stale_files[5], b"stale").unwrap();
+        fs::write(&stale_files[6], b"stale").unwrap();
+        fs::write(&stale_files[7], b"stale").unwrap();
         fs::write(
-            &stale_files[6],
+            &stale_files[8],
             r#"{"id":"stale","name":"Stale","width":1,"height":1,"layers":[],"collision":[false]}"#,
         )
         .unwrap();

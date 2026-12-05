@@ -18,6 +18,7 @@ publish = false
 [workspace.dependencies]
 pendulum-schema = { path = "crates/pendulum-schema" }
 pendulum-core = { path = "crates/pendulum-core" }
+pendulum-importer = { path = "crates/pendulum-importer" }
 pendulum-audio = { path = "crates/pendulum-audio" }
 
 # Pinned to one Bevy release; renovate.json holds major/minor bumps until chosen.
