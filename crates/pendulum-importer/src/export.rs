@@ -67,12 +67,6 @@ pub fn export_base_pack(
         }));
     }
 
-    let data_dir = out_dir.join("data");
-    let dialogue_dir = data_dir.join("dialogue");
-    let palettes_dir = out_dir.join("assets").join("palettes");
-    create_dir(&dialogue_dir)?;
-    create_dir(&palettes_dir)?;
-
     let dict = SubstringDictionary::load_from_rom(rom)?;
     let characters = extract_characters(rom)?;
     let enemies = extract_enemies(rom)?;
@@ -82,6 +76,13 @@ pub fn export_base_pack(
     let dialogue_tables = extract_dialogue_tables(rom, &dict)?;
     let location_palettes = extract_location_palettes(rom)?;
     let sprite_palettes = extract_sprite_palettes(rom)?;
+
+    let data_dir = out_dir.join("data");
+    let dialogue_dir = data_dir.join("dialogue");
+    let palettes_dir = out_dir.join("assets").join("palettes");
+    create_dir(&data_dir)?;
+    reset_dir(&dialogue_dir)?;
+    reset_dir(&palettes_dir)?;
 
     write_json(&out_dir.join("pack.json"), &base_pack_manifest(rom.info()))?;
     write_json(&data_dir.join("characters.json"), &characters)?;
@@ -118,6 +119,16 @@ fn create_dir(path: &Path) -> Result<(), ImportError> {
         path: path.to_path_buf(),
         source,
     })
+}
+
+fn reset_dir(path: &Path) -> Result<(), ImportError> {
+    if path.exists() {
+        fs::remove_dir_all(path).map_err(|source| ImportError::Io {
+            path: path.to_path_buf(),
+            source,
+        })?;
+    }
+    create_dir(path)
 }
 
 fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), ImportError> {
@@ -257,6 +268,63 @@ mod tests {
         assert!(db.dialogue.contains_key("dlg.f80000.000"));
         assert!(db.palettes.contains_key("loc_000"));
         assert!(db.palettes.contains_key("spr_000"));
+
+        let _ = fs::remove_dir_all(&out_dir);
+    }
+
+    #[test]
+    fn reexport_prunes_stale_dialogue_and_palette_files() {
+        let rom = build_synthetic_export_rom();
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock after epoch")
+            .as_nanos();
+        let out_dir = std::env::temp_dir().join(format!("pendulum-prune-{nanos}"));
+        let stale_dialogue = out_dir.join("data/dialogue/stale.json");
+        let stale_palette = out_dir.join("assets/palettes/loc_999.json");
+
+        fs::create_dir_all(stale_dialogue.parent().expect("dialogue parent")).unwrap();
+        fs::create_dir_all(stale_palette.parent().expect("palettes parent")).unwrap();
+        fs::write(
+            &stale_dialogue,
+            r#"{"dlg.stale.000":{"lines":["Stale line"]}}"#,
+        )
+        .unwrap();
+        fs::write(
+            &stale_palette,
+            r#"{"id":"loc_999","colors":[{"r":0,"g":0,"b":0,"a":255}]}"#,
+        )
+        .unwrap();
+
+        // Rejected unverified exports must leave pre-existing files untouched.
+        assert!(matches!(
+            export_base_pack(&rom, &out_dir, ExportOptions::default()),
+            Err(ImportError::Rom(RomError::UnsupportedRomProfile { .. }))
+        ));
+        assert!(stale_dialogue.is_file());
+        assert!(stale_palette.is_file());
+
+        // Re-exporting prunes stale dialogue/palette files before writing fresh outputs.
+        export_base_pack(
+            &rom,
+            &out_dir,
+            ExportOptions {
+                allow_unverified: true,
+            },
+        )
+        .expect("re-export synthetic pack");
+        assert!(!stale_dialogue.exists());
+        assert!(!stale_palette.exists());
+
+        let sandbox_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join("packs/sandbox");
+        let stack = ContentStack::mount([&sandbox_dir, &out_dir]).expect("mount re-exported pack");
+        let db = stack.load_database().expect("load re-exported database");
+        assert!(!db.dialogue.contains_key("dlg.stale.000"));
+        assert!(!db.palettes.contains_key("loc_999"));
+        assert!(db.dialogue.contains_key("dlg.f80000.000"));
+        assert!(db.palettes.contains_key("loc_000"));
 
         let _ = fs::remove_dir_all(&out_dir);
     }
