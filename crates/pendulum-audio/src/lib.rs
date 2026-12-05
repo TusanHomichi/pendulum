@@ -95,9 +95,11 @@ impl AudioRouter {
         if !is_safe_audio_id(track_id) {
             return None;
         }
-        let external = ["ogg", "flac", "wav"]
+        let external_candidates: Vec<String> = ["ogg", "flac", "wav"]
             .into_iter()
-            .find_map(|ext| stack.resolve_file(format!("assets/audio/music/{track_id}.{ext}")))
+            .map(|ext| format!("assets/audio/music/{track_id}.{ext}"))
+            .collect();
+        let external = resolve_first_by_pack_priority(stack, &external_candidates)
             .map(ResolvedTrack::External);
         let spc = stack
             .resolve_file(format!("assets/audio/music/{track_id}.spc"))
@@ -126,19 +128,22 @@ impl AudioRouter {
             stems.push(stripped);
         }
 
-        let external = stems
+        let external_candidates: Vec<String> = stems
             .iter()
-            .find_map(|stem| {
+            .flat_map(|stem| {
                 ["wav", "ogg", "flac"]
                     .into_iter()
-                    .find_map(|ext| stack.resolve_file(format!("assets/audio/sfx/{stem}.{ext}")))
+                    .map(move |ext| format!("assets/audio/sfx/{stem}.{ext}"))
             })
-            .map(ResolvedSfx::External);
+            .collect();
+        let external =
+            resolve_first_by_pack_priority(stack, &external_candidates).map(ResolvedSfx::External);
 
-        let spc = stems
+        let spc_candidates: Vec<String> = stems
             .iter()
-            .find_map(|stem| stack.resolve_file(format!("assets/audio/sfx/{stem}.spc")))
-            .map(ResolvedSfx::Spc);
+            .map(|stem| format!("assets/audio/sfx/{stem}.spc"))
+            .collect();
+        let spc = resolve_first_by_pack_priority(stack, &spc_candidates).map(ResolvedSfx::Spc);
 
         let brr_bank = resolve_brr_bank_sfx(stack, sfx_id);
 
@@ -147,6 +152,21 @@ impl AudioRouter {
             AudioSource::ModOverride => external.or(spc).or(brr_bank),
         }
     }
+}
+
+fn resolve_first_by_pack_priority(
+    stack: &ContentStack,
+    rel_candidates: &[String],
+) -> Option<PathBuf> {
+    for pack in stack.packs().iter().rev() {
+        for rel in rel_candidates {
+            let candidate = pack.root.join(rel);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
 }
 
 fn is_safe_audio_id(id: &str) -> bool {
@@ -405,5 +425,76 @@ mod tests {
         let dummy_brr = [0xA1, 0x55, 0x55, 0x55, 0x55, 0xAA, 0xAA, 0xAA, 0xAA];
         let pcm = render_brr_sample_pcm(&dummy_brr, 0, 0, 0x1000, 0xE0FF, 4096);
         assert!(!pcm.samples.is_empty());
+    }
+
+    #[test]
+    fn higher_priority_pack_wins_over_audio_format_and_stem_preference() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock after epoch")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("pendulum-audio-prio-{nanos}"));
+        let lower_pack = root.join("lower");
+        let upper_pack = root.join("upper");
+
+        fs::create_dir_all(lower_pack.join("assets/audio/music")).unwrap();
+        fs::create_dir_all(lower_pack.join("assets/audio/sfx")).unwrap();
+        fs::create_dir_all(upper_pack.join("assets/audio/music")).unwrap();
+        fs::create_dir_all(upper_pack.join("assets/audio/sfx")).unwrap();
+
+        fs::write(
+            lower_pack.join("pack.json"),
+            r#"{"id":"lower","name":"Lower","version":"0.1.0","author":"Test"}"#,
+        )
+        .unwrap();
+        fs::write(
+            upper_pack.join("pack.json"),
+            r#"{"id":"upper","name":"Upper","version":"0.1.0","author":"Test"}"#,
+        )
+        .unwrap();
+
+        let lower_music = lower_pack.join("assets/audio/music/town.ogg");
+        let upper_music = upper_pack.join("assets/audio/music/town.wav");
+        let lower_sfx_ext = lower_pack.join("assets/audio/sfx/sfx.cursor.wav");
+        let upper_sfx_ext = upper_pack.join("assets/audio/sfx/cursor.ogg");
+        let lower_sfx_spc = lower_pack.join("assets/audio/sfx/sfx.cursor.spc");
+        let upper_sfx_spc = upper_pack.join("assets/audio/sfx/cursor.spc");
+
+        for p in [
+            &lower_music,
+            &upper_music,
+            &lower_sfx_ext,
+            &upper_sfx_ext,
+            &lower_sfx_spc,
+            &upper_sfx_spc,
+        ] {
+            fs::write(p, b"audio").unwrap();
+        }
+
+        let stack = ContentStack::mount([&lower_pack, &upper_pack]).expect("mount pack stack");
+
+        let mod_pref = AudioSettings {
+            source: AudioSource::ModOverride,
+            ..AudioSettings::default()
+        };
+        assert_eq!(
+            AudioRouter::resolve_music(&stack, "town", &mod_pref),
+            Some(ResolvedTrack::External(upper_music))
+        );
+        assert_eq!(
+            AudioRouter::resolve_sfx(&stack, "sfx.cursor", &mod_pref),
+            Some(ResolvedSfx::External(upper_sfx_ext))
+        );
+
+        let spc_pref = AudioSettings {
+            source: AudioSource::AuthenticSpc,
+            ..AudioSettings::default()
+        };
+        assert_eq!(
+            AudioRouter::resolve_sfx(&stack, "sfx.cursor", &spc_pref),
+            Some(ResolvedSfx::Spc(upper_sfx_spc))
+        );
+
+        let _ = fs::remove_dir_all(&root);
     }
 }
