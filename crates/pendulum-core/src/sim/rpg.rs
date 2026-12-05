@@ -1,0 +1,1063 @@
+use std::collections::BTreeMap;
+
+use pendulum_schema::{CharacterStats, ItemDef};
+
+use crate::battle::{effective_character_stats, exp_for_next_level, tech_heal_amount};
+
+use super::types::{
+    ActiveShop, CharacterStatusView, EquipmentLoadout, EquipmentSlot, RpgActionError,
+};
+use super::{MAX_PARTY_SIZE, WorldSim};
+
+const MAX_ITEM_STACK: u16 = 99;
+
+impl WorldSim {
+    pub(super) fn ensure_character_equipment(&mut self, char_id: &str) {
+        if self.equipment.contains_key(char_id) {
+            return;
+        }
+        let mut loadout = EquipmentLoadout::default();
+        if let Some(def) = self.db.characters.get(char_id) {
+            for item_id in &def.starting_equipment {
+                let Some(item) = self.db.items.get(item_id) else {
+                    continue;
+                };
+                if !can_character_equip(item, char_id) {
+                    continue;
+                }
+                if let Some(slot) = EquipmentSlot::from_item_kind(item.kind) {
+                    let slot_ref = loadout.get_mut(slot);
+                    if slot_ref.is_none() {
+                        *slot_ref = Some(item_id.clone());
+                    }
+                }
+            }
+        }
+        self.equipment.insert(char_id.to_string(), loadout);
+    }
+
+    /// Computes effective combat stats for a character including level scaling and equipment.
+    pub fn effective_stats(&self, char_id: &str) -> Option<CharacterStats> {
+        let def = self.db.characters.get(char_id)?;
+        let level = self
+            .party_vitals
+            .get(char_id)
+            .map_or_else(|| def.level.max(1), |v| v.level.max(1));
+        Some(effective_character_stats(
+            def,
+            level,
+            self.equipment.get(char_id),
+            &self.db.items,
+        ))
+    }
+
+    /// Returns a character's known tech IDs from database definitions.
+    pub fn character_techs(&self, char_id: &str) -> Vec<String> {
+        self.db
+            .characters
+            .get(char_id)
+            .map(|c| {
+                c.starting_techs
+                    .iter()
+                    .filter(|id| self.db.techs.contains_key(*id))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Builds a read-only menu snapshot of vitals, stats, gear, and techs for one hero.
+    pub fn character_status(&self, char_id: &str) -> Option<CharacterStatusView> {
+        let def = self.db.characters.get(char_id)?;
+        let vitals = self
+            .party_vitals
+            .get(char_id)
+            .cloned()
+            .unwrap_or_else(|| crate::battle::compute_party_vitals(def, None));
+        let stats = effective_character_stats(
+            def,
+            vitals.level,
+            self.equipment.get(char_id),
+            &self.db.items,
+        );
+        let equipment = self.equipment(char_id);
+        let techs = self.character_techs(char_id);
+        let exp_to_next = exp_for_next_level(vitals.level).saturating_sub(vitals.exp);
+        let in_active_party = self.party.iter().any(|id| id == char_id);
+
+        Some(CharacterStatusView {
+            id: char_id.to_string(),
+            name: def.name.clone(),
+            level: vitals.level,
+            hp: vitals.hp,
+            max_hp: vitals.max_hp,
+            mp: vitals.mp,
+            max_mp: vitals.max_mp,
+            exp: vitals.exp,
+            exp_to_next,
+            tech_points: vitals.tech_points,
+            stats,
+            equipment,
+            techs,
+            in_active_party,
+        })
+    }
+
+    /// Uses a consumable inventory item on a recruited hero outside battle.
+    pub fn use_field_item(
+        &mut self,
+        item_id: &str,
+        target_char_id: &str,
+    ) -> Result<String, RpgActionError> {
+        let target_name = self.require_roster_character_name(target_char_id)?;
+        let item_def = self
+            .db
+            .items
+            .get(item_id)
+            .ok_or_else(|| RpgActionError::UnknownItem(item_id.to_string()))?
+            .clone();
+        if item_def.kind != pendulum_schema::ItemKind::Consumable {
+            return Err(RpgActionError::NotConsumable);
+        }
+        if self.item_count(item_id) == 0 {
+            return Err(RpgActionError::NotInInventory);
+        }
+
+        self.ensure_party_vitals(target_char_id);
+        let vitals = self
+            .party_vitals
+            .get_mut(target_char_id)
+            .ok_or_else(|| RpgActionError::UnknownCharacter(target_char_id.to_string()))?;
+
+        let message = if item_def.revive {
+            if vitals.hp > 0 {
+                return Err(RpgActionError::NoEffect);
+            }
+            vitals.hp = u32::from(item_def.power.max(1)).min(vitals.max_hp);
+            let mp_gain = if item_def.mp_restore > 0 {
+                vitals
+                    .mp
+                    .saturating_add(item_def.mp_restore)
+                    .min(vitals.max_mp)
+                    - vitals.mp
+            } else {
+                0
+            };
+            vitals.mp = vitals.mp.saturating_add(mp_gain);
+            if mp_gain > 0 {
+                format!(
+                    "{target_name} revived with {} HP and recovered {mp_gain} MP!",
+                    vitals.hp
+                )
+            } else {
+                format!("{target_name} revived with {} HP!", vitals.hp)
+            }
+        } else {
+            if vitals.hp == 0 {
+                return Err(RpgActionError::TargetKnockedOut);
+            }
+            let hp_gain = if item_def.power > 0 {
+                vitals
+                    .hp
+                    .saturating_add(u32::from(item_def.power))
+                    .min(vitals.max_hp)
+                    - vitals.hp
+            } else {
+                0
+            };
+            let mp_gain = if item_def.mp_restore > 0 {
+                vitals
+                    .mp
+                    .saturating_add(item_def.mp_restore)
+                    .min(vitals.max_mp)
+                    - vitals.mp
+            } else {
+                0
+            };
+            if hp_gain == 0 && mp_gain == 0 {
+                return Err(RpgActionError::NoEffect);
+            }
+            vitals.hp = vitals.hp.saturating_add(hp_gain);
+            vitals.mp = vitals.mp.saturating_add(mp_gain);
+            match (hp_gain > 0, mp_gain > 0) {
+                (true, true) => format!("{target_name} recovered {hp_gain} HP and {mp_gain} MP."),
+                (true, false) => format!("{target_name} recovered {hp_gain} HP."),
+                (false, true) => format!("{target_name} recovered {mp_gain} MP."),
+                (false, false) => unreachable!(),
+            }
+        };
+
+        decrement_inventory(&mut self.inventory, item_id, 1);
+        self.queued_sfx.push("sfx.heal".to_string());
+        Ok(message)
+    }
+
+    /// Casts a healing field technique from `caster_id` onto `target_char_id`.
+    pub fn use_field_tech(
+        &mut self,
+        caster_id: &str,
+        tech_id: &str,
+        target_char_id: &str,
+    ) -> Result<String, RpgActionError> {
+        self.require_roster_character_name(caster_id)?;
+        let target_name = self.require_roster_character_name(target_char_id)?;
+
+        let tech = self
+            .db
+            .techs
+            .get(tech_id)
+            .ok_or_else(|| RpgActionError::UnknownTech(tech_id.to_string()))?
+            .clone();
+        if !tech.is_heal || !self.character_techs(caster_id).iter().any(|t| t == tech_id) {
+            return Err(RpgActionError::NotUsableInField);
+        }
+
+        self.ensure_party_vitals(caster_id);
+        self.ensure_party_vitals(target_char_id);
+
+        let caster_vitals = &self.party_vitals[caster_id];
+        if caster_vitals.hp == 0 {
+            return Err(RpgActionError::TargetKnockedOut);
+        }
+        if caster_vitals.mp < tech.mp_cost {
+            return Err(RpgActionError::NotEnoughMp);
+        }
+
+        let target_vitals = &self.party_vitals[target_char_id];
+        if target_vitals.hp == 0 {
+            return Err(RpgActionError::TargetKnockedOut);
+        }
+        if target_vitals.hp >= target_vitals.max_hp {
+            return Err(RpgActionError::NoEffect);
+        }
+
+        let caster_magic = self
+            .effective_stats(caster_id)
+            .map_or(0, |stats| stats.magic);
+        let heal_amount = tech_heal_amount(tech.power, caster_magic);
+
+        self.party_vitals
+            .get_mut(caster_id)
+            .expect("caster vitals exist")
+            .mp -= tech.mp_cost;
+
+        let target = self
+            .party_vitals
+            .get_mut(target_char_id)
+            .expect("target vitals exist");
+        let gained = target.hp.saturating_add(heal_amount).min(target.max_hp) - target.hp;
+        target.hp = target.hp.saturating_add(gained);
+
+        self.queued_sfx.push("sfx.heal".to_string());
+        Ok(format!(
+            "{} restored {gained} HP to {target_name}.",
+            tech.name
+        ))
+    }
+
+    /// Lists inventory items eligible for `char_id` in `slot`.
+    pub fn equippable_inventory_for(
+        &self,
+        char_id: &str,
+        slot: EquipmentSlot,
+    ) -> Vec<(String, u16)> {
+        self.inventory
+            .iter()
+            .filter(|&(_, &count)| count > 0)
+            .filter_map(|(item_id, &count)| {
+                let item = self.db.items.get(item_id)?;
+                if EquipmentSlot::from_item_kind(item.kind) == Some(slot)
+                    && can_character_equip(item, char_id)
+                {
+                    Some((item_id.clone(), count))
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+
+    /// Computes `(current_stats, candidate_stats)` when previewing equipping or clearing `slot`.
+    pub fn preview_equip_stats(
+        &self,
+        char_id: &str,
+        slot: EquipmentSlot,
+        candidate_item: Option<&str>,
+    ) -> Option<(CharacterStats, CharacterStats)> {
+        let def = self.db.characters.get(char_id)?;
+        let level = self
+            .party_vitals
+            .get(char_id)
+            .map_or_else(|| def.level.max(1), |v| v.level.max(1));
+        let current_loadout = self.equipment(char_id);
+        let current = effective_character_stats(def, level, Some(&current_loadout), &self.db.items);
+
+        let mut next_loadout = current_loadout;
+        match candidate_item {
+            Some(item_id) => {
+                let item = self.db.items.get(item_id)?;
+                if EquipmentSlot::from_item_kind(item.kind) != Some(slot)
+                    || !can_character_equip(item, char_id)
+                {
+                    return None;
+                }
+                *next_loadout.get_mut(slot) = Some(item_id.to_string());
+            }
+            None => {
+                *next_loadout.get_mut(slot) = None;
+            }
+        }
+        let preview = effective_character_stats(def, level, Some(&next_loadout), &self.db.items);
+        Some((current, preview))
+    }
+
+    /// Equips `item_id` from shared inventory onto `char_id`, returning any replaced gear.
+    pub fn equip_item(&mut self, char_id: &str, item_id: &str) -> Result<String, RpgActionError> {
+        let char_name = self.require_roster_character_name(char_id)?;
+        let item_def = self
+            .db
+            .items
+            .get(item_id)
+            .ok_or_else(|| RpgActionError::UnknownItem(item_id.to_string()))?
+            .clone();
+        let slot =
+            EquipmentSlot::from_item_kind(item_def.kind).ok_or(RpgActionError::NotEquippable)?;
+        if !can_character_equip(&item_def, char_id) {
+            return Err(RpgActionError::CannotEquipForCharacter);
+        }
+        if self.item_count(item_id) == 0 {
+            return Err(RpgActionError::NotInInventory);
+        }
+
+        self.ensure_character_equipment(char_id);
+        if self.equipment[char_id].get(slot) == Some(item_id) {
+            return Ok(format!(
+                "{char_name} already has {} equipped.",
+                item_def.name
+            ));
+        }
+        if let Some(prev_id) = self.equipment[char_id].get(slot).map(str::to_owned) {
+            self.require_inventory_headroom(&prev_id)?;
+        }
+
+        decrement_inventory(&mut self.inventory, item_id, 1);
+        let prev = self
+            .equipment
+            .get_mut(char_id)
+            .expect("character equipment initialized")
+            .get_mut(slot)
+            .replace(item_id.to_string());
+        if let Some(prev_id) = prev {
+            add_inventory(&mut self.inventory, &prev_id, 1);
+        }
+
+        self.queued_sfx.push("sfx.cursor".to_string());
+        Ok(format!("{char_name} equipped {}.", item_def.name))
+    }
+
+    /// Unequips `slot` from `char_id` back into inventory.
+    pub fn unequip_slot(
+        &mut self,
+        char_id: &str,
+        slot: EquipmentSlot,
+    ) -> Result<String, RpgActionError> {
+        let char_name = self.require_roster_character_name(char_id)?;
+        self.ensure_character_equipment(char_id);
+
+        let Some(equipped_id) = self.equipment[char_id].get(slot).map(str::to_owned) else {
+            return Err(RpgActionError::SlotEmpty);
+        };
+        self.require_inventory_headroom(&equipped_id)?;
+
+        let removed = self
+            .equipment
+            .get_mut(char_id)
+            .expect("character equipment initialized")
+            .get_mut(slot)
+            .take()
+            .expect("slot checked above");
+        let item_name = self
+            .db
+            .items
+            .get(&removed)
+            .map_or_else(|| removed.clone(), |d| d.name.clone());
+        add_inventory(&mut self.inventory, &removed, 1);
+
+        self.queued_sfx.push("sfx.cursor".to_string());
+        Ok(format!("{char_name} unequipped {item_name}."))
+    }
+
+    /// Places `roster_char_id` into `active_slot` (swapping if already in the active party).
+    pub fn swap_party_member(
+        &mut self,
+        roster_char_id: &str,
+        active_slot: usize,
+    ) -> Result<String, RpgActionError> {
+        let char_name = self.require_roster_character_name(roster_char_id)?;
+        self.ensure_party_vitals(roster_char_id);
+        self.ensure_character_equipment(roster_char_id);
+
+        if let Some(existing_pos) = self.party.iter().position(|id| id == roster_char_id) {
+            if active_slot < self.party.len() {
+                self.party.swap(existing_pos, active_slot);
+            } else {
+                let id = self.party.remove(existing_pos);
+                self.party.push(id);
+            }
+        } else if active_slot < self.party.len() {
+            self.party[active_slot] = roster_char_id.to_string();
+        } else if self.party.len() < MAX_PARTY_SIZE {
+            self.party.push(roster_char_id.to_string());
+        } else {
+            return Err(RpgActionError::PartyFull);
+        }
+
+        self.rebuild_followers_snapped();
+        self.queued_sfx.push("sfx.cursor".to_string());
+        Ok(format!("{char_name} moved into the active party."))
+    }
+
+    /// Removes `char_id` from the active party while keeping them in the recruited roster.
+    pub fn remove_from_active_party(&mut self, char_id: &str) -> Result<String, RpgActionError> {
+        let char_name = self.require_roster_character_name(char_id)?;
+        let Some(pos) = self.party.iter().position(|id| id == char_id) else {
+            return Err(RpgActionError::NoEffect);
+        };
+        if self.party.len() <= 1 {
+            return Err(RpgActionError::LastActiveMember);
+        }
+        self.party.remove(pos);
+        self.rebuild_followers_snapped();
+        self.queued_sfx.push("sfx.cursor".to_string());
+        Ok(format!("{char_name} moved to reserve roster."))
+    }
+
+    /// Opens a shop overlay defined in `data/shops.json`.
+    pub fn open_shop(&mut self, shop_id: &str) -> Result<(), RpgActionError> {
+        let def = self
+            .db
+            .shops
+            .get(shop_id)
+            .ok_or_else(|| RpgActionError::UnknownShop(shop_id.to_string()))?;
+        self.active_shop = Some(ActiveShop {
+            shop_id: shop_id.to_string(),
+            name: def.name.clone(),
+            items: def.items.clone(),
+        });
+        Ok(())
+    }
+
+    /// Closes any active shop and resumes pending scripted commands.
+    pub fn close_shop(&mut self) {
+        self.active_shop = None;
+        self.drain_script_queue();
+    }
+
+    /// Half-price resale value in GP, or `None` for unsellable/key items.
+    pub fn sell_price(item: &ItemDef) -> Option<u32> {
+        if item.kind == pendulum_schema::ItemKind::KeyItem || item.price == 0 {
+            None
+        } else {
+            Some((item.price / 2).max(1))
+        }
+    }
+
+    /// Buys one copy of `item_id` from the currently open shop.
+    pub fn buy_shop_item(&mut self, item_id: &str) -> Result<String, RpgActionError> {
+        let Some(shop) = self.active_shop.as_ref() else {
+            return Err(RpgActionError::ShopNotOpen);
+        };
+        if !shop.items.iter().any(|id| id == item_id) {
+            self.queued_sfx.push("sfx.buzzer".to_string());
+            return Err(RpgActionError::ItemNotSoldInShop);
+        }
+        if !self.db.items.contains_key(item_id) {
+            return Err(RpgActionError::UnknownItem(item_id.to_string()));
+        }
+        self.require_inventory_headroom(item_id)?;
+        let item = &self.db.items[item_id];
+        if self.gold < item.price {
+            self.queued_sfx.push("sfx.buzzer".to_string());
+            return Err(RpgActionError::InsufficientGold);
+        }
+        self.gold -= item.price;
+        add_inventory(&mut self.inventory, item_id, 1);
+        self.queued_sfx.push("sfx.join_chime".to_string());
+        Ok(format!("Bought {} (-{} GP).", item.name, item.price))
+    }
+
+    /// Sells one copy of `item_id` from inventory while a shop is open.
+    pub fn sell_inventory_item(&mut self, item_id: &str) -> Result<String, RpgActionError> {
+        if self.active_shop.is_none() {
+            return Err(RpgActionError::ShopNotOpen);
+        }
+        if self.item_count(item_id) == 0 {
+            return Err(RpgActionError::NotInInventory);
+        }
+        let item = self
+            .db
+            .items
+            .get(item_id)
+            .ok_or_else(|| RpgActionError::UnknownItem(item_id.to_string()))?;
+        let Some(value) = Self::sell_price(item) else {
+            self.queued_sfx.push("sfx.buzzer".to_string());
+            return Err(RpgActionError::UnsellableItem);
+        };
+        let item_name = item.name.clone();
+        self.gold = self.gold.saturating_add(value);
+        decrement_inventory(&mut self.inventory, item_id, 1);
+        self.queued_sfx.push("sfx.cursor".to_string());
+        Ok(format!("Sold {item_name} (+{value} GP)."))
+    }
+
+    fn require_inventory_headroom(&mut self, item_id: &str) -> Result<(), RpgActionError> {
+        if self.item_count(item_id) >= MAX_ITEM_STACK {
+            self.queued_sfx.push("sfx.buzzer".to_string());
+            return Err(RpgActionError::InventoryFull);
+        }
+        Ok(())
+    }
+
+    fn require_roster_character_name(&self, char_id: &str) -> Result<String, RpgActionError> {
+        if !self.roster.iter().any(|id| id == char_id) {
+            return Err(RpgActionError::UnknownCharacter(char_id.to_string()));
+        }
+        self.db
+            .characters
+            .get(char_id)
+            .map(|c| c.name.clone())
+            .ok_or_else(|| RpgActionError::UnknownCharacter(char_id.to_string()))
+    }
+}
+
+pub(crate) fn can_character_equip(item: &ItemDef, char_id: &str) -> bool {
+    EquipmentSlot::from_item_kind(item.kind).is_some()
+        && (item.equip_users.is_empty() || item.equip_users.iter().any(|id| id == char_id))
+}
+
+fn add_inventory(inventory: &mut BTreeMap<String, u16>, item_id: &str, count: u16) {
+    let entry = inventory.entry(item_id.to_string()).or_insert(0);
+    *entry = entry.saturating_add(count).min(MAX_ITEM_STACK);
+}
+
+fn decrement_inventory(inventory: &mut BTreeMap<String, u16>, item_id: &str, count: u16) {
+    if let Some(entry) = inventory.get_mut(item_id) {
+        *entry = entry.saturating_sub(count);
+        if *entry == 0 {
+            inventory.remove(item_id);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use pendulum_schema::{
+        AoeGeometry, CharacterDef, CharacterStats, DialogueEntry, ItemKind, MapDef, MapSpawn,
+        ShopDef, TechDef, TechKind,
+    };
+
+    use crate::battle::{BattleMode, BattleState};
+    use crate::script::{ScriptHandlerKind, ScriptProgram};
+    use crate::sim::Direction;
+    use crate::vfs::GameDatabase;
+
+    use super::*;
+
+    fn test_db() -> GameDatabase {
+        let mut characters = BTreeMap::new();
+        for (id, name, techs, gear) in [
+            (
+                "pc_0",
+                "Hero",
+                vec!["tech.slash".to_string()],
+                vec!["item.wood_sword".to_string()],
+            ),
+            ("pc_1", "Tinker", vec!["tech.mend".to_string()], Vec::new()),
+            ("pc_2", "Warden", Vec::new(), Vec::new()),
+            ("pc_3", "Sage", Vec::new(), Vec::new()),
+        ] {
+            characters.insert(
+                id.to_string(),
+                CharacterDef {
+                    name: name.to_string(),
+                    sprite: id.to_string(),
+                    level: 1,
+                    base_stats: CharacterStats {
+                        hp: 100,
+                        mp: 20,
+                        power: 12,
+                        speed: 10,
+                        magic: 8,
+                        defense: 9,
+                        magic_defense: 7,
+                    },
+                    starting_techs: techs,
+                    starting_equipment: gear,
+                },
+            );
+        }
+
+        let mut items = BTreeMap::new();
+        items.insert(
+            "item.tonic".to_string(),
+            ItemDef {
+                name: "Herbal Tonic".to_string(),
+                kind: ItemKind::Consumable,
+                price: 10,
+                power: 50,
+                description: "Heals 50 HP.".to_string(),
+                ..ItemDef::default()
+            },
+        );
+        items.insert(
+            "item.ether".to_string(),
+            ItemDef {
+                name: "Aether Vial".to_string(),
+                kind: ItemKind::Consumable,
+                price: 40,
+                mp_restore: 12,
+                description: "Restores 12 MP.".to_string(),
+                ..ItemDef::default()
+            },
+        );
+        items.insert(
+            "item.revive".to_string(),
+            ItemDef {
+                name: "Revive Tonic".to_string(),
+                kind: ItemKind::Consumable,
+                price: 100,
+                power: 80,
+                revive: true,
+                description: "Revives fallen ally.".to_string(),
+                ..ItemDef::default()
+            },
+        );
+        items.insert(
+            "item.phoenix_elixir".to_string(),
+            ItemDef {
+                name: "Phoenix Elixir".to_string(),
+                kind: ItemKind::Consumable,
+                price: 250,
+                power: 80,
+                mp_restore: 10,
+                revive: true,
+                description: "Revives fallen ally and restores 10 MP.".to_string(),
+                ..ItemDef::default()
+            },
+        );
+        items.insert(
+            "item.wood_sword".to_string(),
+            ItemDef {
+                name: "Wood Blade".to_string(),
+                kind: ItemKind::Weapon,
+                price: 20,
+                power: 4,
+                ..ItemDef::default()
+            },
+        );
+        items.insert(
+            "item.steel_sword".to_string(),
+            ItemDef {
+                name: "Steel Blade".to_string(),
+                kind: ItemKind::Weapon,
+                price: 120,
+                power: 18,
+                speed_bonus: 2,
+                equip_users: vec!["pc_0".to_string()],
+                ..ItemDef::default()
+            },
+        );
+        items.insert(
+            "item.key".to_string(),
+            ItemDef {
+                name: "Gate Key".to_string(),
+                kind: ItemKind::KeyItem,
+                price: 0,
+                ..ItemDef::default()
+            },
+        );
+
+        let mut techs = BTreeMap::new();
+        techs.insert(
+            "tech.slash".to_string(),
+            TechDef {
+                name: "Slash".to_string(),
+                kind: TechKind::Single,
+                mp_cost: 2,
+                power: 15,
+                aoe: AoeGeometry::Single,
+                participants: vec!["pc_0".to_string()],
+                description: "Single strike.".to_string(),
+                is_heal: false,
+            },
+        );
+        techs.insert(
+            "tech.mend".to_string(),
+            TechDef {
+                name: "Mend".to_string(),
+                kind: TechKind::Single,
+                mp_cost: 3,
+                power: 20,
+                aoe: AoeGeometry::Single,
+                participants: vec!["pc_1".to_string()],
+                description: "Restores ally HP.".to_string(),
+                is_heal: true,
+            },
+        );
+
+        let mut shops = BTreeMap::new();
+        shops.insert(
+            "shop.square".to_string(),
+            ShopDef {
+                name: "Clockwork Armory".to_string(),
+                items: vec!["item.tonic".to_string(), "item.steel_sword".to_string()],
+            },
+        );
+
+        let mut dialogue = BTreeMap::new();
+        dialogue.insert(
+            "shop.after".to_string(),
+            DialogueEntry {
+                speaker: Some("Merchant".to_string()),
+                portrait: None,
+                lines: vec!["Come back soon!".to_string()],
+            },
+        );
+
+        let mut maps = BTreeMap::new();
+        maps.insert(
+            "town".to_string(),
+            MapDef {
+                id: "town".to_string(),
+                name: "Town".to_string(),
+                width: 8,
+                height: 8,
+                tile_size: 16,
+                tileset: None,
+                palette: None,
+                music: None,
+                script: Some("town".to_string()),
+                layers: Vec::new(),
+                collision: vec![false; 64],
+                spawns: vec![MapSpawn {
+                    id: "default".to_string(),
+                    tile_x: 3,
+                    tile_y: 3,
+                    facing: "down".to_string(),
+                }],
+                exits: Vec::new(),
+                actors: Vec::new(),
+            },
+        );
+
+        let mut scripts = BTreeMap::new();
+        scripts.insert(
+            "town".to_string(),
+            ScriptProgram::parse(
+                r#"
+                handler init("town") {
+                    add_party("pc_1")
+                    add_party("pc_2")
+                    add_party("pc_3")
+                }
+                handler activate("shop_test") {
+                    open_shop("shop.square")
+                    say("shop.after")
+                }
+                "#,
+            )
+            .expect("parse town script"),
+        );
+
+        let mut enemies = BTreeMap::new();
+        enemies.insert(
+            "enemy.beetle".to_string(),
+            pendulum_schema::EnemyDef {
+                name: "Beetle".to_string(),
+                sprite: "beetle".to_string(),
+                level: 1,
+                stats: CharacterStats {
+                    hp: 40,
+                    mp: 0,
+                    power: 6,
+                    speed: 6,
+                    magic: 3,
+                    defense: 5,
+                    magic_defense: 5,
+                },
+                exp: 10,
+                gold: 10,
+                tech_points: 1,
+                drop_item: None,
+                charm_item: None,
+                ai_script: None,
+                multipart_group: None,
+            },
+        );
+
+        GameDatabase {
+            pack_ids: vec!["test".to_string()],
+            entry_map: "town".to_string(),
+            entry_spawn: None,
+            characters,
+            enemies,
+            techs,
+            items,
+            shops,
+            flags: BTreeMap::new(),
+            dialogue,
+            maps,
+            scripts,
+            palettes: BTreeMap::new(),
+            sprite_anims: BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn field_items_techs_and_equipment_stats_work_end_to_end() {
+        let mut sim = WorldSim::new(test_db()).expect("boot sim");
+        assert_eq!(sim.party(), &["pc_0", "pc_1", "pc_2"]);
+        assert_eq!(sim.roster(), &["pc_0", "pc_1", "pc_2", "pc_3"]);
+
+        // Starting weapon is applied to effective stats and battle stats.
+        let base_stats = sim.effective_stats("pc_0").expect("pc_0 stats");
+        assert_eq!(base_stats.power, 16); // 12 + 4 wood sword
+        sim.inventory.insert("item.steel_sword".to_string(), 1);
+        sim.inventory.insert("item.tonic".to_string(), 1);
+        sim.inventory.insert("item.ether".to_string(), 1);
+        sim.inventory.insert("item.revive".to_string(), 1);
+
+        // Equipment user restriction prevents pc_1 from equipping steel_sword.
+        assert_eq!(
+            sim.equip_item("pc_1", "item.steel_sword"),
+            Err(RpgActionError::CannotEquipForCharacter)
+        );
+        assert!(
+            sim.preview_equip_stats("pc_0", EquipmentSlot::Weapon, Some("item.steel_sword"))
+                .is_some()
+        );
+        sim.equip_item("pc_0", "item.steel_sword")
+            .expect("equip steel sword");
+        assert_eq!(sim.item_count("item.steel_sword"), 0);
+        assert_eq!(sim.item_count("item.wood_sword"), 1);
+        assert_eq!(
+            sim.effective_stats("pc_0").expect("boosted").power,
+            30 // 12 + 18
+        );
+        assert_eq!(
+            sim.effective_stats("pc_0").expect("boosted").speed,
+            12 // 10 + 2
+        );
+
+        let battle = BattleState::start(
+            "stat_check",
+            &["enemy.beetle".to_string()],
+            BattleMode::Wait,
+            &sim.party,
+            &sim.party_vitals,
+            &sim.equipment,
+            &[(40 * 16, 40 * 16)],
+            Direction::Down,
+            sim.current_map(),
+            sim.db(),
+        )
+        .expect("start battle with equipped weapon");
+        assert_eq!(battle.party[0].power, 30);
+        assert_eq!(battle.party[0].speed, 12);
+
+        // Full HP tonic rejects without consuming item.
+        assert_eq!(
+            sim.use_field_item("item.tonic", "pc_0"),
+            Err(RpgActionError::NoEffect)
+        );
+        assert_eq!(sim.item_count("item.tonic"), 1);
+
+        // Damaged target heals, KO target rejects tonic and requires revive.
+        sim.party_vitals.get_mut("pc_0").unwrap().hp = 35;
+        sim.use_field_item("item.tonic", "pc_0").expect("heal 50");
+        assert_eq!(sim.party_vitals("pc_0").unwrap().hp, 85);
+        assert_eq!(sim.item_count("item.tonic"), 0);
+
+        sim.use_field_tech("pc_1", "tech.mend", "pc_0")
+            .expect("field heal tech");
+        assert_eq!(sim.party_vitals("pc_0").unwrap().hp, 100);
+        assert_eq!(sim.party_vitals("pc_1").unwrap().mp, 17);
+
+        assert_eq!(
+            sim.use_field_tech("pc_0", "tech.slash", "pc_1"),
+            Err(RpgActionError::NotUsableInField)
+        );
+
+        sim.use_field_item("item.ether", "pc_1")
+            .expect("restore MP");
+        assert_eq!(sim.party_vitals("pc_1").unwrap().mp, 20);
+
+        sim.party_vitals.get_mut("pc_2").unwrap().hp = 0;
+        assert_eq!(
+            sim.use_field_item("item.revive", "pc_0"),
+            Err(RpgActionError::NoEffect)
+        );
+        sim.use_field_item("item.revive", "pc_2")
+            .expect("revive KO ally");
+        assert_eq!(sim.party_vitals("pc_2").unwrap().hp, 80);
+
+        // Party swap & reserve removal rebuilds followers cleanly.
+        sim.swap_party_member("pc_3", 1)
+            .expect("swap reserve pc_3 into slot 1");
+        assert_eq!(sim.party(), &["pc_0", "pc_3", "pc_2"]);
+        assert_eq!(sim.followers().len(), 2);
+        sim.remove_from_active_party("pc_2").expect("remove pc_2");
+        assert_eq!(sim.party(), &["pc_0", "pc_3"]);
+        assert_eq!(sim.followers().len(), 1);
+    }
+
+    #[test]
+    fn scripted_shop_buys_sells_and_resumes_script_on_close() {
+        let mut sim = WorldSim::new(test_db()).expect("boot sim");
+        sim.gold = 150;
+        sim.inventory.insert("item.key".to_string(), 1);
+
+        let ops = sim
+            .db()
+            .scripts
+            .get("town")
+            .and_then(|s| s.handler(&ScriptHandlerKind::Activate, "shop_test"))
+            .expect("shop_test handler")
+            .to_vec();
+        for op in ops {
+            sim.pending_ops.push_back(op);
+        }
+        sim.drain_script_queue();
+        assert_eq!(
+            sim.active_shop().expect("shop should open").shop_id,
+            "shop.square"
+        );
+        assert!(sim.active_dialogue().is_none());
+
+        // Buy steel sword (120 GP) succeeds; second one fails due to insufficient gold (30 < 120).
+        sim.buy_shop_item("item.steel_sword")
+            .expect("buy steel sword");
+        assert_eq!(sim.gold(), 30);
+        assert_eq!(sim.item_count("item.steel_sword"), 1);
+        assert_eq!(
+            sim.buy_shop_item("item.steel_sword"),
+            Err(RpgActionError::InsufficientGold)
+        );
+
+        // Key items cannot be sold; steel sword sells for half price (+60 GP).
+        assert_eq!(
+            sim.sell_inventory_item("item.key"),
+            Err(RpgActionError::UnsellableItem)
+        );
+        sim.sell_inventory_item("item.steel_sword")
+            .expect("sell steel sword");
+        assert_eq!(sim.gold(), 90);
+        assert_eq!(sim.item_count("item.steel_sword"), 0);
+
+        // Closing shop resumes queued post-shop dialogue and persists equipment across SaveData.
+        sim.close_shop();
+        assert!(sim.active_shop().is_none());
+        assert_eq!(
+            sim.active_dialogue()
+                .expect("post-shop dialogue resumes")
+                .dialogue_id,
+            "shop.after"
+        );
+
+        let save = sim.to_save_data();
+        assert_eq!(save.roster, vec!["pc_0", "pc_1", "pc_2", "pc_3"]);
+        let mut reloaded = WorldSim::new(test_db()).expect("boot second sim");
+        reloaded.restore_save(&save).expect("restore save");
+        assert_eq!(reloaded.gold(), 90);
+        assert_eq!(reloaded.roster(), &["pc_0", "pc_1", "pc_2", "pc_3"]);
+    }
+
+    #[test]
+    fn equip_and_unequip_preserve_gear_when_returned_stack_is_full() {
+        let mut sim = WorldSim::new(test_db()).expect("boot sim");
+        assert_eq!(
+            sim.equipment("pc_0").weapon.as_deref(),
+            Some("item.wood_sword")
+        );
+        sim.inventory
+            .insert("item.wood_sword".to_string(), MAX_ITEM_STACK);
+        sim.inventory.insert("item.steel_sword".to_string(), 1);
+        sim.queued_sfx.clear();
+
+        assert_eq!(
+            sim.unequip_slot("pc_0", EquipmentSlot::Weapon),
+            Err(RpgActionError::InventoryFull)
+        );
+        assert_eq!(
+            sim.equipment("pc_0").weapon.as_deref(),
+            Some("item.wood_sword")
+        );
+        assert_eq!(sim.item_count("item.wood_sword"), MAX_ITEM_STACK);
+        assert!(sim.queued_sfx.iter().any(|s| s == "sfx.buzzer"));
+
+        sim.queued_sfx.clear();
+        assert_eq!(
+            sim.equip_item("pc_0", "item.steel_sword"),
+            Err(RpgActionError::InventoryFull)
+        );
+        assert_eq!(
+            sim.equipment("pc_0").weapon.as_deref(),
+            Some("item.wood_sword")
+        );
+        assert_eq!(sim.item_count("item.wood_sword"), MAX_ITEM_STACK);
+        assert_eq!(sim.item_count("item.steel_sword"), 1);
+        assert!(sim.queued_sfx.iter().any(|s| s == "sfx.buzzer"));
+    }
+
+    #[test]
+    fn field_revive_consumable_also_restores_mp() {
+        let mut sim = WorldSim::new(test_db()).expect("boot sim");
+        sim.inventory.insert("item.phoenix_elixir".to_string(), 1);
+        {
+            let v = sim.party_vitals.get_mut("pc_2").expect("pc_2 vitals");
+            v.hp = 0;
+            v.mp = 4;
+        }
+
+        let msg = sim
+            .use_field_item("item.phoenix_elixir", "pc_2")
+            .expect("revive and restore MP");
+        assert!(msg.contains("80 HP"), "unexpected msg: {msg}");
+        assert!(msg.contains("10 MP"), "unexpected msg: {msg}");
+        let v = sim.party_vitals("pc_2").expect("pc_2 vitals");
+        assert_eq!(v.hp, 80);
+        assert_eq!(v.mp, 14);
+        assert_eq!(sim.item_count("item.phoenix_elixir"), 0);
+    }
+
+    #[test]
+    fn restore_save_preserves_party_and_roster_when_map_init_mutates_party() {
+        let mut sim = WorldSim::new(test_db()).expect("boot sim");
+        sim.swap_party_member("pc_3", 1)
+            .expect("swap pc_3 into slot 1");
+        sim.remove_from_active_party("pc_2")
+            .expect("remove pc_2 from active party");
+        assert_eq!(sim.party(), &["pc_0", "pc_3"]);
+        assert_eq!(sim.roster(), &["pc_0", "pc_1", "pc_2", "pc_3"]);
+        assert_eq!(sim.followers().len(), 1);
+
+        let save = sim.to_save_data();
+        let mut reloaded = WorldSim::new(test_db()).expect("boot fresh sim");
+        reloaded.restore_save(&save).expect("restore save");
+        assert_eq!(reloaded.party(), &["pc_0", "pc_3"]);
+        assert_eq!(reloaded.roster(), &["pc_0", "pc_1", "pc_2", "pc_3"]);
+        assert_eq!(reloaded.followers().len(), 1);
+
+        let mut solo_save = save;
+        solo_save.party = vec!["pc_0".to_string()];
+        solo_save.roster = vec!["pc_0".to_string()];
+        solo_save.party_vitals.retain(|id, _| id == "pc_0");
+        solo_save.equipment.retain(|id, _| id == "pc_0");
+
+        let mut solo = WorldSim::new(test_db()).expect("boot third sim");
+        solo.restore_save(&solo_save).expect("restore solo save");
+        assert_eq!(solo.party(), &["pc_0"]);
+        assert_eq!(solo.roster(), &["pc_0"]);
+        assert!(solo.followers().is_empty());
+    }
+}

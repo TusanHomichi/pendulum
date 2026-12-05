@@ -22,5 +22,17 @@
     },
     "participants": ["hero.tinkerer"],
     "description": "Arcing brass-coil discharge shocking clustered foes."
+  },
+  "tech.mend_pulse": {
+    "name": "Mend Pulse",
+    "kind": "single",
+    "mp_cost": 3,
+    "power": 35,
+    "aoe": {
+      "shape": "single"
+    },
+    "participants": ["hero.warden"],
+    "is_heal": true,
+    "description": "Steady chronometric pulse restoring an ally's HP."
   }
 }

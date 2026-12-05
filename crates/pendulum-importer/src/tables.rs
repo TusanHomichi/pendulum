@@ -156,6 +156,7 @@ pub fn extract_items(
                 price,
                 power,
                 description,
+                ..ItemDef::default()
             }),
         );
     }
@@ -228,6 +229,7 @@ pub fn extract_techs(
                 aoe,
                 participants,
                 description,
+                is_heal: false,
             }),
         );
     }

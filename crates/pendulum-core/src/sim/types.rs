@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use pendulum_schema::{CharacterStats, ItemKind};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -191,6 +192,155 @@ pub(crate) struct FadeTween {
     pub(crate) total_ticks: u16,
 }
 
+/// Equipment slot on a party character.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EquipmentSlot {
+    Weapon,
+    Armor,
+    Helm,
+    Accessory,
+}
+
+impl EquipmentSlot {
+    pub const ALL: [Self; 4] = [Self::Weapon, Self::Armor, Self::Helm, Self::Accessory];
+
+    pub const fn from_item_kind(kind: ItemKind) -> Option<Self> {
+        match kind {
+            ItemKind::Weapon => Some(Self::Weapon),
+            ItemKind::Armor => Some(Self::Armor),
+            ItemKind::Helm => Some(Self::Helm),
+            ItemKind::Accessory => Some(Self::Accessory),
+            ItemKind::Consumable | ItemKind::KeyItem => None,
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Weapon => "Weapon",
+            Self::Armor => "Armor",
+            Self::Helm => "Helm",
+            Self::Accessory => "Accessory",
+        }
+    }
+}
+
+/// Equipped item IDs per character, persisted across maps and saves.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EquipmentLoadout {
+    #[serde(default)]
+    pub weapon: Option<String>,
+    #[serde(default)]
+    pub armor: Option<String>,
+    #[serde(default)]
+    pub helm: Option<String>,
+    #[serde(default)]
+    pub accessory: Option<String>,
+}
+
+impl EquipmentLoadout {
+    pub fn get(&self, slot: EquipmentSlot) -> Option<&str> {
+        match slot {
+            EquipmentSlot::Weapon => self.weapon.as_deref(),
+            EquipmentSlot::Armor => self.armor.as_deref(),
+            EquipmentSlot::Helm => self.helm.as_deref(),
+            EquipmentSlot::Accessory => self.accessory.as_deref(),
+        }
+    }
+
+    pub fn get_mut(&mut self, slot: EquipmentSlot) -> &mut Option<String> {
+        match slot {
+            EquipmentSlot::Weapon => &mut self.weapon,
+            EquipmentSlot::Armor => &mut self.armor,
+            EquipmentSlot::Helm => &mut self.helm,
+            EquipmentSlot::Accessory => &mut self.accessory,
+        }
+    }
+
+    pub fn iter_ids(&self) -> impl Iterator<Item = &str> {
+        [
+            self.weapon.as_deref(),
+            self.armor.as_deref(),
+            self.helm.as_deref(),
+            self.accessory.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+    }
+}
+
+/// Active merchant shop UI state opened by `open_shop("<shop_id>")`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActiveShop {
+    pub shop_id: String,
+    pub name: String,
+    pub items: Vec<String>,
+}
+
+/// Snapshot of one character's vitals, effective stats, gear, and techs for JRPG menus.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CharacterStatusView {
+    pub id: String,
+    pub name: String,
+    pub level: u8,
+    pub hp: u32,
+    pub max_hp: u32,
+    pub mp: u16,
+    pub max_mp: u16,
+    pub exp: u32,
+    pub exp_to_next: u32,
+    pub tech_points: u16,
+    pub stats: CharacterStats,
+    pub equipment: EquipmentLoadout,
+    pub techs: Vec<String>,
+    pub in_active_party: bool,
+}
+
+/// Action validation errors returned by field menu and shop operations.
+#[derive(Debug, Error, Clone, PartialEq, Eq)]
+pub enum RpgActionError {
+    #[error("unknown character '{0}'")]
+    UnknownCharacter(String),
+    #[error("unknown item '{0}'")]
+    UnknownItem(String),
+    #[error("unknown tech '{0}'")]
+    UnknownTech(String),
+    #[error("unknown shop '{0}'")]
+    UnknownShop(String),
+    #[error("none in inventory")]
+    NotInInventory,
+    #[error("item cannot be used here")]
+    NotConsumable,
+    #[error("item cannot be equipped")]
+    NotEquippable,
+    #[error("character cannot equip this item")]
+    CannotEquipForCharacter,
+    #[error("equipment slot is already empty")]
+    SlotEmpty,
+    #[error("target is knocked out")]
+    TargetKnockedOut,
+    #[error("it would have no effect")]
+    NoEffect,
+    #[error("not enough MP")]
+    NotEnoughMp,
+    #[error("tech cannot be used outside battle")]
+    NotUsableInField,
+    #[error("active party is already full")]
+    PartyFull,
+    #[error("cannot remove the last active party member")]
+    LastActiveMember,
+    #[error("no shop is currently open")]
+    ShopNotOpen,
+    #[error("item is not sold by this shop")]
+    ItemNotSoldInShop,
+    #[error("not enough GP")]
+    InsufficientGold,
+    #[error("cannot sell this item")]
+    UnsellableItem,
+    #[error("inventory is full for this item")]
+    InventoryFull,
+}
+
 /// Persisted progression vitals for one party character across battles and saves.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PartyVitals {
@@ -217,15 +367,38 @@ pub struct SaveData {
     #[serde(default)]
     pub party: Vec<String>,
     #[serde(default)]
+    pub roster: Vec<String>,
+    #[serde(default)]
     pub gold: u32,
     #[serde(default)]
     pub party_vitals: BTreeMap<String, PartyVitals>,
+    #[serde(default)]
+    pub equipment: BTreeMap<String, EquipmentLoadout>,
 }
 
 #[derive(Debug, Error)]
 pub enum SimError {
     #[error("map '{0}' does not exist in loaded database")]
     UnknownMap(String),
+    #[error(
+        "save requires missing pack(s) [{}]; loaded packs are [{}]",
+        missing.join(", "),
+        loaded.join(", ")
+    )]
+    IncompatiblePacks {
+        missing: Vec<String>,
+        loaded: Vec<String>,
+    },
+    #[error("character '{0}' in save does not exist in loaded database")]
+    UnknownCharacter(String),
+    #[error("item '{0}' in save does not exist in loaded database")]
+    UnknownItem(String),
+    #[error("character '{character}' cannot equip '{item}' in {slot} slot")]
+    InvalidEquipment {
+        character: String,
+        item: String,
+        slot: &'static str,
+    },
 }
 
 pub(crate) const fn tile_center_subpx(tile: i32, tile_px: i32) -> i32 {

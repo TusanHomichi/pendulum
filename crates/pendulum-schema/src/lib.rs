@@ -7,7 +7,7 @@ pub mod sprite;
 
 pub use data::{
     AoeGeometry, CharacterDef, CharacterStats, DialogueEntry, DialogueTable, EnemyDef, FlagDef,
-    ItemDef, ItemKind, RecordEntry, RecordTable, ShopDef, TechDef, TechKind,
+    ItemDef, ItemKind, RecordEntry, RecordTable, ShopDef, StatusEffect, TechDef, TechKind,
 };
 pub use map::{ActorSpawn, BlendMode, MapDef, MapExit, MapLayer, MapSpawn, TileCell};
 pub use pack::PackManifest;

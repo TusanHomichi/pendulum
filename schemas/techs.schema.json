@@ -123,6 +123,10 @@
           "type": "string",
           "default": ""
         },
+        "is_heal": {
+          "type": "boolean",
+          "default": false
+        },
         "kind": {
           "$ref": "#/$defs/TechKind"
         },

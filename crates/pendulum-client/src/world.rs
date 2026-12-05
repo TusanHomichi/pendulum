@@ -8,6 +8,7 @@ use pendulum_core::{
 use pendulum_schema::FramePacing;
 
 use crate::launcher::{LauncherInputSet, LauncherState};
+use crate::menu_state::FieldMenuState;
 use crate::settings_store::SettingsState;
 
 /// Ordering set for world/camera/combatant transform sync before PPU parallax & sprite animation updates.
@@ -69,7 +70,12 @@ pub fn plugin(app: &mut App) {
             Startup,
             (setup_camera, setup_screen_fade, rebuild_map_visuals).chain(),
         )
-        .add_systems(Update, capture_discrete_input.before(LauncherInputSet))
+        .add_systems(
+            Update,
+            capture_discrete_input
+                .after(crate::menu_ui::MenuInputSet)
+                .before(LauncherInputSet),
+        )
         .add_systems(FixedUpdate, step_simulation)
         .add_systems(
             Update,
@@ -116,9 +122,15 @@ fn capture_discrete_input(
     keys: Res<ButtonInput<KeyCode>>,
     settings: Res<SettingsState>,
     launcher: Res<LauncherState>,
+    mut menu: ResMut<FieldMenuState>,
     mut sim_res: ResMut<SimResource>,
 ) {
-    if settings.menu_open || launcher.open {
+    if menu.consume_world_input_lock()
+        || settings.menu_open
+        || launcher.open
+        || menu.open
+        || sim_res.sim.active_shop().is_some()
+    {
         return;
     }
     if keys.just_pressed(KeyCode::KeyZ)
@@ -136,9 +148,10 @@ fn step_simulation(
     keys: Res<ButtonInput<KeyCode>>,
     settings: Res<SettingsState>,
     launcher: Res<LauncherState>,
+    menu: Res<FieldMenuState>,
     mut sim_res: ResMut<SimResource>,
 ) {
-    if settings.menu_open || launcher.open {
+    if settings.menu_open || launcher.open || menu.open || sim_res.sim.active_shop().is_some() {
         sim_res.queued_confirm = false;
         sim_res.queued_cancel = false;
         return;

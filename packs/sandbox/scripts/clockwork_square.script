@@ -3,6 +3,9 @@
 
 handler init("clockwork_square") {
   play_music("square_theme")
+  if flag("warden_joined") {
+    set_actor_visible("warden", false)
+  }
 }
 
 handler activate("clockmaker") {
@@ -21,5 +24,20 @@ handler activate("pendulum_monument") {
     set_flag("inspected_monument", true)
   } else {
     say("monument.locked")
+  }
+}
+
+handler activate("armorer") {
+  say("armorer.welcome")
+  open_shop("shop.clockwork_armory")
+}
+
+handler activate("warden") {
+  if not flag("warden_joined") {
+    say("warden.join")
+    set_flag("warden_joined", true)
+    add_party("hero.warden")
+    play_sfx("sfx.join_chime")
+    set_actor_visible("warden", false)
   }
 }

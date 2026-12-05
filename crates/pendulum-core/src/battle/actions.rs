@@ -152,18 +152,70 @@ impl BattleState {
 
         self.active_turn_party_idx = None;
         self.menu = None;
-        self.turn_counter = self.turn_counter.saturating_add(1);
-        self.active_lunge = Some((
-            CombatantSide::Party,
-            party_idx,
-            primary_pos.0,
-            primary_pos.1,
-        ));
-        self.phase = BattlePhase::ActionAnim {
-            actor_name: caster_name,
-            label,
-            ticks_remaining: ACTION_ANIM_TICKS,
+        self.finish_party_action(party_idx, caster_name, label, primary_pos);
+    }
+
+    pub(super) fn execute_party_heal_tech_action(
+        &mut self,
+        party_idx: usize,
+        tech_id: &str,
+        target_idx: usize,
+        db: &GameDatabase,
+        queued_sfx: &mut Vec<String>,
+    ) {
+        let Some(tech) = db.techs.get(tech_id).filter(|t| t.is_heal) else {
+            queued_sfx.push("sfx.buzzer".to_string());
+            return;
         };
+        let Some(primary) = self.party.get(target_idx).filter(|c| c.is_alive()) else {
+            queued_sfx.push("sfx.buzzer".to_string());
+            return;
+        };
+        let primary_pos = (primary.x_subpx, primary.y_subpx);
+        let primary_px = primary.pos_px();
+        let caster = &self.party[party_idx];
+        if caster.mp < tech.mp_cost {
+            queued_sfx.push("sfx.buzzer".to_string());
+            return;
+        }
+        let mp_cost = tech.mp_cost;
+        let label = tech.name.clone();
+        let caster_name = caster.name.clone();
+        let caster_px = caster.pos_px();
+        let heal_amount = super::tech_heal_amount(tech.power, caster.magic);
+        let hit_indices =
+            Self::evaluate_aoe_targets(tech.aoe, caster_px, primary_px, &self.party, target_idx);
+        let gains: Vec<(usize, u32)> = hit_indices
+            .into_iter()
+            .map(|idx| {
+                let target = &self.party[idx];
+                let gained = (target.hp.saturating_add(heal_amount)).min(target.max_hp) - target.hp;
+                (idx, gained)
+            })
+            .collect();
+        if gains.iter().all(|&(_, gained)| gained == 0) {
+            queued_sfx.push("sfx.buzzer".to_string());
+            return;
+        }
+
+        let caster = &mut self.party[party_idx];
+        caster.mp = caster.mp.saturating_sub(mp_cost);
+        caster.atb = 0;
+
+        for (idx, gained) in gains {
+            let target = &mut self.party[idx];
+            target.hp = target.hp.saturating_add(gained);
+            self.popups.push(DamagePopup {
+                value: gained,
+                kind: PopupKind::Heal,
+                x_subpx: target.x_subpx,
+                y_subpx: target.y_subpx,
+                age_ticks: 0,
+                max_ticks: POPUP_MAX_TICKS,
+            });
+        }
+        queued_sfx.push("sfx.heal".to_string());
+        self.finish_party_action(party_idx, caster_name, label, primary_pos);
     }
 
     pub(super) fn execute_party_item_action(
@@ -183,25 +235,86 @@ impl BattleState {
             queued_sfx.push("sfx.buzzer".to_string());
             return;
         };
-        let Some(count) = inventory.get_mut(item_id) else {
+        let Some(target) = self.party.get(target_idx) else {
+            queued_sfx.push("sfx.buzzer".to_string());
             return;
         };
-        if *count == 0 {
+        if item_def.revive == target.is_alive() {
+            queued_sfx.push("sfx.buzzer".to_string());
             return;
         }
-        *count -= 1;
+        if inventory.get(item_id).copied().unwrap_or(0) == 0 {
+            queued_sfx.push("sfx.buzzer".to_string());
+            return;
+        }
 
-        let heal_amount = u32::from(item_def.power.max(1));
+        let (hp_gain, mp_gain) = if item_def.revive {
+            let revive_hp = u32::from(item_def.power.max(1)).min(target.max_hp);
+            let mp_gain = if item_def.mp_restore > 0 {
+                target
+                    .mp
+                    .saturating_add(item_def.mp_restore)
+                    .min(target.max_mp)
+                    - target.mp
+            } else {
+                0
+            };
+            (revive_hp, mp_gain)
+        } else {
+            let hp_gain = if item_def.power > 0 {
+                target
+                    .hp
+                    .saturating_add(u32::from(item_def.power))
+                    .min(target.max_hp)
+                    - target.hp
+            } else {
+                0
+            };
+            let mp_gain = if item_def.mp_restore > 0 {
+                target
+                    .mp
+                    .saturating_add(item_def.mp_restore)
+                    .min(target.max_mp)
+                    - target.mp
+            } else {
+                0
+            };
+            if hp_gain == 0 && mp_gain == 0 {
+                queued_sfx.push("sfx.buzzer".to_string());
+                return;
+            }
+            (hp_gain, mp_gain)
+        };
+
+        let popup_value =
+            if item_def.revive || (item_def.power > 0 && (hp_gain > 0 || mp_gain == 0)) {
+                hp_gain
+            } else {
+                u32::from(mp_gain)
+            };
+        let revive = item_def.revive;
         let label = item_def.name.clone();
+
+        if let Some(count) = inventory.get_mut(item_id) {
+            *count -= 1;
+            if *count == 0 {
+                inventory.remove(item_id);
+            }
+        }
 
         self.party[party_idx].atb = 0;
         let actor_name = self.party[party_idx].name.clone();
         let target = &mut self.party[target_idx];
-        let healed = (target.hp.saturating_add(heal_amount)).min(target.max_hp) - target.hp;
-        target.hp = target.hp.saturating_add(healed);
+        if revive {
+            target.hp = hp_gain;
+            target.atb = 0;
+        } else {
+            target.hp = target.hp.saturating_add(hp_gain);
+        }
+        target.mp = target.mp.saturating_add(mp_gain);
 
         self.popups.push(DamagePopup {
-            value: healed,
+            value: popup_value,
             kind: PopupKind::Heal,
             x_subpx: target.x_subpx,
             y_subpx: target.y_subpx,
@@ -210,11 +323,26 @@ impl BattleState {
         });
         queued_sfx.push("sfx.heal".to_string());
 
-        let (tx, ty) = (target.x_subpx, target.y_subpx);
+        let primary_pos = (target.x_subpx, target.y_subpx);
+        self.finish_party_action(party_idx, actor_name, label, primary_pos);
+    }
+
+    fn finish_party_action(
+        &mut self,
+        party_idx: usize,
+        actor_name: String,
+        label: String,
+        primary_pos: (i32, i32),
+    ) {
         self.active_turn_party_idx = None;
         self.menu = None;
         self.turn_counter = self.turn_counter.saturating_add(1);
-        self.active_lunge = Some((CombatantSide::Party, party_idx, tx, ty));
+        self.active_lunge = Some((
+            CombatantSide::Party,
+            party_idx,
+            primary_pos.0,
+            primary_pos.1,
+        ));
         self.phase = BattlePhase::ActionAnim {
             actor_name,
             label,

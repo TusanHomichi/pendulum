@@ -1,3 +1,4 @@
+mod rpg;
 mod script_exec;
 pub mod types;
 
@@ -12,8 +13,10 @@ use crate::battle::{
 use crate::script::{ScriptHandlerKind, ScriptOp};
 use crate::vfs::GameDatabase;
 
+pub(crate) use rpg::can_character_equip;
 pub use types::{
-    ActiveDialogue, ActorState, CameraOverride, Direction, InputFrame, PartyFollower, PartyVitals,
+    ActiveDialogue, ActiveShop, ActorState, CameraOverride, CharacterStatusView, Direction,
+    EquipmentLoadout, EquipmentSlot, InputFrame, PartyFollower, PartyVitals, RpgActionError,
     SUBPIXELS_PER_PIXEL, SaveData, ScreenEffectState, SimError, WALK_SPEED_SUBPX,
 };
 use types::{
@@ -40,15 +43,18 @@ pub struct WorldSim {
     pub(super) facing: Direction,
     pub(super) actors: Vec<ActorState>,
     pub(super) party: Vec<String>,
+    pub(super) roster: Vec<String>,
     pub(super) followers: Vec<PartyFollower>,
     pub(super) trail: VecDeque<(i32, i32, Direction)>,
     pub(super) flags: BTreeMap<String, bool>,
     pub(super) inventory: BTreeMap<String, u16>,
     pub(super) gold: u32,
     pub(super) party_vitals: BTreeMap<String, PartyVitals>,
+    pub(super) equipment: BTreeMap<String, EquipmentLoadout>,
     pub(super) active_music: Option<String>,
     pub(super) pre_battle_music: Option<String>,
     pub(super) active_dialogue: Option<ActiveDialogue>,
+    pub(super) active_shop: Option<ActiveShop>,
     pub(super) active_battle: Option<BattleState>,
     pub(super) battle_mode: BattleMode,
     pub(super) pending_ops: VecDeque<ScriptOp>,
@@ -72,6 +78,7 @@ impl WorldSim {
         }
 
         let party = initial_party(&db);
+        let roster = party.clone();
         let mut party_vitals = BTreeMap::new();
         for id in &party {
             if let Some(def) = db.characters.get(id) {
@@ -91,15 +98,18 @@ impl WorldSim {
             facing: Direction::Down,
             actors: Vec::new(),
             party,
+            roster,
             followers: Vec::new(),
             trail: VecDeque::new(),
             flags,
             inventory: BTreeMap::new(),
             gold: 0,
             party_vitals,
+            equipment: BTreeMap::new(),
             active_music: None,
             pre_battle_music: None,
             active_dialogue: None,
+            active_shop: None,
             active_battle: None,
             battle_mode: BattleMode::Active,
             pending_ops: VecDeque::new(),
@@ -114,6 +124,9 @@ impl WorldSim {
             prev_move_x: 0,
             prev_move_y: 0,
         };
+        for id in &sim.roster.clone() {
+            sim.ensure_character_equipment(id);
+        }
         sim.enter_map(&entry_map, entry_spawn.as_deref())?;
         Ok(sim)
     }
@@ -145,6 +158,10 @@ impl WorldSim {
         &self.party
     }
 
+    pub fn roster(&self) -> &[String] {
+        &self.roster
+    }
+
     pub fn followers(&self) -> &[PartyFollower] {
         &self.followers
     }
@@ -155,6 +172,17 @@ impl WorldSim {
 
     pub fn party_vitals(&self, character_id: &str) -> Option<&PartyVitals> {
         self.party_vitals.get(character_id)
+    }
+
+    pub fn equipment(&self, character_id: &str) -> EquipmentLoadout {
+        self.equipment
+            .get(character_id)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    pub fn active_shop(&self) -> Option<&ActiveShop> {
+        self.active_shop.as_ref()
     }
 
     pub fn active_battle(&self) -> Option<&BattleState> {
@@ -199,6 +227,7 @@ impl WorldSim {
     pub fn is_script_busy(&self) -> bool {
         self.active_battle.is_some()
             || self.active_dialogue.is_some()
+            || self.active_shop.is_some()
             || self.active_move.is_some()
             || self.camera_pan.is_some()
             || self.fade_tween.is_some()
@@ -246,15 +275,23 @@ impl WorldSim {
             flags: self.flags.clone(),
             inventory: self.inventory.clone(),
             party: self.party.clone(),
+            roster: self.roster.clone(),
             gold: self.gold,
             party_vitals: self.party_vitals.clone(),
+            equipment: self.equipment.clone(),
         }
     }
 
     pub fn restore_save(&mut self, save: &SaveData) -> Result<(), SimError> {
-        if !self.db.maps.contains_key(&save.map_id) {
-            return Err(SimError::UnknownMap(save.map_id.clone()));
-        }
+        validate_save_for_db(save, &self.db)?;
+        self.flags = save.flags.clone();
+        self.enter_map(&save.map_id, None)?;
+        self.tick = save.tick;
+        self.player_x_subpx = save.player_x_subpx;
+        self.player_y_subpx = save.player_y_subpx;
+        self.prev_player_x_subpx = save.player_x_subpx;
+        self.prev_player_y_subpx = save.player_y_subpx;
+        self.facing = save.facing;
         self.flags = save.flags.clone();
         let mut party = Vec::new();
         for id in &save.party {
@@ -266,22 +303,29 @@ impl WorldSim {
             party = initial_party(&self.db);
         }
         self.party = party;
-        self.enter_map(&save.map_id, None)?;
-        self.tick = save.tick;
-        self.player_x_subpx = save.player_x_subpx;
-        self.player_y_subpx = save.player_y_subpx;
-        self.prev_player_x_subpx = save.player_x_subpx;
-        self.prev_player_y_subpx = save.player_y_subpx;
-        self.facing = save.facing;
-        self.flags = save.flags.clone();
-        self.inventory = save.inventory.clone();
+        let mut roster = Vec::new();
+        for id in save.roster.iter().chain(self.party.iter()) {
+            if !roster.contains(id) {
+                roster.push(id.clone());
+            }
+        }
+        self.roster = roster;
+        self.inventory = save
+            .inventory
+            .iter()
+            .filter(|&(_, &count)| count > 0)
+            .map(|(id, &count)| (id.clone(), count))
+            .collect();
         self.gold = save.gold;
         self.party_vitals = save.party_vitals.clone();
-        for id in &self.party.clone() {
+        self.equipment = save.equipment.clone();
+        for id in &self.roster.clone() {
             self.ensure_party_vitals(id);
+            self.ensure_character_equipment(id);
         }
         self.rebuild_followers_snapped();
         self.active_dialogue = None;
+        self.active_shop = None;
         self.active_battle = None;
         self.pre_battle_music = None;
         self.pending_ops.clear();
@@ -330,6 +374,10 @@ impl WorldSim {
                     self.pending_ops.clear();
                 }
             }
+            return;
+        }
+
+        if self.active_shop.is_some() {
             return;
         }
 
@@ -417,6 +465,7 @@ impl WorldSim {
 
         self.pending_ops.clear();
         self.active_dialogue = None;
+        self.active_shop = None;
         self.active_battle = None;
         self.pre_battle_music = None;
         self.wait_ticks = 0;
@@ -710,7 +759,7 @@ impl WorldSim {
         }
     }
 
-    fn rebuild_followers_snapped(&mut self) {
+    pub(super) fn rebuild_followers_snapped(&mut self) {
         self.trail.clear();
         self.followers = self
             .party
@@ -788,6 +837,7 @@ impl WorldSim {
     }
 
     fn apply_battle_defeat(&mut self, battle: &BattleState) {
+        self.active_shop = None;
         for member in &battle.party {
             if let Some(def) = self.db.characters.get(&member.def_id) {
                 let mut vitals = compute_party_vitals(def, self.party_vitals.get(&member.def_id));
@@ -802,6 +852,59 @@ impl WorldSim {
             self.active_music = fallback_music;
         }
     }
+}
+
+pub(crate) fn validate_save_for_db(save: &SaveData, db: &GameDatabase) -> Result<(), SimError> {
+    let missing: Vec<String> = save
+        .pack_ids
+        .iter()
+        .filter(|pack_id| !db.pack_ids.contains(pack_id))
+        .cloned()
+        .collect();
+    if !missing.is_empty() {
+        return Err(SimError::IncompatiblePacks {
+            missing,
+            loaded: db.pack_ids.clone(),
+        });
+    }
+    if !db.maps.contains_key(&save.map_id) {
+        return Err(SimError::UnknownMap(save.map_id.clone()));
+    }
+    for char_id in save
+        .party
+        .iter()
+        .chain(save.roster.iter())
+        .chain(save.party_vitals.keys())
+        .chain(save.equipment.keys())
+    {
+        if !db.characters.contains_key(char_id) {
+            return Err(SimError::UnknownCharacter(char_id.clone()));
+        }
+    }
+    for item_id in save.inventory.keys() {
+        if !db.items.contains_key(item_id) {
+            return Err(SimError::UnknownItem(item_id.clone()));
+        }
+    }
+    for (char_id, loadout) in &save.equipment {
+        for slot in EquipmentSlot::ALL {
+            if let Some(item_id) = loadout.get(slot) {
+                let Some(item) = db.items.get(item_id) else {
+                    return Err(SimError::UnknownItem(item_id.to_string()));
+                };
+                if EquipmentSlot::from_item_kind(item.kind) != Some(slot)
+                    || !can_character_equip(item, char_id)
+                {
+                    return Err(SimError::InvalidEquipment {
+                        character: char_id.clone(),
+                        item: item_id.to_string(),
+                        slot: slot.label(),
+                    });
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn initial_party(db: &GameDatabase) -> Vec<String> {
@@ -1445,5 +1548,84 @@ mod tests {
             .find(|a| a.id == "beetle_patrol")
             .expect("patrol on restored map");
         assert!(!restored_patrol.visible);
+    }
+
+    #[test]
+    fn sandbox_warden_stays_hidden_after_reentering_clockwork_square_and_loading_save() {
+        let pack = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join("packs/sandbox");
+        let stack = ContentStack::mount([&pack]).expect("mount sandbox");
+        let db = stack.load_database().expect("load sandbox db");
+        let mut sim = WorldSim::new(db.clone()).expect("boot sim");
+
+        // Walk west to column x=8, then south to stand north of warden at (8, 12).
+        for _ in 0..80 {
+            if sim.player_pos_px().0 <= 8.5 * 16.0 {
+                break;
+            }
+            sim.tick(InputFrame {
+                move_x: -1,
+                ..InputFrame::default()
+            });
+        }
+        for _ in 0..40 {
+            sim.tick(InputFrame {
+                move_y: 1,
+                ..InputFrame::default()
+            });
+        }
+
+        // Recruit Kael.
+        sim.tick(InputFrame {
+            confirm_pressed: true,
+            ..InputFrame::default()
+        });
+        assert_eq!(
+            sim.active_dialogue()
+                .expect("warden join dialogue")
+                .dialogue_id,
+            "warden.join"
+        );
+        sim.tick(InputFrame {
+            confirm_pressed: true,
+            ..InputFrame::default()
+        });
+        assert!(sim.flag("warden_joined"));
+        assert!(sim.party().iter().any(|id| id == "hero.warden"));
+        assert!(
+            !sim.actors()
+                .iter()
+                .find(|a| a.id == "warden")
+                .expect("warden actor")
+                .visible
+        );
+
+        let save = sim.to_save_data();
+
+        // Leave to fairground_plaza and return to clockwork_square: warden must remain hidden.
+        sim.enter_map("fairground_plaza", None)
+            .expect("enter fairground");
+        sim.enter_map("clockwork_square", Some("from_fairground"))
+            .expect("reenter clockwork_square");
+        assert!(
+            !sim.actors()
+                .iter()
+                .find(|a| a.id == "warden")
+                .expect("warden actor after reentry")
+                .visible
+        );
+
+        // Restoring save on clockwork_square must also keep warden hidden.
+        let mut reloaded = WorldSim::new(db).expect("boot second sim");
+        reloaded.restore_save(&save).expect("restore save");
+        assert!(
+            !reloaded
+                .actors()
+                .iter()
+                .find(|a| a.id == "warden")
+                .expect("warden actor after save restore")
+                .visible
+        );
     }
 }
