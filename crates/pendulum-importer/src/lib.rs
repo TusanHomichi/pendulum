@@ -1,9 +1,12 @@
 pub mod export;
 pub mod graphics;
 pub mod lzss;
+pub mod maps;
 pub mod rom;
+pub mod sprites;
 pub mod tables;
 pub mod text;
+pub mod tilesets;
 
 pub use export::{ExportOptions, ExportSummary, ImportError, export_base_pack};
 pub use graphics::{
@@ -13,9 +16,14 @@ pub use graphics::{
     extract_sprite_palettes, write_indexed_png,
 };
 pub use lzss::{LzssError, LzssOutput, decompress_lzss, decompress_lzss_with_stats};
+pub use maps::{RawMap, decode_raw_map, extract_maps};
 pub use rom::{
     HIROM_4MB_SIZE, RomError, RomImage, RomInfo, SMC_HEADER_SIZE, US_V1_CHECKSUM, US_V1_COMPLEMENT,
     US_V1_SHA256,
+};
+pub use sprites::{
+    ENEMY_GFX_PACKET_COUNT, ENEMY_GFX_PACKET_STRIDE, ENEMY_GFX_PACKETS_OFFSET, ExtractedSprites,
+    extract_enemy_sprite_anims, extract_sprites,
 };
 pub use tables::{
     extract_characters, extract_enemies, extract_items, extract_shops, extract_techs,
@@ -23,6 +31,9 @@ pub use tables::{
 pub use text::{
     SubstringDictionary, decode_compressed_inline, decode_compressed_lines, decode_fixed_name,
     decode_glyph, extract_dialogue_tables,
+};
+pub use tilesets::{
+    IndexedImage, TileAssembly, extract_font_8x8, extract_tile_assemblies, extract_tilesets,
 };
 
 use pendulum_schema::PackManifest;

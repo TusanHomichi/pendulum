@@ -70,6 +70,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             );
             println!("  location palettes: {}", summary.location_palettes);
             println!("  sprite palettes:   {}", summary.sprite_palettes);
+            println!("  tilesets:          {}", summary.tilesets);
+            println!("  fonts:             {}", summary.fonts);
+            println!("  sprites:           {}", summary.sprites);
+            println!("  sprite anims:      {}", summary.sprite_anims);
+            println!("  maps:              {}", summary.maps);
+            println!("  exits:             {}", summary.exits);
         }
     }
     Ok(())
