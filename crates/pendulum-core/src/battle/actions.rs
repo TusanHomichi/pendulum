@@ -69,6 +69,11 @@ pub fn unlocked_combo_techs(
     combos
 }
 
+/// Computes raw physical strike damage before elemental affinity or status mitigations.
+pub fn physical_attack_raw_damage(attacker_power: u16, target_defense: u16) -> u32 {
+    ((u32::from(attacker_power) * 3).saturating_sub(u32::from(target_defense))).max(1)
+}
+
 /// Returns the MP cost paid by participant at `participant_idx` for `tech`,
 /// where `is_caster` indicates the party member who selected the technique.
 ///
@@ -270,8 +275,7 @@ impl BattleState {
         {
             let target = &mut self.party[ally_idx];
             primary_pos = (target.x_subpx, target.y_subpx);
-            let raw =
-                ((u32::from(caster_power) * 3).saturating_sub(u32::from(target.defense))).max(1);
+            let raw = physical_attack_raw_damage(caster_power, target.defense);
             apply_offensive_hit(
                 target,
                 false,
@@ -286,8 +290,7 @@ impl BattleState {
             let core_protected = self.is_core_protected(enemy_idx);
             let target = &mut self.enemies[enemy_idx];
             primary_pos = (target.x_subpx, target.y_subpx);
-            let raw =
-                ((u32::from(caster_power) * 3).saturating_sub(u32::from(target.defense))).max(1);
+            let raw = physical_attack_raw_damage(caster_power, target.defense);
             apply_offensive_hit(
                 target,
                 core_protected,
@@ -334,8 +337,7 @@ impl BattleState {
                 self.party[party_idx].atb = 0;
                 let core_protected = self.is_core_protected(target_idx);
                 let target = &mut self.enemies[target_idx];
-                let raw = ((u32::from(caster_power) * 3).saturating_sub(u32::from(target.defense)))
-                    .max(1);
+                let raw = physical_attack_raw_damage(caster_power, target.defense);
                 let connected = apply_offensive_hit(
                     target,
                     core_protected,

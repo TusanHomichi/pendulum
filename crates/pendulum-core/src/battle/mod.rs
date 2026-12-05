@@ -10,8 +10,11 @@ use pendulum_schema::{CharacterDef, CharacterStats, ItemDef, ItemKind, MapDef, M
 use crate::sim::{Direction, EquipmentLoadout, InputFrame, PartyVitals, SUBPIXELS_PER_PIXEL};
 use crate::vfs::GameDatabase;
 
-pub use actions::{learned_single_techs, tech_participant_mp_cost, unlocked_combo_techs};
-pub use status::status_short_label;
+pub use actions::{
+    learned_single_techs, physical_attack_raw_damage, tech_participant_mp_cost,
+    unlocked_combo_techs,
+};
+pub use status::{ElementalOutcome, resolve_elemental_damage, status_short_label};
 pub use types::{
     ACTION_ANIM_TICKS, ATB_MAX, BATTLE_INTRO_TICKS, BattleCombatant, BattleError, BattleMenuFocus,
     BattleMode, BattlePhase, BattleRewards, BattleTickOutcome, CombatantSide, DamagePopup,

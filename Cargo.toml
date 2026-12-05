@@ -5,6 +5,7 @@ members = [
   "crates/pendulum-importer",
   "crates/pendulum-audio",
   "crates/pendulum-client",
+  "crates/pendulum-oracle",
 ]
 resolver = "3"
 
