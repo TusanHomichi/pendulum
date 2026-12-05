@@ -433,6 +433,7 @@ fn apply_pack_switch(pack_dirs: &[PathBuf], sim_res: &mut SimResource) -> Result
     sim_res.stack = stack;
     sim_res.rendered_map_id.clear();
     sim_res.queued_confirm = false;
+    sim_res.queued_cancel = false;
     Ok(())
 }
 

@@ -185,8 +185,9 @@ fn sync_status_banner(
     let map_name = &sim_res.sim.current_map().name;
     let packs = sim_res.sim.db().pack_ids.join(" -> ");
     let keys_held = sim_res.sim.item_count("item.brass_key");
+    let gold = sim_res.sim.gold();
     text.0 = format!(
-        "{map_name}  |  Packs: {packs}  |  Keys: {keys_held}  |  [WASD/Arrows] Move  [Z/Enter] Talk  [Esc] Options  [F2] Launcher"
+        "{map_name}  |  Packs: {packs}  |  GP: {gold}  |  Keys: {keys_held}  |  [WASD/Arrows] Move  [Z/Enter] Act  [X] Back  [Esc] Options  [F2] Launcher"
     );
     font.font_size = match settings.settings.graphics.font_style {
         FontStyle::ClassicPixel => FontSize::Px(13.0),

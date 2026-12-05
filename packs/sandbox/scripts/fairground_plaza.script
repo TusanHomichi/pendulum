@@ -1,10 +1,13 @@
 # Pendulum Sandbox Fairground Plaza scene script
-# Demonstrates touch triggers, camera pans, actor movement, party followers, SFX, fade, and warps.
+# Demonstrates touch triggers, camera pans, actor movement, party followers, SFX, fade, battle, and warps.
 
 handler init("fairground_plaza") {
   play_music("fairground_theme")
   if flag("tinkerer_joined") {
     set_actor_visible("tinkerer", false)
+  }
+  if flag("beetle_cleared") {
+    set_actor_visible("beetle_patrol", false)
   }
 }
 
@@ -23,8 +26,29 @@ handler activate("tinkerer") {
   move_actor("tinkerer", 9, 7, 24)
   set_actor_visible("tinkerer", false)
   add_party("hero.tinkerer")
+  give_item("item.tonic", 2)
   set_flag("tinkerer_joined", true)
   play_sfx("sfx.join_chime")
+}
+
+handler activate("beetle_patrol") {
+  if not flag("beetle_cleared") {
+    say("beetle.ambush")
+    start_battle("fairground_beetles", "enemy.clockwork_beetle", "enemy.clockwork_beetle")
+    set_actor_visible("beetle_patrol", false)
+    set_flag("beetle_cleared", true)
+    say("beetle.victory")
+  }
+}
+
+handler touch("beetle_patrol") {
+  if not flag("beetle_cleared") {
+    say("beetle.ambush")
+    start_battle("fairground_beetles", "enemy.clockwork_beetle", "enemy.clockwork_beetle")
+    set_actor_visible("beetle_patrol", false)
+    set_flag("beetle_cleared", true)
+    say("beetle.victory")
+  }
 }
 
 handler activate("portal_arch") {

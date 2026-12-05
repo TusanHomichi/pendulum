@@ -3949,6 +3949,20 @@
         255,
         255
       ]
+    },
+    {
+      "id": "beetle_patrol",
+      "name": "Clockwork Beetle",
+      "sprite": "sprites/beetle",
+      "tile_x": 14,
+      "tile_y": 10,
+      "solid": true,
+      "tint": [
+        225,
+        100,
+        95,
+        255
+      ]
     }
   ]
 }

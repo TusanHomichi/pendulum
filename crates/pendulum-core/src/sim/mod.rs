@@ -5,11 +5,15 @@ use std::collections::{BTreeMap, VecDeque};
 
 use pendulum_schema::MapDef;
 
+use crate::battle::{
+    BattleMode, BattleRewards, BattleState, BattleTickOutcome, compute_party_vitals,
+    exp_for_next_level,
+};
 use crate::script::{ScriptHandlerKind, ScriptOp};
 use crate::vfs::GameDatabase;
 
 pub use types::{
-    ActiveDialogue, ActorState, CameraOverride, Direction, InputFrame, PartyFollower,
+    ActiveDialogue, ActorState, CameraOverride, Direction, InputFrame, PartyFollower, PartyVitals,
     SUBPIXELS_PER_PIXEL, SaveData, ScreenEffectState, SimError, WALK_SPEED_SUBPX,
 };
 use types::{
@@ -40,8 +44,13 @@ pub struct WorldSim {
     pub(super) trail: VecDeque<(i32, i32, Direction)>,
     pub(super) flags: BTreeMap<String, bool>,
     pub(super) inventory: BTreeMap<String, u16>,
+    pub(super) gold: u32,
+    pub(super) party_vitals: BTreeMap<String, PartyVitals>,
     pub(super) active_music: Option<String>,
+    pub(super) pre_battle_music: Option<String>,
     pub(super) active_dialogue: Option<ActiveDialogue>,
+    pub(super) active_battle: Option<BattleState>,
+    pub(super) battle_mode: BattleMode,
     pub(super) pending_ops: VecDeque<ScriptOp>,
     pub(super) wait_ticks: u16,
     pub(super) active_move: Option<ActiveMove>,
@@ -51,6 +60,8 @@ pub struct WorldSim {
     pub(super) fade_tween: Option<FadeTween>,
     pub(super) queued_sfx: Vec<String>,
     pub(super) last_touched_actor: Option<String>,
+    pub(super) prev_move_x: i8,
+    pub(super) prev_move_y: i8,
 }
 
 impl WorldSim {
@@ -61,6 +72,13 @@ impl WorldSim {
         }
 
         let party = initial_party(&db);
+        let mut party_vitals = BTreeMap::new();
+        for id in &party {
+            party_vitals.insert(
+                id.clone(),
+                compute_party_vitals(db.characters.get(id), None),
+            );
+        }
         let entry_map = db.entry_map.clone();
         let entry_spawn = db.entry_spawn.clone();
         let mut sim = Self {
@@ -78,8 +96,13 @@ impl WorldSim {
             trail: VecDeque::new(),
             flags,
             inventory: BTreeMap::new(),
+            gold: 0,
+            party_vitals,
             active_music: None,
+            pre_battle_music: None,
             active_dialogue: None,
+            active_battle: None,
+            battle_mode: BattleMode::Active,
             pending_ops: VecDeque::new(),
             wait_ticks: 0,
             active_move: None,
@@ -89,6 +112,8 @@ impl WorldSim {
             fade_tween: None,
             queued_sfx: Vec::new(),
             last_touched_actor: None,
+            prev_move_x: 0,
+            prev_move_y: 0,
         };
         sim.enter_map(&entry_map, entry_spawn.as_deref())?;
         Ok(sim)
@@ -125,6 +150,29 @@ impl WorldSim {
         &self.followers
     }
 
+    pub fn gold(&self) -> u32 {
+        self.gold
+    }
+
+    pub fn party_vitals(&self, character_id: &str) -> Option<&PartyVitals> {
+        self.party_vitals.get(character_id)
+    }
+
+    pub fn active_battle(&self) -> Option<&BattleState> {
+        self.active_battle.as_ref()
+    }
+
+    pub fn battle_mode(&self) -> BattleMode {
+        self.battle_mode
+    }
+
+    pub fn set_battle_mode(&mut self, mode: BattleMode) {
+        self.battle_mode = mode;
+        if let Some(battle) = &mut self.active_battle {
+            battle.mode = mode;
+        }
+    }
+
     pub fn active_music(&self) -> Option<&str> {
         self.active_music.as_deref()
     }
@@ -150,7 +198,8 @@ impl WorldSim {
     }
 
     pub fn is_script_busy(&self) -> bool {
-        self.active_dialogue.is_some()
+        self.active_battle.is_some()
+            || self.active_dialogue.is_some()
             || self.active_move.is_some()
             || self.camera_pan.is_some()
             || self.fade_tween.is_some()
@@ -198,6 +247,8 @@ impl WorldSim {
             flags: self.flags.clone(),
             inventory: self.inventory.clone(),
             party: self.party.clone(),
+            gold: self.gold,
+            party_vitals: self.party_vitals.clone(),
         }
     }
 
@@ -225,8 +276,15 @@ impl WorldSim {
         self.facing = save.facing;
         self.flags = save.flags.clone();
         self.inventory = save.inventory.clone();
+        self.gold = save.gold;
+        self.party_vitals = save.party_vitals.clone();
+        for id in &self.party.clone() {
+            self.ensure_party_vitals(id);
+        }
         self.rebuild_followers_snapped();
         self.active_dialogue = None;
+        self.active_battle = None;
+        self.pre_battle_music = None;
         self.pending_ops.clear();
         self.wait_ticks = 0;
         self.active_move = None;
@@ -236,13 +294,45 @@ impl WorldSim {
         self.fade_tween = None;
         self.queued_sfx.clear();
         self.last_touched_actor = None;
+        self.prev_move_x = 0;
+        self.prev_move_y = 0;
         Ok(())
     }
 
     /// Advances the deterministic world simulation by one 60Hz tick.
     pub fn tick(&mut self, input: InputFrame) {
+        let prev_x = self.prev_move_x;
+        let prev_y = self.prev_move_y;
+        self.prev_move_x = input.move_x;
+        self.prev_move_y = input.move_y;
+
         self.tick += 1;
         self.snapshot_prev_positions();
+
+        if let Some(mut battle) = self.active_battle.take() {
+            match battle.tick_battle(
+                input,
+                prev_x,
+                prev_y,
+                &self.db,
+                &mut self.inventory,
+                &mut self.queued_sfx,
+            ) {
+                BattleTickOutcome::Ongoing => {
+                    self.active_battle = Some(battle);
+                }
+                BattleTickOutcome::FinishedVictory(rewards) => {
+                    self.apply_battle_victory(&battle, &rewards);
+                    self.active_music = self.pre_battle_music.take();
+                    self.drain_script_queue();
+                }
+                BattleTickOutcome::FinishedDefeat => {
+                    self.apply_battle_defeat(&battle);
+                    self.pending_ops.clear();
+                }
+            }
+            return;
+        }
 
         if self.active_dialogue.is_some() {
             if input.confirm_pressed {
@@ -328,6 +418,8 @@ impl WorldSim {
 
         self.pending_ops.clear();
         self.active_dialogue = None;
+        self.active_battle = None;
+        self.pre_battle_music = None;
         self.wait_ticks = 0;
         self.active_move = None;
         self.camera_override = None;
@@ -653,6 +745,63 @@ impl WorldSim {
             facing,
         }
     }
+
+    pub(super) fn ensure_party_vitals(&mut self, character_id: &str) {
+        let existing = self.party_vitals.get(character_id).cloned();
+        let computed =
+            compute_party_vitals(self.db.characters.get(character_id), existing.as_ref());
+        self.party_vitals.insert(character_id.to_string(), computed);
+    }
+
+    fn apply_battle_victory(&mut self, battle: &BattleState, rewards: &BattleRewards) {
+        self.gold = self.gold.saturating_add(rewards.gold);
+        for item_id in &rewards.items {
+            let entry = self.inventory.entry(item_id.clone()).or_insert(0);
+            *entry = entry.saturating_add(1);
+        }
+
+        for member in &battle.party {
+            let mut level = member.level.max(1);
+            let mut exp = member.exp.saturating_add(rewards.exp);
+            while exp >= exp_for_next_level(level) && level < u8::MAX {
+                exp -= exp_for_next_level(level);
+                level += 1;
+            }
+            let base_vitals = PartyVitals {
+                level,
+                hp: member.hp.max(1),
+                max_hp: member.max_hp,
+                mp: member.mp,
+                max_mp: member.max_mp,
+                exp,
+                tech_points: member.tech_points.saturating_add(rewards.tech_points),
+            };
+            let mut updated =
+                compute_party_vitals(self.db.characters.get(&member.def_id), Some(&base_vitals));
+            if level > member.level {
+                updated.hp = updated.max_hp;
+                updated.mp = updated.max_mp;
+            }
+            self.party_vitals.insert(member.def_id.clone(), updated);
+        }
+    }
+
+    fn apply_battle_defeat(&mut self, battle: &BattleState) {
+        for member in &battle.party {
+            let mut vitals = compute_party_vitals(
+                self.db.characters.get(&member.def_id),
+                self.party_vitals.get(&member.def_id),
+            );
+            vitals.hp = (vitals.max_hp / 2).max(1);
+            vitals.mp = vitals.mp.max(vitals.max_mp / 2);
+            self.party_vitals.insert(member.def_id.clone(), vitals);
+        }
+        let map_id = self.map_id.clone();
+        let fallback_music = self.pre_battle_music.take();
+        if self.enter_map(&map_id, None).is_err() || self.active_music.is_none() {
+            self.active_music = fallback_music;
+        }
+    }
 }
 
 fn initial_party(db: &GameDatabase) -> Vec<String> {
@@ -693,15 +842,14 @@ mod tests {
             sim.tick(InputFrame {
                 move_x: 0,
                 move_y: -1,
-                confirm_pressed: false,
+                ..InputFrame::default()
             });
         }
 
         // Talk to the clockmaker (first greeting grants the brass key and sets flag).
         sim.tick(InputFrame {
-            move_x: 0,
-            move_y: 0,
             confirm_pressed: true,
+            ..InputFrame::default()
         });
         let first = sim
             .active_dialogue()
@@ -710,9 +858,8 @@ mod tests {
 
         // Confirm dialogue to resume script.
         sim.tick(InputFrame {
-            move_x: 0,
-            move_y: 0,
             confirm_pressed: true,
+            ..InputFrame::default()
         });
         assert!(sim.active_dialogue().is_none());
         assert!(sim.flag("met_clockmaker"));
@@ -720,9 +867,8 @@ mod tests {
 
         // Talk again to verify conditional branch.
         sim.tick(InputFrame {
-            move_x: 0,
-            move_y: 0,
             confirm_pressed: true,
+            ..InputFrame::default()
         });
         assert_eq!(
             sim.active_dialogue().expect("repeat dialogue").dialogue_id,
@@ -755,15 +901,13 @@ mod tests {
         for _ in 0..20 {
             sim.tick(InputFrame {
                 move_x: 1,
-                move_y: 0,
-                confirm_pressed: false,
+                ..InputFrame::default()
             });
         }
         for _ in 0..32 {
             sim.tick(InputFrame {
-                move_x: 0,
                 move_y: -1,
-                confirm_pressed: false,
+                ..InputFrame::default()
             });
         }
         for _ in 0..120 {
@@ -772,8 +916,7 @@ mod tests {
             }
             sim.tick(InputFrame {
                 move_x: 1,
-                move_y: 0,
-                confirm_pressed: false,
+                ..InputFrame::default()
             });
         }
         assert_eq!(sim.current_map().id, "fairground_plaza");
@@ -786,8 +929,7 @@ mod tests {
             }
             sim.tick(InputFrame {
                 move_x: 1,
-                move_y: 0,
-                confirm_pressed: false,
+                ..InputFrame::default()
             });
         }
         assert!(sim.flag("fairground_visited"));
@@ -833,8 +975,7 @@ mod tests {
         for _ in 0..70 {
             sim.tick(InputFrame {
                 move_x: 1,
-                move_y: 0,
-                confirm_pressed: false,
+                ..InputFrame::default()
             });
         }
         sim.tick(InputFrame {
@@ -882,8 +1023,7 @@ mod tests {
         for _ in 0..80 {
             sim.tick(InputFrame {
                 move_x: 1,
-                move_y: 0,
-                confirm_pressed: false,
+                ..InputFrame::default()
             });
         }
         let player_px = sim.player_pos_px();
@@ -1040,8 +1180,7 @@ mod tests {
             }
             sim.tick(InputFrame {
                 move_x: 1,
-                move_y: 0,
-                confirm_pressed: false,
+                ..InputFrame::default()
             });
         }
         assert!(sim.player_pos_px().0 < 4.0 * 16.0);
@@ -1063,8 +1202,7 @@ mod tests {
         // Holding movement into the same solid actor stays debounced without re-opening dialogue.
         sim.tick(InputFrame {
             move_x: 1,
-            move_y: 0,
-            confirm_pressed: false,
+            ..InputFrame::default()
         });
         assert!(sim.active_dialogue().is_none());
 
@@ -1072,8 +1210,7 @@ mod tests {
         sim.tick(InputFrame::default());
         sim.tick(InputFrame {
             move_x: 1,
-            move_y: 0,
-            confirm_pressed: false,
+            ..InputFrame::default()
         });
         assert_eq!(
             sim.active_dialogue()
@@ -1092,11 +1229,221 @@ mod tests {
         for _ in 0..30 {
             sim.tick(InputFrame {
                 move_x: 1,
-                move_y: 0,
-                confirm_pressed: false,
+                ..InputFrame::default()
             });
         }
         assert!(sim.active_dialogue().is_none());
         assert!(sim.player_pos_px().0 > 4.0 * 16.0);
+    }
+
+    #[test]
+    fn sandbox_seamless_atb_battle_runs_on_map_uses_aoe_tech_awards_loot_and_resumes_script() {
+        use crate::battle::BattlePhase;
+
+        let pack = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join("packs/sandbox");
+        let stack = ContentStack::mount([&pack]).expect("mount sandbox");
+        let db = stack.load_database().expect("load sandbox db");
+        let mut sim = WorldSim::new(db.clone()).expect("boot sim");
+
+        sim.enter_map("fairground_plaza", Some("from_square"))
+            .expect("enter fairground");
+
+        // Trigger welcome pan, confirm, reset, then recruit Mina to gain party follower + 2 Tonics.
+        for _ in 0..40 {
+            if sim.is_script_busy() {
+                break;
+            }
+            sim.tick(InputFrame {
+                move_x: 1,
+                ..InputFrame::default()
+            });
+        }
+        for _ in 0..35 {
+            if sim.active_dialogue().is_some() {
+                break;
+            }
+            sim.tick(InputFrame::default());
+        }
+        sim.tick(InputFrame {
+            confirm_pressed: true,
+            ..InputFrame::default()
+        });
+        for _ in 0..25 {
+            if !sim.is_script_busy() {
+                break;
+            }
+            sim.tick(InputFrame::default());
+        }
+
+        for _ in 0..70 {
+            sim.tick(InputFrame {
+                move_x: 1,
+                ..InputFrame::default()
+            });
+        }
+        sim.tick(InputFrame {
+            confirm_pressed: true,
+            ..InputFrame::default()
+        });
+        sim.tick(InputFrame {
+            confirm_pressed: true,
+            ..InputFrame::default()
+        });
+        for _ in 0..40 {
+            if !sim.is_script_busy() {
+                break;
+            }
+            sim.tick(InputFrame::default());
+        }
+        assert_eq!(sim.party(), &["hero.traveler", "hero.tinkerer"]);
+        assert_eq!(sim.item_count("item.tonic"), 2);
+
+        // Walk east to beetle column (tile x = 14) then south to bump beetle_patrol at (14, 10).
+        for _ in 0..80 {
+            if sim.player_pos_px().0 >= 14.25 * 16.0 {
+                break;
+            }
+            sim.tick(InputFrame {
+                move_x: 1,
+                ..InputFrame::default()
+            });
+        }
+        for _ in 0..60 {
+            if sim.active_dialogue().is_some() {
+                break;
+            }
+            sim.tick(InputFrame {
+                move_y: 1,
+                ..InputFrame::default()
+            });
+        }
+        assert_eq!(
+            sim.active_dialogue()
+                .expect("ambush dialogue opens on contact")
+                .dialogue_id,
+            "beetle.ambush"
+        );
+
+        // Confirm ambush -> battle starts seamlessly right on fairground_plaza.
+        sim.tick(InputFrame {
+            confirm_pressed: true,
+            ..InputFrame::default()
+        });
+        assert_eq!(sim.current_map().id, "fairground_plaza");
+        assert_eq!(sim.active_music(), Some("battle_theme"));
+        let initial_battle = sim.active_battle().expect("battle started seamlessly");
+        assert_eq!(initial_battle.party.len(), 2);
+        assert_eq!(initial_battle.enemies.len(), 2);
+
+        // Drive ATB turns casting AoE Techs (Whirlwind / Spark Bolt) until Victory.
+        let mut saw_aoe_popups = false;
+        for _ in 0..400 {
+            let Some(battle) = sim.active_battle() else {
+                break;
+            };
+            if matches!(battle.phase, BattlePhase::Victory { .. }) {
+                break;
+            }
+            if battle.popups.len() >= 2 {
+                saw_aoe_popups = true;
+            }
+            if !matches!(battle.phase, BattlePhase::Active) {
+                sim.tick(InputFrame::default());
+                continue;
+            }
+            match &battle.menu {
+                Some(crate::battle::BattleMenuFocus::Command { selected: 0 }) => {
+                    sim.tick(InputFrame {
+                        move_y: 1,
+                        ..InputFrame::default()
+                    });
+                }
+                Some(
+                    crate::battle::BattleMenuFocus::Command { .. }
+                    | crate::battle::BattleMenuFocus::TechSelect { .. }
+                    | crate::battle::BattleMenuFocus::TargetEnemy { .. },
+                ) => {
+                    sim.tick(InputFrame {
+                        confirm_pressed: true,
+                        ..InputFrame::default()
+                    });
+                }
+                _ => {
+                    sim.tick(InputFrame::default());
+                }
+            }
+        }
+        assert!(saw_aoe_popups, "AoE tech should spawn popups on both foes");
+
+        let rewards = match &sim.active_battle().expect("victory state").phase {
+            BattlePhase::Victory { rewards, .. } => rewards.clone(),
+            other => panic!("expected BattlePhase::Victory, got {other:?}"),
+        };
+        assert_eq!(rewards.exp, 24);
+        assert_eq!(rewards.gold, 50);
+        assert_eq!(rewards.tech_points, 4);
+        assert_eq!(rewards.level_ups.len(), 2);
+
+        // Confirm victory -> resumes script, hides patrol, sets flag, opens victory line, restores music.
+        sim.tick(InputFrame {
+            confirm_pressed: true,
+            ..InputFrame::default()
+        });
+        assert!(sim.active_battle().is_none());
+        assert_eq!(sim.active_music(), Some("fairground_theme"));
+        assert!(sim.flag("beetle_cleared"));
+        assert_eq!(sim.gold(), 50);
+        let patrol = sim
+            .actors()
+            .iter()
+            .find(|a| a.id == "beetle_patrol")
+            .expect("beetle patrol actor");
+        assert!(!patrol.visible);
+        assert_eq!(
+            sim.active_dialogue()
+                .expect("post-battle victory line")
+                .dialogue_id,
+            "beetle.victory"
+        );
+        sim.tick(InputFrame {
+            confirm_pressed: true,
+            ..InputFrame::default()
+        });
+        assert!(sim.active_dialogue().is_none());
+
+        // Check vitals progression and save/restore roundtrip into a fresh WorldSim.
+        assert_eq!(
+            sim.party_vitals("hero.traveler")
+                .expect("rowan vitals")
+                .level,
+            2
+        );
+        assert_eq!(
+            sim.party_vitals("hero.tinkerer")
+                .expect("mina vitals")
+                .level,
+            2
+        );
+        let save_json = serde_json::to_string(&sim.to_save_data()).expect("serialize save");
+        let parsed: SaveData = serde_json::from_str(&save_json).expect("deserialize save");
+        let mut restored = WorldSim::new(db).expect("boot fresh sim");
+        restored.restore_save(&parsed).expect("restore battle save");
+        assert_eq!(restored.gold(), 50);
+        assert!(restored.flag("beetle_cleared"));
+        assert_eq!(
+            restored
+                .party_vitals("hero.traveler")
+                .expect("restored vitals")
+                .level,
+            2
+        );
+        let restored_patrol = restored
+            .actors()
+            .iter()
+            .find(|a| a.id == "beetle_patrol")
+            .expect("patrol on restored map");
+        assert!(!restored_patrol.visible);
     }
 }

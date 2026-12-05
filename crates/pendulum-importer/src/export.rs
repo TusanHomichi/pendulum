@@ -659,28 +659,25 @@ mod tests {
             sim.tick(InputFrame {
                 move_x: 0,
                 move_y: -1,
-                confirm_pressed: false,
+                ..InputFrame::default()
             });
         }
         sim.tick(InputFrame {
-            move_x: 0,
-            move_y: 0,
             confirm_pressed: true,
+            ..InputFrame::default()
         });
         assert_eq!(
             sim.active_dialogue().expect("first line").dialogue_id,
             "dlg.f80000.000"
         );
         sim.tick(InputFrame {
-            move_x: 0,
-            move_y: 0,
             confirm_pressed: true,
+            ..InputFrame::default()
         });
         assert!(sim.flag("rom_7f0140_b0"));
         sim.tick(InputFrame {
-            move_x: 0,
-            move_y: 0,
             confirm_pressed: true,
+            ..InputFrame::default()
         });
         assert_eq!(
             sim.active_dialogue().expect("repeat line").dialogue_id,

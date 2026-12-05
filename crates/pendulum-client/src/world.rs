@@ -1,7 +1,10 @@
 use bevy::camera::{ScalingMode, Viewport};
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
-use pendulum_core::{ContentStack, InputFrame, WorldSim, clamp_camera, compute_viewport};
+use pendulum_core::{
+    BattleCombatant, BattleMenuFocus, CombatantSide, ContentStack, InputFrame, WorldSim,
+    clamp_camera, compute_viewport,
+};
 use pendulum_schema::{BlendMode, FramePacing, PaletteDef};
 
 use crate::launcher::{LauncherInputSet, LauncherState};
@@ -14,6 +17,7 @@ pub struct SimResource {
     pub stack: ContentStack,
     pub rendered_map_id: String,
     pub queued_confirm: bool,
+    pub queued_cancel: bool,
 }
 
 #[derive(Component)]
@@ -36,6 +40,18 @@ struct PartyFollowerSprite {
 }
 
 #[derive(Component)]
+struct BattleEntity;
+
+#[derive(Component)]
+struct BattleCombatantSprite {
+    side: CombatantSide,
+    index: usize,
+}
+
+#[derive(Component)]
+struct BattleTargetReticle;
+
+#[derive(Component)]
 struct ScreenFadeOverlay;
 
 const FOLLOWER_POOL_COUNT: usize = 2;
@@ -52,7 +68,12 @@ pub fn plugin(app: &mut App) {
         .add_systems(FixedUpdate, step_simulation)
         .add_systems(
             Update,
-            (sync_map_if_changed, sync_entities_and_camera).chain(),
+            (
+                sync_map_if_changed,
+                sync_battle_sprites,
+                sync_entities_and_camera,
+            )
+                .chain(),
         );
 }
 
@@ -100,6 +121,9 @@ fn capture_discrete_input(
     {
         sim_res.queued_confirm = true;
     }
+    if keys.just_pressed(KeyCode::KeyX) || keys.just_pressed(KeyCode::Backspace) {
+        sim_res.queued_cancel = true;
+    }
 }
 
 fn step_simulation(
@@ -110,6 +134,7 @@ fn step_simulation(
 ) {
     if settings.menu_open || launcher.open {
         sim_res.queued_confirm = false;
+        sim_res.queued_cancel = false;
         return;
     }
 
@@ -129,12 +154,15 @@ fn step_simulation(
     }
 
     let confirm_pressed = sim_res.queued_confirm;
+    let cancel_pressed = sim_res.queued_cancel;
     sim_res.queued_confirm = false;
+    sim_res.queued_cancel = false;
 
     sim_res.sim.tick(InputFrame {
         move_x,
         move_y,
         confirm_pressed,
+        cancel_pressed,
     });
     // Drain SFX events cleanly until Milestone 2D's SPC/S-DSP router consumes them.
     let _ = sim_res.sim.take_queued_sfx();
@@ -241,15 +269,156 @@ fn spawn_map_entities(commands: &mut Commands, sim_res: &mut SimResource) {
     sim_res.rendered_map_id = map.id;
 }
 
+type BattleCombatantQuery<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static BattleCombatantSprite,
+        &'static mut Transform,
+        &'static mut Visibility,
+    ),
+    Without<BattleTargetReticle>,
+>;
+type BattleReticleQuery<'w, 's> = Query<
+    'w,
+    's,
+    (&'static mut Transform, &'static mut Visibility),
+    (With<BattleTargetReticle>, Without<BattleCombatantSprite>),
+>;
+
+fn sync_battle_sprites(
+    mut commands: Commands,
+    fixed_time: Res<Time<Fixed>>,
+    settings: Res<SettingsState>,
+    sim_res: Res<SimResource>,
+    existing_q: Query<Entity, With<BattleEntity>>,
+    mut combatant_q: BattleCombatantQuery,
+    mut reticle_q: BattleReticleQuery,
+) {
+    let Some(battle) = sim_res.sim.active_battle() else {
+        for entity in &existing_q {
+            commands.entity(entity).despawn();
+        }
+        return;
+    };
+
+    let map = sim_res.sim.current_map();
+    let tile_px = f32::from(map.tile_size);
+    let map_h_px = f32::from(map.height) * tile_px;
+    let pacing = settings.settings.graphics.frame_pacing;
+    let overstep = fixed_time.overstep_fraction();
+
+    let expected_sprites = battle.party.len() + battle.enemies.len();
+    if combatant_q.iter().count() != expected_sprites {
+        for entity in &existing_q {
+            commands.entity(entity).despawn();
+        }
+        for (index, c) in battle.party.iter().enumerate() {
+            spawn_battle_combatant(
+                &mut commands,
+                CombatantSide::Party,
+                index,
+                c,
+                tile_px,
+                map_h_px,
+            );
+        }
+        for (index, e) in battle.enemies.iter().enumerate() {
+            spawn_battle_combatant(
+                &mut commands,
+                CombatantSide::Enemy,
+                index,
+                e,
+                tile_px,
+                map_h_px,
+            );
+        }
+        commands.spawn((
+            BattleEntity,
+            BattleTargetReticle,
+            Sprite::from_color(Color::srgb(1.0, 0.92, 0.25), Vec2::splat(5.0)),
+            Transform::from_xyz(0.0, 0.0, 16.0),
+            Visibility::Hidden,
+        ));
+        return;
+    }
+
+    for (sprite, mut tf, mut vis) in &mut combatant_q {
+        let combatant = match sprite.side {
+            CombatantSide::Party => battle.party.get(sprite.index),
+            CombatantSide::Enemy => battle.enemies.get(sprite.index),
+        };
+        if let Some(c) = combatant {
+            let (cx, cy) = paced_coords(pacing, c.pos_px(), c.pos_interpolated_px(overstep));
+            tf.translation.x = cx;
+            tf.translation.y = map_h_px - cy;
+            *vis = visibility_for(c.is_alive());
+        } else {
+            *vis = Visibility::Hidden;
+        }
+    }
+
+    let targeted = match &battle.menu {
+        Some(BattleMenuFocus::TargetEnemy { selected_enemy, .. }) => {
+            battle.enemies.get(*selected_enemy)
+        }
+        Some(BattleMenuFocus::TargetAlly { selected_ally, .. }) => battle.party.get(*selected_ally),
+        _ => None,
+    };
+
+    for (mut tf, mut vis) in &mut reticle_q {
+        if let Some(target) = targeted.filter(|t| t.is_alive()) {
+            let (tx, ty) = paced_coords(
+                pacing,
+                target.pos_px(),
+                target.pos_interpolated_px(overstep),
+            );
+            tf.translation.x = tx;
+            tf.translation.y = map_h_px - ty + tile_px * 0.78;
+            *vis = Visibility::Inherited;
+        } else {
+            *vis = Visibility::Hidden;
+        }
+    }
+}
+
+fn spawn_battle_combatant(
+    commands: &mut Commands,
+    side: CombatantSide,
+    index: usize,
+    combatant: &BattleCombatant,
+    tile_px: f32,
+    map_h_px: f32,
+) {
+    let (cx, cy) = combatant.pos_px();
+    let [r, g, b, a] = combatant.tint;
+    let z = match side {
+        CombatantSide::Party => 13.0,
+        CombatantSide::Enemy => 12.8,
+    };
+    let size = match side {
+        CombatantSide::Party => Vec2::new(tile_px * 0.8, tile_px * 0.95),
+        CombatantSide::Enemy => Vec2::new(tile_px * 0.95, tile_px * 0.95),
+    };
+    commands.spawn((
+        BattleEntity,
+        BattleCombatantSprite { side, index },
+        Sprite::from_color(Color::srgba_u8(r, g, b, a), size),
+        Transform::from_xyz(cx, map_h_px - cy, z),
+        visibility_for(combatant.is_alive()),
+    ));
+}
+
 type PlayerTransformQuery<'w, 's> = Query<
     'w,
     's,
-    &'static mut Transform,
+    (&'static mut Transform, &'static mut Visibility),
     (
         With<PlayerSprite>,
         Without<ActorSprite>,
         Without<PartyFollowerSprite>,
         Without<MainCamera>,
+        Without<ScreenFadeOverlay>,
     ),
 >;
 type ActorTransformQuery<'w, 's> = Query<
@@ -264,6 +433,7 @@ type ActorTransformQuery<'w, 's> = Query<
         Without<PlayerSprite>,
         Without<PartyFollowerSprite>,
         Without<MainCamera>,
+        Without<ScreenFadeOverlay>,
     ),
 >;
 type FollowerTransformQuery<'w, 's> = Query<
@@ -278,6 +448,7 @@ type FollowerTransformQuery<'w, 's> = Query<
         Without<PlayerSprite>,
         Without<ActorSprite>,
         Without<MainCamera>,
+        Without<ScreenFadeOverlay>,
     ),
 >;
 type MainCameraQuery<'w, 's> = Query<
@@ -302,6 +473,7 @@ type ScreenFadeQuery<'w, 's> = Query<
     (&'static mut BackgroundColor, &'static mut Visibility),
     (
         With<ScreenFadeOverlay>,
+        Without<PlayerSprite>,
         Without<ActorSprite>,
         Without<PartyFollowerSprite>,
     ),
@@ -325,6 +497,7 @@ fn sync_entities_and_camera(
     let map_h_px = f32::from(map.height) * tile_px;
     let pacing = settings.settings.graphics.frame_pacing;
     let overstep = fixed_time.overstep_fraction();
+    let in_battle = sim_res.sim.active_battle().is_some();
 
     let (px, py) = paced_coords(
         pacing,
@@ -332,9 +505,10 @@ fn sync_entities_and_camera(
         sim_res.sim.player_pos_interpolated_px(overstep),
     );
 
-    if let Ok(mut transform) = player_q.single_mut() {
+    if let Ok((mut transform, mut visibility)) = player_q.single_mut() {
         transform.translation.x = px;
         transform.translation.y = map_h_px - py;
+        *visibility = visibility_for(!in_battle);
     }
 
     for (sprite, mut transform, mut visibility) in &mut actor_q {
@@ -348,7 +522,7 @@ fn sync_entities_and_camera(
     }
 
     for (follower_sprite, mut transform, mut visibility) in &mut follower_q {
-        if let Some(follower) = sim_res.sim.followers().get(follower_sprite.index) {
+        if !in_battle && let Some(follower) = sim_res.sim.followers().get(follower_sprite.index) {
             let (fx, fy) = paced_coords(
                 pacing,
                 follower.pos_px(),

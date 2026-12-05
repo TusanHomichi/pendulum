@@ -6,9 +6,21 @@
     "power": 18,
     "aoe": {
       "shape": "caster_ring",
-      "radius_px": 40
+      "radius_px": 64
     },
     "participants": ["hero.traveler"],
     "description": "Spinning blade strike hitting all nearby foes."
+  },
+  "tech.spark_bolt": {
+    "name": "Spark Bolt",
+    "kind": "single",
+    "mp_cost": 3,
+    "power": 22,
+    "aoe": {
+      "shape": "circle",
+      "radius_px": 48
+    },
+    "participants": ["hero.tinkerer"],
+    "description": "Arcing brass-coil discharge shocking clustered foes."
   }
 }
