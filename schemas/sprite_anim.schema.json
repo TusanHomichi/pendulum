@@ -1,0 +1,166 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SpriteAnimDef",
+  "description": "Sprite sheet animation metadata (`assets/sprites/*.anim.json`).",
+  "type": "object",
+  "properties": {
+    "clips": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/SpriteClip"
+      },
+      "default": {}
+    },
+    "hitbox": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SpriteHitbox"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "id": {
+      "type": "string"
+    },
+    "palette": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "default": null
+    },
+    "sheet": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "sheet"
+  ],
+  "$defs": {
+    "SpriteClip": {
+      "description": "Ordered sequence of frames for a named animation clip.",
+      "type": "object",
+      "properties": {
+        "frames": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SpriteFrame"
+          }
+        },
+        "looping": {
+          "type": "boolean",
+          "default": true
+        }
+      },
+      "required": [
+        "frames"
+      ]
+    },
+    "SpriteFrame": {
+      "description": "One animation frame within a sprite sheet (`assets/sprites/*.anim.json`).",
+      "type": "object",
+      "properties": {
+        "duration_ticks": {
+          "description": "Number of 60Hz simulation ticks this frame remains visible.",
+          "type": "integer",
+          "format": "uint16",
+          "default": 6,
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "flip_x": {
+          "type": "boolean",
+          "default": false
+        },
+        "flip_y": {
+          "type": "boolean",
+          "default": false
+        },
+        "height": {
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "offset_x": {
+          "type": "integer",
+          "format": "int16",
+          "default": 0,
+          "maximum": 32767,
+          "minimum": -32768
+        },
+        "offset_y": {
+          "type": "integer",
+          "format": "int16",
+          "default": 0,
+          "maximum": 32767,
+          "minimum": -32768
+        },
+        "width": {
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "x": {
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "y": {
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        }
+      },
+      "required": [
+        "x",
+        "y",
+        "width",
+        "height"
+      ]
+    },
+    "SpriteHitbox": {
+      "description": "Logical collision/interaction bounds relative to sprite origin.",
+      "type": "object",
+      "properties": {
+        "height": {
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "width": {
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "x": {
+          "type": "integer",
+          "format": "int16",
+          "maximum": 32767,
+          "minimum": -32768
+        },
+        "y": {
+          "type": "integer",
+          "format": "int16",
+          "maximum": 32767,
+          "minimum": -32768
+        }
+      },
+      "required": [
+        "x",
+        "y",
+        "width",
+        "height"
+      ]
+    }
+  }
+}

@@ -3,10 +3,11 @@ pub mod map;
 pub mod pack;
 pub mod palette;
 pub mod settings;
+pub mod sprite;
 
 pub use data::{
     AoeGeometry, CharacterDef, CharacterStats, DialogueEntry, DialogueTable, EnemyDef, FlagDef,
-    ItemDef, ItemKind, RecordEntry, RecordTable, TechDef, TechKind,
+    ItemDef, ItemKind, RecordEntry, RecordTable, ShopDef, TechDef, TechKind,
 };
 pub use map::{ActorSpawn, BlendMode, MapDef, MapExit, MapLayer, MapSpawn, TileCell};
 pub use pack::PackManifest;
@@ -15,6 +16,7 @@ pub use settings::{
     AspectMode, AudioSettings, AudioSource, ControllerGlyphs, FontStyle, FramePacing,
     GameplaySettings, GraphicsSettings, InputBindings, PlayerSettings, ScalingFilter, ShaderPreset,
 };
+pub use sprite::{SpriteAnimDef, SpriteClip, SpriteFrame, SpriteHitbox};
 
 /// Returns `(filename, pretty_json)` pairs for every public mod-pack JSON Schema.
 pub fn generated_schemas() -> Vec<(&'static str, String)> {
@@ -43,10 +45,18 @@ pub fn generated_schemas() -> Vec<(&'static str, String)> {
             schemars::schema_for!(RecordTable<ItemDef>),
         ),
         (
+            "shops.schema.json",
+            schemars::schema_for!(RecordTable<ShopDef>),
+        ),
+        (
             "flags.schema.json",
             schemars::schema_for!(RecordTable<FlagDef>),
         ),
         ("dialogue.schema.json", schemars::schema_for!(DialogueTable)),
+        (
+            "sprite_anim.schema.json",
+            schemars::schema_for!(SpriteAnimDef),
+        ),
     ];
 
     entries

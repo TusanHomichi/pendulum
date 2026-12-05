@@ -17,6 +17,9 @@ pub enum BlendMode {
 pub struct TileCell {
     /// Zero means empty/transparent; non-zero indexes into the map's tileset (1-based).
     pub tile: u16,
+    /// SNES background sub-palette index (`0..=7`).
+    #[serde(default)]
+    pub palette: u8,
     #[serde(default)]
     pub flip_x: bool,
     #[serde(default)]

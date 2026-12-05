@@ -74,6 +74,20 @@
           ],
           "default": null
         },
+        "charm_item": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "drop_item": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
         "exp": {
           "type": "integer",
           "format": "uint32",
@@ -82,6 +96,13 @@
         "gold": {
           "type": "integer",
           "format": "uint32",
+          "minimum": 0
+        },
+        "level": {
+          "type": "integer",
+          "format": "uint8",
+          "default": 0,
+          "maximum": 255,
           "minimum": 0
         },
         "multipart_group": {

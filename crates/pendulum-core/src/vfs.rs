@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use pendulum_schema::{
     CharacterDef, DialogueEntry, EnemyDef, FlagDef, ItemDef, MapDef, PackManifest, PaletteDef,
-    RecordEntry, RecordTable, TechDef,
+    RecordEntry, RecordTable, ShopDef, TechDef,
 };
 use serde::de::DeserializeOwned;
 use thiserror::Error;
@@ -65,6 +65,7 @@ pub struct GameDatabase {
     pub enemies: BTreeMap<String, EnemyDef>,
     pub techs: BTreeMap<String, TechDef>,
     pub items: BTreeMap<String, ItemDef>,
+    pub shops: BTreeMap<String, ShopDef>,
     pub flags: BTreeMap<String, FlagDef>,
     pub dialogue: BTreeMap<String, DialogueEntry>,
     pub maps: BTreeMap<String, MapDef>,
@@ -163,6 +164,7 @@ impl ContentStack {
         let enemies = self.merge_table("data/enemies.json")?;
         let techs = self.merge_table("data/techs.json")?;
         let items = self.merge_table("data/items.json")?;
+        let shops = self.merge_table("data/shops.json")?;
         let flags = self.merge_table("data/flags.json")?;
         let dialogue = self.merge_dialogue_dir("data/dialogue")?;
 
@@ -215,6 +217,7 @@ impl ContentStack {
             enemies,
             techs,
             items,
+            shops,
             flags,
             dialogue,
             maps,
@@ -344,12 +347,26 @@ mod tests {
         )
         .unwrap();
 
+        fs::write(
+            mod_dir.join("data/shops.json"),
+            r#"{
+              "shop.square": {
+                "name": "Square Merchant",
+                "items": ["item.chronoglass"]
+              },
+              "shop.removed": { "_delete": true }
+            }"#,
+        )
+        .unwrap();
+
         let stack = ContentStack::mount([&base_dir, &mod_dir]).expect("mount stack");
         let db = stack.load_database().expect("load merged db");
 
         assert!(!db.items.contains_key("item.tonic"));
         assert!(db.items.contains_key("item.brass_key"));
         assert!(db.items.contains_key("item.chronoglass"));
+        assert_eq!(db.shops.len(), 1);
+        assert_eq!(db.shops["shop.square"].items, vec!["item.chronoglass"]);
 
         let _ = fs::remove_dir_all(&mod_dir);
     }

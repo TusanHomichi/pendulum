@@ -14,11 +14,25 @@
         "base_stats": {
           "$ref": "#/$defs/CharacterStats"
         },
+        "level": {
+          "type": "integer",
+          "format": "uint8",
+          "default": 0,
+          "maximum": 255,
+          "minimum": 0
+        },
         "name": {
           "type": "string"
         },
         "sprite": {
           "type": "string"
+        },
+        "starting_equipment": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
         },
         "starting_techs": {
           "type": "array",
