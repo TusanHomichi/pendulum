@@ -6,13 +6,14 @@ use thiserror::Error;
 
 use crate::audio::extract_audio;
 use crate::base_pack_manifest;
+use crate::events::extract_location_events;
 use crate::graphics::{
     GraphicsError, extract_location_palettes, extract_sprite_palettes, write_indexed_png,
 };
 use crate::lzss::LzssError;
 use crate::maps::extract_maps;
 use crate::rom::{RomError, RomImage};
-use crate::sprites::{extract_enemy_sprite_anims, extract_sprites};
+use crate::sprites::{extract_enemy_sprite_anims, extract_npc_sprite_anims, extract_sprites};
 use crate::tables::{
     extract_characters, extract_enemies, extract_items, extract_shops, extract_techs,
 };
@@ -65,6 +66,8 @@ pub struct ExportSummary {
     pub sprite_anims: usize,
     pub maps: usize,
     pub exits: usize,
+    pub actor_spawns: usize,
+    pub scripts: usize,
     pub music_tracks: usize,
     pub sfx_banks: usize,
 }
@@ -73,7 +76,7 @@ impl ExportSummary {
     /// Formats a human-readable export summary for CLI output.
     pub fn format_report(&self, out_dir: &Path) -> String {
         format!(
-            "Exported base pack to {}\n  characters:        {}\n  enemies:           {}\n  techs:             {}\n  items:             {}\n  shops:             {}\n  dialogue:          {} tables ({} entries)\n  location palettes: {}\n  sprite palettes:   {}\n  tilesets:          {}\n  fonts:             {}\n  sprites:           {}\n  sprite anims:      {}\n  maps:              {}\n  exits:             {}\n  music tracks:      {}\n  sfx banks:         {}",
+            "Exported base pack to {}\n  characters:        {}\n  enemies:           {}\n  techs:             {}\n  items:             {}\n  shops:             {}\n  dialogue:          {} tables ({} entries)\n  location palettes: {}\n  sprite palettes:   {}\n  tilesets:          {}\n  fonts:             {}\n  sprites:           {}\n  sprite anims:      {}\n  maps:              {}\n  exits:             {}\n  actor spawns:      {}\n  scripts:           {}\n  music tracks:      {}\n  sfx banks:         {}",
             out_dir.display(),
             self.characters,
             self.enemies,
@@ -90,6 +93,8 @@ impl ExportSummary {
             self.sprite_anims,
             self.maps,
             self.exits,
+            self.actor_spawns,
+            self.scripts,
             self.music_tracks,
             self.sfx_banks,
         )
@@ -131,7 +136,13 @@ pub fn export_base_pack(
         enemy_indices,
         &sprites.sheets,
     )?);
-    let maps = extract_maps(rom, &l12_assemblies, &l3_assemblies)?;
+    let mut maps = extract_maps(rom, &l12_assemblies, &l3_assemblies)?;
+    let events = extract_location_events(rom, &mut maps, &dialogue_tables)?;
+    sprites.anims.extend(extract_npc_sprite_anims(
+        rom,
+        events.npc_indices.iter().copied(),
+        &sprites.sheets,
+    )?);
     let audio = extract_audio(rom)?;
 
     let data_dir = out_dir.join("data");
@@ -144,6 +155,7 @@ pub fn export_base_pack(
     let audio_music_dir = assets_dir.join("audio/music");
     let audio_sfx_dir = assets_dir.join("audio/sfx");
     let maps_dir = out_dir.join("maps");
+    let scripts_dir = out_dir.join("scripts");
 
     let manifest_path = out_dir.join("pack.json");
     let manifest_tmp = out_dir.join("pack.json.tmp");
@@ -159,6 +171,7 @@ pub fn export_base_pack(
     reset_dir(&audio_music_dir)?;
     reset_dir(&audio_sfx_dir)?;
     reset_dir(&maps_dir)?;
+    reset_dir(&scripts_dir)?;
 
     write_json(&data_dir.join("characters.json"), &characters)?;
     write_json(&data_dir.join("enemies.json"), &enemies)?;
@@ -237,6 +250,13 @@ pub fn export_base_pack(
         write_json(&maps_dir.join(format!("{}.json", map.id)), map)?;
     }
 
+    for script in &events.scripts {
+        write_bytes(
+            &scripts_dir.join(format!("{}.script", script.id)),
+            script.source.as_bytes(),
+        )?;
+    }
+
     let mut manifest = base_pack_manifest(rom.info());
     manifest.entry_map = maps
         .iter()
@@ -267,6 +287,8 @@ pub fn export_base_pack(
         sprite_anims: sprites.anims.len(),
         maps: maps.len(),
         exits,
+        actor_spawns: events.actor_spawns,
+        scripts: events.scripts.len(),
         music_tracks: audio.music_tracks.len(),
         sfx_banks,
     })
@@ -319,7 +341,7 @@ fn write_bytes(path: &Path, bytes: &[u8]) -> Result<(), ImportError> {
 mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
-    use pendulum_core::{ContentStack, WorldSim};
+    use pendulum_core::{ContentStack, InputFrame, WorldSim};
 
     use super::*;
     use crate::audio::{
@@ -329,8 +351,8 @@ mod tests {
     use crate::maps::{LOCATION_TABLE_OFFSET, MAP_PTRS_OFFSET};
     use crate::rom::HIROM_4MB_SIZE;
     use crate::sprites::{
-        ENEMY_GFX_PACKETS_OFFSET, SPRITE_ANIM_DURS_PTRS_OFFSET, SPRITE_ANIM_FRAMES_PTRS_OFFSET,
-        SPRITE_ASM_PTRS_OFFSET, SPRITE_GFX_PTRS_OFFSET,
+        ENEMY_GFX_PACKETS_OFFSET, NPC_GFX_PACKETS_OFFSET, SPRITE_ANIM_DURS_PTRS_OFFSET,
+        SPRITE_ANIM_FRAMES_PTRS_OFFSET, SPRITE_ASM_PTRS_OFFSET, SPRITE_GFX_PTRS_OFFSET,
     };
     use crate::tilesets::tests::wrap_lzss_literals;
     use crate::tilesets::{
@@ -449,6 +471,9 @@ mod tests {
         bytes[0x24_A820] = 8;
         bytes[ENEMY_GFX_PACKETS_OFFSET..ENEMY_GFX_PACKETS_OFFSET + 4]
             .copy_from_slice(&[79, 34, 16, 26]);
+        // NPC 0 packet also links to spr_079 / asm 34 / pal 16 / anim 26.
+        bytes[NPC_GFX_PACKETS_OFFSET..NPC_GFX_PACKETS_OFFSET + 5]
+            .copy_from_slice(&[79, 34, 16, 26, 0]);
 
         // Raw map 1 (16x16 L1/L2) at 0x2A0000, bound to location 0 (bounds 0..3 x 0..3).
         // Map 0 stays unpopulated so untouched location slots skip cleanly.
@@ -463,10 +488,40 @@ mod tests {
         bytes[LOCATION_TABLE_OFFSET + 10..LOCATION_TABLE_OFFSET + 14]
             .copy_from_slice(&[0, 0, 3, 3]);
 
-        // One synthetic LZSS event (location 0 -> event 0 -> ptr 0xF70000 -> file 0x370000)
-        // referencing dialogue table 0xF80000 (file 0x380000).
+        // Synthetic LZSS event (location 0 -> event 0 -> ptr 0xF70000 -> file 0x370000)
+        // with 2 objects: obj_00 binds dialogue table 0xF80000 + music 0x1E;
+        // obj_01 spawns NPC 0 right above default spawn and says Hi! then Bye!.
         bytes[0x3C_F9F0..0x3C_F9F3].copy_from_slice(&[0x00, 0x00, 0xF7]);
-        let ev_payload = [0x00u8, 0xB8, 0x00, 0x00, 0xF8, 0x00, 0x00, 0x00];
+        let code_base = 1 + 2 * 32;
+        let mut ev_payload = vec![0u8; code_base];
+        ev_payload[0] = 2;
+        let o0_init = ev_payload.len();
+        ev_payload.extend_from_slice(&[0xB8, 0x00, 0x00, 0xF8, 0xEA, 0x1E, 0x00]);
+        let o0_idle = ev_payload.len();
+        ev_payload.push(0x00);
+        // default spawn on all-walkable 8x8 map (center 2,2 metatile -> tile (4,4));
+        // spawn NPC 0 at metatile (2, 1) -> tile (4, 2), two tiles north of player.
+        let o1_init = ev_payload.len();
+        ev_payload.extend_from_slice(&[0x82, 0x00, 0x8B, 2, 1, 0x00]);
+        let o1_act = ev_payload.len();
+        ev_payload.extend_from_slice(&[
+            0x16, 0x40, 0x01, 0x86, 0x05, 0xBB, 0x01, 0x10, 0x06, 0xBB, 0x00, 0x65, 0x80, 0x40,
+            0x00,
+        ]);
+        let mut set_slot = |obj: usize, slot: usize, abs_idx: usize| {
+            let rel = (abs_idx - 1) as u16;
+            let off = 1 + obj * 32 + slot * 2;
+            ev_payload[off..off + 2].copy_from_slice(&rel.to_le_bytes());
+        };
+        set_slot(0, 0, o0_init);
+        for s in 1..16 {
+            set_slot(0, s, o0_idle);
+        }
+        set_slot(1, 0, o1_init);
+        set_slot(1, 1, o1_act);
+        for s in 2..16 {
+            set_slot(1, s, o1_init);
+        }
         let lzss = wrap_lzss_literals(&ev_payload);
         bytes[0x37_0000..0x37_0000 + lzss.len()].copy_from_slice(&lzss);
 
@@ -538,8 +593,10 @@ mod tests {
         assert_eq!(summary.tilesets, 2);
         assert_eq!(summary.fonts, 1);
         assert_eq!(summary.sprites, 2);
-        assert_eq!(summary.sprite_anims, 2);
+        assert_eq!(summary.sprite_anims, 3);
         assert_eq!(summary.maps, 1);
+        assert_eq!(summary.actor_spawns, 1);
+        assert_eq!(summary.scripts, 1);
         assert_eq!(summary.music_tracks, 1);
         assert_eq!(summary.sfx_banks, 2);
 
@@ -549,6 +606,8 @@ mod tests {
         assert!(out_dir.join("assets/sprites/pc_0.png").is_file());
         assert!(out_dir.join("assets/sprites/spr_079.png").is_file());
         assert!(out_dir.join("assets/sprites/enemy_000.anim.json").is_file());
+        assert!(out_dir.join("assets/sprites/npc_000.anim.json").is_file());
+        assert!(out_dir.join("scripts/loc_000.script").is_file());
         assert!(out_dir.join("assets/audio/music/track_1e.spc").is_file());
         assert!(out_dir.join("assets/audio/sfx/sfx_bank_0.bin").is_file());
         assert!(out_dir.join("assets/audio/sfx/sfx_bank_1.bin").is_file());
@@ -575,6 +634,8 @@ mod tests {
         assert!(db.palettes.contains_key("loc_000"));
         assert!(db.palettes.contains_key("spr_000"));
         assert!(db.sprite_anims.contains_key("pc_0"));
+        assert!(db.sprite_anims.contains_key("npc_000"));
+        assert!(db.scripts.contains_key("loc_000"));
         assert!(db.maps.contains_key("loc_000"));
 
         let enemy = &db.enemies["enemy_000"];
@@ -588,8 +649,43 @@ mod tests {
         assert!(db.palettes.contains_key("spr_016"));
         assert!(enemy_anim.clips.contains_key("idle_down"));
 
-        let sim = WorldSim::new(db).expect("boot standalone WorldSim");
+        let mut sim = WorldSim::new(db).expect("boot standalone WorldSim");
         assert_eq!(sim.current_map().id, "loc_000");
+        assert_eq!(sim.actors().len(), 1);
+        assert_eq!(sim.actors()[0].sprite, "npc_000");
+
+        // Walk up toward NPC 0 and activate it to verify decompiled script execution.
+        for _ in 0..8 {
+            sim.tick(InputFrame {
+                move_x: 0,
+                move_y: -1,
+                confirm_pressed: false,
+            });
+        }
+        sim.tick(InputFrame {
+            move_x: 0,
+            move_y: 0,
+            confirm_pressed: true,
+        });
+        assert_eq!(
+            sim.active_dialogue().expect("first line").dialogue_id,
+            "dlg.f80000.000"
+        );
+        sim.tick(InputFrame {
+            move_x: 0,
+            move_y: 0,
+            confirm_pressed: true,
+        });
+        assert!(sim.flag("rom_7f0140_b0"));
+        sim.tick(InputFrame {
+            move_x: 0,
+            move_y: 0,
+            confirm_pressed: true,
+        });
+        assert_eq!(
+            sim.active_dialogue().expect("repeat line").dialogue_id,
+            "dlg.f80000.001"
+        );
 
         let _ = fs::remove_dir_all(&out_dir);
     }
@@ -612,6 +708,7 @@ mod tests {
             out_dir.join("assets/audio/music/stale.spc"),
             out_dir.join("assets/audio/sfx/stale.bin"),
             out_dir.join("maps/stale.json"),
+            out_dir.join("scripts/stale.script"),
         ];
 
         for path in &stale_files {
@@ -642,6 +739,7 @@ mod tests {
             r#"{"id":"stale","name":"Stale","width":1,"height":1,"layers":[],"collision":[false]}"#,
         )
         .unwrap();
+        fs::write(&stale_files[9], "handler init(\"stale\") {\n}\n").unwrap();
 
         // Rejected unverified exports must leave pre-existing files untouched.
         assert!(matches!(

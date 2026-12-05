@@ -30,9 +30,24 @@ struct ActorSprite {
     id: String,
 }
 
+#[derive(Component)]
+struct PartyFollowerSprite {
+    index: usize,
+}
+
+#[derive(Component)]
+struct ScreenFadeOverlay;
+
+const FOLLOWER_POOL_COUNT: usize = 2;
+const FOLLOWER_TINTS: [Color; FOLLOWER_POOL_COUNT] =
+    [Color::srgb(0.32, 0.84, 0.58), Color::srgb(0.42, 0.68, 0.96)];
+
 pub fn plugin(app: &mut App) {
     app.insert_resource(Time::<Fixed>::from_hz(60.0))
-        .add_systems(Startup, (setup_camera, rebuild_map_visuals).chain())
+        .add_systems(
+            Startup,
+            (setup_camera, setup_screen_fade, rebuild_map_visuals).chain(),
+        )
         .add_systems(Update, capture_discrete_input.before(LauncherInputSet))
         .add_systems(FixedUpdate, step_simulation)
         .add_systems(
@@ -52,6 +67,21 @@ fn setup_camera(mut commands: Commands) {
             },
             ..OrthographicProjection::default_2d()
         }),
+    ));
+}
+
+fn setup_screen_fade(mut commands: Commands) {
+    commands.spawn((
+        ScreenFadeOverlay,
+        Node {
+            position_type: PositionType::Absolute,
+            width: Val::Percent(100.0),
+            height: Val::Percent(100.0),
+            ..default()
+        },
+        BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.0)),
+        Visibility::Hidden,
+        GlobalZIndex(15),
     ));
 }
 
@@ -106,6 +136,8 @@ fn step_simulation(
         move_y,
         confirm_pressed,
     });
+    // Drain SFX events cleanly until Milestone 2D's SPC/S-DSP router consumes them.
+    let _ = sim_res.sim.take_queued_sfx();
 }
 
 fn sync_map_if_changed(
@@ -174,10 +206,28 @@ fn spawn_map_entities(commands: &mut Commands, sim_res: &mut SimResource) {
                 Vec2::new(tile_px * 0.85, tile_px * 0.95),
             ),
             Transform::from_xyz(ax, map_h_px - ay, 12.0),
+            visibility_for(actor.visible),
         ));
     }
 
     let (px, py) = sim_res.sim.player_pos_px();
+    for (index, tint) in FOLLOWER_TINTS.into_iter().enumerate() {
+        let (fx, fy, vis) = match sim_res.sim.followers().get(index) {
+            Some(f) => {
+                let (x, y) = f.pos_px();
+                (x, y, Visibility::Inherited)
+            }
+            None => (px, py, Visibility::Hidden),
+        };
+        commands.spawn((
+            MapEntity,
+            PartyFollowerSprite { index },
+            Sprite::from_color(tint, Vec2::new(tile_px * 0.78, tile_px * 0.92)),
+            Transform::from_xyz(fx, map_h_px - fy, 12.5),
+            vis,
+        ));
+    }
+
     commands.spawn((
         MapEntity,
         PlayerSprite,
@@ -191,13 +241,44 @@ fn spawn_map_entities(commands: &mut Commands, sim_res: &mut SimResource) {
     sim_res.rendered_map_id = map.id;
 }
 
-type PlayerTransformQuery<'w, 's> =
-    Query<'w, 's, &'static mut Transform, (With<PlayerSprite>, Without<MainCamera>)>;
+type PlayerTransformQuery<'w, 's> = Query<
+    'w,
+    's,
+    &'static mut Transform,
+    (
+        With<PlayerSprite>,
+        Without<ActorSprite>,
+        Without<PartyFollowerSprite>,
+        Without<MainCamera>,
+    ),
+>;
 type ActorTransformQuery<'w, 's> = Query<
     'w,
     's,
-    (&'static ActorSprite, &'static mut Transform),
-    (Without<PlayerSprite>, Without<MainCamera>),
+    (
+        &'static ActorSprite,
+        &'static mut Transform,
+        &'static mut Visibility,
+    ),
+    (
+        Without<PlayerSprite>,
+        Without<PartyFollowerSprite>,
+        Without<MainCamera>,
+    ),
+>;
+type FollowerTransformQuery<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static PartyFollowerSprite,
+        &'static mut Transform,
+        &'static mut Visibility,
+    ),
+    (
+        Without<PlayerSprite>,
+        Without<ActorSprite>,
+        Without<MainCamera>,
+    ),
 >;
 type MainCameraQuery<'w, 's> = Query<
     'w,
@@ -207,9 +288,26 @@ type MainCameraQuery<'w, 's> = Query<
         &'static mut Projection,
         &'static mut Transform,
     ),
-    With<MainCamera>,
+    (
+        With<MainCamera>,
+        Without<PlayerSprite>,
+        Without<ActorSprite>,
+        Without<PartyFollowerSprite>,
+    ),
 >;
 
+type ScreenFadeQuery<'w, 's> = Query<
+    'w,
+    's,
+    (&'static mut BackgroundColor, &'static mut Visibility),
+    (
+        With<ScreenFadeOverlay>,
+        Without<ActorSprite>,
+        Without<PartyFollowerSprite>,
+    ),
+>;
+
+#[allow(clippy::too_many_arguments)]
 fn sync_entities_and_camera(
     fixed_time: Res<Time<Fixed>>,
     settings: Res<SettingsState>,
@@ -217,34 +315,57 @@ fn sync_entities_and_camera(
     window_q: Query<&Window, With<PrimaryWindow>>,
     mut player_q: PlayerTransformQuery,
     mut actor_q: ActorTransformQuery,
+    mut follower_q: FollowerTransformQuery,
     mut camera_q: MainCameraQuery,
+    mut fade_q: ScreenFadeQuery,
 ) {
     let map = sim_res.sim.current_map();
     let tile_px = f32::from(map.tile_size);
     let map_w_px = f32::from(map.width) * tile_px;
     let map_h_px = f32::from(map.height) * tile_px;
+    let pacing = settings.settings.graphics.frame_pacing;
+    let overstep = fixed_time.overstep_fraction();
 
-    let (px, py) = match settings.settings.graphics.frame_pacing {
-        FramePacing::Snapped60Hz => {
-            let (x, y) = sim_res.sim.player_pos_px();
-            (x.round(), y.round())
-        }
-        FramePacing::Interpolated => sim_res
-            .sim
-            .player_pos_interpolated_px(fixed_time.overstep_fraction()),
-    };
+    let (px, py) = paced_coords(
+        pacing,
+        sim_res.sim.player_pos_px(),
+        sim_res.sim.player_pos_interpolated_px(overstep),
+    );
 
     if let Ok(mut transform) = player_q.single_mut() {
         transform.translation.x = px;
         transform.translation.y = map_h_px - py;
     }
 
-    for (sprite, mut transform) in &mut actor_q {
+    for (sprite, mut transform, mut visibility) in &mut actor_q {
         if let Some(actor) = sim_res.sim.actors().iter().find(|a| a.id == sprite.id) {
-            let (ax, ay) = actor.pos_px();
+            let (ax, ay) =
+                paced_coords(pacing, actor.pos_px(), actor.pos_interpolated_px(overstep));
             transform.translation.x = ax;
             transform.translation.y = map_h_px - ay;
+            *visibility = visibility_for(actor.visible);
         }
+    }
+
+    for (follower_sprite, mut transform, mut visibility) in &mut follower_q {
+        if let Some(follower) = sim_res.sim.followers().get(follower_sprite.index) {
+            let (fx, fy) = paced_coords(
+                pacing,
+                follower.pos_px(),
+                follower.pos_interpolated_px(overstep),
+            );
+            transform.translation.x = fx;
+            transform.translation.y = map_h_px - fy;
+            *visibility = Visibility::Inherited;
+        } else {
+            *visibility = Visibility::Hidden;
+        }
+    }
+
+    let fade_alpha = sim_res.sim.screen_effect().fade_alpha.clamp(0.0, 1.0);
+    for (mut bg, mut vis) in &mut fade_q {
+        bg.0 = Color::srgba(0.0, 0.0, 0.0, fade_alpha);
+        *vis = visibility_for(fade_alpha > 0.001);
     }
 
     let Ok(window) = window_q.single() else {
@@ -278,16 +399,21 @@ fn sync_entities_and_camera(
         };
     }
 
+    let (focus_x, focus_y) = sim_res
+        .sim
+        .camera_override()
+        .map(|c| (c.x_px, c.y_px))
+        .unwrap_or((px, py));
     let (cam_x, cam_y_top_down) = clamp_camera(
-        px,
-        py,
+        focus_x,
+        focus_y,
         map_w_px,
         map_h_px,
         metrics.logical_width,
         metrics.logical_height,
     );
     let cam_y = map_h_px - cam_y_top_down;
-    match settings.settings.graphics.frame_pacing {
+    match pacing {
         FramePacing::Snapped60Hz => {
             cam_tf.translation.x = cam_x.round();
             cam_tf.translation.y = cam_y.round();
@@ -296,6 +422,21 @@ fn sync_entities_and_camera(
             cam_tf.translation.x = cam_x;
             cam_tf.translation.y = cam_y;
         }
+    }
+}
+
+fn paced_coords(pacing: FramePacing, snapped: (f32, f32), interp: (f32, f32)) -> (f32, f32) {
+    match pacing {
+        FramePacing::Snapped60Hz => (snapped.0.round(), snapped.1.round()),
+        FramePacing::Interpolated => interp,
+    }
+}
+
+const fn visibility_for(visible: bool) -> Visibility {
+    if visible {
+        Visibility::Inherited
+    } else {
+        Visibility::Hidden
     }
 }
 

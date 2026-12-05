@@ -11,7 +11,7 @@
     "speaker": "Clockmaker",
     "lines": [
       "Still ticking smoothly at 60Hz!",
-      "Try inspecting the glowing brass monument to the west, or drop a mod pack on top of sandbox."
+      "Try inspecting the glowing brass monument to the west, or head east into Fairground Plaza."
     ]
   },
   "monument.locked": {
@@ -26,6 +26,34 @@
     "lines": [
       "The Brass Winding Key chimes in unison with the monument!",
       "A shimmering rift flickers across the square—Milestone 0 is alive."
+    ]
+  },
+  "fairground.welcome": {
+    "speaker": "Fairground Plaza",
+    "lines": [
+      "Lanterns sway beside the eastern Chronometer Arch.",
+      "Speak with Mina ahead to test party followers, scripted camera pans, and portal warps."
+    ]
+  },
+  "tinkerer.join": {
+    "speaker": "Mina",
+    "lines": [
+      "Rowan! That arch hums just like our workshop flywheel.",
+      "Let me walk alongside you—two sets of eyes will steady the resonance."
+    ]
+  },
+  "portal.dormant": {
+    "speaker": "Chronometer Arch",
+    "lines": [
+      "Twin gears sit idle behind a pale violet shimmer.",
+      "Perhaps Mina knows how to synchronize both coils."
+    ]
+  },
+  "portal.open": {
+    "speaker": "Chronometer Arch",
+    "lines": [
+      "Mina calibrates the secondary coil and light folds inward!",
+      "Stepping through the rift back toward Clockwork Square..."
     ]
   }
 }

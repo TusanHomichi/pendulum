@@ -570,33 +570,33 @@
           "tile": 3
         },
         {
-          "tile": 2
+          "tile": 3
         },
         {
-          "tile": 2
+          "tile": 3
         },
         {
-          "tile": 2
+          "tile": 3
         },
         {
-          "tile": 2
+          "tile": 3
         },
         {
-          "tile": 2
+          "tile": 3
         },
         {
-          "tile": 2
+          "tile": 3
         },
         {
-          "tile": 1
+          "tile": 3
+        },
+        {
+          "tile": 3
         },
         {
           "tile": 4
         },
         {
-          "tile": 4
-        },
-        {
           "tile": 1
         },
         {
@@ -642,28 +642,28 @@
           "tile": 3
         },
         {
-          "tile": 2
+          "tile": 3
         },
         {
-          "tile": 2
+          "tile": 3
         },
         {
-          "tile": 2
+          "tile": 3
         },
         {
-          "tile": 2
+          "tile": 3
         },
         {
-          "tile": 2
+          "tile": 3
         },
         {
-          "tile": 2
+          "tile": 3
         },
         {
-          "tile": 1
+          "tile": 3
         },
         {
-          "tile": 4
+          "tile": 3
         },
         {
           "tile": 4
@@ -3693,31 +3693,31 @@
     false,
     false,
     false,
-    true,
-    true,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
     false,
     true,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
     true,
     false,
     false,
@@ -3893,9 +3893,31 @@
       "tile_x": 12,
       "tile_y": 10,
       "facing": "up"
+    },
+    {
+      "id": "from_fairground",
+      "tile_x": 21,
+      "tile_y": 7,
+      "facing": "left"
+    },
+    {
+      "id": "from_portal",
+      "tile_x": 6,
+      "tile_y": 9,
+      "facing": "down"
     }
   ],
-  "exits": [],
+  "exits": [
+    {
+      "id": "to_fairground",
+      "tile_x": 23,
+      "tile_y": 7,
+      "width": 1,
+      "height": 2,
+      "target_map": "fairground_plaza",
+      "target_spawn": "from_square"
+    }
+  ],
   "actors": [
     {
       "id": "clockmaker",
