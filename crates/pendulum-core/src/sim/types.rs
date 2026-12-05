@@ -391,6 +391,14 @@ pub enum SimError {
     },
     #[error("character '{0}' in save does not exist in loaded database")]
     UnknownCharacter(String),
+    #[error("item '{0}' in save does not exist in loaded database")]
+    UnknownItem(String),
+    #[error("character '{character}' cannot equip '{item}' in {slot} slot")]
+    InvalidEquipment {
+        character: String,
+        item: String,
+        slot: &'static str,
+    },
 }
 
 pub(crate) const fn tile_center_subpx(tile: i32, tile_px: i32) -> i32 {

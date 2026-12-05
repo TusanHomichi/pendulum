@@ -10,7 +10,7 @@ use serde::de::DeserializeOwned;
 use thiserror::Error;
 
 use crate::script::{ScriptError, ScriptOp, ScriptProgram};
-use crate::sim::EquipmentSlot;
+use crate::sim::can_character_equip;
 
 #[derive(Debug, Error)]
 pub enum ContentError {
@@ -42,7 +42,7 @@ pub enum ContentError {
     MissingTech { character: String, tech: String },
     #[error("character '{character}' references missing starting equipment '{item}'")]
     MissingStartingEquipment { character: String, item: String },
-    #[error("character '{character}' starting equipment '{item}' is not equippable")]
+    #[error("character '{character}' cannot equip starting equipment '{item}'")]
     InvalidStartingEquipment { character: String, item: String },
     #[error("enemy '{enemy}' references missing item '{item}'")]
     MissingDropItem { enemy: String, item: String },
@@ -205,7 +205,7 @@ impl ContentStack {
                         item: item_id.clone(),
                     });
                 };
-                if EquipmentSlot::from_item_kind(item.kind).is_none() {
+                if !can_character_equip(item, char_id) {
                     return Err(ContentError::InvalidStartingEquipment {
                         character: char_id.clone(),
                         item: item_id.clone(),
@@ -818,6 +818,64 @@ mod tests {
             "unexpected error: {err:?}"
         );
         let _ = fs::remove_dir_all(&mod_invalid);
+    }
+
+    #[test]
+    fn rejects_character_with_user_restricted_starting_equipment() {
+        let base_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join("packs/sandbox");
+
+        let mod_dir = temp_dir("restricted-start-equip");
+        fs::create_dir_all(mod_dir.join("data")).unwrap();
+        fs::write(
+            mod_dir.join("pack.json"),
+            r#"{
+              "id": "restricted_start_equip_mod",
+              "name": "Restricted Start Equip Mod",
+              "version": "0.1.0",
+              "author": "Test",
+              "dependencies": ["sandbox"]
+            }"#,
+        )
+        .unwrap();
+        fs::write(
+            mod_dir.join("data/characters.json"),
+            r#"{
+              "hero.traveler": {
+                "name": "Rowan",
+                "sprite": "sprites/traveler",
+                "base_stats": {
+                  "hp": 96,
+                  "mp": 14,
+                  "power": 12,
+                  "speed": 12,
+                  "magic": 8,
+                  "defense": 10,
+                  "magic_defense": 8
+                },
+                "starting_techs": ["tech.whirlwind"],
+                "starting_equipment": ["item.spark_wrench"]
+              }
+            }"#,
+        )
+        .unwrap();
+
+        let stack = ContentStack::mount([&base_dir, &mod_dir]).expect("mount stack");
+        let err = stack
+            .load_database()
+            .expect_err("user-restricted starting_equipment must fail database load");
+        assert!(
+            matches!(
+                err,
+                ContentError::InvalidStartingEquipment {
+                    ref character,
+                    ref item
+                } if character == "hero.traveler" && item == "item.spark_wrench"
+            ),
+            "unexpected error: {err:?}"
+        );
+        let _ = fs::remove_dir_all(&mod_dir);
     }
 
     #[test]

@@ -13,6 +13,7 @@ use crate::battle::{
 use crate::script::{ScriptHandlerKind, ScriptOp};
 use crate::vfs::GameDatabase;
 
+pub(crate) use rpg::can_character_equip;
 pub use types::{
     ActiveDialogue, ActiveShop, ActorState, CameraOverride, CharacterStatusView, Direction,
     EquipmentLoadout, EquipmentSlot, InputFrame, PartyFollower, PartyVitals, RpgActionError,
@@ -309,7 +310,12 @@ impl WorldSim {
         self.prev_player_y_subpx = save.player_y_subpx;
         self.facing = save.facing;
         self.flags = save.flags.clone();
-        self.inventory = save.inventory.clone();
+        self.inventory = save
+            .inventory
+            .iter()
+            .filter(|&(_, &count)| count > 0)
+            .map(|(id, &count)| (id.clone(), count))
+            .collect();
         self.gold = save.gold;
         self.party_vitals = save.party_vitals.clone();
         self.equipment = save.equipment.clone();
@@ -864,9 +870,38 @@ pub(crate) fn validate_save_for_db(save: &SaveData, db: &GameDatabase) -> Result
     if !db.maps.contains_key(&save.map_id) {
         return Err(SimError::UnknownMap(save.map_id.clone()));
     }
-    for char_id in save.party.iter().chain(save.roster.iter()) {
+    for char_id in save
+        .party
+        .iter()
+        .chain(save.roster.iter())
+        .chain(save.party_vitals.keys())
+        .chain(save.equipment.keys())
+    {
         if !db.characters.contains_key(char_id) {
             return Err(SimError::UnknownCharacter(char_id.clone()));
+        }
+    }
+    for item_id in save.inventory.keys() {
+        if !db.items.contains_key(item_id) {
+            return Err(SimError::UnknownItem(item_id.clone()));
+        }
+    }
+    for (char_id, loadout) in &save.equipment {
+        for slot in EquipmentSlot::ALL {
+            if let Some(item_id) = loadout.get(slot) {
+                let Some(item) = db.items.get(item_id) else {
+                    return Err(SimError::UnknownItem(item_id.to_string()));
+                };
+                if EquipmentSlot::from_item_kind(item.kind) != Some(slot)
+                    || !can_character_equip(item, char_id)
+                {
+                    return Err(SimError::InvalidEquipment {
+                        character: char_id.clone(),
+                        item: item_id.to_string(),
+                        slot: slot.label(),
+                    });
+                }
+            }
         }
     }
     Ok(())

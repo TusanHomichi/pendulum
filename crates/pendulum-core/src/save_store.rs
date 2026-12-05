@@ -333,4 +333,92 @@ mod tests {
 
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn rejects_save_with_missing_or_invalid_items_without_mutating_sim() {
+        let pack = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join("packs/sandbox");
+        let stack = ContentStack::mount([&pack]).expect("mount sandbox");
+        let db = stack.load_database().expect("load sandbox db");
+        let mut sim = WorldSim::new(db.clone()).expect("boot sim");
+        let baseline_gold = sim.gold();
+        let baseline_equip = sim.equipment("hero.traveler");
+
+        let dir = temp_save_dir("item-compat");
+        let store = SaveStore::new(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        // Case A: removed inventory item in save.
+        let mut missing_inv_save = sim.to_save_data();
+        missing_inv_save
+            .inventory
+            .insert("item.removed_relic".to_string(), 2);
+        missing_inv_save.gold = 999;
+        fs::write(
+            store.slot_path(1).unwrap(),
+            serde_json::to_string(&missing_inv_save).unwrap(),
+        )
+        .unwrap();
+        let err = store
+            .load_slot(1, &mut sim)
+            .expect_err("missing inventory item must be rejected before restore");
+        assert!(matches!(
+            err,
+            SaveStoreError::Sim(SimError::UnknownItem(ref id)) if id == "item.removed_relic"
+        ));
+        assert!(!store.list_slots(&db)[0].compatible);
+        assert_eq!(sim.gold(), baseline_gold);
+        assert_eq!(sim.item_count("item.removed_relic"), 0);
+
+        // Case B: removed equipped item in save.
+        let mut missing_equip_save = sim.to_save_data();
+        missing_equip_save
+            .equipment
+            .get_mut("hero.traveler")
+            .expect("traveler equipment")
+            .weapon = Some("item.removed_blade".to_string());
+        fs::write(
+            store.slot_path(2).unwrap(),
+            serde_json::to_string(&missing_equip_save).unwrap(),
+        )
+        .unwrap();
+        let err = store
+            .load_slot(2, &mut sim)
+            .expect_err("missing equipped item must be rejected before restore");
+        assert!(matches!(
+            err,
+            SaveStoreError::Sim(SimError::UnknownItem(ref id)) if id == "item.removed_blade"
+        ));
+        assert!(!store.list_slots(&db)[1].compatible);
+        assert_eq!(sim.equipment("hero.traveler"), baseline_equip);
+
+        // Case C: equipped item restricted to another character.
+        let mut invalid_equip_save = sim.to_save_data();
+        invalid_equip_save
+            .equipment
+            .get_mut("hero.traveler")
+            .expect("traveler equipment")
+            .weapon = Some("item.spark_wrench".to_string());
+        fs::write(
+            store.slot_path(3).unwrap(),
+            serde_json::to_string(&invalid_equip_save).unwrap(),
+        )
+        .unwrap();
+        let err = store
+            .load_slot(3, &mut sim)
+            .expect_err("user-restricted equipped item must be rejected before restore");
+        assert!(matches!(
+            err,
+            SaveStoreError::Sim(SimError::InvalidEquipment {
+                ref character,
+                ref item,
+                slot: "Weapon",
+            }) if character == "hero.traveler" && item == "item.spark_wrench"
+        ));
+        assert!(!store.list_slots(&db)[2].compatible);
+        assert_eq!(sim.equipment("hero.traveler"), baseline_equip);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

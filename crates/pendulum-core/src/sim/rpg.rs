@@ -22,6 +22,9 @@ impl WorldSim {
                 let Some(item) = self.db.items.get(item_id) else {
                     continue;
                 };
+                if !can_character_equip(item, char_id) {
+                    continue;
+                }
                 if let Some(slot) = EquipmentSlot::from_item_kind(item.kind) {
                     let slot_ref = loadout.get_mut(slot);
                     if slot_ref.is_none() {
@@ -131,7 +134,24 @@ impl WorldSim {
                 return Err(RpgActionError::NoEffect);
             }
             vitals.hp = u32::from(item_def.power.max(1)).min(vitals.max_hp);
-            format!("{target_name} revived with {} HP!", vitals.hp)
+            let mp_gain = if item_def.mp_restore > 0 {
+                vitals
+                    .mp
+                    .saturating_add(item_def.mp_restore)
+                    .min(vitals.max_mp)
+                    - vitals.mp
+            } else {
+                0
+            };
+            vitals.mp = vitals.mp.saturating_add(mp_gain);
+            if mp_gain > 0 {
+                format!(
+                    "{target_name} revived with {} HP and recovered {mp_gain} MP!",
+                    vitals.hp
+                )
+            } else {
+                format!("{target_name} revived with {} HP!", vitals.hp)
+            }
         } else {
             if vitals.hp == 0 {
                 return Err(RpgActionError::TargetKnockedOut);
@@ -510,7 +530,7 @@ impl WorldSim {
     }
 }
 
-fn can_character_equip(item: &ItemDef, char_id: &str) -> bool {
+pub(crate) fn can_character_equip(item: &ItemDef, char_id: &str) -> bool {
     EquipmentSlot::from_item_kind(item.kind).is_some()
         && (item.equip_users.is_empty() || item.equip_users.iter().any(|id| id == char_id))
 }
@@ -609,6 +629,19 @@ mod tests {
                 power: 80,
                 revive: true,
                 description: "Revives fallen ally.".to_string(),
+                ..ItemDef::default()
+            },
+        );
+        items.insert(
+            "item.phoenix_elixir".to_string(),
+            ItemDef {
+                name: "Phoenix Elixir".to_string(),
+                kind: ItemKind::Consumable,
+                price: 250,
+                power: 80,
+                mp_restore: 10,
+                revive: true,
+                description: "Revives fallen ally and restores 10 MP.".to_string(),
                 ..ItemDef::default()
             },
         );
@@ -974,5 +1007,26 @@ mod tests {
         assert_eq!(sim.item_count("item.wood_sword"), MAX_ITEM_STACK);
         assert_eq!(sim.item_count("item.steel_sword"), 1);
         assert!(sim.queued_sfx.iter().any(|s| s == "sfx.buzzer"));
+    }
+
+    #[test]
+    fn field_revive_consumable_also_restores_mp() {
+        let mut sim = WorldSim::new(test_db()).expect("boot sim");
+        sim.inventory.insert("item.phoenix_elixir".to_string(), 1);
+        {
+            let v = sim.party_vitals.get_mut("pc_2").expect("pc_2 vitals");
+            v.hp = 0;
+            v.mp = 4;
+        }
+
+        let msg = sim
+            .use_field_item("item.phoenix_elixir", "pc_2")
+            .expect("revive and restore MP");
+        assert!(msg.contains("80 HP"), "unexpected msg: {msg}");
+        assert!(msg.contains("10 MP"), "unexpected msg: {msg}");
+        let v = sim.party_vitals("pc_2").expect("pc_2 vitals");
+        assert_eq!(v.hp, 80);
+        assert_eq!(v.mp, 14);
+        assert_eq!(sim.item_count("item.phoenix_elixir"), 0);
     }
 }
