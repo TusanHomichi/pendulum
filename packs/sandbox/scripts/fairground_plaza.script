@@ -9,6 +9,9 @@ handler init("fairground_plaza") {
   if flag("beetle_cleared") {
     set_actor_visible("beetle_patrol", false)
   }
+  if flag("sentinel_cleared") {
+    set_actor_visible("sentinel_guardian", false)
+  }
 }
 
 handler touch("welcome_mat") {
@@ -61,5 +64,15 @@ handler activate("portal_arch") {
     warp("clockwork_square", "from_portal")
   } else {
     say("portal.dormant")
+  }
+}
+
+handler activate("sentinel_guardian") {
+  if not flag("sentinel_cleared") {
+    say("sentinel.challenge")
+    start_battle("sentinel_boss", "enemy.sentinel_node", "enemy.sentinel_core", "enemy.sentinel_node")
+    set_actor_visible("sentinel_guardian", false)
+    set_flag("sentinel_cleared", true)
+    say("sentinel.victory")
   }
 }

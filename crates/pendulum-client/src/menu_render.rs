@@ -1,5 +1,5 @@
-use pendulum_core::{EquipmentSlot, WorldSim};
-use pendulum_schema::CharacterStats;
+use pendulum_core::{EquipmentSlot, WorldSim, tech_participant_mp_cost};
+use pendulum_schema::{CharacterStats, TechKind};
 
 use crate::menu_state::{
     FieldMenuState, MenuFocus, MenuTab, PartyChoice, ShopTab, ShopUiState, clamp_idx, party_choices,
@@ -253,10 +253,61 @@ fn render_techs_tab(menu: &FieldMenuState, sim: &WorldSim) -> String {
         for (idx, tech_id) in techs.iter().enumerate() {
             let marker = if sel_tech == Some(idx) { ">" } else { " " };
             if let Some(t) = sim.db().techs.get(tech_id) {
-                let kind_tag = if t.is_heal { "Heal" } else { "Battle" };
+                let kind_tag = if t.is_heal {
+                    "Heal"
+                } else if t.targets_allies {
+                    "Buff"
+                } else {
+                    "Battle"
+                };
                 lines.push(format!(
                     "{marker} {:<16} {:>2} MP  [{kind_tag}]  {}",
                     t.name, t.mp_cost, t.description
+                ));
+            }
+        }
+    }
+
+    let current_tp = sim.party_vitals(hero_id).map_or(0, |v| v.tech_points);
+    for (tech_id, tp_req, unlocked) in sim.character_learnable_progress(hero_id) {
+        if !unlocked && let Some(t) = sim.db().techs.get(&tech_id) {
+            lines.push(format!(
+                "  Next Tech: {} (requires {tp_req} TP; current {current_tp} TP)",
+                t.name
+            ));
+        }
+    }
+
+    let combos = sim.active_party_combo_techs();
+    if !combos.is_empty() {
+        lines.push(String::new());
+        lines.push("Active Party Combos:".to_string());
+        for combo_id in combos {
+            if let Some(t) = sim.db().techs.get(&combo_id) {
+                let kind_badge = match t.kind {
+                    TechKind::Dual => "DUAL",
+                    TechKind::Triple => "TRIPLE",
+                    TechKind::Single => "SINGLE",
+                };
+                let actors: Vec<&str> = t
+                    .participants
+                    .iter()
+                    .map(|id| {
+                        sim.db()
+                            .characters
+                            .get(id)
+                            .map_or(id.as_str(), |c| c.name.as_str())
+                    })
+                    .collect();
+                let costs: Vec<String> = (0..t.participants.len())
+                    .map(|idx| tech_participant_mp_cost(t, idx).to_string())
+                    .collect();
+                lines.push(format!(
+                    "  [{kind_badge}] {} ({} | {} MP) - {}",
+                    t.name,
+                    actors.join("+"),
+                    costs.join("+"),
+                    t.description
                 ));
             }
         }

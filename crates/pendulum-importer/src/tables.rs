@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 
 use pendulum_schema::{
-    AoeGeometry, CharacterDef, CharacterStats, EnemyDef, ItemDef, ItemKind, RecordEntry,
-    RecordTable, ShopDef, TechDef, TechKind,
+    AoeGeometry, CharacterDef, CharacterStats, Element, EnemyDef, ItemDef, ItemKind, MultipartRole,
+    RecordEntry, RecordTable, ShopDef, TechDef, TechKind,
 };
 
 use crate::export::ImportError;
@@ -89,6 +89,7 @@ pub fn extract_characters(rom: &RomImage) -> Result<RecordTable<CharacterDef>, I
                     magic_defense: u16::from(c[17]),
                 },
                 starting_techs: vec![format!("tech_{:03}", i * 8 + 1)],
+                learnable_techs: Vec::new(),
                 starting_equipment,
             }),
         );
@@ -191,29 +192,35 @@ pub fn extract_techs(
         let targeting = rom.slice(TECH_TARGETING_OFFSET + idx * 2, 2)?;
         let aoe = decode_aoe_geometry(targeting[0], targeting[1]);
 
-        let (kind, participants, mp_cost) = match idx {
+        let (kind, participants, required_techs, participant_mp_costs, mp_cost) = match idx {
             1..=56 => {
                 let pc = (idx - 1) / 8;
                 let mp = u16::from(rom.read_u8(TECH_MP_OFFSET + idx)?);
-                (TechKind::Single, vec![format!("pc_{pc}")], mp)
+                (
+                    TechKind::Single,
+                    vec![format!("pc_{pc}")],
+                    Vec::new(),
+                    vec![mp],
+                    mp,
+                )
             }
             57..=101 => {
                 let group = (idx - 57) / 3;
                 let mask = rom.read_u8(TECH_MENU_GROUPS_OFFSET + 7 + group)?;
                 let pcs = bits_to_pc_indices(mask);
                 let slots = rom.slice(TECH_COMBO_REQS_OFFSET + (idx - 57) * 3, 2)?;
-                let mp = combo_mp_cost(rom, &pcs, slots)?;
+                let (required, per_mp, mp) = combo_requirements(rom, &pcs, slots)?;
                 let participants = pcs.into_iter().map(|pc| format!("pc_{pc}")).collect();
-                (TechKind::Dual, participants, mp)
+                (TechKind::Dual, participants, required, per_mp, mp)
             }
             _ => {
                 let group = idx - 102;
                 let mask = rom.read_u8(TECH_MENU_GROUPS_OFFSET + 22 + group)?;
                 let pcs = bits_to_pc_indices(mask);
                 let slots = rom.slice(TECH_COMBO_REQS_OFFSET + (idx - 57) * 3, 3)?;
-                let mp = combo_mp_cost(rom, &pcs, slots)?;
+                let (required, per_mp, mp) = combo_requirements(rom, &pcs, slots)?;
                 let participants = pcs.into_iter().map(|pc| format!("pc_{pc}")).collect();
-                (TechKind::Triple, participants, mp)
+                (TechKind::Triple, participants, required, per_mp, mp)
             }
         };
 
@@ -228,8 +235,14 @@ pub fn extract_techs(
                 power,
                 aoe,
                 participants,
+                required_techs,
+                participant_mp_costs,
+                element: Element::Physical,
+                inflicts_status: Vec::new(),
+                cures_status: Vec::new(),
                 description,
                 is_heal: false,
+                targets_allies: false,
             }),
         );
     }
@@ -281,8 +294,12 @@ pub fn extract_enemies(rom: &RomImage) -> Result<RecordTable<EnemyDef>, ImportEr
                 tech_points: u16::from(rewards[6]),
                 drop_item,
                 charm_item,
+                elemental_affinities: BTreeMap::new(),
+                status_immunities: Vec::new(),
                 ai_script: None,
                 multipart_group: None,
+                multipart_role: MultipartRole::Standard,
+                protected_while_parts_alive: false,
             }),
         );
     }
@@ -358,15 +375,27 @@ fn bits_to_pc_indices(mask: u8) -> Vec<usize> {
         .collect()
 }
 
-fn combo_mp_cost(rom: &RomImage, pcs: &[usize], slots: &[u8]) -> Result<u16, ImportError> {
+fn combo_requirements(
+    rom: &RomImage,
+    pcs: &[usize],
+    slots: &[u8],
+) -> Result<(Vec<String>, Vec<u16>, u16), ImportError> {
+    let mut required = Vec::new();
+    let mut per_mp = Vec::with_capacity(pcs.len());
     let mut total = 0u16;
-    for (&pc, &slot) in pcs.iter().zip(slots.iter()) {
+    for (idx, &pc) in pcs.iter().enumerate() {
+        let slot = slots.get(idx).copied().unwrap_or(0xFF);
         if (1..=8).contains(&slot) {
             let single_idx = pc * 8 + usize::from(slot);
-            total = total.saturating_add(u16::from(rom.read_u8(TECH_MP_OFFSET + single_idx)?));
+            let mp = u16::from(rom.read_u8(TECH_MP_OFFSET + single_idx)?);
+            required.push(format!("tech_{single_idx:03}"));
+            per_mp.push(mp);
+            total = total.saturating_add(mp);
+        } else {
+            per_mp.push(0);
         }
     }
-    Ok(total)
+    Ok((required, per_mp, total))
 }
 
 #[cfg(test)]

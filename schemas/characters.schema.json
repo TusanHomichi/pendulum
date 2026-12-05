@@ -14,6 +14,13 @@
         "base_stats": {
           "$ref": "#/$defs/CharacterStats"
         },
+        "learnable_techs": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/TechLearnEntry"
+          }
+        },
         "level": {
           "type": "integer",
           "format": "uint8",
@@ -121,6 +128,25 @@
         {
           "$ref": "#/$defs/CharacterDef"
         }
+      ]
+    },
+    "TechLearnEntry": {
+      "description": "Playable party member learning progression entry.",
+      "type": "object",
+      "properties": {
+        "tech_id": {
+          "type": "string"
+        },
+        "tp_required": {
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        }
+      },
+      "required": [
+        "tech_id",
+        "tp_required"
       ]
     }
   }

@@ -806,7 +806,7 @@ impl WorldSim {
         self.gold = self.gold.saturating_add(rewards.gold);
         for item_id in &rewards.items {
             let entry = self.inventory.entry(item_id.clone()).or_insert(0);
-            *entry = entry.saturating_add(1);
+            *entry = entry.saturating_add(1).min(99);
         }
 
         for member in &battle.party {
@@ -1263,6 +1263,7 @@ mod tests {
             entry_spawn: Some("default".to_string()),
             characters: BTreeMap::new(),
             enemies: BTreeMap::new(),
+            enemy_ai: BTreeMap::new(),
             techs: BTreeMap::new(),
             items: BTreeMap::new(),
             shops: BTreeMap::new(),
@@ -1625,6 +1626,201 @@ mod tests {
                 .iter()
                 .find(|a| a.id == "warden")
                 .expect("warden actor after save restore")
+                .visible
+        );
+    }
+
+    #[test]
+    fn sandbox_sentinel_multipart_boss_combo_and_tp_learning_flow() {
+        let pack = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join("packs/sandbox");
+        let stack = ContentStack::mount([&pack]).expect("mount sandbox");
+        let db = stack.load_database().expect("load sandbox db");
+        let mut sim = WorldSim::new(db.clone()).expect("boot sandbox sim");
+
+        // Prepare 3-hero active party in Fairground Plaza via SaveData.
+        let mut save = sim.to_save_data();
+        save.map_id = "fairground_plaza".to_string();
+        save.player_x_subpx = tile_center_subpx(18, 16);
+        save.player_y_subpx = tile_center_subpx(11, 16);
+        save.facing = Direction::Down;
+        save.party = vec![
+            "hero.traveler".to_string(),
+            "hero.tinkerer".to_string(),
+            "hero.warden".to_string(),
+        ];
+        save.roster = save.party.clone();
+        sim.restore_save(&save).expect("restore near sentinel");
+        assert_eq!(
+            sim.active_party_combo_techs(),
+            vec![
+                "tech.bulwark_surge",
+                "tech.pendulum_convergence",
+                "tech.volt_cyclone"
+            ]
+        );
+
+        // Activate Chronos Sentinel at (18, 12).
+        sim.tick(InputFrame {
+            confirm_pressed: true,
+            ..InputFrame::default()
+        });
+        assert_eq!(
+            sim.active_dialogue().expect("challenge line").dialogue_id,
+            "sentinel.challenge"
+        );
+        sim.tick(InputFrame {
+            confirm_pressed: true,
+            ..InputFrame::default()
+        });
+        let battle = sim.active_battle().expect("sentinel boss started");
+        assert_eq!(battle.enemies.len(), 3);
+        assert_eq!(battle.enemies[1].name, "Chronos Sentinel");
+
+        // Hold turns in Command until all 3 heroes reach ATB_MAX, then unleash Pendulum Convergence.
+        let mut saw_combo = false;
+        for _ in 0..1_200 {
+            let Some(battle) = sim.active_battle() else {
+                break;
+            };
+            match &battle.phase {
+                crate::battle::BattlePhase::ActionAnim { label, .. } => {
+                    if label == "Pendulum Convergence" {
+                        saw_combo = true;
+                    }
+                    sim.tick(InputFrame::default());
+                }
+                crate::battle::BattlePhase::Victory { .. } => {
+                    sim.tick(InputFrame {
+                        confirm_pressed: true,
+                        ..InputFrame::default()
+                    });
+                    break;
+                }
+                crate::battle::BattlePhase::Active => match &battle.menu {
+                    Some(crate::battle::BattleMenuFocus::Command { selected }) => {
+                        let ready_for_combo = battle.active_turn_party_idx.is_some_and(|p| {
+                            battle.can_cast_tech(p, "tech.pendulum_convergence", sim.db())
+                        });
+                        if ready_for_combo {
+                            if *selected == 1 {
+                                sim.tick(InputFrame {
+                                    confirm_pressed: true,
+                                    ..InputFrame::default()
+                                });
+                            } else {
+                                sim.tick(InputFrame {
+                                    move_y: 1,
+                                    ..InputFrame::default()
+                                });
+                            }
+                        } else {
+                            sim.tick(InputFrame::default());
+                        }
+                    }
+                    Some(crate::battle::BattleMenuFocus::TechSelect { selected }) => {
+                        let p_idx = battle.active_turn_party_idx.unwrap_or(0);
+                        let list = battle.selectable_techs(p_idx, sim.db());
+                        let target_pos = list
+                            .iter()
+                            .position(|t| t == "tech.pendulum_convergence")
+                            .unwrap_or(0);
+                        if *selected == target_pos {
+                            sim.tick(InputFrame {
+                                confirm_pressed: true,
+                                ..InputFrame::default()
+                            });
+                        } else {
+                            sim.tick(InputFrame {
+                                move_y: 1,
+                                ..InputFrame::default()
+                            });
+                        }
+                    }
+                    Some(crate::battle::BattleMenuFocus::TargetEnemy {
+                        selected_enemy, ..
+                    }) => {
+                        if battle
+                            .enemies
+                            .get(*selected_enemy)
+                            .is_some_and(|e| e.def_id == "enemy.sentinel_core" && e.is_alive())
+                            || !battle
+                                .enemies
+                                .iter()
+                                .any(|e| e.def_id == "enemy.sentinel_core" && e.is_alive())
+                        {
+                            sim.tick(InputFrame {
+                                confirm_pressed: true,
+                                ..InputFrame::default()
+                            });
+                        } else {
+                            sim.tick(InputFrame {
+                                move_y: 1,
+                                ..InputFrame::default()
+                            });
+                        }
+                    }
+                    _ => sim.tick(InputFrame::default()),
+                },
+                _ => sim.tick(InputFrame::default()),
+            }
+        }
+        assert!(
+            saw_combo,
+            "battle should execute Pendulum Convergence combo"
+        );
+
+        assert!(
+            sim.active_battle().is_none(),
+            "sentinel battle should conclude"
+        );
+        assert!(sim.flag("sentinel_cleared"));
+        assert_eq!(
+            sim.active_dialogue().expect("victory line").dialogue_id,
+            "sentinel.victory"
+        );
+        assert!(sim.item_count("item.panacea") >= 1);
+        assert!(
+            sim.character_techs("hero.traveler")
+                .iter()
+                .any(|t| t == "tech.chrono_slash")
+        );
+        assert!(
+            sim.character_techs("hero.tinkerer")
+                .iter()
+                .any(|t| t == "tech.stasis_field")
+        );
+        assert!(
+            sim.character_techs("hero.warden")
+                .iter()
+                .any(|t| t == "tech.aegis_ward")
+        );
+        assert!(
+            !sim.actors()
+                .iter()
+                .find(|a| a.id == "sentinel_guardian")
+                .expect("sentinel actor")
+                .visible
+        );
+
+        let cleared_save = sim.to_save_data();
+        let mut reloaded = WorldSim::new(db).expect("boot reload");
+        reloaded
+            .restore_save(&cleared_save)
+            .expect("restore cleared save");
+        assert!(
+            reloaded
+                .character_techs("hero.traveler")
+                .iter()
+                .any(|t| t == "tech.chrono_slash")
+        );
+        assert!(
+            !reloaded
+                .actors()
+                .iter()
+                .find(|a| a.id == "sentinel_guardian")
+                .expect("sentinel actor after save restore")
                 .visible
         );
     }

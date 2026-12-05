@@ -63,6 +63,17 @@
         "magic_defense"
       ]
     },
+    "ElementAffinity": {
+      "description": "Target response to a combat element.",
+      "type": "string",
+      "enum": [
+        "normal",
+        "weak",
+        "resist",
+        "immune",
+        "absorb"
+      ]
+    },
     "EnemyDef": {
       "description": "Enemy definition (`data/enemies.json`).",
       "type": "object",
@@ -87,6 +98,28 @@
             "null"
           ],
           "default": null
+        },
+        "elemental_affinities": {
+          "type": "object",
+          "properties": {
+            "fire": {
+              "$ref": "#/$defs/ElementAffinity"
+            },
+            "lightning": {
+              "$ref": "#/$defs/ElementAffinity"
+            },
+            "physical": {
+              "$ref": "#/$defs/ElementAffinity"
+            },
+            "shadow": {
+              "$ref": "#/$defs/ElementAffinity"
+            },
+            "water": {
+              "$ref": "#/$defs/ElementAffinity"
+            }
+          },
+          "additionalProperties": false,
+          "default": {}
         },
         "exp": {
           "type": "integer",
@@ -113,14 +146,29 @@
           ],
           "default": null
         },
+        "multipart_role": {
+          "$ref": "#/$defs/MultipartRole",
+          "default": "standard"
+        },
         "name": {
           "type": "string"
+        },
+        "protected_while_parts_alive": {
+          "type": "boolean",
+          "default": false
         },
         "sprite": {
           "type": "string"
         },
         "stats": {
           "$ref": "#/$defs/CharacterStats"
+        },
+        "status_immunities": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/StatusEffect"
+          }
         },
         "tech_points": {
           "type": "integer",
@@ -136,6 +184,15 @@
         "exp",
         "gold",
         "tech_points"
+      ]
+    },
+    "MultipartRole": {
+      "description": "Multi-part boss structural role linking core and appendage segments.",
+      "type": "string",
+      "enum": [
+        "standard",
+        "core",
+        "part"
       ]
     },
     "RecordEntry": {
@@ -155,6 +212,22 @@
         {
           "$ref": "#/$defs/EnemyDef"
         }
+      ]
+    },
+    "StatusEffect": {
+      "description": "Combat status ailments and buffs shared by items, techs, and battle rules.",
+      "type": "string",
+      "enum": [
+        "poison",
+        "sleep",
+        "stop",
+        "slow",
+        "haste",
+        "blind",
+        "protect",
+        "barrier",
+        "chaos",
+        "lock"
       ]
     }
   }

@@ -1,13 +1,17 @@
 mod actions;
+mod ai;
+pub mod status;
 pub mod types;
 
 use std::collections::BTreeMap;
 
-use pendulum_schema::{CharacterDef, CharacterStats, ItemDef, ItemKind, MapDef};
+use pendulum_schema::{CharacterDef, CharacterStats, ItemDef, ItemKind, MapDef, MultipartRole};
 
 use crate::sim::{Direction, EquipmentLoadout, InputFrame, PartyVitals, SUBPIXELS_PER_PIXEL};
 use crate::vfs::GameDatabase;
 
+pub use actions::{learned_single_techs, tech_participant_mp_cost, unlocked_combo_techs};
+pub use status::status_short_label;
 pub use types::{
     ACTION_ANIM_TICKS, ATB_MAX, BATTLE_INTRO_TICKS, BattleCombatant, BattleError, BattleMenuFocus,
     BattleMode, BattlePhase, BattleRewards, BattleTickOutcome, CombatantSide, DamagePopup,
@@ -209,6 +213,12 @@ impl BattleState {
             } else {
                 vitals.hp.min(stats.hp)
             };
+            let mut techs = def.starting_techs.clone();
+            for learned in learned_single_techs(def, vitals.tech_points, &db.techs) {
+                if !techs.contains(&learned) {
+                    techs.push(learned);
+                }
+            }
             party.push(BattleCombatant {
                 id: format!("party_{idx}"),
                 def_id: char_id.clone(),
@@ -237,11 +247,22 @@ impl BattleState {
                 start_x_subpx: sx,
                 start_y_subpx: sy,
                 tint,
-                techs: def.starting_techs.clone(),
+                techs,
                 exp_reward: 0,
                 gold_reward: 0,
                 tp_reward: 0,
                 drop_item: None,
+                statuses: BTreeMap::new(),
+                poison_tick_accum: 0,
+                elemental_affinities: BTreeMap::new(),
+                status_immunities: Vec::new(),
+                ai_script: None,
+                multipart_group: None,
+                multipart_role: MultipartRole::Standard,
+                protected_while_parts_alive: false,
+                ai_turns_taken: 0,
+                rule_cooldowns: BTreeMap::new(),
+                counter_cooldowns: BTreeMap::new(),
             });
         }
 
@@ -268,8 +289,10 @@ impl BattleState {
                 enemy_center_x + perp_x * offset,
                 enemy_center_y + perp_y * offset,
             );
-            let display_name = if enemy_ids.len() > 1 {
-                let suffix = (b'A' + (idx as u8 % 26)) as char;
+            let total_of_id = enemy_ids.iter().filter(|id| *id == enemy_id).count();
+            let display_name = if total_of_id > 1 {
+                let occ = enemy_ids[..idx].iter().filter(|id| *id == enemy_id).count();
+                let suffix = (b'A' + (occ as u8 % 26)) as char;
                 format!("{} {suffix}", def.name)
             } else {
                 def.name.clone()
@@ -307,6 +330,17 @@ impl BattleState {
                 gold_reward: def.gold,
                 tp_reward: def.tech_points,
                 drop_item: def.drop_item.clone(),
+                statuses: BTreeMap::new(),
+                poison_tick_accum: 0,
+                elemental_affinities: def.elemental_affinities.clone(),
+                status_immunities: def.status_immunities.clone(),
+                ai_script: def.ai_script.clone(),
+                multipart_group: def.multipart_group.clone(),
+                multipart_role: def.multipart_role,
+                protected_while_parts_alive: def.protected_while_parts_alive,
+                ai_turns_taken: 0,
+                rule_cooldowns: BTreeMap::new(),
+                counter_cooldowns: BTreeMap::new(),
             });
         }
 
@@ -379,7 +413,7 @@ impl BattleState {
                     self.reset_all_positions_home();
                     self.active_lunge = None;
                     if self.enemies.iter().all(|e| !e.is_alive()) {
-                        let rewards = self.compute_rewards();
+                        let rewards = self.compute_rewards(db);
                         queued_sfx.push("sfx.victory".to_string());
                         self.active_turn_party_idx = None;
                         self.menu = None;
@@ -448,19 +482,26 @@ impl BattleState {
     ) {
         if !self.is_wait_paused() {
             for member in &mut self.party {
-                if member.is_alive() {
-                    member.atb = member.atb.saturating_add(member.speed.max(4)).min(ATB_MAX);
+                status::tick_combatant_statuses(member, &mut self.popups);
+                let inc = status::atb_increment_for(member);
+                if inc > 0 {
+                    member.atb = member.atb.saturating_add(inc).min(ATB_MAX);
                 }
             }
             for enemy in &mut self.enemies {
-                if enemy.is_alive() {
-                    enemy.atb = enemy.atb.saturating_add(enemy.speed.max(4)).min(ATB_MAX);
+                status::tick_combatant_statuses(enemy, &mut self.popups);
+                let inc = status::atb_increment_for(enemy);
+                if inc > 0 {
+                    enemy.atb = enemy.atb.saturating_add(inc).min(ATB_MAX);
                 }
             }
         }
 
         if let Some(idx) = self.active_turn_party_idx
-            && !self.party.get(idx).is_some_and(BattleCombatant::is_ready)
+            && !self
+                .party
+                .get(idx)
+                .is_some_and(|m| m.is_ready() && !m.is_confused())
         {
             self.active_turn_party_idx = None;
             self.menu = None;
@@ -469,6 +510,10 @@ impl BattleState {
         if self.active_turn_party_idx.is_none()
             && let Some(idx) = self.party.iter().position(BattleCombatant::is_ready)
         {
+            if self.party[idx].is_confused() {
+                self.execute_confused_party_turn(idx, queued_sfx);
+                return;
+            }
             self.active_turn_party_idx = Some(idx);
             self.menu = Some(BattleMenuFocus::Command { selected: 0 });
             queued_sfx.push("sfx.atb_ready".to_string());
@@ -493,7 +538,7 @@ impl BattleState {
             && !self.is_wait_paused()
             && let Some(enemy_idx) = self.enemies.iter().position(BattleCombatant::is_ready)
         {
-            self.execute_enemy_turn(enemy_idx, queued_sfx);
+            self.execute_enemy_turn(enemy_idx, db, queued_sfx);
         }
     }
 
@@ -529,7 +574,9 @@ impl BattleState {
                             }
                         }
                         1 => {
-                            if self.party[party_idx].techs.is_empty() {
+                            if self.party[party_idx].is_locked()
+                                || self.selectable_techs(party_idx, db).is_empty()
+                            {
                                 queued_sfx.push("sfx.buzzer".to_string());
                             } else {
                                 self.menu = Some(BattleMenuFocus::TechSelect { selected: 0 });
@@ -552,7 +599,13 @@ impl BattleState {
                     self.menu = Some(BattleMenuFocus::Command { selected: 1 });
                     return;
                 }
-                let count = self.party[party_idx].techs.len();
+                if self.party[party_idx].is_locked() {
+                    queued_sfx.push("sfx.buzzer".to_string());
+                    self.menu = Some(BattleMenuFocus::Command { selected: 1 });
+                    return;
+                }
+                let selectable = self.selectable_techs(party_idx, db);
+                let count = selectable.len();
                 if count == 0 {
                     self.menu = Some(BattleMenuFocus::Command { selected: 1 });
                     return;
@@ -564,11 +617,11 @@ impl BattleState {
                     return;
                 }
                 if input.confirm_pressed {
-                    let tech_id = self.party[party_idx].techs[selected].clone();
+                    let tech_id = selectable[selected].clone();
                     if let Some(tech) = db.techs.get(&tech_id)
-                        && self.party[party_idx].mp >= tech.mp_cost
+                        && self.can_cast_tech(party_idx, &tech_id, db)
                     {
-                        if tech.is_heal {
+                        if tech.is_ally_targeted() {
                             if let Some(target) = first_alive(&self.party) {
                                 self.menu = Some(BattleMenuFocus::TargetAlly {
                                     action: PendingPartyAction::Tech(tech_id),
@@ -847,7 +900,10 @@ fn step_alive(list: &[BattleCombatant], current: usize, delta: i8) -> Option<usi
 
 #[cfg(test)]
 mod tests {
-    use pendulum_schema::{AoeGeometry, EnemyDef, ItemDef, ItemKind, MapSpawn, TechDef, TechKind};
+    use pendulum_schema::{
+        AoeGeometry, Element, EnemyDef, ItemDef, ItemKind, MapSpawn, MultipartRole, TechDef,
+        TechKind,
+    };
 
     use super::*;
 
@@ -869,6 +925,7 @@ mod tests {
                     magic_defense: 8,
                 },
                 starting_techs: vec!["tech.ring".to_string()],
+                learnable_techs: Vec::new(),
                 starting_equipment: Vec::new(),
             },
         );
@@ -888,6 +945,7 @@ mod tests {
                     magic_defense: 10,
                 },
                 starting_techs: Vec::new(),
+                learnable_techs: Vec::new(),
                 starting_equipment: Vec::new(),
             },
         );
@@ -913,8 +971,12 @@ mod tests {
                 tech_points: 2,
                 drop_item: Some("item.tonic".to_string()),
                 charm_item: None,
+                elemental_affinities: BTreeMap::new(),
+                status_immunities: Vec::new(),
                 ai_script: None,
                 multipart_group: None,
+                multipart_role: MultipartRole::Standard,
+                protected_while_parts_alive: false,
             },
         );
 
@@ -928,8 +990,14 @@ mod tests {
                 power: 20,
                 aoe: AoeGeometry::CasterRing { radius_px: 64 },
                 participants: vec!["hero.a".to_string()],
+                required_techs: Vec::new(),
+                participant_mp_costs: Vec::new(),
+                element: Element::Physical,
+                inflicts_status: Vec::new(),
+                cures_status: Vec::new(),
                 description: "Hits nearby enemies.".to_string(),
                 is_heal: false,
+                targets_allies: false,
             },
         );
 
@@ -978,8 +1046,14 @@ mod tests {
                 power: 35,
                 aoe: AoeGeometry::Single,
                 participants: vec!["hero.a".to_string()],
+                required_techs: Vec::new(),
+                participant_mp_costs: Vec::new(),
+                element: Element::Physical,
+                inflicts_status: Vec::new(),
+                cures_status: Vec::new(),
                 description: "Restores an ally's HP.".to_string(),
                 is_heal: true,
+                targets_allies: true,
             },
         );
 
@@ -1013,6 +1087,7 @@ mod tests {
             entry_spawn: None,
             characters,
             enemies,
+            enemy_ai: BTreeMap::new(),
             techs,
             items,
             shops: BTreeMap::new(),
@@ -1060,6 +1135,17 @@ mod tests {
             gold_reward: 0,
             tp_reward: 0,
             drop_item: None,
+            statuses: BTreeMap::new(),
+            poison_tick_accum: 0,
+            elemental_affinities: BTreeMap::new(),
+            status_immunities: Vec::new(),
+            ai_script: None,
+            multipart_group: None,
+            multipart_role: MultipartRole::Standard,
+            protected_while_parts_alive: false,
+            ai_turns_taken: 0,
+            rule_cooldowns: BTreeMap::new(),
+            counter_cooldowns: BTreeMap::new(),
         };
         let targets = vec![
             dummy(100, 100, true),
@@ -2115,5 +2201,643 @@ mod tests {
         assert_eq!(battle.active_turn_party_idx, Some(0));
         assert!(matches!(battle.phase, BattlePhase::Active));
         assert!(battle.popups.is_empty());
+    }
+
+    fn sandbox_battle_db() -> GameDatabase {
+        let pack = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join("packs/sandbox");
+        crate::vfs::ContentStack::mount([&pack])
+            .expect("mount sandbox")
+            .load_database()
+            .expect("load sandbox db")
+    }
+
+    fn sandbox_vitals(db: &GameDatabase, tp: u16) -> BTreeMap<String, PartyVitals> {
+        let mut vitals = BTreeMap::new();
+        for id in ["hero.traveler", "hero.tinkerer", "hero.warden"] {
+            let mut v = compute_party_vitals(&db.characters[id], None);
+            v.tech_points = tp;
+            vitals.insert(id.to_string(), v);
+        }
+        vitals
+    }
+
+    #[test]
+    fn dual_and_triple_combo_techs_require_all_participants_ready_and_spend_shared_atb_and_mp() {
+        let db = sandbox_battle_db();
+        let vitals = sandbox_vitals(&db, 0);
+        let mut inv = BTreeMap::new();
+        let mut sfx = Vec::new();
+        let mut battle = BattleState::start(
+            "combo_test",
+            &["enemy.sentinel_core".to_string()],
+            BattleMode::Wait,
+            &[
+                "hero.traveler".to_string(),
+                "hero.tinkerer".to_string(),
+                "hero.warden".to_string(),
+            ],
+            &vitals,
+            &BTreeMap::new(),
+            &[
+                (100 * 16, 100 * 16),
+                (110 * 16, 110 * 16),
+                (120 * 16, 120 * 16),
+            ],
+            Direction::Right,
+            &db.maps["fairground_plaza"],
+            &db,
+        )
+        .expect("start battle");
+
+        battle.phase = BattlePhase::Active;
+        battle.party[0].atb = ATB_MAX;
+        battle.party[1].atb = 200;
+        battle.party[2].atb = 200;
+        battle.active_turn_party_idx = Some(0);
+
+        let selectable = battle.selectable_techs(0, &db);
+        assert!(selectable.iter().any(|t| t == "tech.whirlwind"));
+        assert!(selectable.iter().any(|t| t == "tech.volt_cyclone"));
+        assert!(selectable.iter().any(|t| t == "tech.bulwark_surge"));
+        assert!(selectable.iter().any(|t| t == "tech.pendulum_convergence"));
+
+        // Partner ATB not full -> Dual and Triple cannot cast.
+        assert!(!battle.can_cast_tech(0, "tech.volt_cyclone", &db));
+        assert!(!battle.can_cast_tech(0, "tech.pendulum_convergence", &db));
+
+        // Partner ready -> Dual ready, Triple still blocked by 3rd partner ATB.
+        battle.party[1].atb = ATB_MAX;
+        assert!(battle.can_cast_tech(0, "tech.volt_cyclone", &db));
+        assert!(!battle.can_cast_tech(0, "tech.pendulum_convergence", &db));
+
+        // Partner locked or short on MP blocks Dual combo.
+        battle.party[1]
+            .statuses
+            .insert(pendulum_schema::StatusEffect::Lock, 100);
+        assert!(!battle.can_cast_tech(0, "tech.volt_cyclone", &db));
+        battle.party[1]
+            .statuses
+            .remove(&pendulum_schema::StatusEffect::Lock);
+        let saved_mp = battle.party[1].mp;
+        battle.party[1].mp = 1;
+        assert!(!battle.can_cast_tech(0, "tech.volt_cyclone", &db));
+        battle.party[1].mp = saved_mp;
+        assert!(battle.can_cast_tech(0, "tech.volt_cyclone", &db));
+
+        // Select and cast Dual Volt Cyclone via menu input.
+        let volt_idx = selectable
+            .iter()
+            .position(|t| t == "tech.volt_cyclone")
+            .expect("volt_cyclone index");
+        battle.menu = Some(BattleMenuFocus::TechSelect { selected: volt_idx });
+        for _ in 0..2 {
+            battle.tick_battle(
+                InputFrame {
+                    confirm_pressed: true,
+                    ..InputFrame::default()
+                },
+                0,
+                0,
+                &db,
+                &mut inv,
+                &mut sfx,
+            );
+        }
+        assert_eq!(battle.party[0].mp, 14 - 2);
+        assert_eq!(battle.party[1].mp, 22 - 3);
+        assert_eq!(battle.party[2].mp, 18);
+        assert_eq!(battle.party[0].atb, 0);
+        assert_eq!(battle.party[1].atb, 0);
+        assert_eq!(battle.party[2].atb, 200);
+        assert!(matches!(
+            &battle.phase,
+            BattlePhase::ActionAnim {
+                actor_name,
+                label,
+                ..
+            } if actor_name == "Rowan + Mina" && label == "Volt Cyclone"
+        ));
+
+        for _ in 0..ACTION_ANIM_TICKS {
+            battle.tick_battle(InputFrame::default(), 0, 0, &db, &mut inv, &mut sfx);
+        }
+
+        // Now ready all 3 allies and cast Triple Pendulum Convergence.
+        for member in &mut battle.party {
+            member.atb = ATB_MAX;
+            member.statuses.clear();
+        }
+        battle.active_turn_party_idx = Some(0);
+        let conv_idx = battle
+            .selectable_techs(0, &db)
+            .iter()
+            .position(|t| t == "tech.pendulum_convergence")
+            .expect("convergence index");
+        battle.menu = Some(BattleMenuFocus::TechSelect { selected: conv_idx });
+        for _ in 0..2 {
+            battle.tick_battle(
+                InputFrame {
+                    confirm_pressed: true,
+                    ..InputFrame::default()
+                },
+                0,
+                0,
+                &db,
+                &mut inv,
+                &mut sfx,
+            );
+        }
+        assert_eq!(battle.party[0].mp, 10);
+        assert_eq!(battle.party[1].mp, 16);
+        assert_eq!(battle.party[2].mp, 15);
+        assert!(battle.party.iter().all(|m| m.atb == 0));
+        assert!(matches!(
+            &battle.phase,
+            BattlePhase::ActionAnim {
+                actor_name,
+                label,
+                ..
+            } if actor_name == "Rowan + Mina + Kael" && label == "Pendulum Convergence"
+        ));
+    }
+
+    #[test]
+    fn all_ten_status_effects_and_panacea_and_ally_buffs_work_deterministically() {
+        use pendulum_schema::StatusEffect;
+
+        let db = sandbox_battle_db();
+        let vitals = sandbox_vitals(&db, 4); // unlocks tech.aegis_ward for Kael!
+        let mut inv = BTreeMap::new();
+        inv.insert("item.panacea".to_string(), 1);
+        let mut sfx = Vec::new();
+        let mut battle = BattleState::start(
+            "status_test",
+            &["enemy.clockwork_beetle".to_string()],
+            BattleMode::Wait,
+            &[
+                "hero.traveler".to_string(),
+                "hero.tinkerer".to_string(),
+                "hero.warden".to_string(),
+            ],
+            &vitals,
+            &BTreeMap::new(),
+            &[
+                (100 * 16, 100 * 16),
+                (110 * 16, 110 * 16),
+                (120 * 16, 120 * 16),
+            ],
+            Direction::Right,
+            &db.maps["fairground_plaza"],
+            &db,
+        )
+        .expect("start battle");
+        battle.phase = BattlePhase::Active;
+
+        // 1. Slow/Haste ATB scaling and mutual exclusion.
+        let base_inc = status::atb_increment_for(&battle.party[0]);
+        assert_eq!(base_inc, battle.party[0].speed);
+        assert!(status::apply_status(
+            &mut battle.party[0],
+            StatusEffect::Slow
+        ));
+        assert_eq!(
+            status::atb_increment_for(&battle.party[0]),
+            (base_inc / 2).max(2)
+        );
+        assert!(status::apply_status(
+            &mut battle.party[0],
+            StatusEffect::Haste
+        ));
+        assert!(!battle.party[0].has_status(StatusEffect::Slow));
+        assert_eq!(
+            status::atb_increment_for(&battle.party[0]),
+            base_inc.saturating_mul(2)
+        );
+        battle.party[0].statuses.clear();
+
+        // 2. Sleep freezes ATB & wakes on physical hit; Stop freezes & ignores physical wake.
+        status::apply_status(&mut battle.party[0], StatusEffect::Sleep);
+        battle.party[0].atb = ATB_MAX;
+        assert_eq!(status::atb_increment_for(&battle.party[0]), 0);
+        assert!(!battle.party[0].is_ready());
+        status::apply_offensive_hit(
+            &mut battle.party[0],
+            false,
+            5,
+            Element::Physical,
+            &[],
+            false,
+            &mut battle.popups,
+            &mut sfx,
+        );
+        assert!(!battle.party[0].has_status(StatusEffect::Sleep));
+        assert!(battle.party[0].is_ready());
+
+        status::apply_status(&mut battle.party[0], StatusEffect::Stop);
+        assert_eq!(status::atb_increment_for(&battle.party[0]), 0);
+        status::apply_offensive_hit(
+            &mut battle.party[0],
+            false,
+            5,
+            Element::Physical,
+            &[],
+            false,
+            &mut battle.popups,
+            &mut sfx,
+        );
+        assert!(battle.party[0].has_status(StatusEffect::Stop));
+        for _ in 0..status::STOP_TICKS {
+            status::tick_combatant_statuses(&mut battle.party[0], &mut battle.popups);
+        }
+        assert!(!battle.party[0].has_status(StatusEffect::Stop));
+
+        // 3. Poison DoT ticks every POISON_PERIOD_TICKS and stops at 1 HP.
+        battle.party[0].hp = battle.party[0].max_hp;
+        let expected_dot = (battle.party[0].max_hp / 16).max(1);
+        status::apply_status(&mut battle.party[0], StatusEffect::Poison);
+        for _ in 0..status::POISON_PERIOD_TICKS {
+            status::tick_combatant_statuses(&mut battle.party[0], &mut battle.popups);
+        }
+        assert_eq!(battle.party[0].hp, battle.party[0].max_hp - expected_dot);
+        battle.party[0].hp = 2;
+        for _ in 0..status::POISON_PERIOD_TICKS {
+            status::tick_combatant_statuses(&mut battle.party[0], &mut battle.popups);
+        }
+        assert_eq!(battle.party[0].hp, 1);
+
+        // 4. Protect halves Physical damage; Barrier halves non-Physical damage; Blind misses on odd turn.
+        status::apply_status(&mut battle.party[1], StatusEffect::Protect);
+        assert_eq!(
+            status::resolve_elemental_damage(40, Element::Physical, &battle.party[1], false),
+            status::ElementalOutcome::Damage(20)
+        );
+        assert_eq!(
+            status::resolve_elemental_damage(40, Element::Lightning, &battle.party[1], false),
+            status::ElementalOutcome::Damage(40)
+        );
+        status::apply_status(&mut battle.party[1], StatusEffect::Barrier);
+        assert_eq!(
+            status::resolve_elemental_damage(40, Element::Lightning, &battle.party[1], false),
+            status::ElementalOutcome::Damage(20)
+        );
+        status::apply_status(&mut battle.party[0], StatusEffect::Blind);
+        assert!(status::is_blind_miss(
+            &battle.party[0],
+            Element::Physical,
+            1
+        ));
+        assert!(!status::apply_offensive_hit(
+            &mut battle.enemies[0],
+            false,
+            20,
+            Element::Physical,
+            &[],
+            true,
+            &mut battle.popups,
+            &mut sfx,
+        ));
+        assert!(matches!(
+            battle.popups.last().map(|p| &p.kind),
+            Some(PopupKind::Miss)
+        ));
+
+        // 5. Lock blocks Tech submenu; Panacea cures ailments and rejects when clean.
+        status::apply_status(&mut battle.party[0], StatusEffect::Lock);
+        battle.party[0].atb = ATB_MAX;
+        battle.active_turn_party_idx = Some(0);
+        battle.menu = Some(BattleMenuFocus::Command { selected: 1 });
+        sfx.clear();
+        battle.tick_battle(
+            InputFrame {
+                confirm_pressed: true,
+                ..InputFrame::default()
+            },
+            0,
+            0,
+            &db,
+            &mut inv,
+            &mut sfx,
+        );
+        assert!(sfx.iter().any(|s| s == "sfx.buzzer"));
+        assert!(matches!(
+            battle.menu,
+            Some(BattleMenuFocus::Command { selected: 1 })
+        ));
+
+        // Use item.panacea on party[0] (currently Poison + Blind + Lock).
+        battle.party[2].atb = ATB_MAX;
+        battle.active_turn_party_idx = Some(2);
+        battle.execute_party_item_action(2, "item.panacea", 0, &db, &mut inv, &mut sfx);
+        assert!(!battle.party[0].has_status(StatusEffect::Poison));
+        assert!(!battle.party[0].has_status(StatusEffect::Blind));
+        assert!(!battle.party[0].has_status(StatusEffect::Lock));
+        assert!(!inv.contains_key("item.panacea"));
+        assert!(matches!(
+            battle.popups.last().map(|p| &p.kind),
+            Some(PopupKind::Status(tag)) if tag == "CURED"
+        ));
+
+        // Wait through ActionAnim, then verify Panacea buzzes when target has no ailments.
+        for _ in 0..ACTION_ANIM_TICKS {
+            battle.tick_battle(InputFrame::default(), 0, 0, &db, &mut inv, &mut sfx);
+        }
+        inv.insert("item.panacea".to_string(), 1);
+        sfx.clear();
+        battle.party[2].atb = ATB_MAX;
+        battle.active_turn_party_idx = Some(2);
+        battle.execute_party_item_action(2, "item.panacea", 0, &db, &mut inv, &mut sfx);
+        assert!(sfx.iter().any(|s| s == "sfx.buzzer"));
+        assert_eq!(inv.get("item.panacea"), Some(&1));
+
+        // 6. Kael casts ally-buffing tech.aegis_ward on full-HP party[0]; repeat at full duration buzzes.
+        battle.party[0].statuses.clear();
+        battle.party[2].atb = ATB_MAX;
+        let mp_before = battle.party[2].mp;
+        battle.execute_party_heal_tech_action(2, "tech.aegis_ward", 0, &db, &mut sfx);
+        assert_eq!(battle.party[2].mp, mp_before - 4);
+        assert!(battle.party[0].has_status(StatusEffect::Protect));
+        assert!(battle.party[0].has_status(StatusEffect::Barrier));
+        for _ in 0..ACTION_ANIM_TICKS {
+            battle.tick_battle(InputFrame::default(), 0, 0, &db, &mut inv, &mut sfx);
+        }
+        sfx.clear();
+        battle.party[2].atb = ATB_MAX;
+        let mp_after_first = battle.party[2].mp;
+        battle.execute_party_heal_tech_action(2, "tech.aegis_ward", 0, &db, &mut sfx);
+        assert!(sfx.iter().any(|s| s == "sfx.buzzer"));
+        assert_eq!(battle.party[2].mp, mp_after_first);
+
+        // 7. Chaos causes automatic confused strike against an ally when ATB fills.
+        for member in &mut battle.party {
+            member.atb = 0;
+        }
+        battle.party[0].statuses.clear();
+        battle.active_turn_party_idx = None;
+        battle.menu = None;
+        status::apply_status(&mut battle.party[1], StatusEffect::Chaos);
+        battle.party[1].atb = ATB_MAX;
+        let ally_hp_before = battle.party[0].hp;
+        battle.tick_battle(InputFrame::default(), 0, 0, &db, &mut inv, &mut sfx);
+        assert!(matches!(
+            &battle.phase,
+            BattlePhase::ActionAnim { label, .. } if label == "Confused Strike"
+        ));
+        assert!(battle.party[0].hp < ally_hp_before);
+    }
+
+    #[test]
+    fn elemental_affinities_apply_weak_resist_immune_and_absorb() {
+        use pendulum_schema::ElementAffinity;
+
+        let db = sandbox_battle_db();
+        let vitals = sandbox_vitals(&db, 0);
+        let mut sfx = Vec::new();
+        let mut popups = Vec::new();
+        let battle = BattleState::start(
+            "element_test",
+            &["enemy.clockwork_beetle".to_string()],
+            BattleMode::Wait,
+            &["hero.traveler".to_string()],
+            &vitals,
+            &BTreeMap::new(),
+            &[(100 * 16, 100 * 16)],
+            Direction::Right,
+            &db.maps["fairground_plaza"],
+            &db,
+        )
+        .expect("start");
+
+        let mut target = battle.enemies[0].clone();
+        target.max_hp = 200;
+        target.hp = 150;
+        target
+            .elemental_affinities
+            .insert(Element::Lightning, ElementAffinity::Weak);
+        target
+            .elemental_affinities
+            .insert(Element::Water, ElementAffinity::Resist);
+        target
+            .elemental_affinities
+            .insert(Element::Fire, ElementAffinity::Immune);
+        target
+            .elemental_affinities
+            .insert(Element::Shadow, ElementAffinity::Absorb);
+
+        assert_eq!(
+            status::resolve_elemental_damage(30, Element::Lightning, &target, false),
+            status::ElementalOutcome::Damage(60)
+        );
+        assert_eq!(
+            status::resolve_elemental_damage(30, Element::Water, &target, false),
+            status::ElementalOutcome::Damage(15)
+        );
+        assert_eq!(
+            status::resolve_elemental_damage(30, Element::Fire, &target, false),
+            status::ElementalOutcome::Immune
+        );
+        assert_eq!(
+            status::resolve_elemental_damage(30, Element::Shadow, &target, false),
+            status::ElementalOutcome::Absorb(30)
+        );
+
+        assert!(!status::apply_offensive_hit(
+            &mut target,
+            false,
+            30,
+            Element::Fire,
+            &[],
+            false,
+            &mut popups,
+            &mut sfx,
+        ));
+        assert_eq!(target.hp, 150);
+        assert!(matches!(
+            popups.last().map(|p| &p.kind),
+            Some(PopupKind::Immune)
+        ));
+
+        assert!(!status::apply_offensive_hit(
+            &mut target,
+            false,
+            30,
+            Element::Shadow,
+            &[],
+            false,
+            &mut popups,
+            &mut sfx,
+        ));
+        assert_eq!(target.hp, 180);
+        assert!(matches!(
+            popups.last(),
+            Some(DamagePopup {
+                value: 30,
+                kind: PopupKind::Heal,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn enemy_ai_rules_counters_cooldowns_and_multipart_boss_links() {
+        use pendulum_schema::StatusEffect;
+
+        let db = sandbox_battle_db();
+        let vitals = sandbox_vitals(&db, 0);
+        let mut inv = BTreeMap::new();
+        let mut sfx = Vec::new();
+        let mut battle = BattleState::start(
+            "sentinel_test",
+            &[
+                "enemy.sentinel_node".to_string(),
+                "enemy.sentinel_core".to_string(),
+                "enemy.sentinel_node".to_string(),
+            ],
+            BattleMode::Wait,
+            &["hero.traveler".to_string(), "hero.tinkerer".to_string()],
+            &vitals,
+            &BTreeMap::new(),
+            &[(100 * 16, 100 * 16), (110 * 16, 110 * 16)],
+            Direction::Right,
+            &db.maps["fairground_plaza"],
+            &db,
+        )
+        .expect("start sentinel battle");
+        battle.phase = BattlePhase::Active;
+
+        // 1. Core is protected while Shield Rotors are alive (halves damage).
+        assert!(battle.is_core_protected(1));
+        assert_eq!(
+            status::resolve_elemental_damage(40, Element::Physical, &battle.enemies[1], true),
+            status::ElementalOutcome::Damage(20)
+        );
+
+        // 2. TurnModulo { every: 3, offset: 2 } triggers Aegis Calibration (Barrier) while Parts live.
+        battle.enemies[1].ai_turns_taken = 2;
+        battle.enemies[1].atb = ATB_MAX;
+        battle.execute_enemy_turn(1, &db, &mut sfx);
+        assert!(matches!(
+            &battle.phase,
+            BattlePhase::ActionAnim { label, .. } if label == "Aegis Calibration"
+        ));
+        assert!(battle.enemies[1].has_status(StatusEffect::Barrier));
+        battle.enemies[1].statuses.remove(&StatusEffect::Barrier);
+
+        // 3. Lightning hit on Core triggers OnElementHit counter (Haste) once, then respects cooldown.
+        battle.phase = BattlePhase::Active;
+        battle.party[1].atb = ATB_MAX;
+        battle.execute_party_enemy_action(
+            1,
+            PendingPartyAction::Tech("tech.spark_bolt".to_string()),
+            1,
+            &db,
+            &mut sfx,
+        );
+        assert!(battle.enemies[1].has_status(StatusEffect::Haste));
+        battle.enemies[1].statuses.remove(&StatusEffect::Haste);
+        battle.phase = BattlePhase::Active;
+        battle.party[1].atb = ATB_MAX;
+        battle.execute_party_enemy_action(
+            1,
+            PendingPartyAction::Tech("tech.spark_bolt".to_string()),
+            1,
+            &db,
+            &mut sfx,
+        );
+        assert!(
+            !battle.enemies[1].has_status(StatusEffect::Haste),
+            "counter cooldown should block back-to-back Haste"
+        );
+
+        // 4. Killing both Parts drops Core protection & triggers Rebuild Rotor on next Core turn.
+        battle.phase = BattlePhase::Active;
+        battle.enemies[0].hp = 0;
+        battle.enemies[2].hp = 0;
+        assert!(!battle.is_core_protected(1));
+        battle.enemies[1].atb = ATB_MAX;
+        battle.execute_enemy_turn(1, &db, &mut sfx);
+        assert!(matches!(
+            &battle.phase,
+            BattlePhase::ActionAnim { label, .. } if label == "Rebuild Rotor"
+        ));
+        assert_eq!(battle.enemies[0].hp, 85 * 50 / 100);
+
+        // 5. Defeating the Core collapses remaining alive Parts so Victory triggers.
+        battle.phase = BattlePhase::Active;
+        battle.enemies[1].hp = 1;
+        battle.party[0].atb = ATB_MAX;
+        battle.execute_party_enemy_action(0, PendingPartyAction::Attack, 1, &db, &mut sfx);
+        assert!(!battle.enemies[1].is_alive());
+        assert!(
+            !battle.enemies[0].is_alive(),
+            "orphan Part must collapse when Core falls"
+        );
+        for _ in 0..ACTION_ANIM_TICKS {
+            battle.tick_battle(InputFrame::default(), 0, 0, &db, &mut inv, &mut sfx);
+        }
+        assert!(matches!(battle.phase, BattlePhase::Victory { .. }));
+    }
+
+    #[test]
+    fn tp_tech_learning_unlocks_techs_on_victory_and_persists_in_save() {
+        let db = sandbox_battle_db();
+        let vitals = sandbox_vitals(&db, 2); // Beetle grants 2 TP -> total 4 TP crosses tp_required=4
+        let battle = BattleState::start(
+            "tp_learn_test",
+            &["enemy.clockwork_beetle".to_string()],
+            BattleMode::Wait,
+            &[
+                "hero.traveler".to_string(),
+                "hero.tinkerer".to_string(),
+                "hero.warden".to_string(),
+            ],
+            &vitals,
+            &BTreeMap::new(),
+            &[
+                (100 * 16, 100 * 16),
+                (110 * 16, 110 * 16),
+                (120 * 16, 120 * 16),
+            ],
+            Direction::Right,
+            &db.maps["fairground_plaza"],
+            &db,
+        )
+        .expect("start");
+        let rewards = battle.compute_rewards(&db);
+        assert_eq!(rewards.tech_points, 2);
+        assert!(
+            rewards
+                .learned_techs
+                .contains(&("Rowan".to_string(), "Chrono Slash".to_string()))
+        );
+        assert!(
+            rewards
+                .learned_techs
+                .contains(&("Mina".to_string(), "Stasis Field".to_string()))
+        );
+        assert!(
+            rewards
+                .learned_techs
+                .contains(&("Kael".to_string(), "Aegis Ward".to_string()))
+        );
+
+        let mut sim = crate::sim::WorldSim::new(db).expect("boot sim");
+        assert!(
+            !sim.character_techs("hero.traveler")
+                .iter()
+                .any(|t| t == "tech.chrono_slash")
+        );
+        let mut save = sim.to_save_data();
+        save.party_vitals
+            .get_mut("hero.traveler")
+            .unwrap()
+            .tech_points = 4;
+        sim.restore_save(&save).expect("restore");
+        assert!(
+            sim.character_techs("hero.traveler")
+                .iter()
+                .any(|t| t == "tech.chrono_slash")
+        );
     }
 }

@@ -2,7 +2,10 @@ use std::collections::BTreeMap;
 
 use pendulum_schema::{CharacterStats, ItemDef};
 
-use crate::battle::{effective_character_stats, exp_for_next_level, tech_heal_amount};
+use crate::battle::{
+    effective_character_stats, exp_for_next_level, learned_single_techs, tech_heal_amount,
+    unlocked_combo_techs,
+};
 
 use super::types::{
     ActiveShop, CharacterStatusView, EquipmentLoadout, EquipmentSlot, RpgActionError,
@@ -51,19 +54,39 @@ impl WorldSim {
         ))
     }
 
-    /// Returns a character's known tech IDs from database definitions.
+    /// Returns a character's known single tech IDs including TP-unlocked techniques.
     pub fn character_techs(&self, char_id: &str) -> Vec<String> {
+        let tp = self.party_vitals.get(char_id).map_or(0, |v| v.tech_points);
+        self.db
+            .characters
+            .get(char_id)
+            .map(|c| learned_single_techs(c, tp, &self.db.techs))
+            .unwrap_or_default()
+    }
+
+    /// Returns `(tech_id, tp_required, unlocked)` entries for `char_id`'s TP progression list.
+    pub fn character_learnable_progress(&self, char_id: &str) -> Vec<(String, u16, bool)> {
+        let tp = self.party_vitals.get(char_id).map_or(0, |v| v.tech_points);
         self.db
             .characters
             .get(char_id)
             .map(|c| {
-                c.starting_techs
+                c.learnable_techs
                     .iter()
-                    .filter(|id| self.db.techs.contains_key(*id))
-                    .cloned()
+                    .filter(|e| self.db.techs.contains_key(&e.tech_id))
+                    .map(|e| (e.tech_id.clone(), e.tp_required, tp >= e.tp_required))
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    /// Returns Dual and Triple combo tech IDs unlocked by the current active party.
+    pub fn active_party_combo_techs(&self) -> Vec<String> {
+        let mut known_singles = BTreeMap::new();
+        for id in &self.party {
+            known_singles.insert(id.clone(), self.character_techs(id));
+        }
+        unlocked_combo_techs(&self.party, &known_singles, &self.db.techs)
     }
 
     /// Builds a read-only menu snapshot of vitals, stats, gear, and techs for one hero.
@@ -552,8 +575,8 @@ fn decrement_inventory(inventory: &mut BTreeMap<String, u16>, item_id: &str, cou
 #[cfg(test)]
 mod tests {
     use pendulum_schema::{
-        AoeGeometry, CharacterDef, CharacterStats, DialogueEntry, ItemKind, MapDef, MapSpawn,
-        ShopDef, TechDef, TechKind,
+        AoeGeometry, CharacterDef, CharacterStats, DialogueEntry, Element, ItemKind, MapDef,
+        MapSpawn, MultipartRole, ShopDef, TechDef, TechKind,
     };
 
     use crate::battle::{BattleMode, BattleState};
@@ -592,6 +615,7 @@ mod tests {
                         magic_defense: 7,
                     },
                     starting_techs: techs,
+                    learnable_techs: Vec::new(),
                     starting_equipment: gear,
                 },
             );
@@ -687,8 +711,14 @@ mod tests {
                 power: 15,
                 aoe: AoeGeometry::Single,
                 participants: vec!["pc_0".to_string()],
+                required_techs: Vec::new(),
+                participant_mp_costs: Vec::new(),
+                element: Element::Physical,
+                inflicts_status: Vec::new(),
+                cures_status: Vec::new(),
                 description: "Single strike.".to_string(),
                 is_heal: false,
+                targets_allies: false,
             },
         );
         techs.insert(
@@ -700,8 +730,14 @@ mod tests {
                 power: 20,
                 aoe: AoeGeometry::Single,
                 participants: vec!["pc_1".to_string()],
+                required_techs: Vec::new(),
+                participant_mp_costs: Vec::new(),
+                element: Element::Physical,
+                inflicts_status: Vec::new(),
+                cures_status: Vec::new(),
                 description: "Restores ally HP.".to_string(),
                 is_heal: true,
+                targets_allies: true,
             },
         );
 
@@ -790,8 +826,12 @@ mod tests {
                 tech_points: 1,
                 drop_item: None,
                 charm_item: None,
+                elemental_affinities: BTreeMap::new(),
+                status_immunities: Vec::new(),
                 ai_script: None,
                 multipart_group: None,
+                multipart_role: MultipartRole::Standard,
+                protected_while_parts_alive: false,
             },
         );
 
@@ -801,6 +841,7 @@ mod tests {
             entry_spawn: None,
             characters,
             enemies,
+            enemy_ai: BTreeMap::new(),
             techs,
             items,
             shops,

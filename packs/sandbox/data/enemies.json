@@ -13,6 +13,59 @@
     },
     "exp": 12,
     "gold": 25,
-    "tech_points": 2
+    "tech_points": 2,
+    "elemental_affinities": {
+      "lightning": "weak"
+    }
+  },
+  "enemy.sentinel_core": {
+    "name": "Chronos Sentinel",
+    "sprite": "sprites/sentinel_core",
+    "level": 3,
+    "stats": {
+      "hp": 260,
+      "mp": 0,
+      "power": 14,
+      "speed": 10,
+      "magic": 14,
+      "defense": 11,
+      "magic_defense": 12
+    },
+    "exp": 90,
+    "gold": 180,
+    "tech_points": 6,
+    "drop_item": "item.panacea",
+    "elemental_affinities": {
+      "lightning": "weak",
+      "water": "resist"
+    },
+    "status_immunities": ["stop", "sleep", "chaos"],
+    "ai_script": "ai.sentinel_core",
+    "multipart_group": "sentinel_boss",
+    "multipart_role": "core",
+    "protected_while_parts_alive": true
+  },
+  "enemy.sentinel_node": {
+    "name": "Shield Rotor",
+    "sprite": "sprites/sentinel_node",
+    "level": 2,
+    "stats": {
+      "hp": 85,
+      "mp": 0,
+      "power": 9,
+      "speed": 12,
+      "magic": 10,
+      "defense": 8,
+      "magic_defense": 8
+    },
+    "exp": 25,
+    "gold": 45,
+    "tech_points": 2,
+    "elemental_affinities": {
+      "fire": "weak"
+    },
+    "ai_script": "ai.sentinel_node",
+    "multipart_group": "sentinel_boss",
+    "multipart_role": "part"
   }
 }

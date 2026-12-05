@@ -1,8 +1,9 @@
 use bevy::prelude::*;
 use pendulum_core::{
     BattleMenuFocus, BattleMode, BattlePhase, BattleState, GameDatabase, PopupKind,
+    status_short_label, tech_participant_mp_cost,
 };
-use pendulum_schema::{AoeGeometry, FontStyle};
+use pendulum_schema::{AoeGeometry, Element, FontStyle, MultipartRole, TechDef, TechKind};
 
 use crate::settings_store::SettingsState;
 use crate::world::SimResource;
@@ -130,10 +131,12 @@ fn sync_battle_popups(
 
     for popup in &battle.popups {
         let (px, py) = popup.pos_px();
-        let (label, color) = match popup.kind {
+        let (label, color) = match &popup.kind {
             PopupKind::Damage => (format!("{}", popup.value), Color::srgb(1.0, 0.92, 0.85)),
             PopupKind::Heal => (format!("+{}", popup.value), Color::srgb(0.38, 0.96, 0.56)),
             PopupKind::Miss => ("MISS".to_string(), Color::srgb(0.78, 0.82, 0.90)),
+            PopupKind::Status(tag) => (tag.clone(), Color::srgb(0.55, 0.90, 1.0)),
+            PopupKind::Immune => ("IMMUNE".to_string(), Color::srgb(0.75, 0.78, 0.86)),
         };
         commands.spawn((
             BattlePopupEntity,
@@ -173,18 +176,28 @@ fn format_command_panel(
             for (name, lvl) in &rewards.level_ups {
                 lines.push(format!("{name} reached Lv.{lvl}!"));
             }
+            for (hero_name, tech_name) in &rewards.learned_techs {
+                lines.push(format!("{hero_name} learned {tech_name}!"));
+            }
             lines.push("[Confirm] Continue".to_string());
             lines.join("\n")
         }
         BattlePhase::Defeat => "DEFEATED...\n[Confirm] Recover to camp".to_string(),
         BattlePhase::Active => {
-            let Some(actor) = battle.active_actor() else {
+            let (Some(party_idx), Some(actor)) =
+                (battle.active_turn_party_idx, battle.active_actor())
+            else {
                 return format!("ATB [{mode_tag}]\nWaiting for next turn...");
             };
             let header = format!("{} TURN [{mode_tag}]", actor.name.to_uppercase());
             let body = match &battle.menu {
                 Some(BattleMenuFocus::Command { selected }) => {
-                    let choices = ["Attack", "Tech", "Item"];
+                    let tech_label = if actor.is_locked() {
+                        "Tech [LOCKED]"
+                    } else {
+                        "Tech"
+                    };
+                    let choices = ["Attack", tech_label, "Item"];
                     choices
                         .iter()
                         .enumerate()
@@ -196,14 +209,29 @@ fn format_command_panel(
                         .join("\n")
                 }
                 Some(BattleMenuFocus::TechSelect { selected }) => {
+                    let selectable = battle.selectable_techs(party_idx, db);
                     let mut lines = Vec::new();
-                    for (i, tech_id) in actor.techs.iter().enumerate() {
+                    for (i, tech_id) in selectable.iter().enumerate() {
                         let mark = if i == *selected { ">" } else { " " };
                         if let Some(tech) = db.techs.get(tech_id) {
+                            let kind_tag = match tech.kind {
+                                TechKind::Single => "",
+                                TechKind::Dual => "[DUAL] ",
+                                TechKind::Triple => "[TRIPLE] ",
+                            };
+                            let mp_str = format_tech_mp_cost(tech);
+                            let elem_str = match tech.element {
+                                Element::Physical => String::new(),
+                                other => format!(", {}", element_short_label(other)),
+                            };
+                            let wait_str = if battle.can_cast_tech(party_idx, tech_id, db) {
+                                ""
+                            } else {
+                                " [WAIT]"
+                            };
                             lines.push(format!(
-                                "{mark} {} ({} MP, {})",
+                                "{mark} {kind_tag}{} ({mp_str}{elem_str}, {}){wait_str}",
                                 tech.name,
-                                tech.mp_cost,
                                 aoe_label(tech.aoe)
                             ));
                         } else {
@@ -255,8 +283,9 @@ fn format_status_panel(battle: &BattleState) -> String {
         } else {
             ""
         };
+        let status_str = format_status_badges(&member.statuses);
         lines.push(format!(
-            "{:<8} HP {:>3}/{:<3} MP {:>2}/{:<2} [{bar}]{tag}",
+            "{:<8} HP {:>3}/{:<3} MP {:>2}/{:<2} [{bar}]{tag}{status_str}",
             member.name, member.hp, member.max_hp, member.mp, member.max_mp
         ));
     }
@@ -265,16 +294,52 @@ fn format_status_panel(battle: &BattleState) -> String {
         .enemies
         .iter()
         .map(|e| {
+            let role_tag = match e.multipart_role {
+                MultipartRole::Standard => "",
+                MultipartRole::Core => " [CORE]",
+                MultipartRole::Part => " [PART]",
+            };
+            let status_str = format_status_badges(&e.statuses);
             if e.is_alive() {
-                format!("{}: {}/{}", e.name, e.hp, e.max_hp)
+                format!("{}{role_tag}: {}/{}{status_str}", e.name, e.hp, e.max_hp)
             } else {
-                format!("{}: KO", e.name)
+                format!("{}{role_tag}: KO", e.name)
             }
         })
         .collect::<Vec<_>>()
         .join("  |  ");
     lines.push(format!("Foes: {enemy_summary}"));
     lines.join("\n")
+}
+
+fn format_status_badges(
+    statuses: &std::collections::BTreeMap<pendulum_schema::StatusEffect, u16>,
+) -> String {
+    if statuses.is_empty() {
+        return String::new();
+    }
+    let tags: Vec<&'static str> = statuses.keys().copied().map(status_short_label).collect();
+    format!(" [{}]", tags.join(" "))
+}
+
+fn format_tech_mp_cost(tech: &TechDef) -> String {
+    if tech.kind == TechKind::Single || tech.participant_mp_costs.is_empty() {
+        return format!("{} MP", tech.mp_cost);
+    }
+    let costs: Vec<String> = (0..tech.participants.len())
+        .map(|idx| tech_participant_mp_cost(tech, idx).to_string())
+        .collect();
+    format!("{} MP", costs.join("+"))
+}
+
+const fn element_short_label(element: Element) -> &'static str {
+    match element {
+        Element::Physical => "PHY",
+        Element::Lightning => "LTN",
+        Element::Water => "WTR",
+        Element::Fire => "FIR",
+        Element::Shadow => "SHD",
+    }
 }
 
 fn format_atb_bar(frac: f32) -> String {
@@ -290,5 +355,127 @@ const fn aoe_label(aoe: AoeGeometry) -> &'static str {
         AoeGeometry::Line { .. } => "Line",
         AoeGeometry::CasterRing { .. } => "Ring",
         AoeGeometry::AllScreen => "All",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use pendulum_core::{ATB_MAX, BattleRewards, ContentStack, Direction, InputFrame, PartyVitals};
+    use pendulum_schema::StatusEffect;
+
+    use super::*;
+
+    #[test]
+    fn battle_hud_renders_combos_status_badges_multipart_roles_and_learned_techs() {
+        let pack = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join("packs/sandbox");
+        let stack = ContentStack::mount([&pack]).expect("mount sandbox");
+        let db = stack.load_database().expect("load sandbox db");
+        let mut vitals = std::collections::BTreeMap::new();
+        for id in ["hero.traveler", "hero.tinkerer"] {
+            let def = &db.characters[id];
+            vitals.insert(
+                id.to_string(),
+                PartyVitals {
+                    level: 1,
+                    hp: def.base_stats.hp,
+                    max_hp: def.base_stats.hp,
+                    mp: def.base_stats.mp,
+                    max_mp: def.base_stats.mp,
+                    exp: 0,
+                    tech_points: 0,
+                },
+            );
+        }
+
+        let mut battle = BattleState::start(
+            "hud_check",
+            &[
+                "enemy.sentinel_node".to_string(),
+                "enemy.sentinel_core".to_string(),
+            ],
+            pendulum_core::BattleMode::Wait,
+            &["hero.traveler".to_string(), "hero.tinkerer".to_string()],
+            &vitals,
+            &std::collections::BTreeMap::new(),
+            &[(100 * 16, 100 * 16), (112 * 16, 100 * 16)],
+            Direction::Right,
+            &db.maps["fairground_plaza"],
+            &db,
+        )
+        .expect("start battle");
+
+        battle.phase = BattlePhase::Active;
+        battle.party[0].atb = ATB_MAX;
+        battle.party[1].atb = 100;
+        battle.party[0].statuses.insert(StatusEffect::Haste, 300);
+        battle.enemies[1]
+            .statuses
+            .insert(StatusEffect::Poison, u16::MAX);
+        battle.active_turn_party_idx = Some(0);
+        battle.menu = Some(BattleMenuFocus::TechSelect { selected: 0 });
+
+        let cmd = format_command_panel(&battle, &db, &std::collections::BTreeMap::new());
+        let volt_wait_line = cmd
+            .lines()
+            .find(|l| l.contains("[DUAL] Volt Cyclone"))
+            .expect("volt cyclone line");
+        assert!(
+            volt_wait_line.contains("[WAIT]"),
+            "partner not ready -> [WAIT]: {cmd}"
+        );
+
+        battle.party[1].atb = ATB_MAX;
+        let cmd_ready = format_command_panel(&battle, &db, &std::collections::BTreeMap::new());
+        let volt_ready_line = cmd_ready
+            .lines()
+            .find(|l| l.contains("[DUAL] Volt Cyclone"))
+            .expect("volt cyclone ready line");
+        assert!(
+            !volt_ready_line.contains("[WAIT]"),
+            "both ready -> no [WAIT]: {cmd_ready}"
+        );
+
+        battle.party[0].statuses.insert(StatusEffect::Lock, 200);
+        battle.menu = Some(BattleMenuFocus::Command { selected: 0 });
+        let cmd_locked = format_command_panel(&battle, &db, &std::collections::BTreeMap::new());
+        assert!(cmd_locked.contains("Tech [LOCKED]"), "cmd: {cmd_locked}");
+
+        let status = format_status_panel(&battle);
+        assert!(status.contains("[HST LCK]"), "status: {status}");
+        assert!(status.contains("Shield Rotor [PART]"), "status: {status}");
+        assert!(
+            status.contains("Chronos Sentinel [CORE]"),
+            "status: {status}"
+        );
+        assert!(status.contains("[PSN]"), "enemy poison badge: {status}");
+
+        let _ = battle.tick_battle(
+            InputFrame::default(),
+            0,
+            0,
+            &db,
+            &mut std::collections::BTreeMap::new(),
+            &mut Vec::new(),
+        );
+        battle.phase = BattlePhase::Victory {
+            rewards: BattleRewards {
+                exp: 90,
+                gold: 180,
+                tech_points: 6,
+                items: Vec::new(),
+                level_ups: Vec::new(),
+                learned_techs: vec![("Rowan".to_string(), "Chrono Slash".to_string())],
+            },
+            ticks_elapsed: 0,
+        };
+        let vic = format_command_panel(&battle, &db, &std::collections::BTreeMap::new());
+        assert!(
+            vic.contains("Rowan learned Chrono Slash!"),
+            "victory: {vic}"
+        );
     }
 }
