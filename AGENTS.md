@@ -1,8 +1,8 @@
 # Agent guide
 
-**Pendulum** is an MIT-licensed, 100% Rust + Bevy native engine for classic
-16-bit time-travel ATB JRPGs, built to run extracted content from a
-user-supplied ROM and be modded top to bottom. [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+**Pendulum** is an MIT-licensed, 100% Rust + Bevy clean-room engine
+reimplementation targeting *Chrono Trigger* (US SNES v1.0, user-supplied ROM
+required), built to be modded top to bottom. [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 is the design spec and milestone map.
 
 <!-- house:rules v1 begin. Copied from FieldmouseWorks/burrow house/rules.md, verbatim. Change it there, not here: burrow's house sync rewrites everything between these markers. -->
@@ -31,8 +31,10 @@ Use `area: plain sentence` (lowercase after the colon, no trailing period, no `f
 ## Working here
 
 - **Clean-room & MIT only.** Never commit ROM bytes, extracted game assets,
-  copyrighted script dumps, disassembly files, or third-party trademarks. All
-  in-repo packs (`packs/sandbox`) must be 100% original MIT content.
+  copyrighted script dumps, disassembly files, or third-party trademarks in
+  project, crate, or binary names/branding. Nominative compatibility mentions in
+  documentation are allowed alongside a non-affiliation disclaimer. All in-repo
+  packs (`packs/sandbox`) must be 100% original MIT content.
 - **100% Rust workspace.** Do not add Python extraction pipelines; keep the
   importer, schema, core simulation, audio, and Bevy client in Rust sharing
   `pendulum-schema`.
@@ -77,7 +79,8 @@ For reviewers, the review bot included. Flag as P1:
 Also flag as P1:
 
 - any copyrighted ROM data, extracted game assets, disassembly dumps, or
-  third-party trademarks committed to the repository
+  third-party trademark branding committed to the repository (nominative
+  compatibility mentions in docs with a non-affiliation disclaimer are allowed)
 - `pendulum-core` taking a dependency on `bevy`
 
 ## Private

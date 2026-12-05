@@ -1,8 +1,8 @@
 # Pendulum
 
-An MIT-licensed, 100% Rust + Bevy native engine for classic 16-bit time-travel ATB JRPGs—built to run cleanly on modern hardware and be **modded top to bottom** so creators can tell brand-new stories in that universe.
+An independent, MIT-licensed, 100% Rust + Bevy clean-room engine reimplementation targeting *Chrono Trigger* (US SNES v1.0)—built to run cleanly on modern hardware and be **modded top to bottom** so creators can tell brand-new stories.
 
-> **No game assets are distributed in this repository.** Pendulum ships an original MIT `sandbox` demo pack so you can run and mod the engine immediately. Playing classic ROM content requires supplying your own legally obtained cartridge dump locally; Pendulum extracts it into the same open content-pack format used by mods.
+> **Disclaimer & asset policy:** Pendulum is an independent clean-room project and is **not affiliated with or endorsed by Square Enix**. **No game assets or ROM data are distributed in this repository.** Pendulum ships an original MIT `sandbox` demo pack so you can run and mod the engine immediately. Playing *Chrono Trigger* requires supplying your own legally obtained US SNES v1.0 cartridge dump locally; Pendulum extracts it into the same open content-pack format used by mods.
 
 ## Features (Planned & In Progress)
 
@@ -23,6 +23,13 @@ With Nix flakes enabled:
 nix develop
 cargo test --workspace
 cargo run -p pendulum-client
+```
+
+To verify and extract a locally supplied US SNES v1.0 ROM into a gitignored `base` pack:
+
+```sh
+cargo run -p pendulum-importer --bin pendulum-import -- verify <path/to/rom.sfc>
+cargo run -p pendulum-importer --bin pendulum-import -- import <path/to/rom.sfc> --out packs/base
 ```
 
 Or run the full verification gate:

@@ -1,14 +1,14 @@
 # Pendulum — Architecture & Milestone Plan
 
-> An MIT-licensed, 100% Rust + Bevy native engine for classic 16-bit time-travel ATB JRPGs—designed to play full classic campaigns extracted from a user-supplied SNES ROM **and** be modded top to bottom so creators can build brand-new stories.
+> An independent, MIT-licensed, 100% Rust + Bevy clean-room engine reimplementation targeting *Chrono Trigger* (US SNES v1.0, user-supplied ROM required)—designed to play the classic campaign **and** be modded top to bottom so creators can build brand-new stories.
 
 ---
 
 ## 1. Non-Negotiable Design Principles
 
-1. **Zero Copyrighted Assets or Trademarks in the Repo**
-   - Strictly MIT-licensed clean-room engine. No ROM bytes, no copyrighted graphics/audio/scripts, no disassembly dumps, and no third-party trademarks in the project name, crates, or branding.
-   - Users supply their own legally obtained **US SNES v1.0 4 MB HiROM** dump (headered `.smc` and unheadered `.sfc` auto-detected and verified by SHA-256).
+1. **Zero Copyrighted Assets or Third-Party Branding in the Repo**
+   - Strictly MIT-licensed clean-room engine, independent and **not affiliated with or endorsed by Square Enix**. No ROM bytes, no copyrighted graphics/audio/scripts, no disassembly dumps, and no third-party trademarks in the project name, crates, binaries, or branding (nominative compatibility references in documentation are paired with a non-affiliation disclaimer).
+   - Users supply their own legally obtained **US SNES v1.0 4 MB HiROM** dump of *Chrono Trigger* (headered `.smc` and unheadered `.sfc` auto-detected and verified by SHA-256).
 2. **100% Rust End-to-End**
    - No Python extraction pipeline to maintain or port later, and no external engine FFI bridge.
    - The ROM importer and the game engine share the exact same `serde` data structs (`pendulum-schema`)—compiler-enforced schema parity and zero external runtime dependencies for players.
