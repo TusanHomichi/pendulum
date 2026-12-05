@@ -173,22 +173,37 @@ impl BattleState {
         };
         let primary_pos = (primary.x_subpx, primary.y_subpx);
         let primary_px = primary.pos_px();
-        let caster = &mut self.party[party_idx];
+        let caster = &self.party[party_idx];
         if caster.mp < tech.mp_cost {
             queued_sfx.push("sfx.buzzer".to_string());
             return;
         }
-        caster.mp = caster.mp.saturating_sub(tech.mp_cost);
-        caster.atb = 0;
+        let mp_cost = tech.mp_cost;
+        let label = tech.name.clone();
         let caster_name = caster.name.clone();
         let caster_px = caster.pos_px();
-        let caster_magic = caster.magic;
-        let heal_amount = super::tech_heal_amount(tech.power, caster_magic);
+        let heal_amount = super::tech_heal_amount(tech.power, caster.magic);
         let hit_indices =
             Self::evaluate_aoe_targets(tech.aoe, caster_px, primary_px, &self.party, target_idx);
-        for idx in hit_indices {
+        let gains: Vec<(usize, u32)> = hit_indices
+            .into_iter()
+            .map(|idx| {
+                let target = &self.party[idx];
+                let gained = (target.hp.saturating_add(heal_amount)).min(target.max_hp) - target.hp;
+                (idx, gained)
+            })
+            .collect();
+        if gains.iter().all(|&(_, gained)| gained == 0) {
+            queued_sfx.push("sfx.buzzer".to_string());
+            return;
+        }
+
+        let caster = &mut self.party[party_idx];
+        caster.mp = caster.mp.saturating_sub(mp_cost);
+        caster.atb = 0;
+
+        for (idx, gained) in gains {
             let target = &mut self.party[idx];
-            let gained = (target.hp.saturating_add(heal_amount)).min(target.max_hp) - target.hp;
             target.hp = target.hp.saturating_add(gained);
             self.popups.push(DamagePopup {
                 value: gained,
@@ -200,7 +215,7 @@ impl BattleState {
             });
         }
         queued_sfx.push("sfx.heal".to_string());
-        self.finish_party_action(party_idx, caster_name, tech.name.clone(), primary_pos);
+        self.finish_party_action(party_idx, caster_name, label, primary_pos);
     }
 
     pub(super) fn execute_party_item_action(
@@ -232,8 +247,51 @@ impl BattleState {
             queued_sfx.push("sfx.buzzer".to_string());
             return;
         }
-        let item_power = item_def.power;
-        let mp_restore = item_def.mp_restore;
+
+        let (hp_gain, mp_gain) = if item_def.revive {
+            let revive_hp = u32::from(item_def.power.max(1)).min(target.max_hp);
+            let mp_gain = if item_def.mp_restore > 0 {
+                target
+                    .mp
+                    .saturating_add(item_def.mp_restore)
+                    .min(target.max_mp)
+                    - target.mp
+            } else {
+                0
+            };
+            (revive_hp, mp_gain)
+        } else {
+            let hp_gain = if item_def.power > 0 {
+                target
+                    .hp
+                    .saturating_add(u32::from(item_def.power))
+                    .min(target.max_hp)
+                    - target.hp
+            } else {
+                0
+            };
+            let mp_gain = if item_def.mp_restore > 0 {
+                target
+                    .mp
+                    .saturating_add(item_def.mp_restore)
+                    .min(target.max_mp)
+                    - target.mp
+            } else {
+                0
+            };
+            if hp_gain == 0 && mp_gain == 0 {
+                queued_sfx.push("sfx.buzzer".to_string());
+                return;
+            }
+            (hp_gain, mp_gain)
+        };
+
+        let popup_value =
+            if item_def.revive || (item_def.power > 0 && (hp_gain > 0 || mp_gain == 0)) {
+                hp_gain
+            } else {
+                u32::from(mp_gain)
+            };
         let revive = item_def.revive;
         let label = item_def.name.clone();
 
@@ -247,37 +305,13 @@ impl BattleState {
         self.party[party_idx].atb = 0;
         let actor_name = self.party[party_idx].name.clone();
         let target = &mut self.party[target_idx];
-        let popup_value = if revive {
-            let revive_hp = u32::from(item_power.max(1)).min(target.max_hp);
-            target.hp = revive_hp;
+        if revive {
+            target.hp = hp_gain;
             target.atb = 0;
-            if mp_restore > 0 {
-                target.mp = target.mp.saturating_add(mp_restore).min(target.max_mp);
-            }
-            revive_hp
         } else {
-            let hp_gain = if item_power > 0 {
-                target
-                    .hp
-                    .saturating_add(u32::from(item_power))
-                    .min(target.max_hp)
-                    - target.hp
-            } else {
-                0
-            };
-            let mp_gain = if mp_restore > 0 {
-                target.mp.saturating_add(mp_restore).min(target.max_mp) - target.mp
-            } else {
-                0
-            };
             target.hp = target.hp.saturating_add(hp_gain);
-            target.mp = target.mp.saturating_add(mp_gain);
-            if item_power > 0 && (hp_gain > 0 || mp_gain == 0) {
-                hp_gain
-            } else {
-                u32::from(mp_gain)
-            }
-        };
+        }
+        target.mp = target.mp.saturating_add(mp_gain);
 
         self.popups.push(DamagePopup {
             value: popup_value,

@@ -1913,4 +1913,207 @@ mod tests {
         assert_eq!(heal_popup.kind, PopupKind::Heal);
         assert_eq!(heal_popup.value, 55);
     }
+
+    #[test]
+    fn battle_rejects_no_effect_consumables_and_heal_techs_without_consuming_turn() {
+        let mut db = test_db();
+        db.characters
+            .get_mut("hero.a")
+            .expect("hero.a")
+            .starting_techs
+            .push("tech.mend".to_string());
+        let map = db.maps["field"].clone();
+
+        let mut vitals = BTreeMap::new();
+        vitals.insert(
+            "hero.a".to_string(),
+            compute_party_vitals(&db.characters["hero.a"], None),
+        );
+        vitals.insert(
+            "hero.b".to_string(),
+            compute_party_vitals(&db.characters["hero.b"], None),
+        );
+
+        let equipment = BTreeMap::new();
+        let mut inv = BTreeMap::new();
+        inv.insert("item.tonic".to_string(), 1);
+        inv.insert("item.ether".to_string(), 1);
+        let mut sfx = Vec::new();
+
+        let mut battle = BattleState::start(
+            "no_effect_test",
+            &["enemy.beetle".to_string()],
+            BattleMode::Wait,
+            &["hero.a".to_string(), "hero.b".to_string()],
+            &vitals,
+            &equipment,
+            &[(140 * 16, 120 * 16), (132 * 16, 136 * 16)],
+            Direction::Right,
+            &map,
+            &db,
+        )
+        .expect("start battle");
+
+        for _ in 0..BATTLE_INTRO_TICKS {
+            battle.tick_battle(InputFrame::default(), 0, 0, &db, &mut inv, &mut sfx);
+        }
+        for _ in 0..80 {
+            if battle.active_turn_party_idx == Some(0) {
+                break;
+            }
+            battle.tick_battle(InputFrame::default(), 0, 0, &db, &mut inv, &mut sfx);
+        }
+        assert_eq!(battle.active_turn_party_idx, Some(0));
+
+        // 1. item.ether on full-MP ally must buzz without consuming item, turn, or spawning popups.
+        sfx.clear();
+        for move_y in [1_i8, 1] {
+            battle.tick_battle(
+                InputFrame {
+                    move_y,
+                    ..InputFrame::default()
+                },
+                0,
+                0,
+                &db,
+                &mut inv,
+                &mut sfx,
+            );
+        }
+        for _ in 0..3 {
+            battle.tick_battle(
+                InputFrame {
+                    confirm_pressed: true,
+                    ..InputFrame::default()
+                },
+                0,
+                0,
+                &db,
+                &mut inv,
+                &mut sfx,
+            );
+        }
+        assert!(sfx.iter().any(|s| s == "sfx.buzzer"));
+        assert_eq!(inv.get("item.ether"), Some(&1));
+        assert_eq!(battle.active_turn_party_idx, Some(0));
+        assert!(matches!(battle.phase, BattlePhase::Active));
+        assert!(matches!(
+            battle.menu,
+            Some(BattleMenuFocus::TargetAlly {
+                selected_ally: 0,
+                ..
+            })
+        ));
+        assert!(battle.popups.is_empty());
+
+        // 2. item.tonic on full-HP ally must also buzz without consuming item or turn.
+        sfx.clear();
+        battle.tick_battle(
+            InputFrame {
+                cancel_pressed: true,
+                ..InputFrame::default()
+            },
+            0,
+            0,
+            &db,
+            &mut inv,
+            &mut sfx,
+        );
+        battle.tick_battle(
+            InputFrame {
+                move_y: 1,
+                ..InputFrame::default()
+            },
+            0,
+            0,
+            &db,
+            &mut inv,
+            &mut sfx,
+        );
+        for _ in 0..2 {
+            battle.tick_battle(
+                InputFrame {
+                    confirm_pressed: true,
+                    ..InputFrame::default()
+                },
+                0,
+                0,
+                &db,
+                &mut inv,
+                &mut sfx,
+            );
+        }
+        assert!(sfx.iter().any(|s| s == "sfx.buzzer"));
+        assert_eq!(inv.get("item.tonic"), Some(&1));
+        assert_eq!(battle.active_turn_party_idx, Some(0));
+        assert!(matches!(battle.phase, BattlePhase::Active));
+        assert!(battle.popups.is_empty());
+
+        // 3. tech.mend on full-HP ally must buzz without spending MP or consuming turn.
+        sfx.clear();
+        for _ in 0..2 {
+            battle.tick_battle(
+                InputFrame {
+                    cancel_pressed: true,
+                    ..InputFrame::default()
+                },
+                0,
+                0,
+                &db,
+                &mut inv,
+                &mut sfx,
+            );
+        }
+        battle.tick_battle(
+            InputFrame {
+                move_y: -1,
+                ..InputFrame::default()
+            },
+            0,
+            0,
+            &db,
+            &mut inv,
+            &mut sfx,
+        );
+        battle.tick_battle(
+            InputFrame {
+                confirm_pressed: true,
+                ..InputFrame::default()
+            },
+            0,
+            0,
+            &db,
+            &mut inv,
+            &mut sfx,
+        );
+        battle.tick_battle(
+            InputFrame {
+                move_y: 1,
+                ..InputFrame::default()
+            },
+            0,
+            0,
+            &db,
+            &mut inv,
+            &mut sfx,
+        );
+        for _ in 0..2 {
+            battle.tick_battle(
+                InputFrame {
+                    confirm_pressed: true,
+                    ..InputFrame::default()
+                },
+                0,
+                0,
+                &db,
+                &mut inv,
+                &mut sfx,
+            );
+        }
+        assert!(sfx.iter().any(|s| s == "sfx.buzzer"));
+        assert_eq!(battle.party[0].mp, battle.party[0].max_mp);
+        assert_eq!(battle.active_turn_party_idx, Some(0));
+        assert!(matches!(battle.phase, BattlePhase::Active));
+        assert!(battle.popups.is_empty());
+    }
 }

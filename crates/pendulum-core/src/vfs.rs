@@ -10,6 +10,7 @@ use serde::de::DeserializeOwned;
 use thiserror::Error;
 
 use crate::script::{ScriptError, ScriptOp, ScriptProgram};
+use crate::sim::EquipmentSlot;
 
 #[derive(Debug, Error)]
 pub enum ContentError {
@@ -39,8 +40,14 @@ pub enum ContentError {
     MissingEntryMap(String),
     #[error("character '{character}' references missing tech '{tech}'")]
     MissingTech { character: String, tech: String },
+    #[error("character '{character}' references missing starting equipment '{item}'")]
+    MissingStartingEquipment { character: String, item: String },
+    #[error("character '{character}' starting equipment '{item}' is not equippable")]
+    InvalidStartingEquipment { character: String, item: String },
     #[error("enemy '{enemy}' references missing item '{item}'")]
     MissingDropItem { enemy: String, item: String },
+    #[error("shop '{shop}' references missing item '{item}'")]
+    MissingShopItem { shop: String, item: String },
     #[error("script '{script}' encounter '{encounter}' references missing enemy '{enemy}'")]
     MissingEnemy {
         script: String,
@@ -178,7 +185,7 @@ impl ContentStack {
         let enemies: BTreeMap<String, EnemyDef> = self.merge_table("data/enemies.json")?;
         let techs: BTreeMap<String, TechDef> = self.merge_table("data/techs.json")?;
         let items: BTreeMap<String, ItemDef> = self.merge_table("data/items.json")?;
-        let shops = self.merge_table("data/shops.json")?;
+        let shops: BTreeMap<String, ShopDef> = self.merge_table("data/shops.json")?;
         let flags = self.merge_table("data/flags.json")?;
         let dialogue = self.merge_dialogue_dir("data/dialogue")?;
 
@@ -191,12 +198,36 @@ impl ContentStack {
                     });
                 }
             }
+            for item_id in &character.starting_equipment {
+                let Some(item) = items.get(item_id) else {
+                    return Err(ContentError::MissingStartingEquipment {
+                        character: char_id.clone(),
+                        item: item_id.clone(),
+                    });
+                };
+                if EquipmentSlot::from_item_kind(item.kind).is_none() {
+                    return Err(ContentError::InvalidStartingEquipment {
+                        character: char_id.clone(),
+                        item: item_id.clone(),
+                    });
+                }
+            }
         }
         for (enemy_id, enemy) in &enemies {
             for item_id in [&enemy.drop_item, &enemy.charm_item].into_iter().flatten() {
                 if !items.contains_key(item_id) {
                     return Err(ContentError::MissingDropItem {
                         enemy: enemy_id.clone(),
+                        item: item_id.clone(),
+                    });
+                }
+            }
+        }
+        for (shop_id, shop) in &shops {
+            for item_id in &shop.items {
+                if !items.contains_key(item_id) {
+                    return Err(ContentError::MissingShopItem {
+                        shop: shop_id.clone(),
                         item: item_id.clone(),
                     });
                 }
@@ -442,6 +473,10 @@ mod tests {
         fs::write(
             mod_dir.join("data/shops.json"),
             r#"{
+              "shop.clockwork_armory": {
+                "name": "Clockwork Armory & Apothecary",
+                "items": ["item.ether"]
+              },
               "shop.square": {
                 "name": "Square Merchant",
                 "items": ["item.chronoglass"]
@@ -688,5 +723,184 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&mod_dir);
+    }
+
+    #[test]
+    fn rejects_character_with_missing_or_non_equippable_starting_equipment() {
+        let base_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join("packs/sandbox");
+
+        let mod_missing = temp_dir("missing-start-equip");
+        fs::create_dir_all(mod_missing.join("data")).unwrap();
+        fs::write(
+            mod_missing.join("pack.json"),
+            r#"{
+              "id": "broken_start_equip_mod",
+              "name": "Broken Start Equip Mod",
+              "version": "0.1.0",
+              "author": "Test",
+              "dependencies": ["sandbox"]
+            }"#,
+        )
+        .unwrap();
+        fs::write(
+            mod_missing.join("data/items.json"),
+            r#"{
+              "item.iron_blade": { "_delete": true }
+            }"#,
+        )
+        .unwrap();
+
+        let stack = ContentStack::mount([&base_dir, &mod_missing]).expect("mount stack");
+        let err = stack
+            .load_database()
+            .expect_err("deleting starting_equipment item must fail database load");
+        assert!(
+            matches!(
+                err,
+                ContentError::MissingStartingEquipment {
+                    ref character,
+                    ref item
+                } if character == "hero.traveler" && item == "item.iron_blade"
+            ),
+            "unexpected error: {err:?}"
+        );
+        let _ = fs::remove_dir_all(&mod_missing);
+
+        let mod_invalid = temp_dir("invalid-start-equip");
+        fs::create_dir_all(mod_invalid.join("data")).unwrap();
+        fs::write(
+            mod_invalid.join("pack.json"),
+            r#"{
+              "id": "invalid_start_equip_mod",
+              "name": "Invalid Start Equip Mod",
+              "version": "0.1.0",
+              "author": "Test",
+              "dependencies": ["sandbox"]
+            }"#,
+        )
+        .unwrap();
+        fs::write(
+            mod_invalid.join("data/characters.json"),
+            r#"{
+              "hero.traveler": {
+                "name": "Rowan",
+                "sprite": "sprites/traveler",
+                "base_stats": {
+                  "hp": 96,
+                  "mp": 14,
+                  "power": 12,
+                  "speed": 12,
+                  "magic": 8,
+                  "defense": 10,
+                  "magic_defense": 8
+                },
+                "starting_techs": ["tech.whirlwind"],
+                "starting_equipment": ["item.tonic"]
+              }
+            }"#,
+        )
+        .unwrap();
+
+        let stack = ContentStack::mount([&base_dir, &mod_invalid]).expect("mount stack");
+        let err = stack
+            .load_database()
+            .expect_err("non-equippable starting_equipment item must fail database load");
+        assert!(
+            matches!(
+                err,
+                ContentError::InvalidStartingEquipment {
+                    ref character,
+                    ref item
+                } if character == "hero.traveler" && item == "item.tonic"
+            ),
+            "unexpected error: {err:?}"
+        );
+        let _ = fs::remove_dir_all(&mod_invalid);
+    }
+
+    #[test]
+    fn rejects_shop_with_missing_item() {
+        let base_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join("packs/sandbox");
+
+        let mod_deleted = temp_dir("missing-shop-item-deleted");
+        fs::create_dir_all(mod_deleted.join("data")).unwrap();
+        fs::write(
+            mod_deleted.join("pack.json"),
+            r#"{
+              "id": "broken_shop_deleted_item_mod",
+              "name": "Broken Shop Deleted Item Mod",
+              "version": "0.1.0",
+              "author": "Test",
+              "dependencies": ["sandbox"]
+            }"#,
+        )
+        .unwrap();
+        fs::write(
+            mod_deleted.join("data/items.json"),
+            r#"{
+              "item.ether": { "_delete": true }
+            }"#,
+        )
+        .unwrap();
+
+        let stack = ContentStack::mount([&base_dir, &mod_deleted]).expect("mount stack");
+        let err = stack
+            .load_database()
+            .expect_err("shop stocking deleted item must fail database load");
+        assert!(
+            matches!(
+                err,
+                ContentError::MissingShopItem {
+                    ref shop,
+                    ref item
+                } if shop == "shop.clockwork_armory" && item == "item.ether"
+            ),
+            "unexpected error: {err:?}"
+        );
+        let _ = fs::remove_dir_all(&mod_deleted);
+
+        let mod_unknown = temp_dir("missing-shop-item-unknown");
+        fs::create_dir_all(mod_unknown.join("data")).unwrap();
+        fs::write(
+            mod_unknown.join("pack.json"),
+            r#"{
+              "id": "broken_shop_unknown_item_mod",
+              "name": "Broken Shop Unknown Item Mod",
+              "version": "0.1.0",
+              "author": "Test",
+              "dependencies": ["sandbox"]
+            }"#,
+        )
+        .unwrap();
+        fs::write(
+            mod_unknown.join("data/shops.json"),
+            r#"{
+              "shop.bad": {
+                "name": "Broken Shop",
+                "items": ["item.missing"]
+              }
+            }"#,
+        )
+        .unwrap();
+
+        let stack = ContentStack::mount([&base_dir, &mod_unknown]).expect("mount stack");
+        let err = stack
+            .load_database()
+            .expect_err("shop stocking unknown item must fail database load");
+        assert!(
+            matches!(
+                err,
+                ContentError::MissingShopItem {
+                    ref shop,
+                    ref item
+                } if shop == "shop.bad" && item == "item.missing"
+            ),
+            "unexpected error: {err:?}"
+        );
+        let _ = fs::remove_dir_all(&mod_unknown);
     }
 }
