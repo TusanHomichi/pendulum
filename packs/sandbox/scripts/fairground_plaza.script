@@ -1,0 +1,41 @@
+# Pendulum Sandbox Fairground Plaza scene script
+# Demonstrates touch triggers, camera pans, actor movement, party followers, SFX, fade, and warps.
+
+handler init("fairground_plaza") {
+  play_music("fairground_theme")
+  if flag("tinkerer_joined") {
+    set_actor_visible("tinkerer", false)
+  }
+}
+
+handler touch("welcome_mat") {
+  if not flag("fairground_visited") {
+    set_flag("fairground_visited", true)
+    camera_pan(18, 7, 30)
+    say("fairground.welcome")
+    camera_reset(20)
+  }
+}
+
+handler activate("tinkerer") {
+  say("tinkerer.join")
+  face_actor("tinkerer", "left")
+  move_actor("tinkerer", 9, 7, 24)
+  set_actor_visible("tinkerer", false)
+  add_party("hero.tinkerer")
+  set_flag("tinkerer_joined", true)
+  play_sfx("sfx.join_chime")
+}
+
+handler activate("portal_arch") {
+  if flag("tinkerer_joined") {
+    say("portal.open")
+    play_sfx("sfx.portal_open")
+    portal_effect(45)
+    fade_screen(100, 15)
+    set_flag("portal_activated", true)
+    warp("clockwork_square", "from_portal")
+  } else {
+    say("portal.dormant")
+  }
+}

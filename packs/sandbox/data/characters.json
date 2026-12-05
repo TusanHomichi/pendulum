@@ -12,5 +12,19 @@
       "magic_defense": 8
     },
     "starting_techs": ["tech.whirlwind"]
+  },
+  "hero.tinkerer": {
+    "name": "Mina",
+    "sprite": "sprites/tinkerer",
+    "base_stats": {
+      "hp": 84,
+      "mp": 22,
+      "power": 8,
+      "speed": 14,
+      "magic": 14,
+      "defense": 8,
+      "magic_defense": 12
+    },
+    "starting_techs": ["tech.spark_bolt"]
   }
 }

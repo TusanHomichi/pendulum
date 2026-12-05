@@ -6,5 +6,17 @@
   "inspected_monument": {
     "description": "Player inspected the glowing Pendulum Monument.",
     "default_value": false
+  },
+  "fairground_visited": {
+    "description": "Player stepped onto Fairground Plaza and saw the Chronometer Arch pan.",
+    "default_value": false
+  },
+  "tinkerer_joined": {
+    "description": "Mina the Tinkerer joined Rowan's party in Fairground Plaza.",
+    "default_value": false
+  },
+  "portal_activated": {
+    "description": "Player activated the Chronometer Arch rift and warped back to Clockwork Square.",
+    "default_value": false
   }
 }

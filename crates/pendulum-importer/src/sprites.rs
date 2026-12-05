@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use pendulum_schema::{PaletteDef, SpriteAnimDef, SpriteClip, SpriteFrame, SpriteHitbox};
 
@@ -33,6 +33,14 @@ pub const ENEMY_GFX_PACKETS_OFFSET: usize = 0x24_F600;
 pub const ENEMY_GFX_PACKET_COUNT: usize = 256;
 /// Byte stride of each enemy graphics packet entry.
 pub const ENEMY_GFX_PACKET_STRIDE: usize = 10;
+
+/// Verified US v1.0 file offset of 5-byte NPC graphics packet records
+/// (`[gfx_slot, asm_slot, palette_slot, anim_slot, flags]`).
+pub const NPC_GFX_PACKETS_OFFSET: usize = 0x24_F023;
+/// Number of NPC graphics packet entries.
+pub const NPC_GFX_PACKET_COUNT: usize = 256;
+/// Byte stride of each NPC graphics packet entry.
+pub const NPC_GFX_PACKET_STRIDE: usize = 5;
 
 const BANK_24_BASE: usize = 0x24_0000;
 const PC_BYTE_LENGTHS: [usize; PC_SPRITE_COUNT] = [36160, 31808, 38080, 33728, 27456, 35840, 29376];
@@ -117,20 +125,64 @@ pub fn extract_enemy_sprite_anims(
     enemy_indices: impl IntoIterator<Item = usize>,
     sheets: &[IndexedImage],
 ) -> Result<Vec<SpriteAnimDef>, ImportError> {
+    extract_packet_sprite_anims(
+        rom,
+        SpritePacketTable {
+            base_offset: ENEMY_GFX_PACKETS_OFFSET,
+            count: ENEMY_GFX_PACKET_COUNT,
+            stride: ENEMY_GFX_PACKET_STRIDE,
+            id_prefix: "enemy",
+        },
+        enemy_indices,
+        sheets,
+    )
+}
+
+/// Extracts [`SpriteAnimDef`] records (`npc_NNN`) linking each referenced NPC
+/// packet to its graphics sheet, palette, and directional clips.
+pub fn extract_npc_sprite_anims(
+    rom: &RomImage,
+    npc_indices: impl IntoIterator<Item = usize>,
+    sheets: &[IndexedImage],
+) -> Result<Vec<SpriteAnimDef>, ImportError> {
+    extract_packet_sprite_anims(
+        rom,
+        SpritePacketTable {
+            base_offset: NPC_GFX_PACKETS_OFFSET,
+            count: NPC_GFX_PACKET_COUNT,
+            stride: NPC_GFX_PACKET_STRIDE,
+            id_prefix: "npc",
+        },
+        npc_indices,
+        sheets,
+    )
+}
+
+struct SpritePacketTable<'a> {
+    base_offset: usize,
+    count: usize,
+    stride: usize,
+    id_prefix: &'a str,
+}
+
+fn extract_packet_sprite_anims(
+    rom: &RomImage,
+    table: SpritePacketTable<'_>,
+    indices: impl IntoIterator<Item = usize>,
+    sheets: &[IndexedImage],
+) -> Result<Vec<SpriteAnimDef>, ImportError> {
     let sheet_dims: BTreeMap<&str, (u32, u32)> = sheets
         .iter()
         .map(|s| (s.id.as_str(), (s.width, s.height)))
         .collect();
+    let unique_indices: BTreeSet<usize> = indices.into_iter().collect();
     let mut out = Vec::new();
 
-    for enemy_idx in enemy_indices {
-        if enemy_idx >= ENEMY_GFX_PACKET_COUNT {
+    for idx in unique_indices {
+        if idx >= table.count {
             continue;
         }
-        let pkt = rom.slice(
-            ENEMY_GFX_PACKETS_OFFSET + enemy_idx * ENEMY_GFX_PACKET_STRIDE,
-            ENEMY_GFX_PACKET_STRIDE,
-        )?;
+        let pkt = rom.slice(table.base_offset + idx * table.stride, table.stride)?;
         let gfx_idx = usize::from(pkt[0]);
         let asm_idx = usize::from(pkt[1]);
         let pal_idx = usize::from(pkt[2]);
@@ -141,7 +193,7 @@ pub fn extract_enemy_sprite_anims(
             continue;
         };
 
-        let id = format!("enemy_{enemy_idx:03}");
+        let id = format!("{}_{idx:03}", table.id_prefix);
         if let Some(anim) = extract_sprite_anim(
             rom,
             SpriteAnimTarget {

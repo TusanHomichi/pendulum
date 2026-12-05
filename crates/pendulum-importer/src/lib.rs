@@ -1,4 +1,5 @@
 pub mod audio;
+pub mod events;
 pub mod export;
 pub mod graphics;
 pub mod lzss;
@@ -13,6 +14,7 @@ pub use audio::{
     ExtractedAudio, ExtractedSfxData, ExtractedSpcTrack, SPC_FILE_SIZE, SfxBankRecord,
     SfxBanksManifest, SfxSampleEntry, extract_audio,
 };
+pub use events::{ExtractedEvents, ExtractedScript, extract_location_events};
 pub use export::{ExportOptions, ExportSummary, ImportError, export_base_pack};
 pub use graphics::{
     GraphicsError, LOCATION_PALETTE_COUNT, LOCATION_PALETTES_OFFSET, SPRITE_PALETTE_COUNT,
@@ -28,14 +30,15 @@ pub use rom::{
 };
 pub use sprites::{
     ENEMY_GFX_PACKET_COUNT, ENEMY_GFX_PACKET_STRIDE, ENEMY_GFX_PACKETS_OFFSET, ExtractedSprites,
-    extract_enemy_sprite_anims, extract_sprites,
+    NPC_GFX_PACKET_COUNT, NPC_GFX_PACKET_STRIDE, NPC_GFX_PACKETS_OFFSET,
+    extract_enemy_sprite_anims, extract_npc_sprite_anims, extract_sprites,
 };
 pub use tables::{
     extract_characters, extract_enemies, extract_items, extract_shops, extract_techs,
 };
 pub use text::{
-    SubstringDictionary, decode_compressed_inline, decode_compressed_lines, decode_fixed_name,
-    decode_glyph, extract_dialogue_tables,
+    EVENT_PTR_TABLE_OFFSET, SubstringDictionary, decode_compressed_inline, decode_compressed_lines,
+    decode_fixed_name, decode_glyph, extract_dialogue_tables,
 };
 pub use tilesets::{
     IndexedImage, TileAssembly, extract_font_8x8, extract_tile_assemblies, extract_tilesets,
