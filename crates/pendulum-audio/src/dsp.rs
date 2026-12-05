@@ -414,7 +414,7 @@ impl Dsp {
         }
 
         let sample_val = if (non & mask) != 0 {
-            i32::from(((self.noise as i16) << 1) >> 1)
+            i32::from((self.noise as i16) << 1)
         } else {
             gaussian_interpolate(&voice.block_buf, voice.sample_pos)
         };
@@ -428,7 +428,7 @@ impl Dsp {
             self.regs[base + 3] & 0x3F,
         ]));
         let modulated_pitch = if v > 0 && (pmon & mask) != 0 {
-            (base_pitch + (((prev_voice_out >> 4) * base_pitch) >> 10)).clamp(0, 0x7FFF)
+            (base_pitch + (((prev_voice_out >> 5) * base_pitch) >> 10)).clamp(0, 0x3FFF)
         } else {
             base_pitch
         };
@@ -536,7 +536,7 @@ fn gaussian_interpolate(buf: &[i16; 19], sample_pos: u32) -> i32 {
         + ((i32::from(GAUSS_TABLE[256 + g]) * i32::from(buf[idx + 2])) >> 11);
     sum = ((sum & 0x7FFF) ^ 0x4000) - 0x4000;
     sum += (i32::from(GAUSS_TABLE[g]) * i32::from(buf[idx + 3])) >> 11;
-    sum.clamp(-16_384, 16_383)
+    sum.clamp(-16_384, 16_383) << 1
 }
 
 fn decode_into_voice(aram: &[u8; 65_536], voice: &mut VoiceState) {
@@ -638,5 +638,68 @@ mod tests {
             max_abs > 500,
             "expected audible BRR waveform, max={max_abs}"
         );
+    }
+
+    #[test]
+    fn pitch_modulation_uses_hardware_shift_5_and_14bit_clamp() {
+        let mut aram = [0u8; 65_536];
+        // DIR at $1E00: SRCN 0 = positive constant wave at $2000, SRCN 1 = wave at $2010.
+        aram[0x1E00..0x1E04].copy_from_slice(&[0x00, 0x20, 0x00, 0x20]);
+        aram[0x1E04..0x1E08].copy_from_slice(&[0x10, 0x20, 0x10, 0x20]);
+        // Filter 0, shift 12, loop+end, nibbles = +7 -> constant +14336 (15-bit) -> +28672 (16-bit).
+        aram[0x2000] = (12 << 4) | 0x03;
+        aram[0x2001..0x2009].fill(0x77);
+        aram[0x2010] = (12 << 4) | 0x03;
+        aram[0x2011..0x2019].fill(0x77);
+
+        let mut dsp = Dsp::new();
+        dsp.write_reg(0x5D, 0x1E);
+        dsp.write_reg(0x6C, 0x20); // Unmute, disable echo writes
+        // Voice 0: Direct GAIN max (0x7F -> env = 0x7F0), pitch = 0x1000 (advances into constant wave).
+        dsp.write_reg(0x02, 0x00);
+        dsp.write_reg(0x03, 0x10);
+        dsp.write_reg(0x04, 0x00);
+        dsp.write_reg(0x05, 0x00);
+        dsp.write_reg(0x07, 0x7F);
+        // Voice 1: PMON enabled, base_pitch = 0x1000.
+        dsp.write_reg(0x12, 0x00);
+        dsp.write_reg(0x13, 0x10);
+        dsp.write_reg(0x14, 0x01);
+        dsp.write_reg(0x15, 0x00);
+        dsp.write_reg(0x17, 0x7F);
+        dsp.write_reg(0x2D, 0x02); // PMON voice 1
+        dsp.write_reg(0x4C, 0x03); // KON voices 0 and 1
+
+        // Pre-warm four samples so Voice 0's 4-point Gaussian window sits fully inside constant +14336.
+        for _ in 0..4 {
+            let _ = dsp.step_sample(&mut aram);
+        }
+        let pos_before = dsp.voices[1].sample_pos;
+        let _ = dsp.step_sample(&mut aram);
+        let step_delta = dsp.voices[1].sample_pos - pos_before;
+
+        // With 16-bit voice0 out (~28448) shifted by 5, pitch increases by ~87% (~7652, < 0x2000).
+        // Shifting by 4 instead would exceed 0x2800 (> 10000).
+        let outx_v0 = i32::from(dsp.read_reg(0x09) as i8);
+        assert!(
+            outx_v0 > 100,
+            "expected full-scale 8-bit OUTX, got {outx_v0}"
+        );
+        assert!(
+            (7_000..=8_200).contains(&step_delta),
+            "expected >> 5 PMON step near 7652, got {step_delta}"
+        );
+
+        // Verify 14-bit pitch clamp at high base_pitch = 0x3000.
+        dsp.write_reg(0x12, 0x00);
+        dsp.write_reg(0x13, 0x30);
+        let pos_hi_before = dsp.voices[1].sample_pos;
+        let _ = dsp.step_sample(&mut aram);
+        let hi_delta = if dsp.voices[1].sample_pos >= pos_hi_before {
+            dsp.voices[1].sample_pos - pos_hi_before
+        } else {
+            dsp.voices[1].sample_pos + 0x1_0000 - pos_hi_before
+        };
+        assert_eq!(hi_delta, 0x3FFF);
     }
 }

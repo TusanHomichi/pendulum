@@ -18,6 +18,33 @@ const SPC_CYCLES_PER_DSP_SAMPLE: u32 = 32; // 1,024,000 Hz CPU / 32,000 Hz DSP
 const TIMER_PERIOD_SLOW: u32 = 128; // 8 kHz (Timers 0 and 1)
 const TIMER_PERIOD_FAST: u32 = 16; // 64 kHz (Timer 2)
 
+/// 100% original clean-room MIT SPC700 boot overlay (`$FFC0..=$FFFF`, 64 bytes) implementing
+/// the documented `$AA/$BB/$CC` CPUIO handshake, block upload, execute jump, and `$FFC0`
+/// reset vector at `$FFFE..=$FFFF` without any proprietary ROM bytes.
+#[rustfmt::skip]
+const CLEAN_ROOM_IPL_ROM: [u8; 64] = [
+    // $FFC0: MOV X, #$EF ; MOV SP, X ; MOV A, #$AA ; MOV $F4, A ; MOV $F5, #$BB
+    0xCD, 0xEF, 0xBD, 0xE8, 0xAA, 0xC4, 0xF4, 0x8F, 0xBB, 0xF5,
+    // $FFCA (wait_cc): MOV A, $F4 ; CMP A, #$CC ; BNE wait_cc
+    0xE4, 0xF4, 0x68, 0xCC, 0xD0, 0xFA,
+    // $FFD0 (block_hdr): MOVW YA, $F6 ; MOVW $00, YA ; MOV A, $F4 ; MOV $F4, A
+    0xBA, 0xF6, 0xDA, 0x00, 0xE4, 0xF4, 0xC4, 0xF4,
+    // $FFD8: MOV A, $F5 ; BEQ do_jump ; MOV Y, #$00
+    0xE4, 0xF5, 0xF0, 0x1D, 0x8D, 0x00,
+    // $FFDE (xfer_wait): MOV A, Y ; CBNE $F4, check
+    0xDD, 0x2E, 0xF4, 0x0D,
+    // $FFE2: MOV A, $F5 ; MOV [$00]+Y, A ; MOV $F4, Y ; INC Y ; BNE xfer_wait
+    0xE4, 0xF5, 0xD7, 0x00, 0xCB, 0xF4, 0xFC, 0xD0, 0xF3,
+    // $FFEB: INC $01 ; BRA xfer_wait
+    0xAB, 0x01, 0x2F, 0xEF,
+    // $FFEF (check): MOV $02, Y ; MOV A, $F4 ; CMP A, $02 ; BMI xfer_wait ; BRA block_hdr
+    0xCB, 0x02, 0xE4, 0xF4, 0x64, 0x02, 0x30, 0xE7, 0x2F, 0xD7,
+    // $FFF9 (do_jump): MOV X, #$00 ; JMP [!$0000+X]
+    0xCD, 0x00, 0x1F, 0x00, 0x00,
+    // $FFFE (reset vector): $FFC0
+    0xC0, 0xFF,
+];
+
 #[derive(Debug, Clone, Default)]
 struct Timer {
     enabled: bool,
@@ -61,7 +88,6 @@ pub struct Spc700 {
     pub pc: u16,
     pub psw: u8,
     pub aram: Box<[u8; 65_536]>,
-    pub extra_ram: [u8; 64],
     pub dsp: Dsp,
     dsp_addr: u8,
     control: u8,
@@ -88,7 +114,6 @@ impl Spc700 {
             pc: 0x0200,
             psw: 0x02,
             aram: Box::new([0u8; 65_536]),
-            extra_ram: [0u8; 64],
             dsp: Dsp::new(),
             dsp_addr: 0,
             control: 0,
@@ -109,13 +134,12 @@ impl Spc700 {
         self.psw = file.psw;
         self.sp = file.sp;
         self.aram.copy_from_slice(file.aram.as_slice());
-        self.extra_ram = file.extra_ram;
         if (file.aram[0x00F1] & 0x80) != 0 && file.extra_ram.iter().any(|&b| b != 0) {
             self.aram[0xFFC0..=0xFFFF].copy_from_slice(&file.extra_ram);
         }
 
         // Restore mapped I/O mirror latches from loaded ARAM snapshot.
-        self.write_control(self.aram[0x00F1] & 0x07);
+        self.write_control(self.aram[0x00F1] & 0x87);
         self.dsp_addr = self.aram[0x00F2];
         for i in 0..4 {
             self.cpu_in[i] = self.aram[0x00F4 + i];
@@ -152,7 +176,7 @@ impl Spc700 {
                 val
             }
             0xFFC0..=0xFFFF if (self.control & 0x80) != 0 => {
-                self.extra_ram[usize::from(addr - 0xFFC0)]
+                CLEAN_ROOM_IPL_ROM[usize::from(addr - 0xFFC0)]
             }
             _ => self.aram[usize::from(addr)],
         }
@@ -176,10 +200,6 @@ impl Spc700 {
                 self.timers[idx].target = val;
             }
             0x00FD..=0x00FF => {}
-            0xFFC0..=0xFFFF => {
-                self.aram[usize::from(addr)] = val;
-                self.extra_ram[usize::from(addr - 0xFFC0)] = val;
-            }
             _ => self.aram[usize::from(addr)] = val,
         }
     }
@@ -491,5 +511,69 @@ mod tests {
         apu.render_stereo(&mut pcm);
         let peak = pcm.iter().fold(0.0f32, |m, &s| m.max(s.abs()));
         assert!(peak > 0.05 && peak <= 1.0, "unexpected peak {peak}");
+    }
+
+    #[test]
+    fn ipl_overlay_is_read_only_and_executes_clean_room_boot_protocol() {
+        let mut cpu = Spc700::new();
+        // Writing with IPL enabled hits underlying ARAM without modifying the ROM overlay.
+        cpu.write(0x00F1, 0x80);
+        cpu.write(0xFFC0, 0x55);
+        assert_eq!(cpu.read(0xFFC0), CLEAN_ROOM_IPL_ROM[0]);
+        assert_eq!(cpu.read_u16_abs(0xFFFE), 0xFFC0);
+
+        // Disabling $F1.7 exposes the underlying ARAM byte written earlier.
+        cpu.write(0x00F1, 0x00);
+        assert_eq!(cpu.read(0xFFC0), 0x55);
+
+        // Execute the clean-room IPL boot protocol from reset vector $FFFE -> $FFC0.
+        cpu.write(0x00F1, 0x80);
+        cpu.pc = cpu.read_u16_abs(0xFFFE);
+        while cpu.read_cpu_port(0) != 0xAA || cpu.read_cpu_port(1) != 0xBB {
+            cpu.step_instruction();
+        }
+
+        // Send block upload header ($0200, non-zero mode byte, $CC kick).
+        cpu.write_cpu_port(2, 0x00);
+        cpu.write_cpu_port(3, 0x02);
+        cpu.write_cpu_port(1, 0x01);
+        cpu.write_cpu_port(0, 0xCC);
+        for _ in 0..32 {
+            cpu.step_instruction();
+            if cpu.read_cpu_port(0) == 0xCC {
+                break;
+            }
+        }
+        assert_eq!(cpu.read_cpu_port(0), 0xCC);
+
+        // Upload `MOV A, #$42; STOP` to $0200..$0202.
+        let payload = [0xE8u8, 0x42, 0xFF];
+        for (idx, &byte) in payload.iter().enumerate() {
+            cpu.write_cpu_port(1, byte);
+            cpu.write_cpu_port(0, idx as u8);
+            for _ in 0..32 {
+                cpu.step_instruction();
+                if cpu.read_cpu_port(0) == idx as u8 {
+                    break;
+                }
+            }
+            assert_eq!(cpu.read_cpu_port(0), idx as u8);
+        }
+
+        // Finalize block and trigger jump to $0200.
+        cpu.write_cpu_port(2, 0x00);
+        cpu.write_cpu_port(3, 0x02);
+        cpu.write_cpu_port(1, 0x00);
+        cpu.write_cpu_port(0, (payload.len() + 2) as u8);
+
+        for _ in 0..128 {
+            cpu.step_instruction();
+            if cpu.stopped {
+                break;
+            }
+        }
+        assert!(cpu.stopped);
+        assert_eq!(cpu.aram[0x0200..=0x0202], payload);
+        assert_eq!(cpu.a, 0x42);
     }
 }
