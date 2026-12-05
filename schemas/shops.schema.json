@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "RecordTable",
+  "description": "A table of string-keyed records supporting record-level mod merging and\ntombstone deletion (`\"_delete\": true`).",
+  "type": "object",
+  "additionalProperties": {
+    "$ref": "#/$defs/RecordEntry"
+  },
+  "$defs": {
+    "RecordEntry": {
+      "description": "Either a full record definition or a tombstone removing a record from earlier packs.",
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "_delete": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "_delete"
+          ]
+        },
+        {
+          "$ref": "#/$defs/ShopDef"
+        }
+      ]
+    },
+    "ShopDef": {
+      "description": "Shop inventory definition (`data/shops.json`).",
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ]
+    }
+  }
+}

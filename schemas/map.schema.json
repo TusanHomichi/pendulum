@@ -308,6 +308,14 @@
           "type": "boolean",
           "default": false
         },
+        "palette": {
+          "description": "SNES background sub-palette index (`0..=7`).",
+          "type": "integer",
+          "format": "uint8",
+          "default": 0,
+          "maximum": 255,
+          "minimum": 0
+        },
         "tile": {
           "description": "Zero means empty/transparent; non-zero indexes into the map's tileset (1-based).",
           "type": "integer",

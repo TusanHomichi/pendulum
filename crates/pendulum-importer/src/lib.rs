@@ -1,8 +1,29 @@
+pub mod export;
+pub mod graphics;
 pub mod lzss;
 pub mod rom;
+pub mod tables;
+pub mod text;
 
-pub use lzss::{LzssError, decompress_lzss};
-pub use rom::{HIROM_4MB_SIZE, RomError, RomImage, RomInfo, SMC_HEADER_SIZE};
+pub use export::{ExportOptions, ExportSummary, ImportError, export_base_pack};
+pub use graphics::{
+    GraphicsError, LOCATION_PALETTE_COUNT, LOCATION_PALETTES_OFFSET, SPRITE_PALETTE_COUNT,
+    SPRITE_PALETTES_OFFSET, assemble_tile_sheet, bgr555_to_rgba8, decode_palette_bgr555,
+    decode_tile_2bpp, decode_tile_4bpp, encode_indexed_png, extract_location_palettes,
+    extract_sprite_palettes, write_indexed_png,
+};
+pub use lzss::{LzssError, LzssOutput, decompress_lzss, decompress_lzss_with_stats};
+pub use rom::{
+    HIROM_4MB_SIZE, RomError, RomImage, RomInfo, SMC_HEADER_SIZE, US_V1_CHECKSUM, US_V1_COMPLEMENT,
+    US_V1_SHA256,
+};
+pub use tables::{
+    extract_characters, extract_enemies, extract_items, extract_shops, extract_techs,
+};
+pub use text::{
+    SubstringDictionary, decode_compressed_inline, decode_compressed_lines, decode_fixed_name,
+    decode_glyph, extract_dialogue_tables,
+};
 
 use pendulum_schema::PackManifest;
 
@@ -36,8 +57,12 @@ mod tests {
             had_smc_header: false,
             sha256: "0123456789abcdef0123456789abcdef".to_string(),
             internal_title: "TEST".to_string(),
+            map_mode: 0x31,
             rom_checksum: 0x1234,
             rom_complement: 0xEDCB,
+            computed_checksum: 0x1234,
+            checksum_valid: true,
+            is_known_us_v1: false,
         };
         let manifest = base_pack_manifest(&info);
         let json = serde_json::to_string(&manifest).expect("serialize manifest");

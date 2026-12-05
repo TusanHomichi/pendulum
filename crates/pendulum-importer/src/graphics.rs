@@ -1,0 +1,384 @@
+use std::fs;
+use std::path::Path;
+
+use pendulum_schema::{PaletteDef, Rgba8};
+use thiserror::Error;
+
+use crate::export::ImportError;
+use crate::rom::RomImage;
+
+/// Verified US v1.0 file offset of uncompressed location BG palettes.
+pub const LOCATION_PALETTES_OFFSET: usize = 0x36_24C0;
+/// Each location palette holds 7 sub-palettes of 15 BGR555 colors (210 bytes).
+pub const LOCATION_PALETTE_STRIDE: usize = 210;
+/// Number of location palette records in the table (`loc_000`..`loc_087`).
+pub const LOCATION_PALETTE_COUNT: usize = 88;
+
+/// Verified US v1.0 file offset of uncompressed sprite palettes.
+pub const SPRITE_PALETTES_OFFSET: usize = 0x24_0000;
+/// Each sprite palette holds 12 BGR555 colors mapped to CGRAM indices 4..=15.
+pub const SPRITE_PALETTE_STRIDE: usize = 24;
+/// Number of sprite palette records in the table.
+pub const SPRITE_PALETTE_COUNT: usize = 256;
+
+#[derive(Debug, Error)]
+pub enum GraphicsError {
+    #[error("invalid image dimensions {width}x{height}")]
+    InvalidDimensions { width: u32, height: u32 },
+    #[error("invalid indexed palette length {len} (expected 1..=256)")]
+    InvalidPaletteLen { len: usize },
+    #[error("pixel buffer length {actual} does not match {expected} ({width}x{height})")]
+    BufferSizeMismatch {
+        actual: usize,
+        expected: usize,
+        width: u32,
+        height: u32,
+    },
+    #[error("PNG encoding failed: {0}")]
+    PngEncode(#[from] png::EncodingError),
+    #[error("I/O error writing PNG {path}: {source}")]
+    Io {
+        path: String,
+        #[source]
+        source: std::io::Error,
+    },
+}
+
+/// Converts a 15-bit SNES BGR555 color (`0bbbbbgggggrrrrr`) to 8-bit RGBA.
+pub const fn bgr555_to_rgba8(color: u16, alpha: u8) -> Rgba8 {
+    let r5 = (color & 0x001F) as u8;
+    let g5 = ((color >> 5) & 0x001F) as u8;
+    let b5 = ((color >> 10) & 0x001F) as u8;
+    Rgba8 {
+        r: (r5 << 3) | (r5 >> 2),
+        g: (g5 << 3) | (g5 >> 2),
+        b: (b5 << 3) | (b5 >> 2),
+        a: alpha,
+    }
+}
+
+/// Decodes little-endian BGR555 color pairs into [`Rgba8`] entries.
+pub fn decode_palette_bgr555(bytes: &[u8], transparent_zero: bool) -> Vec<Rgba8> {
+    bytes
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .enumerate()
+        .map(|(idx, &pair)| {
+            let raw = u16::from_le_bytes(pair);
+            let alpha = if transparent_zero && idx == 0 { 0 } else { 255 };
+            bgr555_to_rgba8(raw, alpha)
+        })
+        .collect()
+}
+
+/// Extracts all 88 location palettes as 128-color (`8 x 16`) [`PaletteDef`] records.
+pub fn extract_location_palettes(rom: &RomImage) -> Result<Vec<PaletteDef>, ImportError> {
+    let mut palettes = Vec::with_capacity(LOCATION_PALETTE_COUNT);
+    let transparent = Rgba8 {
+        r: 0,
+        g: 0,
+        b: 0,
+        a: 0,
+    };
+
+    for idx in 0..LOCATION_PALETTE_COUNT {
+        let offset = LOCATION_PALETTES_OFFSET + idx * LOCATION_PALETTE_STRIDE;
+        let raw = rom.slice(offset, LOCATION_PALETTE_STRIDE)?;
+
+        let mut colors = Vec::with_capacity(128);
+        // Sub-palette 0 is reserved/transparent.
+        colors.resize(16, transparent);
+        for sub in 0..7 {
+            colors.push(transparent);
+            colors.extend(decode_palette_bgr555(&raw[sub * 30..(sub + 1) * 30], false));
+        }
+
+        palettes.push(PaletteDef {
+            id: format!("loc_{idx:03}"),
+            colors,
+            cycles: Vec::new(),
+        });
+    }
+
+    Ok(palettes)
+}
+
+/// Extracts all 256 sprite palettes as 16-color [`PaletteDef`] records.
+pub fn extract_sprite_palettes(rom: &RomImage) -> Result<Vec<PaletteDef>, ImportError> {
+    let mut palettes = Vec::with_capacity(SPRITE_PALETTE_COUNT);
+    let transparent = Rgba8 {
+        r: 0,
+        g: 0,
+        b: 0,
+        a: 0,
+    };
+    let opaque_black = Rgba8 {
+        r: 0,
+        g: 0,
+        b: 0,
+        a: 255,
+    };
+
+    for idx in 0..SPRITE_PALETTE_COUNT {
+        let offset = SPRITE_PALETTES_OFFSET + idx * SPRITE_PALETTE_STRIDE;
+        let raw = rom.slice(offset, SPRITE_PALETTE_STRIDE)?;
+
+        let mut colors = Vec::with_capacity(16);
+        colors.push(transparent);
+        colors.extend([opaque_black; 3]);
+        colors.extend(decode_palette_bgr555(raw, false));
+
+        palettes.push(PaletteDef {
+            id: format!("spr_{idx:03}"),
+            colors,
+            cycles: Vec::new(),
+        });
+    }
+
+    Ok(palettes)
+}
+
+/// Decodes one 8x8 SNES 2bpp planar tile (16 bytes) into row-major 2-bit palette indices.
+pub fn decode_tile_2bpp(tile: &[u8; 16]) -> [u8; 64] {
+    let mut out = [0u8; 64];
+    for y in 0..8 {
+        let bp0 = tile[y * 2];
+        let bp1 = tile[y * 2 + 1];
+        for x in 0..8 {
+            let bit = 7 - x;
+            let px = ((bp0 >> bit) & 1) | (((bp1 >> bit) & 1) << 1);
+            out[y * 8 + x] = px;
+        }
+    }
+    out
+}
+
+/// Decodes one 8x8 SNES 4bpp planar tile (32 bytes) into row-major 4-bit palette indices.
+pub fn decode_tile_4bpp(tile: &[u8; 32]) -> [u8; 64] {
+    let mut out = [0u8; 64];
+    for y in 0..8 {
+        let bp0 = tile[y * 2];
+        let bp1 = tile[y * 2 + 1];
+        let bp2 = tile[16 + y * 2];
+        let bp3 = tile[16 + y * 2 + 1];
+        for x in 0..8 {
+            let bit = 7 - x;
+            let px = ((bp0 >> bit) & 1)
+                | (((bp1 >> bit) & 1) << 1)
+                | (((bp2 >> bit) & 1) << 2)
+                | (((bp3 >> bit) & 1) << 3);
+            out[y * 8 + x] = px;
+        }
+    }
+    out
+}
+
+/// Packs decoded 8x8 tiles into a row-major indexed image grid (`tiles_per_row` tiles wide).
+pub fn assemble_tile_sheet(tiles: &[[u8; 64]], tiles_per_row: u32) -> (u32, u32, Vec<u8>) {
+    if tiles.is_empty() || tiles_per_row == 0 {
+        return (0, 0, Vec::new());
+    }
+    let cols = tiles_per_row as usize;
+    let rows = tiles.len().div_ceil(cols);
+    let width_px = cols * 8;
+    let height_px = rows * 8;
+    let mut pixels = vec![0u8; width_px * height_px];
+
+    for (idx, tile) in tiles.iter().enumerate() {
+        let tx = (idx % cols) * 8;
+        let ty = (idx / cols) * 8;
+        for py in 0..8 {
+            let dst_start = (ty + py) * width_px + tx;
+            let src_start = py * 8;
+            pixels[dst_start..dst_start + 8].copy_from_slice(&tile[src_start..src_start + 8]);
+        }
+    }
+
+    (width_px as u32, height_px as u32, pixels)
+}
+
+/// Encodes row-major palette indices and RGBA palette entries into an indexed PNG byte buffer.
+pub fn encode_indexed_png(
+    width: u32,
+    height: u32,
+    indices: &[u8],
+    palette: &[Rgba8],
+) -> Result<Vec<u8>, GraphicsError> {
+    if width == 0 || height == 0 {
+        return Err(GraphicsError::InvalidDimensions { width, height });
+    }
+    if palette.is_empty() || palette.len() > 256 {
+        return Err(GraphicsError::InvalidPaletteLen { len: palette.len() });
+    }
+    let expected = width
+        .checked_mul(height)
+        .and_then(|v| usize::try_from(v).ok())
+        .ok_or(GraphicsError::InvalidDimensions { width, height })?;
+    if indices.len() != expected {
+        return Err(GraphicsError::BufferSizeMismatch {
+            actual: indices.len(),
+            expected,
+            width,
+            height,
+        });
+    }
+
+    let rgb: Vec<u8> = palette.iter().flat_map(|c| [c.r, c.g, c.b]).collect();
+    let trns: Vec<u8> = palette.iter().map(|c| c.a).collect();
+
+    let mut out = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut out, width, height);
+        encoder.set_color(png::ColorType::Indexed);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder.set_palette(rgb);
+        encoder.set_trns(trns);
+        let mut writer = encoder.write_header()?;
+        writer.write_image_data(indices)?;
+    }
+    Ok(out)
+}
+
+/// Encodes and writes an indexed PNG image to disk.
+pub fn write_indexed_png(
+    path: &Path,
+    width: u32,
+    height: u32,
+    indices: &[u8],
+    palette: &[Rgba8],
+) -> Result<(), GraphicsError> {
+    let encoded = encode_indexed_png(width, height, indices, palette)?;
+    fs::write(path, encoded).map_err(|source| GraphicsError::Io {
+        path: path.display().to_string(),
+        source,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Cursor;
+
+    use super::*;
+
+    #[test]
+    fn converts_bgr555_colors_accurately() {
+        assert_eq!(
+            bgr555_to_rgba8(0x0000, 0),
+            Rgba8 {
+                r: 0,
+                g: 0,
+                b: 0,
+                a: 0
+            }
+        );
+        assert_eq!(
+            bgr555_to_rgba8(0x7FFF, 255),
+            Rgba8 {
+                r: 255,
+                g: 255,
+                b: 255,
+                a: 255
+            }
+        );
+        assert_eq!(
+            bgr555_to_rgba8(0x001F, 255),
+            Rgba8 {
+                r: 255,
+                g: 0,
+                b: 0,
+                a: 255
+            }
+        );
+        assert_eq!(
+            bgr555_to_rgba8(0x03E0, 255),
+            Rgba8 {
+                r: 0,
+                g: 255,
+                b: 0,
+                a: 255
+            }
+        );
+        assert_eq!(
+            bgr555_to_rgba8(0x7C00, 255),
+            Rgba8 {
+                r: 0,
+                g: 0,
+                b: 255,
+                a: 255
+            }
+        );
+    }
+
+    #[test]
+    fn decodes_2bpp_and_4bpp_planar_tiles() {
+        let mut tile2 = [0u8; 16];
+        // Row 0: bp0=0b1010_0000, bp1=0b1100_0000 -> pixels [3, 2, 1, 0, 0, 0, 0, 0]
+        tile2[0] = 0b1010_0000;
+        tile2[1] = 0b1100_0000;
+        let out2 = decode_tile_2bpp(&tile2);
+        assert_eq!(&out2[0..8], &[3, 2, 1, 0, 0, 0, 0, 0]);
+
+        let mut tile4 = [0u8; 32];
+        // Row 0: bp0=0x80, bp1=0x40, bp2=0x20, bp3=0x10 -> pixels [1, 2, 4, 8, 0, 0, 0, 0]
+        tile4[0] = 0x80;
+        tile4[1] = 0x40;
+        tile4[16] = 0x20;
+        tile4[17] = 0x10;
+        let out4 = decode_tile_4bpp(&tile4);
+        assert_eq!(&out4[0..8], &[1, 2, 4, 8, 0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn assembles_tile_sheet_and_roundtrips_indexed_png() {
+        let mut t0 = [0u8; 64];
+        t0[0] = 1;
+        let mut t1 = [0u8; 64];
+        t1[63] = 2;
+
+        let (w, h, pixels) = assemble_tile_sheet(&[t0, t1], 2);
+        assert_eq!((w, h), (16, 8));
+        assert_eq!(pixels[0], 1);
+        assert_eq!(pixels[7 * 16 + 15], 2);
+
+        let palette = vec![
+            Rgba8 {
+                r: 0,
+                g: 0,
+                b: 0,
+                a: 0,
+            },
+            Rgba8 {
+                r: 255,
+                g: 40,
+                b: 10,
+                a: 255,
+            },
+            Rgba8 {
+                r: 20,
+                g: 200,
+                b: 240,
+                a: 128,
+            },
+        ];
+
+        let encoded = encode_indexed_png(w, h, &pixels, &palette).expect("encode indexed PNG");
+        let decoder = png::Decoder::new(Cursor::new(encoded));
+        let mut reader = decoder.read_info().expect("read PNG header");
+        let info = reader.info();
+        assert_eq!(info.width, 16);
+        assert_eq!(info.height, 8);
+        assert_eq!(info.color_type, png::ColorType::Indexed);
+        assert_eq!(
+            info.palette.as_deref(),
+            Some(&[0, 0, 0, 255, 40, 10, 20, 200, 240][..])
+        );
+        assert_eq!(info.trns.as_deref(), Some(&[0, 255, 128][..]));
+
+        let mut decoded_pixels = vec![0u8; reader.output_buffer_size().expect("buf size")];
+        reader
+            .next_frame(&mut decoded_pixels)
+            .expect("decode PNG pixels");
+        assert_eq!(decoded_pixels, pixels);
+    }
+}

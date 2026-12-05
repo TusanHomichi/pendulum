@@ -14,9 +14,14 @@ path = "src/bin/pendulum_import.rs"
 [dependencies]
 clap.workspace = true
 pendulum-schema.workspace = true
+png.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
+
+[dev-dependencies]
+pendulum-core.workspace = true
 
 [lints]
 workspace = true

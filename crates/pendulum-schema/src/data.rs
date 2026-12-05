@@ -43,9 +43,13 @@ pub struct CharacterStats {
 pub struct CharacterDef {
     pub name: String,
     pub sprite: String,
+    #[serde(default)]
+    pub level: u8,
     pub base_stats: CharacterStats,
     #[serde(default)]
     pub starting_techs: Vec<String>,
+    #[serde(default)]
+    pub starting_equipment: Vec<String>,
 }
 
 /// Enemy definition (`data/enemies.json`).
@@ -53,10 +57,16 @@ pub struct CharacterDef {
 pub struct EnemyDef {
     pub name: String,
     pub sprite: String,
+    #[serde(default)]
+    pub level: u8,
     pub stats: CharacterStats,
     pub exp: u32,
     pub gold: u32,
     pub tech_points: u16,
+    #[serde(default)]
+    pub drop_item: Option<String>,
+    #[serde(default)]
+    pub charm_item: Option<String>,
     #[serde(default)]
     pub ai_script: Option<String>,
     /// Optional group key linking multi-part boss segments together.
@@ -147,3 +157,11 @@ pub struct DialogueEntry {
 
 /// Keyed dialogue table supporting record-level mod merging (`data/dialogue/*.json`).
 pub type DialogueTable = RecordTable<DialogueEntry>;
+
+/// Shop inventory definition (`data/shops.json`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ShopDef {
+    pub name: String,
+    #[serde(default)]
+    pub items: Vec<String>,
+}
