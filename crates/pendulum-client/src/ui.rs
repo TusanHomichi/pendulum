@@ -3,8 +3,13 @@ use pendulum_audio::AudioRouter;
 use pendulum_schema::FontStyle;
 
 use crate::launcher::{LauncherInputSet, LauncherState};
+use crate::menu_state::FieldMenuState;
 use crate::settings_store::SettingsState;
 use crate::world::SimResource;
+
+/// Input ordering set separating Settings overlay input from Launcher/World input.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SettingsInputSet;
 
 #[derive(Component)]
 struct StatusBanner;
@@ -31,7 +36,9 @@ pub fn plugin(app: &mut App) {
     app.add_systems(Startup, setup_ui).add_systems(
         Update,
         (
-            handle_settings_input.before(LauncherInputSet),
+            handle_settings_input
+                .in_set(SettingsInputSet)
+                .before(LauncherInputSet),
             sync_status_banner,
             sync_dialogue_panel,
             sync_settings_overlay,
@@ -140,9 +147,10 @@ fn setup_ui(mut commands: Commands) {
 fn handle_settings_input(
     keys: Res<ButtonInput<KeyCode>>,
     launcher: Res<LauncherState>,
+    mut menu: ResMut<FieldMenuState>,
     mut settings: ResMut<SettingsState>,
 ) {
-    if launcher.open {
+    if menu.consume_escape_lock() || launcher.open {
         return;
     }
     if keys.just_pressed(KeyCode::Escape) || keys.just_pressed(KeyCode::F1) {
@@ -187,7 +195,7 @@ fn sync_status_banner(
     let keys_held = sim_res.sim.item_count("item.brass_key");
     let gold = sim_res.sim.gold();
     text.0 = format!(
-        "{map_name}  |  Packs: {packs}  |  GP: {gold}  |  Keys: {keys_held}  |  [WASD/Arrows] Move  [Z/Enter] Act  [X] Back  [Esc] Options  [F2] Launcher"
+        "{map_name}  |  Packs: {packs}  |  GP: {gold}  |  Keys: {keys_held}  |  [WASD/Arrows] Move  [Z/Enter] Act  [Tab] Menu  [Esc] Options  [F2] Launcher"
     );
     font.font_size = match settings.settings.graphics.font_style {
         FontStyle::ClassicPixel => FontSize::Px(13.0),

@@ -1,0 +1,244 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+use crate::sim::{SaveData, SimError, WorldSim};
+use crate::vfs::GameDatabase;
+
+/// Fixed number of manual save slots exposed by the JRPG Save/Load menu.
+pub const SAVE_SLOT_COUNT: u8 = 3;
+
+/// Summary metadata shown for each save slot without keeping full save payloads loaded.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SaveSlotSummary {
+    pub slot: u8,
+    pub occupied: bool,
+    pub map_id: String,
+    pub map_name: String,
+    pub leader_name: String,
+    pub leader_level: u8,
+    pub gold: u32,
+    pub play_seconds: u32,
+    pub pack_ids: Vec<String>,
+}
+
+/// Errors returned while listing, writing, or loading disk save slots.
+#[derive(Debug, Error)]
+pub enum SaveStoreError {
+    #[error("invalid save slot {0} (expected 1..={SAVE_SLOT_COUNT})")]
+    InvalidSlot(u8),
+    #[error("save slot {0} is empty")]
+    EmptySlot(u8),
+    #[error("save I/O error at {path}: {source}")]
+    Io {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("corrupt save data at {path}: {source}")]
+    Json {
+        path: PathBuf,
+        #[source]
+        source: serde_json::Error,
+    },
+    #[error(transparent)]
+    Sim(#[from] SimError),
+}
+
+/// File-backed manager reading and writing JSON save slots in a dedicated directory.
+#[derive(Debug, Clone)]
+pub struct SaveStore {
+    dir: PathBuf,
+}
+
+impl SaveStore {
+    pub fn new(dir: impl Into<PathBuf>) -> Self {
+        Self { dir: dir.into() }
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    pub fn slot_path(&self, slot: u8) -> Result<PathBuf, SaveStoreError> {
+        if !(1..=SAVE_SLOT_COUNT).contains(&slot) {
+            return Err(SaveStoreError::InvalidSlot(slot));
+        }
+        Ok(self.dir.join(format!("slot_{slot}.json")))
+    }
+
+    /// Reads lightweight summaries for all `1..=SAVE_SLOT_COUNT` slots.
+    pub fn list_slots(&self, db: &GameDatabase) -> Vec<SaveSlotSummary> {
+        (1..=SAVE_SLOT_COUNT)
+            .map(|slot| self.read_summary(slot, db))
+            .collect()
+    }
+
+    /// Atomically writes `sim.to_save_data()` into `slot` (`1..=SAVE_SLOT_COUNT`).
+    pub fn save_slot(&self, slot: u8, sim: &WorldSim) -> Result<(), SaveStoreError> {
+        let path = self.slot_path(slot)?;
+        fs::create_dir_all(&self.dir).map_err(|source| SaveStoreError::Io {
+            path: self.dir.clone(),
+            source,
+        })?;
+        let data = sim.to_save_data();
+        let json = serde_json::to_string_pretty(&data).map_err(|source| SaveStoreError::Json {
+            path: path.clone(),
+            source,
+        })?;
+        let tmp = path.with_extension("json.tmp");
+        fs::write(&tmp, json).map_err(|source| SaveStoreError::Io {
+            path: tmp.clone(),
+            source,
+        })?;
+        fs::rename(&tmp, &path).map_err(|source| SaveStoreError::Io { path, source })?;
+        Ok(())
+    }
+
+    /// Loads `slot` from disk and restores `sim` cleanly.
+    pub fn load_slot(&self, slot: u8, sim: &mut WorldSim) -> Result<(), SaveStoreError> {
+        let path = self.slot_path(slot)?;
+        let raw = match fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                return Err(SaveStoreError::EmptySlot(slot));
+            }
+            Err(source) => return Err(SaveStoreError::Io { path, source }),
+        };
+        let data: SaveData =
+            serde_json::from_str(&raw).map_err(|source| SaveStoreError::Json { path, source })?;
+        sim.restore_save(&data)?;
+        Ok(())
+    }
+
+    fn read_summary(&self, slot: u8, db: &GameDatabase) -> SaveSlotSummary {
+        let empty = SaveSlotSummary {
+            slot,
+            occupied: false,
+            map_id: String::new(),
+            map_name: String::new(),
+            leader_name: String::new(),
+            leader_level: 0,
+            gold: 0,
+            play_seconds: 0,
+            pack_ids: Vec::new(),
+        };
+        let Ok(path) = self.slot_path(slot) else {
+            return empty;
+        };
+        let Ok(raw) = fs::read_to_string(path) else {
+            return empty;
+        };
+        let Ok(data) = serde_json::from_str::<SaveData>(&raw) else {
+            return empty;
+        };
+        let map_name = db
+            .maps
+            .get(&data.map_id)
+            .map_or_else(|| data.map_id.clone(), |m| m.name.clone());
+        let leader_id = data.party.first().map(String::as_str);
+        let leader_name = leader_id
+            .and_then(|id| db.characters.get(id))
+            .map_or_else(|| "---".to_string(), |c| c.name.clone());
+        let leader_level = leader_id
+            .and_then(|id| data.party_vitals.get(id))
+            .map_or(1, |v| v.level);
+
+        SaveSlotSummary {
+            slot,
+            occupied: true,
+            map_id: data.map_id,
+            map_name,
+            leader_name,
+            leader_level,
+            gold: data.gold,
+            play_seconds: (data.tick / 60) as u32,
+            pack_ids: data.pack_ids,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    use crate::sim::InputFrame;
+    use crate::vfs::ContentStack;
+
+    use super::*;
+
+    fn temp_save_dir(label: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock after epoch")
+            .as_nanos();
+        std::env::temp_dir().join(format!("pendulum-saves-{label}-{nanos}"))
+    }
+
+    #[test]
+    fn saves_lists_and_loads_multiple_slots_cleanly() {
+        let pack = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join("packs/sandbox");
+        let stack = ContentStack::mount([&pack]).expect("mount sandbox");
+        let db = stack.load_database().expect("load sandbox db");
+        let mut sim = WorldSim::new(db.clone()).expect("boot sim");
+
+        for _ in 0..120 {
+            sim.tick(InputFrame::default());
+        }
+        sim.open_shop("shop.clockwork_armory").ok();
+
+        let dir = temp_save_dir("multi");
+        let store = SaveStore::new(&dir);
+
+        assert!(matches!(
+            store.load_slot(0, &mut sim),
+            Err(SaveStoreError::InvalidSlot(0))
+        ));
+        assert!(matches!(
+            store.load_slot(2, &mut sim),
+            Err(SaveStoreError::EmptySlot(2))
+        ));
+
+        store.save_slot(1, &sim).expect("save slot 1");
+        let slots = store.list_slots(&db);
+        assert_eq!(slots.len(), usize::from(SAVE_SLOT_COUNT));
+        assert!(slots[0].occupied);
+        assert!(!slots[1].occupied);
+        assert_eq!(slots[0].map_id, "clockwork_square");
+        assert_eq!(slots[0].play_seconds, 2);
+
+        // Corrupt slot 2 and unknown-map slot 3 do not clobber active sim state.
+        fs::write(store.slot_path(2).unwrap(), "{not valid json").unwrap();
+        let listed = store.list_slots(&db);
+        assert!(!listed[1].occupied);
+        assert!(matches!(
+            store.load_slot(2, &mut sim),
+            Err(SaveStoreError::Json { .. })
+        ));
+
+        let mut bad_save = sim.to_save_data();
+        bad_save.map_id = "nonexistent_map".to_string();
+        fs::write(
+            store.slot_path(3).unwrap(),
+            serde_json::to_string(&bad_save).unwrap(),
+        )
+        .unwrap();
+        assert!(matches!(
+            store.load_slot(3, &mut sim),
+            Err(SaveStoreError::Sim(SimError::UnknownMap(_)))
+        ));
+        assert_eq!(sim.current_map().id, "clockwork_square");
+
+        // Fresh sim restores cleanly from slot 1.
+        let mut fresh = WorldSim::new(db).expect("boot fresh sim");
+        store.load_slot(1, &mut fresh).expect("load slot 1");
+        assert_eq!(fresh.tick_count(), 120);
+        assert_eq!(fresh.current_map().id, "clockwork_square");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

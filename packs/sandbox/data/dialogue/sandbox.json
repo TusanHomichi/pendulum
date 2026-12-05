@@ -67,5 +67,19 @@
     "lines": [
       "Cleanly dismantled—zero transition screens, straight back onto the stones!"
     ]
+  },
+  "armorer.welcome": {
+    "speaker": "Quartermaster Brigg",
+    "lines": [
+      "Finest tonics, tempered brass mail, and pendulum charms in the square!",
+      "Browse what you need or offload spare gear."
+    ]
+  },
+  "warden.join": {
+    "speaker": "Kael",
+    "lines": [
+      "Rowan, wait—I'll watch your flank with my halberd and Mend Pulse.",
+      "Press Tab anytime to inspect gear, heal up, swap formation, or save a slot."
+    ]
   }
 }

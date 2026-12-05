@@ -2,6 +2,9 @@ mod audio;
 mod battle_ui;
 mod crt_overlay;
 mod launcher;
+mod menu_render;
+mod menu_state;
+mod menu_ui;
 mod ppu_render;
 mod settings_store;
 mod ui;
@@ -14,6 +17,7 @@ use bevy::prelude::*;
 use bevy::window::PresentMode;
 use clap::{Parser, Subcommand};
 use launcher::LauncherState;
+use menu_state::{FieldMenuState, ShopUiState};
 use pendulum_importer::{ExportOptions, RomImage, export_base_pack};
 use settings_store::SettingsState;
 use world::SimResource;
@@ -46,6 +50,10 @@ struct Cli {
     /// Directory scanned for user-supplied ROM files in the launcher.
     #[arg(long, default_value = "roms")]
     rom_dir: PathBuf,
+
+    /// Directory storing manual JRPG save slots.
+    #[arg(long, default_value = "saves")]
+    save_dir: PathBuf,
 }
 
 #[derive(Debug, Subcommand)]
@@ -120,6 +128,8 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     .insert_resource(ClearColor(Color::BLACK))
     .insert_resource(settings)
     .insert_resource(launcher_state)
+    .insert_resource(FieldMenuState::new(cli.save_dir))
+    .insert_resource(ShopUiState::default())
     .insert_resource(SimResource {
         sim,
         stack,
@@ -134,6 +144,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         ppu_render::plugin,
         crt_overlay::plugin,
         ui::plugin,
+        menu_ui::plugin,
         battle_ui::plugin,
         launcher::plugin,
     ));

@@ -1,0 +1,14 @@
+{
+  "shop.clockwork_armory": {
+    "name": "Clockwork Armory & Apothecary",
+    "items": [
+      "item.tonic",
+      "item.ether",
+      "item.revive_tonic",
+      "item.clockwork_saber",
+      "item.brass_mail",
+      "item.bronze_helm",
+      "item.chrono_charm"
+    ]
+  }
+}

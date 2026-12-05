@@ -1,3 +1,4 @@
+mod rpg;
 mod script_exec;
 pub mod types;
 
@@ -13,7 +14,8 @@ use crate::script::{ScriptHandlerKind, ScriptOp};
 use crate::vfs::GameDatabase;
 
 pub use types::{
-    ActiveDialogue, ActorState, CameraOverride, Direction, InputFrame, PartyFollower, PartyVitals,
+    ActiveDialogue, ActiveShop, ActorState, CameraOverride, CharacterStatusView, Direction,
+    EquipmentLoadout, EquipmentSlot, InputFrame, PartyFollower, PartyVitals, RpgActionError,
     SUBPIXELS_PER_PIXEL, SaveData, ScreenEffectState, SimError, WALK_SPEED_SUBPX,
 };
 use types::{
@@ -40,15 +42,18 @@ pub struct WorldSim {
     pub(super) facing: Direction,
     pub(super) actors: Vec<ActorState>,
     pub(super) party: Vec<String>,
+    pub(super) roster: Vec<String>,
     pub(super) followers: Vec<PartyFollower>,
     pub(super) trail: VecDeque<(i32, i32, Direction)>,
     pub(super) flags: BTreeMap<String, bool>,
     pub(super) inventory: BTreeMap<String, u16>,
     pub(super) gold: u32,
     pub(super) party_vitals: BTreeMap<String, PartyVitals>,
+    pub(super) equipment: BTreeMap<String, EquipmentLoadout>,
     pub(super) active_music: Option<String>,
     pub(super) pre_battle_music: Option<String>,
     pub(super) active_dialogue: Option<ActiveDialogue>,
+    pub(super) active_shop: Option<ActiveShop>,
     pub(super) active_battle: Option<BattleState>,
     pub(super) battle_mode: BattleMode,
     pub(super) pending_ops: VecDeque<ScriptOp>,
@@ -72,6 +77,7 @@ impl WorldSim {
         }
 
         let party = initial_party(&db);
+        let roster = party.clone();
         let mut party_vitals = BTreeMap::new();
         for id in &party {
             if let Some(def) = db.characters.get(id) {
@@ -91,15 +97,18 @@ impl WorldSim {
             facing: Direction::Down,
             actors: Vec::new(),
             party,
+            roster,
             followers: Vec::new(),
             trail: VecDeque::new(),
             flags,
             inventory: BTreeMap::new(),
             gold: 0,
             party_vitals,
+            equipment: BTreeMap::new(),
             active_music: None,
             pre_battle_music: None,
             active_dialogue: None,
+            active_shop: None,
             active_battle: None,
             battle_mode: BattleMode::Active,
             pending_ops: VecDeque::new(),
@@ -114,6 +123,9 @@ impl WorldSim {
             prev_move_x: 0,
             prev_move_y: 0,
         };
+        for id in &sim.roster.clone() {
+            sim.ensure_character_equipment(id);
+        }
         sim.enter_map(&entry_map, entry_spawn.as_deref())?;
         Ok(sim)
     }
@@ -145,6 +157,10 @@ impl WorldSim {
         &self.party
     }
 
+    pub fn roster(&self) -> &[String] {
+        &self.roster
+    }
+
     pub fn followers(&self) -> &[PartyFollower] {
         &self.followers
     }
@@ -155,6 +171,17 @@ impl WorldSim {
 
     pub fn party_vitals(&self, character_id: &str) -> Option<&PartyVitals> {
         self.party_vitals.get(character_id)
+    }
+
+    pub fn equipment(&self, character_id: &str) -> EquipmentLoadout {
+        self.equipment
+            .get(character_id)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    pub fn active_shop(&self) -> Option<&ActiveShop> {
+        self.active_shop.as_ref()
     }
 
     pub fn active_battle(&self) -> Option<&BattleState> {
@@ -199,6 +226,7 @@ impl WorldSim {
     pub fn is_script_busy(&self) -> bool {
         self.active_battle.is_some()
             || self.active_dialogue.is_some()
+            || self.active_shop.is_some()
             || self.active_move.is_some()
             || self.camera_pan.is_some()
             || self.fade_tween.is_some()
@@ -246,8 +274,10 @@ impl WorldSim {
             flags: self.flags.clone(),
             inventory: self.inventory.clone(),
             party: self.party.clone(),
+            roster: self.roster.clone(),
             gold: self.gold,
             party_vitals: self.party_vitals.clone(),
+            equipment: self.equipment.clone(),
         }
     }
 
@@ -266,6 +296,13 @@ impl WorldSim {
             party = initial_party(&self.db);
         }
         self.party = party;
+        let mut roster = Vec::new();
+        for id in save.roster.iter().chain(self.party.iter()) {
+            if !roster.contains(id) {
+                roster.push(id.clone());
+            }
+        }
+        self.roster = roster;
         self.enter_map(&save.map_id, None)?;
         self.tick = save.tick;
         self.player_x_subpx = save.player_x_subpx;
@@ -277,11 +314,14 @@ impl WorldSim {
         self.inventory = save.inventory.clone();
         self.gold = save.gold;
         self.party_vitals = save.party_vitals.clone();
-        for id in &self.party.clone() {
+        self.equipment = save.equipment.clone();
+        for id in &self.roster.clone() {
             self.ensure_party_vitals(id);
+            self.ensure_character_equipment(id);
         }
         self.rebuild_followers_snapped();
         self.active_dialogue = None;
+        self.active_shop = None;
         self.active_battle = None;
         self.pre_battle_music = None;
         self.pending_ops.clear();
@@ -330,6 +370,10 @@ impl WorldSim {
                     self.pending_ops.clear();
                 }
             }
+            return;
+        }
+
+        if self.active_shop.is_some() {
             return;
         }
 
@@ -417,6 +461,7 @@ impl WorldSim {
 
         self.pending_ops.clear();
         self.active_dialogue = None;
+        self.active_shop = None;
         self.active_battle = None;
         self.pre_battle_music = None;
         self.wait_ticks = 0;
@@ -710,7 +755,7 @@ impl WorldSim {
         }
     }
 
-    fn rebuild_followers_snapped(&mut self) {
+    pub(super) fn rebuild_followers_snapped(&mut self) {
         self.trail.clear();
         self.followers = self
             .party
@@ -788,6 +833,7 @@ impl WorldSim {
     }
 
     fn apply_battle_defeat(&mut self, battle: &BattleState) {
+        self.active_shop = None;
         for member in &battle.party {
             if let Some(def) = self.db.characters.get(&member.def_id) {
                 let mut vitals = compute_party_vitals(def, self.party_vitals.get(&member.def_id));

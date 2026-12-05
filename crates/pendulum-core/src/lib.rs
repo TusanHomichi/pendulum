@@ -1,5 +1,6 @@
 pub mod battle;
 pub mod ppu;
+pub mod save_store;
 pub mod script;
 pub mod sim;
 pub mod vfs;
@@ -8,16 +9,18 @@ pub mod viewport;
 pub use battle::{
     ACTION_ANIM_TICKS, ATB_MAX, BATTLE_INTRO_TICKS, BattleCombatant, BattleError, BattleMenuFocus,
     BattleMode, BattlePhase, BattleRewards, BattleState, BattleTickOutcome, CombatantSide,
-    DamagePopup, POPUP_MAX_TICKS, PendingPartyAction, PopupKind,
+    DamagePopup, POPUP_MAX_TICKS, PendingPartyAction, PopupKind, effective_character_stats,
 };
 pub use ppu::{
     PpuPlaneBuffer, TileSheet, TileSheetData, blend_pixel, eval_cycled_palette,
     palette_cycle_signature, rasterize_map_planes, rasterize_sprite_sheet_rgba,
     render_portal_distortion_rgba, resolve_sprite_frame,
 };
+pub use save_store::{SAVE_SLOT_COUNT, SaveSlotSummary, SaveStore, SaveStoreError};
 pub use script::{ScriptError, ScriptHandlerKind, ScriptOp, ScriptProgram};
 pub use sim::{
-    ActiveDialogue, ActorState, CameraOverride, Direction, InputFrame, PartyFollower, PartyVitals,
+    ActiveDialogue, ActiveShop, ActorState, CameraOverride, CharacterStatusView, Direction,
+    EquipmentLoadout, EquipmentSlot, InputFrame, PartyFollower, PartyVitals, RpgActionError,
     SaveData, ScreenEffectState, SimError, WorldSim,
 };
 pub use vfs::{ContentError, ContentStack, GameDatabase, MountedPack};

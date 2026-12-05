@@ -23,3 +23,18 @@ handler activate("pendulum_monument") {
     say("monument.locked")
   }
 }
+
+handler activate("armorer") {
+  say("armorer.welcome")
+  open_shop("shop.clockwork_armory")
+}
+
+handler activate("warden") {
+  if not flag("warden_joined") {
+    say("warden.join")
+    set_flag("warden_joined", true)
+    add_party("hero.warden")
+    play_sfx("sfx.join_chime")
+    set_actor_visible("warden", false)
+  }
+}

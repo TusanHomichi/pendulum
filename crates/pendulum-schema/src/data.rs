@@ -94,6 +94,24 @@ pub enum TechKind {
     Triple,
 }
 
+/// Combat status ailments and buffs shared by items, techs, and battle rules.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum StatusEffect {
+    Poison,
+    Sleep,
+    Stop,
+    Slow,
+    Haste,
+    Blind,
+    Protect,
+    Barrier,
+    Chaos,
+    Lock,
+}
+
 /// Combat technique definition (`data/techs.json`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct TechDef {
@@ -106,12 +124,15 @@ pub struct TechDef {
     pub participants: Vec<String>,
     #[serde(default)]
     pub description: String,
+    #[serde(default)]
+    pub is_heal: bool,
 }
 
 /// Item category (`data/items.json`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ItemKind {
+    #[default]
     Consumable,
     Weapon,
     Armor,
@@ -121,7 +142,7 @@ pub enum ItemKind {
 }
 
 /// Inventory item definition (`data/items.json`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ItemDef {
     pub name: String,
     pub kind: ItemKind,
@@ -131,6 +152,23 @@ pub struct ItemDef {
     pub power: u16,
     #[serde(default)]
     pub description: String,
+    #[serde(default)]
+    pub mp_restore: u16,
+    #[serde(default)]
+    pub revive: bool,
+    #[serde(default)]
+    pub cures_status: Vec<StatusEffect>,
+    #[serde(default)]
+    pub speed_bonus: i16,
+    #[serde(default)]
+    pub magic_bonus: i16,
+    #[serde(default)]
+    pub defense_bonus: i16,
+    #[serde(default)]
+    pub magic_defense_bonus: i16,
+    /// Restricted character IDs allowed to equip this item (empty means any character).
+    #[serde(default)]
+    pub equip_users: Vec<String>,
 }
 
 /// Named story flag declaration (`data/flags.json`).

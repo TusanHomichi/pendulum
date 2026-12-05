@@ -87,6 +87,9 @@ pub enum ScriptOp {
         encounter_id: String,
         enemies: Vec<String>,
     },
+    OpenShop {
+        shop_id: String,
+    },
     IfFlag {
         flag: String,
         negated: bool,
@@ -400,6 +403,12 @@ fn parse_statement(line_no: usize, line: &str) -> Result<ScriptOp, ScriptError> 
                 enemies,
             })
         }
+        "open_shop" => {
+            expect_argc(line_no, name, &args, 1)?;
+            Ok(ScriptOp::OpenShop {
+                shop_id: unquote(line_no, args[0])?,
+            })
+        }
         other => Err(ScriptError::Syntax {
             line: line_no,
             message: format!("unknown script command `{other}`"),
@@ -603,6 +612,7 @@ mod tests {
                 fade_screen(100, 15)
                 wait(10)
                 start_battle("fairground_beetles", "enemy.clockwork_beetle", "enemy.clockwork_beetle")
+                open_shop("shop.armory")
             }
         "#;
 
@@ -674,6 +684,9 @@ mod tests {
                         "enemy.clockwork_beetle".to_string(),
                         "enemy.clockwork_beetle".to_string(),
                     ],
+                },
+                ScriptOp::OpenShop {
+                    shop_id: "shop.armory".to_string(),
                 },
             ]
         );

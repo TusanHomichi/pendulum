@@ -267,6 +267,10 @@ impl WorldSim {
                 }
                 ScriptOp::AddParty { character_id } => {
                     self.ensure_party_vitals(&character_id);
+                    self.ensure_character_equipment(&character_id);
+                    if !self.roster.contains(&character_id) {
+                        self.roster.push(character_id.clone());
+                    }
                     if !self.party.contains(&character_id) && self.party.len() < MAX_PARTY_SIZE {
                         self.party.push(character_id.clone());
                         if self.party.len() > 1 {
@@ -324,6 +328,7 @@ impl WorldSim {
                         self.battle_mode,
                         &self.party,
                         &self.party_vitals,
+                        &self.equipment,
                         &party_starts,
                         self.facing,
                         self.current_map(),
@@ -341,6 +346,12 @@ impl WorldSim {
                             return;
                         }
                     }
+                }
+                ScriptOp::OpenShop { shop_id } => {
+                    if self.open_shop(&shop_id).is_ok() {
+                        return;
+                    }
+                    self.queued_sfx.push("sfx.buzzer".to_string());
                 }
                 ScriptOp::IfFlag {
                     flag,

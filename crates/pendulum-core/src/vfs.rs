@@ -47,6 +47,8 @@ pub enum ContentError {
         encounter: String,
         enemy: String,
     },
+    #[error("script '{script}' references missing shop '{shop}'")]
+    MissingShop { script: String, shop: String },
 }
 
 /// One mounted pack directory with its validated manifest.
@@ -219,7 +221,7 @@ impl ContentStack {
         }
         for (script_id, program) in &scripts {
             for ops in program.handlers().values() {
-                validate_script_battle_enemies(script_id, ops, &enemies)?;
+                validate_script_references(script_id, ops, &enemies, &shops)?;
             }
         }
 
@@ -333,10 +335,11 @@ fn apply_record_table<T>(target: &mut BTreeMap<String, T>, table: RecordTable<T>
     }
 }
 
-fn validate_script_battle_enemies(
+fn validate_script_references(
     script_id: &str,
     ops: &[ScriptOp],
     enemies: &BTreeMap<String, EnemyDef>,
+    shops: &BTreeMap<String, ShopDef>,
 ) -> Result<(), ContentError> {
     for op in ops {
         match op {
@@ -354,11 +357,19 @@ fn validate_script_battle_enemies(
                     }
                 }
             }
+            ScriptOp::OpenShop { shop_id } => {
+                if !shops.contains_key(shop_id) {
+                    return Err(ContentError::MissingShop {
+                        script: script_id.to_string(),
+                        shop: shop_id.clone(),
+                    });
+                }
+            }
             ScriptOp::IfFlag {
                 then_ops, else_ops, ..
             } => {
-                validate_script_battle_enemies(script_id, then_ops, enemies)?;
-                validate_script_battle_enemies(script_id, else_ops, enemies)?;
+                validate_script_references(script_id, then_ops, enemies, shops)?;
+                validate_script_references(script_id, else_ops, enemies, shops)?;
             }
             _ => {}
         }
@@ -458,7 +469,8 @@ mod tests {
         assert!(!db.items.contains_key("item.tonic"));
         assert!(db.items.contains_key("item.brass_key"));
         assert!(db.items.contains_key("item.chronoglass"));
-        assert_eq!(db.shops.len(), 1);
+        assert_eq!(db.shops.len(), 2);
+        assert!(db.shops.contains_key("shop.clockwork_armory"));
         assert_eq!(db.shops["shop.square"].items, vec!["item.chronoglass"]);
         assert_eq!(db.sprite_anims["pc_0"].sheet, "assets/sprites/pc_0.png");
 
@@ -623,6 +635,54 @@ mod tests {
                 } if script == "fairground_plaza"
                     && encounter == "fairground_beetles"
                     && enemy == "enemy.clockwork_beetle"
+            ),
+            "unexpected error: {err:?}"
+        );
+
+        let _ = fs::remove_dir_all(&mod_dir);
+    }
+
+    #[test]
+    fn rejects_script_open_shop_with_missing_shop() {
+        let base_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join("packs/sandbox");
+        let mod_dir = temp_dir("missing-shop");
+        fs::create_dir_all(mod_dir.join("scripts")).unwrap();
+
+        fs::write(
+            mod_dir.join("pack.json"),
+            r#"{
+              "id": "broken_shop_mod",
+              "name": "Broken Shop Mod",
+              "version": "0.1.0",
+              "author": "Test",
+              "dependencies": ["sandbox"]
+            }"#,
+        )
+        .unwrap();
+
+        fs::write(
+            mod_dir.join("scripts/clockwork_square.script"),
+            r#"
+              handler activate("clockmaker") {
+                open_shop("shop.missing")
+              }
+            "#,
+        )
+        .unwrap();
+
+        let stack = ContentStack::mount([&base_dir, &mod_dir]).expect("mount stack");
+        let err = stack
+            .load_database()
+            .expect_err("script opening a missing shop must fail database load");
+        assert!(
+            matches!(
+                err,
+                ContentError::MissingShop {
+                    ref script,
+                    ref shop
+                } if script == "clockwork_square" && shop == "shop.missing"
             ),
             "unexpected error: {err:?}"
         );

@@ -3,9 +3,9 @@ pub mod types;
 
 use std::collections::BTreeMap;
 
-use pendulum_schema::{CharacterDef, CharacterStats, MapDef};
+use pendulum_schema::{CharacterDef, CharacterStats, ItemDef, ItemKind, MapDef};
 
-use crate::sim::{Direction, InputFrame, PartyVitals, SUBPIXELS_PER_PIXEL};
+use crate::sim::{Direction, EquipmentLoadout, InputFrame, PartyVitals, SUBPIXELS_PER_PIXEL};
 use crate::vfs::GameDatabase;
 
 pub use types::{
@@ -57,7 +57,7 @@ pub(crate) fn exp_for_next_level(level: u8) -> u32 {
     20 * u32::from(level.max(1)).pow(2)
 }
 
-fn scaled_character_stats(def: &CharacterDef, level: u8) -> CharacterStats {
+pub(crate) fn scaled_character_stats(def: &CharacterDef, level: u8) -> CharacterStats {
     let base = def.base_stats;
     let ups = level.saturating_sub(1);
     CharacterStats {
@@ -68,6 +68,52 @@ fn scaled_character_stats(def: &CharacterDef, level: u8) -> CharacterStats {
         magic: base.magic + u16::from(ups) * 3,
         defense: base.defense + u16::from(ups) * 2,
         magic_defense: base.magic_defense + u16::from(ups) * 2,
+    }
+}
+
+/// Computes effective combat stats after applying level growth and equipped items.
+pub fn effective_character_stats(
+    def: &CharacterDef,
+    level: u8,
+    loadout: Option<&EquipmentLoadout>,
+    items: &BTreeMap<String, ItemDef>,
+) -> CharacterStats {
+    let scaled = scaled_character_stats(def, level);
+    let Some(loadout) = loadout else {
+        return scaled;
+    };
+
+    let mut power = i32::from(scaled.power);
+    let mut speed = i32::from(scaled.speed);
+    let mut magic = i32::from(scaled.magic);
+    let mut defense = i32::from(scaled.defense);
+    let mut magic_defense = i32::from(scaled.magic_defense);
+
+    for item_id in loadout.iter_ids() {
+        let Some(item) = items.get(item_id) else {
+            continue;
+        };
+        match item.kind {
+            ItemKind::Weapon => power += i32::from(item.power),
+            ItemKind::Armor | ItemKind::Helm => defense += i32::from(item.power),
+            ItemKind::Accessory => magic_defense += i32::from(item.power),
+            ItemKind::Consumable | ItemKind::KeyItem => continue,
+        }
+        speed += i32::from(item.speed_bonus);
+        magic += i32::from(item.magic_bonus);
+        defense += i32::from(item.defense_bonus);
+        magic_defense += i32::from(item.magic_defense_bonus);
+    }
+
+    let clamp_stat = |v: i32| v.clamp(1, i32::from(u16::MAX)) as u16;
+    CharacterStats {
+        hp: scaled.hp,
+        mp: scaled.mp,
+        power: clamp_stat(power),
+        speed: clamp_stat(speed),
+        magic: clamp_stat(magic),
+        defense: clamp_stat(defense),
+        magic_defense: clamp_stat(magic_defense),
     }
 }
 
@@ -94,6 +140,7 @@ impl BattleState {
         mode: BattleMode,
         party_ids: &[String],
         party_vitals: &BTreeMap<String, PartyVitals>,
+        equipment: &BTreeMap<String, EquipmentLoadout>,
         party_start_positions: &[(i32, i32)],
         facing: Direction,
         map: &MapDef,
@@ -139,7 +186,8 @@ impl BattleState {
                 return Err(BattleError::MissingCharacter(char_id.clone()));
             };
             let vitals = compute_party_vitals(def, party_vitals.get(char_id));
-            let stats = scaled_character_stats(def, vitals.level);
+            let stats =
+                effective_character_stats(def, vitals.level, equipment.get(char_id), &db.items);
             let offset =
                 (idx as i32 * 2 - (p_count - 1)) * (PARTY_SPREAD_PX * SUBPIXELS_PER_PIXEL) / 2;
             let (hx, hy) = clamp_pos(anchor_x + perp_x * offset, anchor_y + perp_y * offset);
@@ -809,6 +857,7 @@ mod tests {
                 aoe: AoeGeometry::CasterRing { radius_px: 64 },
                 participants: vec!["hero.a".to_string()],
                 description: "Hits nearby enemies.".to_string(),
+                is_heal: false,
             },
         );
 
@@ -821,6 +870,7 @@ mod tests {
                 price: 10,
                 power: 50,
                 description: "Restores 50 HP.".to_string(),
+                ..ItemDef::default()
             },
         );
 
@@ -982,12 +1032,14 @@ mod tests {
         inv.insert("item.tonic".to_string(), 1);
         let mut sfx = Vec::new();
 
+        let equipment = BTreeMap::new();
         let mut battle = BattleState::start(
             "test_enc",
             &["enemy.beetle".to_string(), "enemy.beetle".to_string()],
             BattleMode::Wait,
             &["hero.a".to_string(), "hero.b".to_string()],
             &vitals,
+            &equipment,
             &[(140 * 16, 120 * 16), (120 * 16, 120 * 16)],
             Direction::Right,
             map,
@@ -1214,6 +1266,7 @@ mod tests {
             BattleMode::Active,
             &["hero.b".to_string()],
             &vitals,
+            &equipment,
             &[(140 * 16, 120 * 16)],
             Direction::Right,
             map,
@@ -1258,6 +1311,7 @@ mod tests {
         );
         let mut inv = BTreeMap::new();
         let mut sfx = Vec::new();
+        let equipment = BTreeMap::new();
 
         let mut battle = BattleState::start(
             "missing_tech_enc",
@@ -1265,6 +1319,7 @@ mod tests {
             BattleMode::Wait,
             &["hero.a".to_string()],
             &vitals,
+            &equipment,
             &[(140 * 16, 120 * 16)],
             Direction::Right,
             map,
@@ -1333,6 +1388,7 @@ mod tests {
             "hero.a".to_string(),
             compute_party_vitals(&db.characters["hero.a"], None),
         );
+        let equipment = BTreeMap::new();
 
         let err = BattleState::start(
             "bad_enemy",
@@ -1340,6 +1396,7 @@ mod tests {
             BattleMode::Active,
             &["hero.a".to_string()],
             &vitals,
+            &equipment,
             &[(140 * 16, 120 * 16)],
             Direction::Right,
             &map,
@@ -1355,6 +1412,7 @@ mod tests {
             BattleMode::Active,
             &["hero.a".to_string()],
             &vitals,
+            &equipment,
             &[(140 * 16, 120 * 16)],
             Direction::Right,
             &map,
@@ -1375,6 +1433,7 @@ mod tests {
             BattleMode::Active,
             &["hero.missing".to_string()],
             &vitals,
+            &equipment,
             &[(140 * 16, 120 * 16)],
             Direction::Right,
             &map,
@@ -1392,6 +1451,7 @@ mod tests {
             BattleMode::Active,
             &[],
             &vitals,
+            &equipment,
             &[],
             Direction::Right,
             &map,
@@ -1406,6 +1466,7 @@ mod tests {
             BattleMode::Active,
             &["hero.a".to_string()],
             &vitals,
+            &equipment,
             &[(140 * 16, 120 * 16)],
             Direction::Right,
             &map,

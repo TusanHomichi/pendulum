@@ -3946,6 +3946,34 @@
         245,
         255
       ]
+    },
+    {
+      "id": "armorer",
+      "name": "Quartermaster Brigg",
+      "sprite": "sprites/armorer",
+      "tile_x": 16,
+      "tile_y": 12,
+      "solid": true,
+      "tint": [
+        220,
+        150,
+        75,
+        255
+      ]
+    },
+    {
+      "id": "warden",
+      "name": "Kael",
+      "sprite": "sprites/warden",
+      "tile_x": 8,
+      "tile_y": 12,
+      "solid": true,
+      "tint": [
+        107,
+        173,
+        245,
+        255
+      ]
     }
   ]
 }

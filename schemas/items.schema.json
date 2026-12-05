@@ -11,12 +11,55 @@
       "description": "Inventory item definition (`data/items.json`).",
       "type": "object",
       "properties": {
+        "cures_status": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/StatusEffect"
+          }
+        },
+        "defense_bonus": {
+          "type": "integer",
+          "format": "int16",
+          "default": 0,
+          "maximum": 32767,
+          "minimum": -32768
+        },
         "description": {
           "type": "string",
           "default": ""
         },
+        "equip_users": {
+          "description": "Restricted character IDs allowed to equip this item (empty means any character).",
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        },
         "kind": {
           "$ref": "#/$defs/ItemKind"
+        },
+        "magic_bonus": {
+          "type": "integer",
+          "format": "int16",
+          "default": 0,
+          "maximum": 32767,
+          "minimum": -32768
+        },
+        "magic_defense_bonus": {
+          "type": "integer",
+          "format": "int16",
+          "default": 0,
+          "maximum": 32767,
+          "minimum": -32768
+        },
+        "mp_restore": {
+          "type": "integer",
+          "format": "uint16",
+          "default": 0,
+          "maximum": 65535,
+          "minimum": 0
         },
         "name": {
           "type": "string"
@@ -33,6 +76,17 @@
           "format": "uint32",
           "default": 0,
           "minimum": 0
+        },
+        "revive": {
+          "type": "boolean",
+          "default": false
+        },
+        "speed_bonus": {
+          "type": "integer",
+          "format": "int16",
+          "default": 0,
+          "maximum": 32767,
+          "minimum": -32768
         }
       },
       "required": [
@@ -69,6 +123,22 @@
         {
           "$ref": "#/$defs/ItemDef"
         }
+      ]
+    },
+    "StatusEffect": {
+      "description": "Combat status ailments and buffs shared by items, techs, and battle rules.",
+      "type": "string",
+      "enum": [
+        "poison",
+        "sleep",
+        "stop",
+        "slow",
+        "haste",
+        "blind",
+        "protect",
+        "barrier",
+        "chaos",
+        "lock"
       ]
     }
   }

@@ -11,7 +11,8 @@
       "defense": 10,
       "magic_defense": 8
     },
-    "starting_techs": ["tech.whirlwind"]
+    "starting_techs": ["tech.whirlwind"],
+    "starting_equipment": ["item.iron_blade", "item.traveler_coat"]
   },
   "hero.tinkerer": {
     "name": "Mina",
@@ -25,6 +26,22 @@
       "defense": 8,
       "magic_defense": 12
     },
-    "starting_techs": ["tech.spark_bolt"]
+    "starting_techs": ["tech.spark_bolt"],
+    "starting_equipment": ["item.spark_wrench", "item.traveler_coat"]
+  },
+  "hero.warden": {
+    "name": "Kael",
+    "sprite": "sprites/warden",
+    "base_stats": {
+      "hp": 110,
+      "mp": 18,
+      "power": 11,
+      "speed": 10,
+      "magic": 11,
+      "defense": 12,
+      "magic_defense": 10
+    },
+    "starting_techs": ["tech.mend_pulse"],
+    "starting_equipment": ["item.ward_halberd", "item.bronze_helm"]
   }
 }

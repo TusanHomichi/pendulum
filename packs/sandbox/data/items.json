@@ -6,6 +6,89 @@
     "power": 50,
     "description": "Restores 50 HP to one ally."
   },
+  "item.ether": {
+    "name": "Aether Phial",
+    "kind": "consumable",
+    "price": 45,
+    "power": 0,
+    "mp_restore": 12,
+    "description": "Restores 12 MP to one ally."
+  },
+  "item.revive_tonic": {
+    "name": "Phoenix Draft",
+    "kind": "consumable",
+    "price": 90,
+    "power": 100,
+    "revive": true,
+    "description": "Revives a fallen ally with up to 100 HP."
+  },
+  "item.iron_blade": {
+    "name": "Iron Pendulum Blade",
+    "kind": "weapon",
+    "price": 40,
+    "power": 5,
+    "equip_users": ["hero.traveler"],
+    "description": "Balanced steel blade forged for Rowan."
+  },
+  "item.clockwork_saber": {
+    "name": "Clockwork Saber",
+    "kind": "weapon",
+    "price": 140,
+    "power": 12,
+    "speed_bonus": 1,
+    "equip_users": ["hero.traveler"],
+    "description": "Precision brass-hilted saber that boosts Attack and Speed."
+  },
+  "item.spark_wrench": {
+    "name": "Arc Spanner",
+    "kind": "weapon",
+    "price": 50,
+    "power": 4,
+    "magic_bonus": 3,
+    "equip_users": ["hero.tinkerer"],
+    "description": "Copper coil spanner tuned for Mina's spark techs."
+  },
+  "item.ward_halberd": {
+    "name": "Ward Halberd",
+    "kind": "weapon",
+    "price": 60,
+    "power": 7,
+    "defense_bonus": 2,
+    "equip_users": ["hero.warden"],
+    "description": "Long brass-tipped polearm carried by Kael."
+  },
+  "item.traveler_coat": {
+    "name": "Canvas Travel Coat",
+    "kind": "armor",
+    "price": 35,
+    "power": 4,
+    "description": "Sturdy windproof coat suited for any traveler."
+  },
+  "item.brass_mail": {
+    "name": "Tempered Brass Mail",
+    "kind": "armor",
+    "price": 120,
+    "power": 9,
+    "defense_bonus": 2,
+    "description": "Articulated brass plating built for front-line duty."
+  },
+  "item.bronze_helm": {
+    "name": "Crested Bronze Helm",
+    "kind": "helm",
+    "price": 75,
+    "power": 5,
+    "magic_defense_bonus": 1,
+    "description": "Lightweight crested helm guarding against sparks."
+  },
+  "item.chrono_charm": {
+    "name": "Pendulum Locket",
+    "kind": "accessory",
+    "price": 110,
+    "power": 4,
+    "speed_bonus": 2,
+    "magic_bonus": 2,
+    "description": "Pocket regulator increasing Speed, Magic, and M.Def."
+  },
   "item.brass_key": {
     "name": "Brass Winding Key",
     "kind": "key_item",
