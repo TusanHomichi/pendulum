@@ -58,6 +58,7 @@ pub struct InputFrame {
     pub move_x: i8,
     pub move_y: i8,
     pub confirm_pressed: bool,
+    pub cancel_pressed: bool,
 }
 
 /// Active dialogue box awaiting player confirmation.
@@ -190,6 +191,18 @@ pub(crate) struct FadeTween {
     pub(crate) total_ticks: u16,
 }
 
+/// Persisted progression vitals for one party character across battles and saves.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PartyVitals {
+    pub level: u8,
+    pub hp: u32,
+    pub max_hp: u32,
+    pub mp: u16,
+    pub max_mp: u16,
+    pub exp: u32,
+    pub tech_points: u16,
+}
+
 /// Portable save game payload keyed by string IDs and active pack list.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SaveData {
@@ -203,6 +216,10 @@ pub struct SaveData {
     pub inventory: BTreeMap<String, u16>,
     #[serde(default)]
     pub party: Vec<String>,
+    #[serde(default)]
+    pub gold: u32,
+    #[serde(default)]
+    pub party_vitals: BTreeMap<String, PartyVitals>,
 }
 
 #[derive(Debug, Error)]

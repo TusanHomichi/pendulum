@@ -1,5 +1,6 @@
 use pendulum_schema::DialogueEntry;
 
+use crate::battle::BattleState;
 use crate::script::ScriptOp;
 
 use super::types::{
@@ -265,6 +266,7 @@ impl WorldSim {
                     }
                 }
                 ScriptOp::AddParty { character_id } => {
+                    self.ensure_party_vitals(&character_id);
                     if !self.party.contains(&character_id) && self.party.len() < MAX_PARTY_SIZE {
                         self.party.push(character_id.clone());
                         if self.party.len() > 1 {
@@ -303,6 +305,41 @@ impl WorldSim {
                                     })
                             })
                             .collect();
+                    }
+                }
+                ScriptOp::StartBattle {
+                    encounter_id,
+                    enemies,
+                } => {
+                    for id in &self.party.clone() {
+                        self.ensure_party_vitals(id);
+                    }
+                    let mut party_starts = vec![(self.player_x_subpx, self.player_y_subpx)];
+                    for follower in &self.followers {
+                        party_starts.push((follower.x_subpx, follower.y_subpx));
+                    }
+                    match BattleState::start(
+                        encounter_id,
+                        &enemies,
+                        self.battle_mode,
+                        &self.party,
+                        &self.party_vitals,
+                        &party_starts,
+                        self.facing,
+                        self.current_map(),
+                        &self.db,
+                    ) {
+                        Ok(battle) => {
+                            self.pre_battle_music = self.active_music.clone();
+                            self.active_music = Some("battle_theme".to_string());
+                            self.active_battle = Some(battle);
+                            return;
+                        }
+                        Err(_) => {
+                            self.queued_sfx.push("sfx.buzzer".to_string());
+                            self.pending_ops.clear();
+                            return;
+                        }
                     }
                 }
                 ScriptOp::IfFlag {

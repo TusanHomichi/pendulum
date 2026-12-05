@@ -83,6 +83,10 @@ pub enum ScriptOp {
     RemoveParty {
         character_id: String,
     },
+    StartBattle {
+        encounter_id: String,
+        enemies: Vec<String>,
+    },
     IfFlag {
         flag: String,
         negated: bool,
@@ -384,6 +388,18 @@ fn parse_statement(line_no: usize, line: &str) -> Result<ScriptOp, ScriptError> 
                 character_id: unquote(line_no, args[0])?,
             })
         }
+        "start_battle" => {
+            expect_argc_range(line_no, name, &args, 2, 5)?;
+            let encounter_id = unquote(line_no, args[0])?;
+            let mut enemies = Vec::with_capacity(args.len() - 1);
+            for arg in &args[1..] {
+                enemies.push(unquote(line_no, arg)?);
+            }
+            Ok(ScriptOp::StartBattle {
+                encounter_id,
+                enemies,
+            })
+        }
         other => Err(ScriptError::Syntax {
             line: line_no,
             message: format!("unknown script command `{other}`"),
@@ -586,6 +602,7 @@ mod tests {
                 portal_effect(45)
                 fade_screen(100, 15)
                 wait(10)
+                start_battle("fairground_beetles", "enemy.clockwork_beetle", "enemy.clockwork_beetle")
             }
         "#;
 
@@ -651,6 +668,13 @@ mod tests {
                     ticks: 15
                 },
                 ScriptOp::Wait { ticks: 10 },
+                ScriptOp::StartBattle {
+                    encounter_id: "fairground_beetles".to_string(),
+                    enemies: vec![
+                        "enemy.clockwork_beetle".to_string(),
+                        "enemy.clockwork_beetle".to_string(),
+                    ],
+                },
             ]
         );
     }
@@ -684,6 +708,20 @@ mod tests {
             }
         "#;
         assert!(ScriptProgram::parse(bad_fade).is_err());
+
+        let too_few_battle_args = r#"
+            handler activate("npc") {
+                start_battle("solo")
+            }
+        "#;
+        assert!(ScriptProgram::parse(too_few_battle_args).is_err());
+
+        let too_many_battle_args = r#"
+            handler activate("npc") {
+                start_battle("crowd", "e1", "e2", "e3", "e4", "e5")
+            }
+        "#;
+        assert!(ScriptProgram::parse(too_many_battle_args).is_err());
 
         let unclosed = r#"
             handler activate("npc") {

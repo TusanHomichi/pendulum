@@ -1,0 +1,1420 @@
+mod actions;
+pub mod types;
+
+use std::collections::BTreeMap;
+
+use pendulum_schema::{CharacterDef, CharacterStats, MapDef};
+
+use crate::sim::{Direction, InputFrame, PartyVitals, SUBPIXELS_PER_PIXEL};
+use crate::vfs::GameDatabase;
+
+pub use types::{
+    ACTION_ANIM_TICKS, ATB_MAX, BATTLE_INTRO_TICKS, BattleCombatant, BattleError, BattleMenuFocus,
+    BattleMode, BattlePhase, BattleRewards, BattleTickOutcome, CombatantSide, DamagePopup,
+    POPUP_MAX_TICKS, PendingPartyAction, PopupKind,
+};
+
+const PARTY_SPREAD_PX: i32 = 22;
+const ENEMY_SPREAD_PX: i32 = 28;
+const ENEMY_ENGAGE_DIST_PX: i32 = 48;
+
+/// Computes scaled combat vitals for a party character at their saved level, keeping level 1 at base stats.
+pub(crate) fn compute_party_vitals(
+    def: &CharacterDef,
+    existing: Option<&PartyVitals>,
+) -> PartyVitals {
+    let base = def.base_stats;
+    let default_level = def.level.max(1);
+    let level = existing.map_or(default_level, |v| v.level.max(1));
+    let ups = level.saturating_sub(1);
+    let max_hp = base.hp + u32::from(ups) * 18;
+    let max_mp = base.mp + u16::from(ups) * 4;
+
+    match existing {
+        Some(v) => PartyVitals {
+            level,
+            hp: v.hp.min(max_hp),
+            max_hp,
+            mp: v.mp.min(max_mp),
+            max_mp,
+            exp: v.exp,
+            tech_points: v.tech_points,
+        },
+        None => PartyVitals {
+            level,
+            hp: max_hp,
+            max_hp,
+            mp: max_mp,
+            max_mp,
+            exp: 0,
+            tech_points: 0,
+        },
+    }
+}
+
+/// EXP required to gain the next level from `level`.
+pub(crate) fn exp_for_next_level(level: u8) -> u32 {
+    20 * u32::from(level.max(1)).pow(2)
+}
+
+fn scaled_character_stats(def: &CharacterDef, level: u8) -> CharacterStats {
+    let base = def.base_stats;
+    let ups = level.saturating_sub(1);
+    CharacterStats {
+        hp: base.hp + u32::from(ups) * 18,
+        mp: base.mp + u16::from(ups) * 4,
+        power: base.power + u16::from(ups) * 3,
+        speed: base.speed + u16::from(ups),
+        magic: base.magic + u16::from(ups) * 3,
+        defense: base.defense + u16::from(ups) * 2,
+        magic_defense: base.magic_defense + u16::from(ups) * 2,
+    }
+}
+
+/// Full deterministic state of one seamless on-map ATB battle.
+#[derive(Debug, Clone)]
+pub struct BattleState {
+    pub encounter_id: String,
+    pub mode: BattleMode,
+    pub phase: BattlePhase,
+    pub party: Vec<BattleCombatant>,
+    pub enemies: Vec<BattleCombatant>,
+    pub active_turn_party_idx: Option<usize>,
+    pub menu: Option<BattleMenuFocus>,
+    pub popups: Vec<DamagePopup>,
+    pub(super) turn_counter: u32,
+    pub(super) active_lunge: Option<(CombatantSide, usize, i32, i32)>,
+}
+
+impl BattleState {
+    #[allow(clippy::too_many_arguments)]
+    pub fn start(
+        encounter_id: impl Into<String>,
+        enemy_ids: &[String],
+        mode: BattleMode,
+        party_ids: &[String],
+        party_vitals: &BTreeMap<String, PartyVitals>,
+        party_start_positions: &[(i32, i32)],
+        facing: Direction,
+        map: &MapDef,
+        db: &GameDatabase,
+    ) -> Result<Self, BattleError> {
+        let encounter_id = encounter_id.into();
+        if party_ids.is_empty() {
+            return Err(BattleError::EmptyParty);
+        }
+        if enemy_ids.is_empty() {
+            return Err(BattleError::EmptyEncounter(encounter_id));
+        }
+
+        let tile_subpx = i32::from(map.tile_size) * SUBPIXELS_PER_PIXEL;
+        let map_w_subpx = i32::from(map.width) * tile_subpx;
+        let map_h_subpx = i32::from(map.height) * tile_subpx;
+        let min_x = tile_subpx;
+        let min_y = tile_subpx;
+        let max_x = (map_w_subpx - tile_subpx).max(min_x);
+        let max_y = (map_h_subpx - tile_subpx).max(min_y);
+        let clamp_pos = |x: i32, y: i32| (x.clamp(min_x, max_x), y.clamp(min_y, max_y));
+
+        let (anchor_x, anchor_y) = party_start_positions
+            .first()
+            .copied()
+            .unwrap_or((map_w_subpx / 2, map_h_subpx / 2));
+
+        let (mut dir_x, mut dir_y) = facing.unit_delta();
+        let engage_subpx = ENEMY_ENGAGE_DIST_PX * SUBPIXELS_PER_PIXEL;
+        let probe_x = anchor_x + dir_x * engage_subpx;
+        let probe_y = anchor_y + dir_y * engage_subpx;
+        if probe_x < min_x || probe_x > max_x || probe_y < min_y || probe_y > max_y {
+            dir_x = -dir_x;
+            dir_y = -dir_y;
+        }
+        let perp_x = -dir_y;
+        let perp_y = dir_x;
+
+        let mut party = Vec::with_capacity(party_ids.len());
+        let p_count = party_ids.len() as i32;
+        for (idx, char_id) in party_ids.iter().enumerate() {
+            let Some(def) = db.characters.get(char_id) else {
+                return Err(BattleError::MissingCharacter(char_id.clone()));
+            };
+            let vitals = compute_party_vitals(def, party_vitals.get(char_id));
+            let stats = scaled_character_stats(def, vitals.level);
+            let offset =
+                (idx as i32 * 2 - (p_count - 1)) * (PARTY_SPREAD_PX * SUBPIXELS_PER_PIXEL) / 2;
+            let (hx, hy) = clamp_pos(anchor_x + perp_x * offset, anchor_y + perp_y * offset);
+            let (sx, sy) = party_start_positions
+                .get(idx)
+                .copied()
+                .unwrap_or((anchor_x, anchor_y));
+            let tint = match idx {
+                0 => [242, 97, 76, 255],
+                1 => [82, 214, 148, 255],
+                _ => [107, 173, 245, 255],
+            };
+            let hp = if vitals.hp == 0 {
+                1
+            } else {
+                vitals.hp.min(stats.hp)
+            };
+            party.push(BattleCombatant {
+                id: format!("party_{idx}"),
+                def_id: char_id.clone(),
+                name: def.name.clone(),
+                sprite: def.sprite.clone(),
+                side: CombatantSide::Party,
+                level: vitals.level,
+                exp: vitals.exp,
+                tech_points: vitals.tech_points,
+                hp,
+                max_hp: stats.hp,
+                mp: vitals.mp.min(stats.mp),
+                max_mp: stats.mp,
+                power: stats.power,
+                speed: stats.speed,
+                magic: stats.magic,
+                defense: stats.defense,
+                magic_defense: stats.magic_defense,
+                atb: (stats.speed * 15).min(400),
+                x_subpx: sx,
+                y_subpx: sy,
+                prev_x_subpx: sx,
+                prev_y_subpx: sy,
+                home_x_subpx: hx,
+                home_y_subpx: hy,
+                start_x_subpx: sx,
+                start_y_subpx: sy,
+                tint,
+                techs: def.starting_techs.clone(),
+                exp_reward: 0,
+                gold_reward: 0,
+                tp_reward: 0,
+                drop_item: None,
+            });
+        }
+
+        let enemy_center_x = (anchor_x + dir_x * engage_subpx).clamp(min_x, max_x);
+        let enemy_center_y = (anchor_y + dir_y * engage_subpx).clamp(min_y, max_y);
+        let e_count = enemy_ids.len() as i32;
+        let mut enemies = Vec::with_capacity(enemy_ids.len());
+        for (idx, enemy_id) in enemy_ids.iter().enumerate() {
+            let Some(def) = db.enemies.get(enemy_id) else {
+                return Err(BattleError::MissingEnemy(enemy_id.clone()));
+            };
+            if let Some(drop_id) = &def.drop_item
+                && !db.items.contains_key(drop_id)
+            {
+                return Err(BattleError::MissingDropItem {
+                    enemy: enemy_id.clone(),
+                    item: drop_id.clone(),
+                });
+            }
+            let stats = def.stats;
+            let offset =
+                (idx as i32 * 2 - (e_count - 1)) * (ENEMY_SPREAD_PX * SUBPIXELS_PER_PIXEL) / 2;
+            let (hx, hy) = clamp_pos(
+                enemy_center_x + perp_x * offset,
+                enemy_center_y + perp_y * offset,
+            );
+            let display_name = if enemy_ids.len() > 1 {
+                let suffix = (b'A' + (idx as u8 % 26)) as char;
+                format!("{} {suffix}", def.name)
+            } else {
+                def.name.clone()
+            };
+            enemies.push(BattleCombatant {
+                id: format!("enemy_{idx}"),
+                def_id: enemy_id.clone(),
+                name: display_name,
+                sprite: def.sprite.clone(),
+                side: CombatantSide::Enemy,
+                level: def.level.max(1),
+                exp: 0,
+                tech_points: 0,
+                hp: stats.hp.max(1),
+                max_hp: stats.hp.max(1),
+                mp: stats.mp,
+                max_mp: stats.mp,
+                power: stats.power,
+                speed: stats.speed,
+                magic: stats.magic,
+                defense: stats.defense,
+                magic_defense: stats.magic_defense,
+                atb: (stats.speed * 15).min(400),
+                x_subpx: hx,
+                y_subpx: hy,
+                prev_x_subpx: hx,
+                prev_y_subpx: hy,
+                home_x_subpx: hx,
+                home_y_subpx: hy,
+                start_x_subpx: hx,
+                start_y_subpx: hy,
+                tint: [225, 100, 95, 255],
+                techs: Vec::new(),
+                exp_reward: def.exp,
+                gold_reward: def.gold,
+                tp_reward: def.tech_points,
+                drop_item: def.drop_item.clone(),
+            });
+        }
+
+        Ok(Self {
+            encounter_id,
+            mode,
+            phase: BattlePhase::Intro {
+                ticks_remaining: BATTLE_INTRO_TICKS,
+            },
+            party,
+            enemies,
+            active_turn_party_idx: None,
+            menu: None,
+            popups: Vec::new(),
+            turn_counter: 0,
+            active_lunge: None,
+        })
+    }
+
+    pub fn active_actor(&self) -> Option<&BattleCombatant> {
+        self.active_turn_party_idx
+            .and_then(|idx| self.party.get(idx))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn tick_battle(
+        &mut self,
+        input: InputFrame,
+        prev_move_x: i8,
+        prev_move_y: i8,
+        db: &GameDatabase,
+        inventory: &mut BTreeMap<String, u16>,
+        queued_sfx: &mut Vec<String>,
+    ) -> BattleTickOutcome {
+        self.snapshot_prev_positions();
+        self.age_popups();
+
+        match self.phase.clone() {
+            BattlePhase::Intro { ticks_remaining } => {
+                let next = ticks_remaining.saturating_sub(1);
+                let progress = f32::from(BATTLE_INTRO_TICKS.saturating_sub(next))
+                    / f32::from(BATTLE_INTRO_TICKS);
+                for member in &mut self.party {
+                    let dx = member.home_x_subpx - member.start_x_subpx;
+                    let dy = member.home_y_subpx - member.start_y_subpx;
+                    member.x_subpx = member.start_x_subpx + (dx as f32 * progress).round() as i32;
+                    member.y_subpx = member.start_y_subpx + (dy as f32 * progress).round() as i32;
+                }
+                if next == 0 {
+                    for member in &mut self.party {
+                        member.x_subpx = member.home_x_subpx;
+                        member.y_subpx = member.home_y_subpx;
+                    }
+                    self.phase = BattlePhase::Active;
+                } else {
+                    self.phase = BattlePhase::Intro {
+                        ticks_remaining: next,
+                    };
+                }
+                BattleTickOutcome::Ongoing
+            }
+            BattlePhase::ActionAnim {
+                actor_name,
+                label,
+                ticks_remaining,
+            } => {
+                let next = ticks_remaining.saturating_sub(1);
+                self.update_lunge_position(next);
+                if next == 0 {
+                    self.reset_all_positions_home();
+                    self.active_lunge = None;
+                    if self.enemies.iter().all(|e| !e.is_alive()) {
+                        let rewards = self.compute_rewards();
+                        queued_sfx.push("sfx.victory".to_string());
+                        self.active_turn_party_idx = None;
+                        self.menu = None;
+                        self.phase = BattlePhase::Victory {
+                            rewards,
+                            ticks_elapsed: 0,
+                        };
+                    } else if self.party.iter().all(|p| !p.is_alive()) {
+                        self.active_turn_party_idx = None;
+                        self.menu = None;
+                        self.phase = BattlePhase::Defeat;
+                    } else {
+                        if let Some(p_idx) = self.active_turn_party_idx
+                            && !self.party.get(p_idx).is_some_and(BattleCombatant::is_alive)
+                        {
+                            self.active_turn_party_idx = None;
+                            self.menu = None;
+                        }
+                        self.phase = BattlePhase::Active;
+                    }
+                } else {
+                    self.phase = BattlePhase::ActionAnim {
+                        actor_name,
+                        label,
+                        ticks_remaining: next,
+                    };
+                }
+                BattleTickOutcome::Ongoing
+            }
+            BattlePhase::Victory {
+                rewards,
+                ticks_elapsed,
+            } => {
+                if input.confirm_pressed {
+                    BattleTickOutcome::FinishedVictory(rewards)
+                } else {
+                    self.phase = BattlePhase::Victory {
+                        rewards,
+                        ticks_elapsed: ticks_elapsed.saturating_add(1),
+                    };
+                    BattleTickOutcome::Ongoing
+                }
+            }
+            BattlePhase::Defeat => {
+                if input.confirm_pressed {
+                    BattleTickOutcome::FinishedDefeat
+                } else {
+                    BattleTickOutcome::Ongoing
+                }
+            }
+            BattlePhase::Active => {
+                self.tick_active_phase(input, prev_move_x, prev_move_y, db, inventory, queued_sfx);
+                BattleTickOutcome::Ongoing
+            }
+        }
+    }
+
+    fn tick_active_phase(
+        &mut self,
+        input: InputFrame,
+        prev_move_x: i8,
+        prev_move_y: i8,
+        db: &GameDatabase,
+        inventory: &mut BTreeMap<String, u16>,
+        queued_sfx: &mut Vec<String>,
+    ) {
+        if !self.is_wait_paused() {
+            for member in &mut self.party {
+                if member.is_alive() {
+                    member.atb = member.atb.saturating_add(member.speed.max(4)).min(ATB_MAX);
+                }
+            }
+            for enemy in &mut self.enemies {
+                if enemy.is_alive() {
+                    enemy.atb = enemy.atb.saturating_add(enemy.speed.max(4)).min(ATB_MAX);
+                }
+            }
+        }
+
+        if let Some(idx) = self.active_turn_party_idx
+            && !self.party.get(idx).is_some_and(BattleCombatant::is_ready)
+        {
+            self.active_turn_party_idx = None;
+            self.menu = None;
+        }
+
+        if self.active_turn_party_idx.is_none()
+            && let Some(idx) = self.party.iter().position(BattleCombatant::is_ready)
+        {
+            self.active_turn_party_idx = Some(idx);
+            self.menu = Some(BattleMenuFocus::Command { selected: 0 });
+            queued_sfx.push("sfx.atb_ready".to_string());
+        }
+
+        let nav_x = if input.move_x != prev_move_x {
+            input.move_x
+        } else {
+            0
+        };
+        let nav_y = if input.move_y != prev_move_y {
+            input.move_y
+        } else {
+            0
+        };
+
+        if let Some(party_idx) = self.active_turn_party_idx {
+            self.handle_menu_input(party_idx, input, (nav_x, nav_y), db, inventory, queued_sfx);
+        }
+
+        if matches!(self.phase, BattlePhase::Active)
+            && !self.is_wait_paused()
+            && let Some(enemy_idx) = self.enemies.iter().position(BattleCombatant::is_ready)
+        {
+            self.execute_enemy_turn(enemy_idx, queued_sfx);
+        }
+    }
+
+    fn handle_menu_input(
+        &mut self,
+        party_idx: usize,
+        input: InputFrame,
+        (nav_x, nav_y): (i8, i8),
+        db: &GameDatabase,
+        inventory: &mut BTreeMap<String, u16>,
+        queued_sfx: &mut Vec<String>,
+    ) {
+        let Some(menu) = self.menu.clone() else {
+            return;
+        };
+
+        match menu {
+            BattleMenuFocus::Command { mut selected } => {
+                if nav_y != 0 {
+                    selected = step_wrap(selected, 3, nav_y);
+                    self.menu = Some(BattleMenuFocus::Command { selected });
+                    return;
+                }
+                if input.confirm_pressed {
+                    match selected {
+                        0 => {
+                            if let Some(target) = first_alive(&self.enemies) {
+                                self.menu = Some(BattleMenuFocus::TargetEnemy {
+                                    action: PendingPartyAction::Attack,
+                                    selected_enemy: target,
+                                });
+                                queued_sfx.push("sfx.cursor".to_string());
+                            }
+                        }
+                        1 => {
+                            if self.party[party_idx].techs.is_empty() {
+                                queued_sfx.push("sfx.buzzer".to_string());
+                            } else {
+                                self.menu = Some(BattleMenuFocus::TechSelect { selected: 0 });
+                                queued_sfx.push("sfx.cursor".to_string());
+                            }
+                        }
+                        _ => {
+                            if Self::available_consumables(inventory, db).is_empty() {
+                                queued_sfx.push("sfx.buzzer".to_string());
+                            } else {
+                                self.menu = Some(BattleMenuFocus::ItemSelect { selected: 0 });
+                                queued_sfx.push("sfx.cursor".to_string());
+                            }
+                        }
+                    }
+                }
+            }
+            BattleMenuFocus::TechSelect { mut selected } => {
+                if input.cancel_pressed {
+                    self.menu = Some(BattleMenuFocus::Command { selected: 1 });
+                    return;
+                }
+                let count = self.party[party_idx].techs.len();
+                if count == 0 {
+                    self.menu = Some(BattleMenuFocus::Command { selected: 1 });
+                    return;
+                }
+                selected = selected.min(count - 1);
+                if nav_y != 0 {
+                    selected = step_wrap(selected, count, nav_y);
+                    self.menu = Some(BattleMenuFocus::TechSelect { selected });
+                    return;
+                }
+                if input.confirm_pressed {
+                    let tech_id = self.party[party_idx].techs[selected].clone();
+                    if let Some(tech) = db.techs.get(&tech_id)
+                        && self.party[party_idx].mp >= tech.mp_cost
+                        && let Some(target) = first_alive(&self.enemies)
+                    {
+                        self.menu = Some(BattleMenuFocus::TargetEnemy {
+                            action: PendingPartyAction::Tech(tech_id),
+                            selected_enemy: target,
+                        });
+                        queued_sfx.push("sfx.cursor".to_string());
+                    } else {
+                        queued_sfx.push("sfx.buzzer".to_string());
+                    }
+                }
+            }
+            BattleMenuFocus::ItemSelect { mut selected } => {
+                if input.cancel_pressed {
+                    self.menu = Some(BattleMenuFocus::Command { selected: 2 });
+                    return;
+                }
+                let items = Self::available_consumables(inventory, db);
+                if items.is_empty() {
+                    self.menu = Some(BattleMenuFocus::Command { selected: 2 });
+                    return;
+                }
+                selected = selected.min(items.len() - 1);
+                if nav_y != 0 {
+                    selected = step_wrap(selected, items.len(), nav_y);
+                    self.menu = Some(BattleMenuFocus::ItemSelect { selected });
+                    return;
+                }
+                if input.confirm_pressed {
+                    let item_id = items[selected].0.clone();
+                    if let Some(target) = first_alive(&self.party) {
+                        self.menu = Some(BattleMenuFocus::TargetAlly {
+                            action: PendingPartyAction::Item(item_id),
+                            selected_ally: target,
+                        });
+                        queued_sfx.push("sfx.cursor".to_string());
+                    }
+                }
+            }
+            BattleMenuFocus::TargetEnemy {
+                action,
+                selected_enemy,
+            } => {
+                if input.cancel_pressed {
+                    self.menu = Some(match action {
+                        PendingPartyAction::Attack => BattleMenuFocus::Command { selected: 0 },
+                        PendingPartyAction::Tech(_) => BattleMenuFocus::TechSelect { selected: 0 },
+                        PendingPartyAction::Item(_) => BattleMenuFocus::ItemSelect { selected: 0 },
+                    });
+                    return;
+                }
+                let delta = if nav_y != 0 { nav_y } else { nav_x };
+                if delta != 0 {
+                    if let Some(next_enemy) = step_alive(&self.enemies, selected_enemy, delta) {
+                        self.menu = Some(BattleMenuFocus::TargetEnemy {
+                            action,
+                            selected_enemy: next_enemy,
+                        });
+                    }
+                    return;
+                }
+                if input.confirm_pressed {
+                    let target = if self
+                        .enemies
+                        .get(selected_enemy)
+                        .is_some_and(BattleCombatant::is_alive)
+                    {
+                        Some(selected_enemy)
+                    } else {
+                        first_alive(&self.enemies)
+                    };
+                    if let Some(target_idx) = target {
+                        self.execute_party_enemy_action(
+                            party_idx, action, target_idx, db, queued_sfx,
+                        );
+                    }
+                }
+            }
+            BattleMenuFocus::TargetAlly {
+                action,
+                selected_ally,
+            } => {
+                if input.cancel_pressed {
+                    self.menu = Some(BattleMenuFocus::ItemSelect { selected: 0 });
+                    return;
+                }
+                let delta = if nav_y != 0 { nav_y } else { nav_x };
+                if delta != 0 {
+                    if let Some(next_ally) = step_alive(&self.party, selected_ally, delta) {
+                        self.menu = Some(BattleMenuFocus::TargetAlly {
+                            action,
+                            selected_ally: next_ally,
+                        });
+                    }
+                    return;
+                }
+                if input.confirm_pressed
+                    && let PendingPartyAction::Item(item_id) = action
+                {
+                    let target = if self
+                        .party
+                        .get(selected_ally)
+                        .is_some_and(BattleCombatant::is_alive)
+                    {
+                        Some(selected_ally)
+                    } else {
+                        first_alive(&self.party)
+                    };
+                    if let Some(target_idx) = target {
+                        self.execute_party_item_action(
+                            party_idx, &item_id, target_idx, db, inventory, queued_sfx,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    fn is_wait_paused(&self) -> bool {
+        self.mode == BattleMode::Wait
+            && matches!(
+                self.menu,
+                Some(
+                    BattleMenuFocus::TechSelect { .. }
+                        | BattleMenuFocus::ItemSelect { .. }
+                        | BattleMenuFocus::TargetEnemy { .. }
+                        | BattleMenuFocus::TargetAlly { .. }
+                )
+            )
+    }
+
+    fn snapshot_prev_positions(&mut self) {
+        for c in self.party.iter_mut().chain(self.enemies.iter_mut()) {
+            c.prev_x_subpx = c.x_subpx;
+            c.prev_y_subpx = c.y_subpx;
+        }
+    }
+
+    fn age_popups(&mut self) {
+        for popup in &mut self.popups {
+            popup.age_ticks = popup.age_ticks.saturating_add(1);
+        }
+        self.popups.retain(|p| p.age_ticks < p.max_ticks);
+    }
+
+    fn update_lunge_position(&mut self, ticks_remaining: u16) {
+        let Some((side, idx, tx, ty)) = self.active_lunge else {
+            return;
+        };
+        let list = match side {
+            CombatantSide::Party => &mut self.party,
+            CombatantSide::Enemy => &mut self.enemies,
+        };
+        let Some(actor) = list.get_mut(idx) else {
+            return;
+        };
+        let elapsed = ACTION_ANIM_TICKS.saturating_sub(ticks_remaining);
+        let half = ACTION_ANIM_TICKS / 2;
+        let t = if elapsed <= half {
+            (f32::from(elapsed) / f32::from(half.max(1))) * 0.45
+        } else {
+            (f32::from(ticks_remaining) / f32::from(half.max(1))) * 0.45
+        };
+        actor.x_subpx = actor.home_x_subpx + ((tx - actor.home_x_subpx) as f32 * t).round() as i32;
+        actor.y_subpx = actor.home_y_subpx + ((ty - actor.home_y_subpx) as f32 * t).round() as i32;
+    }
+
+    fn reset_all_positions_home(&mut self) {
+        for c in self.party.iter_mut().chain(self.enemies.iter_mut()) {
+            c.x_subpx = c.home_x_subpx;
+            c.y_subpx = c.home_y_subpx;
+        }
+    }
+}
+
+fn first_alive(list: &[BattleCombatant]) -> Option<usize> {
+    list.iter().position(BattleCombatant::is_alive)
+}
+
+fn step_wrap(curr: usize, len: usize, delta: i8) -> usize {
+    if len == 0 {
+        return 0;
+    }
+    if delta < 0 {
+        (curr + len - 1) % len
+    } else if delta > 0 {
+        (curr + 1) % len
+    } else {
+        curr
+    }
+}
+
+fn step_alive(list: &[BattleCombatant], current: usize, delta: i8) -> Option<usize> {
+    if list.is_empty() {
+        return None;
+    }
+    let len = list.len();
+    for step in 1..=len {
+        let candidate = if delta < 0 {
+            (current + len - (step % len)) % len
+        } else {
+            (current + step) % len
+        };
+        if list[candidate].is_alive() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use pendulum_schema::{AoeGeometry, EnemyDef, ItemDef, ItemKind, MapSpawn, TechDef, TechKind};
+
+    use super::*;
+
+    fn test_db() -> GameDatabase {
+        let mut characters = BTreeMap::new();
+        characters.insert(
+            "hero.a".to_string(),
+            CharacterDef {
+                name: "Rowan".to_string(),
+                sprite: "a".to_string(),
+                level: 1,
+                base_stats: CharacterStats {
+                    hp: 90,
+                    mp: 15,
+                    power: 14,
+                    speed: 16,
+                    magic: 10,
+                    defense: 8,
+                    magic_defense: 8,
+                },
+                starting_techs: vec!["tech.ring".to_string()],
+                starting_equipment: Vec::new(),
+            },
+        );
+        characters.insert(
+            "hero.b".to_string(),
+            CharacterDef {
+                name: "Mina".to_string(),
+                sprite: "b".to_string(),
+                level: 1,
+                base_stats: CharacterStats {
+                    hp: 75,
+                    mp: 20,
+                    power: 9,
+                    speed: 10,
+                    magic: 14,
+                    defense: 6,
+                    magic_defense: 10,
+                },
+                starting_techs: Vec::new(),
+                starting_equipment: Vec::new(),
+            },
+        );
+
+        let mut enemies = BTreeMap::new();
+        enemies.insert(
+            "enemy.beetle".to_string(),
+            EnemyDef {
+                name: "Beetle".to_string(),
+                sprite: "beetle".to_string(),
+                level: 1,
+                stats: CharacterStats {
+                    hp: 65,
+                    mp: 0,
+                    power: 8,
+                    speed: 8,
+                    magic: 4,
+                    defense: 6,
+                    magic_defense: 4,
+                },
+                exp: 12,
+                gold: 25,
+                tech_points: 2,
+                drop_item: Some("item.tonic".to_string()),
+                charm_item: None,
+                ai_script: None,
+                multipart_group: None,
+            },
+        );
+
+        let mut techs = BTreeMap::new();
+        techs.insert(
+            "tech.ring".to_string(),
+            TechDef {
+                name: "Whirlwind".to_string(),
+                kind: TechKind::Single,
+                mp_cost: 3,
+                power: 20,
+                aoe: AoeGeometry::CasterRing { radius_px: 64 },
+                participants: vec!["hero.a".to_string()],
+                description: "Hits nearby enemies.".to_string(),
+            },
+        );
+
+        let mut items = BTreeMap::new();
+        items.insert(
+            "item.tonic".to_string(),
+            ItemDef {
+                name: "Herbal Tonic".to_string(),
+                kind: ItemKind::Consumable,
+                price: 10,
+                power: 50,
+                description: "Restores 50 HP.".to_string(),
+            },
+        );
+
+        let map = MapDef {
+            id: "field".to_string(),
+            name: "Field".to_string(),
+            width: 24,
+            height: 16,
+            tile_size: 16,
+            tileset: None,
+            palette: None,
+            music: None,
+            script: None,
+            layers: Vec::new(),
+            collision: vec![false; 24 * 16],
+            spawns: vec![MapSpawn {
+                id: "default".to_string(),
+                tile_x: 10,
+                tile_y: 8,
+                facing: "right".to_string(),
+            }],
+            exits: Vec::new(),
+            actors: Vec::new(),
+        };
+        let mut maps = BTreeMap::new();
+        maps.insert("field".to_string(), map);
+
+        GameDatabase {
+            pack_ids: vec!["test".to_string()],
+            entry_map: "field".to_string(),
+            entry_spawn: None,
+            characters,
+            enemies,
+            techs,
+            items,
+            shops: BTreeMap::new(),
+            flags: BTreeMap::new(),
+            dialogue: BTreeMap::new(),
+            maps,
+            scripts: BTreeMap::new(),
+            palettes: BTreeMap::new(),
+            sprite_anims: BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn evaluates_all_aoe_geometries_accurately() {
+        let dummy = |x_px: i32, y_px: i32, alive: bool| BattleCombatant {
+            id: "e".to_string(),
+            def_id: "e".to_string(),
+            name: "E".to_string(),
+            sprite: "e".to_string(),
+            side: CombatantSide::Enemy,
+            level: 1,
+            exp: 0,
+            tech_points: 0,
+            hp: u32::from(alive),
+            max_hp: 10,
+            mp: 0,
+            max_mp: 0,
+            power: 5,
+            speed: 5,
+            magic: 5,
+            defense: 5,
+            magic_defense: 5,
+            atb: 0,
+            x_subpx: x_px * SUBPIXELS_PER_PIXEL,
+            y_subpx: y_px * SUBPIXELS_PER_PIXEL,
+            prev_x_subpx: 0,
+            prev_y_subpx: 0,
+            home_x_subpx: 0,
+            home_y_subpx: 0,
+            start_x_subpx: 0,
+            start_y_subpx: 0,
+            tint: [255; 4],
+            techs: Vec::new(),
+            exp_reward: 0,
+            gold_reward: 0,
+            tp_reward: 0,
+            drop_item: None,
+        };
+        let targets = vec![
+            dummy(100, 100, true),
+            dummy(125, 100, true),
+            dummy(100, 180, true),
+            dummy(110, 100, false),
+            dummy(65, 100, true),
+        ];
+
+        assert_eq!(
+            BattleState::evaluate_aoe_targets(
+                AoeGeometry::Single,
+                (50.0, 100.0),
+                (100.0, 100.0),
+                &targets,
+                0
+            ),
+            vec![0]
+        );
+        assert_eq!(
+            BattleState::evaluate_aoe_targets(
+                AoeGeometry::Circle { radius_px: 30 },
+                (50.0, 100.0),
+                (100.0, 100.0),
+                &targets,
+                0
+            ),
+            vec![0, 1]
+        );
+        assert_eq!(
+            BattleState::evaluate_aoe_targets(
+                AoeGeometry::CasterRing { radius_px: 30 },
+                (50.0, 100.0),
+                (100.0, 100.0),
+                &targets,
+                0
+            ),
+            vec![0, 4]
+        );
+        assert_eq!(
+            BattleState::evaluate_aoe_targets(
+                AoeGeometry::Line { width_px: 20 },
+                (50.0, 100.0),
+                (100.0, 100.0),
+                &targets,
+                0
+            ),
+            vec![0, 1, 4]
+        );
+        assert_eq!(
+            BattleState::evaluate_aoe_targets(
+                AoeGeometry::AllScreen,
+                (50.0, 100.0),
+                (100.0, 100.0),
+                &targets,
+                0
+            ),
+            vec![0, 1, 2, 4]
+        );
+    }
+
+    #[test]
+    fn deterministic_atb_wait_pause_tech_heal_rewards_and_defeat() {
+        let db = test_db();
+        let map = &db.maps["field"];
+        let mut vitals = BTreeMap::new();
+        vitals.insert(
+            "hero.a".to_string(),
+            compute_party_vitals(&db.characters["hero.a"], None),
+        );
+        vitals.insert(
+            "hero.b".to_string(),
+            PartyVitals {
+                hp: 30,
+                ..compute_party_vitals(&db.characters["hero.b"], None)
+            },
+        );
+        let mut inv = BTreeMap::new();
+        inv.insert("item.tonic".to_string(), 1);
+        let mut sfx = Vec::new();
+
+        let mut battle = BattleState::start(
+            "test_enc",
+            &["enemy.beetle".to_string(), "enemy.beetle".to_string()],
+            BattleMode::Wait,
+            &["hero.a".to_string(), "hero.b".to_string()],
+            &vitals,
+            &[(140 * 16, 120 * 16), (120 * 16, 120 * 16)],
+            Direction::Right,
+            map,
+            &db,
+        )
+        .expect("start battle");
+
+        // Slide intro to completion.
+        for _ in 0..BATTLE_INTRO_TICKS {
+            assert_eq!(
+                battle.tick_battle(InputFrame::default(), 0, 0, &db, &mut inv, &mut sfx),
+                BattleTickOutcome::Ongoing
+            );
+        }
+        assert!(matches!(battle.phase, BattlePhase::Active));
+
+        // Advance until fast hero.a gets first ATB turn.
+        for _ in 0..80 {
+            if battle.active_turn_party_idx.is_some() {
+                break;
+            }
+            battle.tick_battle(InputFrame::default(), 0, 0, &db, &mut inv, &mut sfx);
+        }
+        assert_eq!(battle.active_turn_party_idx, Some(0));
+
+        // Open Tech submenu -> Wait mode freezes enemy ATB while browsing.
+        battle.tick_battle(
+            InputFrame {
+                move_y: 1,
+                ..InputFrame::default()
+            },
+            0,
+            0,
+            &db,
+            &mut inv,
+            &mut sfx,
+        );
+        battle.tick_battle(
+            InputFrame {
+                confirm_pressed: true,
+                ..InputFrame::default()
+            },
+            0,
+            1,
+            &db,
+            &mut inv,
+            &mut sfx,
+        );
+        assert!(matches!(
+            battle.menu,
+            Some(BattleMenuFocus::TechSelect { .. })
+        ));
+        let enemy_atb_before = battle.enemies[0].atb;
+        battle.tick_battle(InputFrame::default(), 0, 0, &db, &mut inv, &mut sfx);
+        assert_eq!(battle.enemies[0].atb, enemy_atb_before);
+
+        // Cast AoE Whirlwind hitting both Beetles.
+        battle.tick_battle(
+            InputFrame {
+                confirm_pressed: true,
+                ..InputFrame::default()
+            },
+            0,
+            0,
+            &db,
+            &mut inv,
+            &mut sfx,
+        );
+        battle.tick_battle(
+            InputFrame {
+                confirm_pressed: true,
+                ..InputFrame::default()
+            },
+            0,
+            0,
+            &db,
+            &mut inv,
+            &mut sfx,
+        );
+        assert_eq!(battle.party[0].mp, 12);
+        assert_eq!(battle.popups.len(), 2);
+        assert!(battle.enemies[0].hp < 40 && battle.enemies[1].hp < 40);
+
+        for _ in 0..ACTION_ANIM_TICKS {
+            battle.tick_battle(InputFrame::default(), 0, 0, &db, &mut inv, &mut sfx);
+        }
+
+        // Wait until next turn (hero.b heals with Tonic or finishes enemies with attacks).
+        for _ in 0..320 {
+            if matches!(battle.phase, BattlePhase::Victory { .. }) {
+                break;
+            }
+            if !matches!(battle.phase, BattlePhase::Active) {
+                battle.tick_battle(InputFrame::default(), 0, 0, &db, &mut inv, &mut sfx);
+                continue;
+            }
+            if let Some(turn_idx) = battle.active_turn_party_idx {
+                if turn_idx == 1 && inv["item.tonic"] > 0 {
+                    // Command -> Down x2 -> Item -> Confirm -> Down -> hero.b -> Confirm
+                    battle.tick_battle(
+                        InputFrame {
+                            move_y: 1,
+                            ..InputFrame::default()
+                        },
+                        0,
+                        0,
+                        &db,
+                        &mut inv,
+                        &mut sfx,
+                    );
+                    battle.tick_battle(
+                        InputFrame {
+                            move_y: 1,
+                            ..InputFrame::default()
+                        },
+                        0,
+                        0,
+                        &db,
+                        &mut inv,
+                        &mut sfx,
+                    );
+                    battle.tick_battle(
+                        InputFrame {
+                            confirm_pressed: true,
+                            ..InputFrame::default()
+                        },
+                        0,
+                        0,
+                        &db,
+                        &mut inv,
+                        &mut sfx,
+                    );
+                    battle.tick_battle(
+                        InputFrame {
+                            confirm_pressed: true,
+                            ..InputFrame::default()
+                        },
+                        0,
+                        0,
+                        &db,
+                        &mut inv,
+                        &mut sfx,
+                    );
+                    battle.tick_battle(
+                        InputFrame {
+                            move_y: 1,
+                            ..InputFrame::default()
+                        },
+                        0,
+                        0,
+                        &db,
+                        &mut inv,
+                        &mut sfx,
+                    );
+                    battle.tick_battle(
+                        InputFrame {
+                            confirm_pressed: true,
+                            ..InputFrame::default()
+                        },
+                        0,
+                        0,
+                        &db,
+                        &mut inv,
+                        &mut sfx,
+                    );
+                } else {
+                    battle.tick_battle(
+                        InputFrame {
+                            confirm_pressed: true,
+                            ..InputFrame::default()
+                        },
+                        0,
+                        0,
+                        &db,
+                        &mut inv,
+                        &mut sfx,
+                    );
+                    battle.tick_battle(
+                        InputFrame {
+                            confirm_pressed: true,
+                            ..InputFrame::default()
+                        },
+                        0,
+                        0,
+                        &db,
+                        &mut inv,
+                        &mut sfx,
+                    );
+                }
+            } else {
+                battle.tick_battle(InputFrame::default(), 0, 0, &db, &mut inv, &mut sfx);
+            }
+        }
+
+        assert_eq!(inv["item.tonic"], 0);
+        assert!(battle.party[1].hp > 30);
+        assert!(matches!(battle.phase, BattlePhase::Victory { .. }));
+        let outcome = battle.tick_battle(
+            InputFrame {
+                confirm_pressed: true,
+                ..InputFrame::default()
+            },
+            0,
+            0,
+            &db,
+            &mut inv,
+            &mut sfx,
+        );
+        match outcome {
+            BattleTickOutcome::FinishedVictory(rewards) => {
+                assert_eq!(rewards.exp, 24);
+                assert_eq!(rewards.gold, 50);
+                assert_eq!(rewards.tech_points, 4);
+                assert_eq!(rewards.items.len(), 2);
+                assert_eq!(rewards.level_ups.len(), 2);
+            }
+            other => panic!("expected FinishedVictory, got {other:?}"),
+        }
+
+        // Defeat path test.
+        let mut doomed = BattleState::start(
+            "doomed",
+            &["enemy.beetle".to_string()],
+            BattleMode::Active,
+            &["hero.b".to_string()],
+            &vitals,
+            &[(140 * 16, 120 * 16)],
+            Direction::Right,
+            map,
+            &db,
+        )
+        .expect("start doomed battle");
+        doomed.phase = BattlePhase::Active;
+        doomed.party[0].hp = 1;
+        doomed.enemies[0].atb = ATB_MAX;
+        for _ in 0..ACTION_ANIM_TICKS + 2 {
+            doomed.tick_battle(InputFrame::default(), 0, 0, &db, &mut inv, &mut sfx);
+        }
+        assert!(matches!(doomed.phase, BattlePhase::Defeat));
+        assert_eq!(
+            doomed.tick_battle(
+                InputFrame {
+                    confirm_pressed: true,
+                    ..InputFrame::default()
+                },
+                0,
+                0,
+                &db,
+                &mut inv,
+                &mut sfx
+            ),
+            BattleTickOutcome::FinishedDefeat
+        );
+    }
+
+    #[test]
+    fn rejects_unresolved_tech_id_without_granting_free_attack() {
+        let mut db = test_db();
+        db.characters
+            .get_mut("hero.a")
+            .expect("hero.a")
+            .starting_techs = vec!["tech.missing".to_string()];
+        let map = &db.maps["field"];
+        let mut vitals = BTreeMap::new();
+        vitals.insert(
+            "hero.a".to_string(),
+            compute_party_vitals(&db.characters["hero.a"], None),
+        );
+        let mut inv = BTreeMap::new();
+        let mut sfx = Vec::new();
+
+        let mut battle = BattleState::start(
+            "missing_tech_enc",
+            &["enemy.beetle".to_string()],
+            BattleMode::Wait,
+            &["hero.a".to_string()],
+            &vitals,
+            &[(140 * 16, 120 * 16)],
+            Direction::Right,
+            map,
+            &db,
+        )
+        .expect("start battle");
+        battle.phase = BattlePhase::Active;
+        battle.party[0].atb = ATB_MAX;
+        battle.active_turn_party_idx = Some(0);
+        battle.menu = Some(BattleMenuFocus::TechSelect { selected: 0 });
+        let initial_hp = battle.enemies[0].hp;
+        let initial_mp = battle.party[0].mp;
+
+        // Selecting an unresolved tech ID from TechSelect emits buzzer and stays on TechSelect.
+        battle.tick_battle(
+            InputFrame {
+                confirm_pressed: true,
+                ..InputFrame::default()
+            },
+            0,
+            0,
+            &db,
+            &mut inv,
+            &mut sfx,
+        );
+        assert_eq!(sfx.last().map(String::as_str), Some("sfx.buzzer"));
+        assert!(matches!(
+            battle.menu,
+            Some(BattleMenuFocus::TechSelect { selected: 0 })
+        ));
+        assert_eq!(battle.enemies[0].hp, initial_hp);
+        assert_eq!(battle.party[0].atb, ATB_MAX);
+        assert_eq!(battle.party[0].mp, initial_mp);
+
+        // Even if TargetEnemy somehow holds an unresolved tech ID, confirming must reject it cleanly.
+        sfx.clear();
+        battle.menu = Some(BattleMenuFocus::TargetEnemy {
+            action: PendingPartyAction::Tech("tech.missing".to_string()),
+            selected_enemy: 0,
+        });
+        battle.tick_battle(
+            InputFrame {
+                confirm_pressed: true,
+                ..InputFrame::default()
+            },
+            0,
+            0,
+            &db,
+            &mut inv,
+            &mut sfx,
+        );
+        assert_eq!(sfx.last().map(String::as_str), Some("sfx.buzzer"));
+        assert!(matches!(battle.phase, BattlePhase::Active));
+        assert_eq!(battle.enemies[0].hp, initial_hp);
+        assert_eq!(battle.party[0].atb, ATB_MAX);
+        assert_eq!(battle.party[0].mp, initial_mp);
+        assert!(battle.popups.is_empty());
+    }
+
+    #[test]
+    fn rejects_unresolved_enemy_or_missing_drop_item_on_battle_start() {
+        let mut db = test_db();
+        let map = db.maps["field"].clone();
+        let mut vitals = BTreeMap::new();
+        vitals.insert(
+            "hero.a".to_string(),
+            compute_party_vitals(&db.characters["hero.a"], None),
+        );
+
+        let err = BattleState::start(
+            "bad_enemy",
+            &["enemy.missing".to_string()],
+            BattleMode::Active,
+            &["hero.a".to_string()],
+            &vitals,
+            &[(140 * 16, 120 * 16)],
+            Direction::Right,
+            &map,
+            &db,
+        )
+        .expect_err("missing enemy must error");
+        assert_eq!(err, BattleError::MissingEnemy("enemy.missing".to_string()));
+
+        db.items.remove("item.tonic");
+        let err = BattleState::start(
+            "bad_drop",
+            &["enemy.beetle".to_string()],
+            BattleMode::Active,
+            &["hero.a".to_string()],
+            &vitals,
+            &[(140 * 16, 120 * 16)],
+            Direction::Right,
+            &map,
+            &db,
+        )
+        .expect_err("missing enemy drop item must error");
+        assert_eq!(
+            err,
+            BattleError::MissingDropItem {
+                enemy: "enemy.beetle".to_string(),
+                item: "item.tonic".to_string(),
+            }
+        );
+
+        let err = BattleState::start(
+            "bad_char",
+            &["enemy.beetle".to_string()],
+            BattleMode::Active,
+            &["hero.missing".to_string()],
+            &vitals,
+            &[(140 * 16, 120 * 16)],
+            Direction::Right,
+            &map,
+            &db,
+        )
+        .expect_err("missing party character must error");
+        assert_eq!(
+            err,
+            BattleError::MissingCharacter("hero.missing".to_string())
+        );
+
+        let err = BattleState::start(
+            "empty_party",
+            &["enemy.beetle".to_string()],
+            BattleMode::Active,
+            &[],
+            &vitals,
+            &[],
+            Direction::Right,
+            &map,
+            &db,
+        )
+        .expect_err("empty party must error");
+        assert_eq!(err, BattleError::EmptyParty);
+
+        let err = BattleState::start(
+            "empty_encounter",
+            &[],
+            BattleMode::Active,
+            &["hero.a".to_string()],
+            &vitals,
+            &[(140 * 16, 120 * 16)],
+            Direction::Right,
+            &map,
+            &db,
+        )
+        .expect_err("empty encounter must error");
+        assert_eq!(
+            err,
+            BattleError::EmptyEncounter("empty_encounter".to_string())
+        );
+    }
+}

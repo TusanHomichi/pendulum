@@ -18,5 +18,9 @@
   "portal_activated": {
     "description": "Player activated the Chronometer Arch rift and warped back to Clockwork Square.",
     "default_value": false
+  },
+  "beetle_cleared": {
+    "description": "Cleared the Clockwork Beetle patrol blocking the Fairground Plaza workshop side.",
+    "default_value": false
   }
 }

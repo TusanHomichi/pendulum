@@ -1,3 +1,4 @@
+mod battle_ui;
 mod crt_overlay;
 mod launcher;
 mod settings_store;
@@ -122,11 +123,13 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         stack,
         rendered_map_id: String::new(),
         queued_confirm: false,
+        queued_cancel: false,
     })
     .add_plugins((
         world::plugin,
         crt_overlay::plugin,
         ui::plugin,
+        battle_ui::plugin,
         launcher::plugin,
     ));
 

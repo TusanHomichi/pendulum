@@ -55,5 +55,17 @@
       "Mina calibrates the secondary coil and light folds inward!",
       "Stepping through the rift back toward Clockwork Square..."
     ]
+  },
+  "beetle.ambush": {
+    "speaker": "Clockwork Beetle",
+    "lines": [
+      "A pair of wind-up Clockwork Beetles whirs across the flagstones!"
+    ]
+  },
+  "beetle.victory": {
+    "speaker": "Mina",
+    "lines": [
+      "Cleanly dismantled—zero transition screens, straight back onto the stones!"
+    ]
   }
 }
