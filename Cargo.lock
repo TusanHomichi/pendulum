@@ -4361,6 +4361,7 @@ dependencies = [
  "clap",
  "pendulum-audio",
  "pendulum-core",
+ "pendulum-importer",
  "pendulum-schema",
  "serde_json",
 ]

@@ -54,6 +54,28 @@ pub struct RomInfo {
     pub is_known_us_v1: bool,
 }
 
+impl RomInfo {
+    /// Formats a human-readable verification report for CLI display.
+    pub fn format_report(&self) -> String {
+        let profile = if self.is_known_us_v1 {
+            "US v1.0 (verified)"
+        } else {
+            "Unknown (unverified)"
+        };
+        format!(
+            "Title:          {}\nSMC header:     {}\nMap mode:       0x{:02X}\nChecksum:       0x{:04X} (complement 0x{:04X}, computed 0x{:04X})\nChecksum valid: {}\nSHA-256:        {}\nProfile:        {profile}",
+            self.internal_title,
+            self.had_smc_header,
+            self.map_mode,
+            self.rom_checksum,
+            self.rom_complement,
+            self.computed_checksum,
+            self.checksum_valid,
+            self.sha256,
+        )
+    }
+}
+
 /// Loaded, header-stripped 4 MiB HiROM image kept strictly in memory.
 #[derive(Debug, Clone)]
 pub struct RomImage {

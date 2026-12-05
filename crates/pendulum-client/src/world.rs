@@ -4,6 +4,7 @@ use bevy::window::PrimaryWindow;
 use pendulum_core::{ContentStack, InputFrame, WorldSim, clamp_camera, compute_viewport};
 use pendulum_schema::{BlendMode, FramePacing, PaletteDef};
 
+use crate::launcher::{LauncherInputSet, LauncherState};
 use crate::settings_store::SettingsState;
 
 /// Pure-Rust deterministic simulation held inside a Bevy resource.
@@ -32,7 +33,7 @@ struct ActorSprite {
 pub fn plugin(app: &mut App) {
     app.insert_resource(Time::<Fixed>::from_hz(60.0))
         .add_systems(Startup, (setup_camera, rebuild_map_visuals).chain())
-        .add_systems(Update, capture_discrete_input)
+        .add_systems(Update, capture_discrete_input.before(LauncherInputSet))
         .add_systems(FixedUpdate, step_simulation)
         .add_systems(
             Update,
@@ -57,9 +58,10 @@ fn setup_camera(mut commands: Commands) {
 fn capture_discrete_input(
     keys: Res<ButtonInput<KeyCode>>,
     settings: Res<SettingsState>,
+    launcher: Res<LauncherState>,
     mut sim_res: ResMut<SimResource>,
 ) {
-    if settings.menu_open {
+    if settings.menu_open || launcher.open {
         return;
     }
     if keys.just_pressed(KeyCode::KeyZ)
@@ -73,9 +75,10 @@ fn capture_discrete_input(
 fn step_simulation(
     keys: Res<ButtonInput<KeyCode>>,
     settings: Res<SettingsState>,
+    launcher: Res<LauncherState>,
     mut sim_res: ResMut<SimResource>,
 ) {
-    if settings.menu_open {
+    if settings.menu_open || launcher.open {
         sim_res.queued_confirm = false;
         return;
     }

@@ -2,6 +2,7 @@ use bevy::prelude::*;
 use pendulum_audio::AudioRouter;
 use pendulum_schema::FontStyle;
 
+use crate::launcher::{LauncherInputSet, LauncherState};
 use crate::settings_store::SettingsState;
 use crate::world::SimResource;
 
@@ -30,7 +31,7 @@ pub fn plugin(app: &mut App) {
     app.add_systems(Startup, setup_ui).add_systems(
         Update,
         (
-            handle_settings_input,
+            handle_settings_input.before(LauncherInputSet),
             sync_status_banner,
             sync_dialogue_panel,
             sync_settings_overlay,
@@ -136,7 +137,14 @@ fn setup_ui(mut commands: Commands) {
         });
 }
 
-fn handle_settings_input(keys: Res<ButtonInput<KeyCode>>, mut settings: ResMut<SettingsState>) {
+fn handle_settings_input(
+    keys: Res<ButtonInput<KeyCode>>,
+    launcher: Res<LauncherState>,
+    mut settings: ResMut<SettingsState>,
+) {
+    if launcher.open {
+        return;
+    }
     if keys.just_pressed(KeyCode::Escape) || keys.just_pressed(KeyCode::F1) {
         settings.menu_open = !settings.menu_open;
         if !settings.menu_open {
@@ -178,7 +186,7 @@ fn sync_status_banner(
     let packs = sim_res.sim.db().pack_ids.join(" -> ");
     let keys_held = sim_res.sim.item_count("item.brass_key");
     text.0 = format!(
-        "{map_name}  |  Packs: {packs}  |  Keys: {keys_held}  |  [WASD/Arrows] Move  [Z/Enter] Talk  [Esc] Options"
+        "{map_name}  |  Packs: {packs}  |  Keys: {keys_held}  |  [WASD/Arrows] Move  [Z/Enter] Talk  [Esc] Options  [F2] Launcher"
     );
     font.font_size = match settings.settings.graphics.font_style {
         FontStyle::ClassicPixel => FontSize::Px(13.0),

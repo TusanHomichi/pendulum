@@ -1,3 +1,4 @@
+pub mod audio;
 pub mod export;
 pub mod graphics;
 pub mod lzss;
@@ -8,6 +9,10 @@ pub mod tables;
 pub mod text;
 pub mod tilesets;
 
+pub use audio::{
+    ExtractedAudio, ExtractedSfxData, ExtractedSpcTrack, SPC_FILE_SIZE, SfxBankRecord,
+    SfxBanksManifest, SfxSampleEntry, extract_audio,
+};
 pub use export::{ExportOptions, ExportSummary, ImportError, export_base_pack};
 pub use graphics::{
     GraphicsError, LOCATION_PALETTE_COUNT, LOCATION_PALETTES_OFFSET, SPRITE_PALETTE_COUNT,
