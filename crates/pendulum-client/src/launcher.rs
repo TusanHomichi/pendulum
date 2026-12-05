@@ -152,21 +152,31 @@ impl LauncherState {
         if row_count > 0 && self.selected_row >= row_count {
             self.selected_row = row_count - 1;
         }
+        let verified_count = self.candidates.iter().filter(|c| c.verified_us_v1).count();
+        let unverified_count = self.candidates.len() - verified_count;
         self.status_message = if self.base_ready {
             format!(
                 "Extracted base pack ready at '{}'. Choose an option or press [Esc] to play.",
                 self.base_dir.display()
             )
-        } else if self.candidates.is_empty() {
+        } else if verified_count > 0 && unverified_count > 0 {
             format!(
-                "No 4 MiB .sfc/.smc ROM found in '{}'. Copy a ROM there and press [R], or launch Sandbox.",
-                self.rom_dir.display()
+                "Found {verified_count} verified US v1.0 ROM(s) ({unverified_count} unverified skipped). Press [Enter] to import into '{}' or launch Sandbox.",
+                self.base_dir.display()
+            )
+        } else if verified_count > 0 {
+            format!(
+                "Found {verified_count} verified US v1.0 ROM(s). Press [Enter] to import into '{}' or launch Sandbox.",
+                self.base_dir.display()
+            )
+        } else if unverified_count > 0 {
+            format!(
+                "Found {unverified_count} unverified 4 MiB ROM(s) (hidden: launcher requires a verified US v1.0 image; use `pendulum import --allow-unverified` or launch Sandbox)."
             )
         } else {
             format!(
-                "Found {} candidate ROM(s). Press [Enter] to import into '{}' or launch Sandbox.",
-                self.candidates.len(),
-                self.base_dir.display()
+                "No 4 MiB .sfc/.smc ROM found in '{}'. Copy a ROM there and press [R], or launch Sandbox.",
+                self.rom_dir.display()
             )
         };
     }
@@ -181,10 +191,12 @@ impl LauncherState {
             ));
         }
         for (idx, candidate) in self.candidates.iter().enumerate() {
-            items.push((
-                format!("Import ROM: {}", candidate.label),
-                LauncherAction::ImportRom(idx),
-            ));
+            if candidate.verified_us_v1 {
+                items.push((
+                    format!("Import ROM: {}", candidate.label),
+                    LauncherAction::ImportRom(idx),
+                ));
+            }
         }
         items.push(("Rescan ROM Folder".to_string(), LauncherAction::RescanRoms));
         items.push((
@@ -469,7 +481,7 @@ mod tests {
     }
 
     #[test]
-    fn rejects_unverified_rom_import_and_switches_on_launch_actions() {
+    fn hides_unverified_rom_import_rows_and_switches_on_launch_actions() {
         let root = temp_test_dir("actions");
         let base = root.join("base");
         let sandbox = root.join("sandbox");
@@ -482,9 +494,20 @@ mod tests {
         let mut state = LauncherState::new(true, base.clone(), sandbox.clone(), roms);
         assert!(!state.base_ready);
         assert_eq!(state.candidates.len(), 1);
-        assert!(matches!(state.rows()[0].1, LauncherAction::ImportRom(0)));
+        assert!(!state.candidates[0].verified_us_v1);
+        assert!(
+            state
+                .rows()
+                .iter()
+                .all(|(_, action)| !matches!(action, LauncherAction::ImportRom(_)))
+        );
+        assert!(matches!(state.rows()[0].1, LauncherAction::RescanRoms));
+        assert!(state.status_message.contains("unverified"));
+        assert!(state.status_message.contains("--allow-unverified"));
 
-        // Unverified ROM import must fail cleanly without closing the launcher.
+        // Defensive backstop if an unverified file is activated via ImportRom.
+        state.candidates[0].verified_us_v1 = true;
+        assert!(matches!(state.rows()[0].1, LauncherAction::ImportRom(0)));
         assert_eq!(state.activate_selected(), None);
         assert!(state.open);
         assert!(state.status_message.starts_with("Import failed:"));
