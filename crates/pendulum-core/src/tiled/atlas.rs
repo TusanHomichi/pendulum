@@ -396,12 +396,12 @@ pub(super) fn materialize_tileset_image(
             if layer.layer_type != "tilelayer" {
                 continue;
             }
-            let role = layer
-                .properties
-                .iter()
-                .find(|p| p.name == "pendulum_role")
-                .and_then(|p| p.value.as_str());
-            let is_collision = match role {
+            let role = super::props::get_non_empty_string_prop(
+                &layer.properties,
+                "pendulum_role",
+                &format!("tilelayer '{}'", layer.name),
+            )?;
+            let is_collision = match role.as_deref() {
                 Some(r) => r == "collision",
                 None => layer.name == "collision",
             };

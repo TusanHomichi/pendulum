@@ -8,99 +8,16 @@ use pendulum_schema::{
 use crate::vfs_validate::{validate_map_hdma, validate_map_mode7, validate_map_wind_hazard};
 
 use super::objects::{ObjectGrid, ParsedObjects, import_objectgroup};
+use super::props::{
+    get_bool_prop, get_i16_prop, get_non_empty_string_prop, get_string_prop, get_u32_prop,
+};
 use super::{
     TILED_FLIP_ALL, TILED_FLIP_D, TILED_FLIP_H, TILED_FLIP_V, TiledError, TiledLayer,
-    TiledLayerData, TiledMap, TiledProperty, TiledTileset, parse_blend, parse_map_kind,
-    parse_tiled_color, validate_map_id,
+    TiledLayerData, TiledMap, TiledTileset, parse_blend, parse_map_kind, parse_tiled_color,
+    validate_map_id,
 };
 
 pub(super) const MAX_MAP_CELLS: usize = 4 * 1024 * 1024;
-
-fn find_prop<'a>(props: &'a [TiledProperty], name: &str) -> Option<&'a TiledProperty> {
-    props.iter().find(|p| p.name == name)
-}
-
-fn get_string_prop(props: &[TiledProperty], name: &str) -> Option<String> {
-    find_prop(props, name).and_then(|p| p.value.as_str().map(str::to_string))
-}
-
-pub(super) fn get_non_empty_string_prop(props: &[TiledProperty], name: &str) -> Option<String> {
-    get_string_prop(props, name).filter(|s| !s.trim().is_empty())
-}
-
-pub(super) fn get_bool_prop(
-    props: &[TiledProperty],
-    name: &str,
-    context: &str,
-) -> Result<Option<bool>, TiledError> {
-    let Some(prop) = find_prop(props, name) else {
-        return Ok(None);
-    };
-    prop.value
-        .as_bool()
-        .map(Some)
-        .ok_or_else(|| TiledError::InvalidProperty {
-            context: context.to_string(),
-            property: name.to_string(),
-            reason: "expected boolean value".to_string(),
-        })
-}
-
-fn get_i16_prop(
-    props: &[TiledProperty],
-    name: &str,
-    context: &str,
-) -> Result<Option<i16>, TiledError> {
-    let Some(prop) = find_prop(props, name) else {
-        return Ok(None);
-    };
-    let val = prop
-        .value
-        .as_i64()
-        .ok_or_else(|| TiledError::InvalidProperty {
-            context: context.to_string(),
-            property: name.to_string(),
-            reason: "expected integer value".to_string(),
-        })?;
-    i16::try_from(val)
-        .map(Some)
-        .map_err(|_| TiledError::InvalidProperty {
-            context: context.to_string(),
-            property: name.to_string(),
-            reason: format!("integer {val} outside i16 range"),
-        })
-}
-
-fn get_u32_prop(
-    props: &[TiledProperty],
-    name: &str,
-    context: &str,
-) -> Result<Option<u32>, TiledError> {
-    let Some(prop) = find_prop(props, name) else {
-        return Ok(None);
-    };
-    let val = prop
-        .value
-        .as_u64()
-        .ok_or_else(|| TiledError::InvalidProperty {
-            context: context.to_string(),
-            property: name.to_string(),
-            reason: "expected positive integer value".to_string(),
-        })?;
-    let parsed = u32::try_from(val).map_err(|_| TiledError::InvalidProperty {
-        context: context.to_string(),
-        property: name.to_string(),
-        reason: format!("integer {val} outside u32 range"),
-    })?;
-    if parsed == 0 {
-        return Err(TiledError::InvalidProperty {
-            context: context.to_string(),
-            property: name.to_string(),
-            reason: "target layer id must be >= 1".to_string(),
-        });
-    }
-    Ok(Some(parsed))
-}
 
 struct FlattenedLayer<'a> {
     layer: &'a TiledLayer,
@@ -531,7 +448,7 @@ pub fn tiled_to_map_def_with_defaults(
     }
 
     let tilesets = validate_tilesets(&tiled.tilesets, tiled.tilewidth)?;
-    let map_id = get_non_empty_string_prop(&tiled.properties, "id")
+    let map_id = get_non_empty_string_prop(&tiled.properties, "id", "map")?
         .or_else(|| default_id.map(str::to_string))
         .filter(|s| !s.trim().is_empty())
         .ok_or_else(|| TiledError::MissingProperty {
@@ -539,10 +456,10 @@ pub fn tiled_to_map_def_with_defaults(
             property: "id".to_string(),
         })?;
     validate_map_id(&map_id)?;
-    let map_name = get_non_empty_string_prop(&tiled.properties, "name")
+    let map_name = get_non_empty_string_prop(&tiled.properties, "name", "map")?
         .or_else(|| default_name.map(str::to_string))
         .unwrap_or_else(|| map_id.clone());
-    let kind = match get_non_empty_string_prop(&tiled.properties, "kind") {
+    let kind = match get_non_empty_string_prop(&tiled.properties, "kind", "map")? {
         Some(raw) => parse_map_kind(&raw, "map")?,
         None => MapKind::Interior,
     };
@@ -594,7 +511,9 @@ pub fn tiled_to_map_def_with_defaults(
 
     for flat in &flat_layers {
         let layer = flat.layer;
-        let explicit_role = get_non_empty_string_prop(&layer.properties, "pendulum_role");
+        let layer_ctx = format!("{} '{}'", layer.layer_type, layer.name);
+        let explicit_role =
+            get_non_empty_string_prop(&layer.properties, "pendulum_role", &layer_ctx)?;
         let role = explicit_role.as_deref().unwrap_or(layer.name.as_str());
 
         if layer.layer_type == "tilelayer" {
@@ -604,7 +523,7 @@ pub fn tiled_to_map_def_with_defaults(
                 Some("priority") => (false, true),
                 Some(other) => {
                     return Err(TiledError::InvalidProperty {
-                        context: format!("tilelayer '{}'", layer.name),
+                        context: layer_ctx,
                         property: "pendulum_role".to_string(),
                         reason: format!("unknown tilelayer role '{other}'"),
                     });
@@ -635,13 +554,10 @@ pub fn tiled_to_map_def_with_defaults(
                 continue;
             }
             if is_priority {
-                let target_id = get_u32_prop(
-                    &layer.properties,
-                    "target_layer_id",
-                    &format!("tilelayer '{}'", layer.name),
-                )?;
-                let target_name = get_non_empty_string_prop(&layer.properties, "target_layer")
-                    .or_else(|| layer.name.strip_suffix(":priority").map(str::to_string));
+                let target_id = get_u32_prop(&layer.properties, "target_layer_id", &layer_ctx)?;
+                let target_name =
+                    get_non_empty_string_prop(&layer.properties, "target_layer", &layer_ctx)?
+                        .or_else(|| layer.name.strip_suffix(":priority").map(str::to_string));
                 if target_id.is_none() && target_name.is_none() {
                     return Err(TiledError::MissingPriorityTargetLayer {
                         layer: layer.name.clone(),
@@ -657,20 +573,12 @@ pub fn tiled_to_map_def_with_defaults(
                 continue;
             }
 
-            let high_priority_all = get_bool_prop(
-                &layer.properties,
-                "high_priority",
-                &format!("tilelayer '{}'", layer.name),
-            )?
-            .unwrap_or(false);
-            let z_order = get_i16_prop(
-                &layer.properties,
-                "z_order",
-                &format!("tilelayer '{}'", layer.name),
-            )?
-            .unwrap_or_else(|| default_z_order(&layer.name, visual_layers.len()));
-            let blend = match get_non_empty_string_prop(&layer.properties, "blend") {
-                Some(b) => parse_blend(&b, &format!("tilelayer '{}'", layer.name))?,
+            let high_priority_all =
+                get_bool_prop(&layer.properties, "high_priority", &layer_ctx)?.unwrap_or(false);
+            let z_order = get_i16_prop(&layer.properties, "z_order", &layer_ctx)?
+                .unwrap_or_else(|| default_z_order(&layer.name, visual_layers.len()));
+            let blend = match get_non_empty_string_prop(&layer.properties, "blend", &layer_ctx)? {
+                Some(b) => parse_blend(&b, &layer_ctx)?,
                 None => BlendMode::Normal,
             };
 
@@ -693,9 +601,10 @@ pub fn tiled_to_map_def_with_defaults(
                 cells.push(cell);
             }
 
-            let explicit_tileset = get_non_empty_string_prop(&layer.properties, "tileset");
+            let explicit_tileset =
+                get_non_empty_string_prop(&layer.properties, "tileset", &layer_ctx)?;
             let has_explicit_tileset = explicit_tileset.is_some();
-            let palettes_raw = get_string_prop(&layer.properties, "palettes");
+            let palettes_raw = get_string_prop(&layer.properties, "palettes", &layer_ctx)?;
             let visual_idx = visual_layers.len();
             if layer.id != 0 {
                 visual_indices_by_id
@@ -800,7 +709,7 @@ pub fn tiled_to_map_def_with_defaults(
     }
 
     let mode7 = match (
-        get_non_empty_string_prop(&tiled.properties, "mode7_json"),
+        get_non_empty_string_prop(&tiled.properties, "mode7_json", "map")?,
         parsed_objects.landing_zones,
     ) {
         (Some(raw), zones) => {
@@ -823,7 +732,7 @@ pub fn tiled_to_map_def_with_defaults(
     };
 
     let wind_hazard = match (
-        get_non_empty_string_prop(&tiled.properties, "wind_hazard_json"),
+        get_non_empty_string_prop(&tiled.properties, "wind_hazard_json", "map")?,
         parsed_objects.wind_shelters,
         parsed_objects.wind_slips,
     ) {
@@ -850,7 +759,7 @@ pub fn tiled_to_map_def_with_defaults(
         }),
     };
 
-    let hdma = match get_non_empty_string_prop(&tiled.properties, "hdma_json") {
+    let hdma = match get_non_empty_string_prop(&tiled.properties, "hdma_json", "map")? {
         Some(raw) => {
             let cfg: HdmaEffectConfig =
                 serde_json::from_str(&raw).map_err(|err| TiledError::InvalidProperty {
@@ -863,7 +772,7 @@ pub fn tiled_to_map_def_with_defaults(
         None => None,
     };
 
-    let map_tileset = match get_non_empty_string_prop(&tiled.properties, "tileset") {
+    let map_tileset = match get_non_empty_string_prop(&tiled.properties, "tileset", "map")? {
         Some(ts) => Some(ts),
         None => match tilesets.first() {
             Some(ts) => {
@@ -886,14 +795,14 @@ pub fn tiled_to_map_def_with_defaults(
         height: map_h,
         tile_size,
         kind,
-        era: get_non_empty_string_prop(&tiled.properties, "era"),
+        era: get_non_empty_string_prop(&tiled.properties, "era", "map")?,
         mode7,
         wind_hazard,
         hdma,
         tileset: map_tileset,
-        palette: get_non_empty_string_prop(&tiled.properties, "palette"),
-        music: get_non_empty_string_prop(&tiled.properties, "music"),
-        script: get_non_empty_string_prop(&tiled.properties, "script"),
+        palette: get_non_empty_string_prop(&tiled.properties, "palette", "map")?,
+        music: get_non_empty_string_prop(&tiled.properties, "music", "map")?,
+        script: get_non_empty_string_prop(&tiled.properties, "script", "map")?,
         layers,
         collision: collision.unwrap_or_else(|| vec![false; expected_cells]),
         spawns: parsed_objects.spawns,

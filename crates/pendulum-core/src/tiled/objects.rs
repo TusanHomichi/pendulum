@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use pendulum_schema::{ActorSpawn, LandingZone, MapExit, MapSpawn, TileZone};
 
-use super::import::{get_bool_prop, get_non_empty_string_prop};
+use super::props::{get_bool_prop, get_non_empty_string_prop};
 use super::{TiledError, TiledLayer, TiledObject, parse_tiled_color};
 
 #[derive(Default)]
@@ -179,7 +179,7 @@ fn object_tile_rect(
 }
 
 fn object_id(obj: &TiledObject, context: &str) -> Result<String, TiledError> {
-    if let Some(id) = get_non_empty_string_prop(&obj.properties, "id") {
+    if let Some(id) = get_non_empty_string_prop(&obj.properties, "id", context)? {
         return Ok(id);
     }
     if !obj.name.trim().is_empty() {
@@ -204,8 +204,9 @@ pub(super) fn import_objectgroup(
                 let id = object_id(obj, &format!("objectgroup '{}'", layer.name))?;
                 register_unique_id(&mut out.seen_spawn_ids, &id, role, &layer.name)?;
                 let (tx, ty, _, _) = object_tile_rect(obj, &layer.name, grid, false)?;
-                let facing = get_non_empty_string_prop(&obj.properties, "facing")
-                    .unwrap_or_else(|| "down".to_string());
+                let facing =
+                    get_non_empty_string_prop(&obj.properties, "facing", &format!("spawn '{id}'"))?
+                        .unwrap_or_else(|| "down".to_string());
                 out.spawns.push(MapSpawn {
                     id,
                     tile_x: tx,
@@ -220,16 +221,18 @@ pub(super) fn import_objectgroup(
                 register_unique_id(&mut out.seen_exit_ids, &id, role, &layer.name)?;
                 let (tx, ty, tw, th) = object_tile_rect(obj, &layer.name, grid, true)?;
                 let ctx = format!("exit '{id}'");
-                let target_map = get_non_empty_string_prop(&obj.properties, "target_map")
+                let target_map = get_non_empty_string_prop(&obj.properties, "target_map", &ctx)?
                     .ok_or_else(|| TiledError::MissingProperty {
                         context: ctx.clone(),
                         property: "target_map".to_string(),
                     })?;
-                let target_spawn = get_non_empty_string_prop(&obj.properties, "target_spawn")
-                    .ok_or_else(|| TiledError::MissingProperty {
-                        context: ctx,
-                        property: "target_spawn".to_string(),
-                    })?;
+                let target_spawn =
+                    get_non_empty_string_prop(&obj.properties, "target_spawn", &ctx)?.ok_or_else(
+                        || TiledError::MissingProperty {
+                            context: ctx,
+                            property: "target_spawn".to_string(),
+                        },
+                    )?;
                 out.exits.push(MapExit {
                     id,
                     tile_x: tx,
@@ -247,18 +250,16 @@ pub(super) fn import_objectgroup(
                 register_unique_id(&mut out.seen_actor_ids, &id, role, &layer.name)?;
                 let (tx, ty, _, _) = object_tile_rect(obj, &layer.name, grid, false)?;
                 let ctx = format!("actor '{id}'");
-                let name = get_non_empty_string_prop(&obj.properties, "display_name")
+                let name = get_non_empty_string_prop(&obj.properties, "display_name", &ctx)?
                     .or_else(|| (!obj.name.trim().is_empty()).then(|| obj.name.clone()))
                     .unwrap_or_else(|| id.clone());
-                let sprite =
-                    get_non_empty_string_prop(&obj.properties, "sprite").ok_or_else(|| {
-                        TiledError::MissingProperty {
-                            context: ctx.clone(),
-                            property: "sprite".to_string(),
-                        }
+                let sprite = get_non_empty_string_prop(&obj.properties, "sprite", &ctx)?
+                    .ok_or_else(|| TiledError::MissingProperty {
+                        context: ctx.clone(),
+                        property: "sprite".to_string(),
                     })?;
                 let solid = get_bool_prop(&obj.properties, "solid", &ctx)?.unwrap_or(true);
-                let tint = match get_non_empty_string_prop(&obj.properties, "tint") {
+                let tint = match get_non_empty_string_prop(&obj.properties, "tint", &ctx)? {
                     Some(raw) => parse_tiled_color(&raw, &ctx, "tint")?,
                     None => [235, 195, 95, 255],
                 };

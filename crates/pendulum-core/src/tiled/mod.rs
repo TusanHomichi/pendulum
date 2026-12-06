@@ -2,6 +2,7 @@ mod atlas;
 mod export;
 mod import;
 mod objects;
+mod props;
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -3403,5 +3404,194 @@ mod tests {
             .expect("hidden duplicate spawn must not collide with visible spawn");
         assert_eq!(ok_map.spawns.len(), 1);
         assert_eq!((ok_map.spawns[0].tile_x, ok_map.spawns[0].tile_y), (1, 1));
+    }
+
+    #[test]
+    fn rejects_mistyped_and_duplicate_metadata_properties() {
+        let parse_tmj = |json: &str| -> TiledMap {
+            serde_json::from_str(json).expect("parse mistyped property fixture")
+        };
+
+        // 1. Map property `mode7_json` with integer value
+        let mode7_tmj = parse_tmj(
+            r#"{
+              "type": "map", "version": "1.10", "orientation": "orthogonal",
+              "infinite": false, "width": 2, "height": 2, "tilewidth": 16, "tileheight": 16,
+              "properties": [{ "name": "mode7_json", "type": "int", "value": 42 }],
+              "layers": []
+            }"#,
+        );
+        assert!(
+            matches!(
+                tiled_to_map_def_with_defaults(&mode7_tmj, Some("fallback_id"), None),
+                Err(TiledError::InvalidProperty { ref context, ref property, .. })
+                    if context == "map" && property == "mode7_json"
+            ),
+            "mistyped mode7_json must be rejected"
+        );
+
+        // 2. Map property `id` with integer value must reject rather than fall back to default_id
+        let map_id_tmj = parse_tmj(
+            r#"{
+              "type": "map", "version": "1.10", "orientation": "orthogonal",
+              "infinite": false, "width": 2, "height": 2, "tilewidth": 16, "tileheight": 16,
+              "properties": [{ "name": "id", "type": "int", "value": 99 }],
+              "layers": []
+            }"#,
+        );
+        assert!(
+            matches!(
+                tiled_to_map_def_with_defaults(&map_id_tmj, Some("fallback_id"), None),
+                Err(TiledError::InvalidProperty { ref context, ref property, .. })
+                    if context == "map" && property == "id"
+            ),
+            "mistyped map id must not fall back to default_id"
+        );
+
+        // 3. Map properties `wind_hazard_json` (bool) and `hdma_json` (object)
+        let wind_tmj = parse_tmj(
+            r#"{
+              "type": "map", "version": "1.10", "orientation": "orthogonal",
+              "infinite": false, "width": 2, "height": 2, "tilewidth": 16, "tileheight": 16,
+              "properties": [{ "name": "wind_hazard_json", "type": "bool", "value": true }],
+              "layers": []
+            }"#,
+        );
+        assert!(matches!(
+            tiled_to_map_def_with_defaults(&wind_tmj, Some("m"), None),
+            Err(TiledError::InvalidProperty { ref property, .. }) if property == "wind_hazard_json"
+        ));
+
+        let hdma_tmj = parse_tmj(
+            r#"{
+              "type": "map", "version": "1.10", "orientation": "orthogonal",
+              "infinite": false, "width": 2, "height": 2, "tilewidth": 16, "tileheight": 16,
+              "properties": [{ "name": "hdma_json", "type": "string", "value": {} }],
+              "layers": []
+            }"#,
+        );
+        assert!(matches!(
+            tiled_to_map_def_with_defaults(&hdma_tmj, Some("m"), None),
+            Err(TiledError::InvalidProperty { ref property, .. }) if property == "hdma_json"
+        ));
+
+        // 4. Tilelayer properties `pendulum_role` (1), `blend` (2), and `palettes` (false)
+        for (prop_name, json_val) in [
+            ("pendulum_role", "1"),
+            ("blend", "2"),
+            ("palettes", "false"),
+        ] {
+            let layer_json = format!(
+                r#"{{
+                  "type": "map", "version": "1.10", "orientation": "orthogonal",
+                  "infinite": false, "width": 2, "height": 2, "tilewidth": 16, "tileheight": 16,
+                  "tilesets": [
+                    {{ "firstgid": 1, "name": "ts", "tilewidth": 16, "tileheight": 16, "tilecount": 4, "columns": 2 }}
+                  ],
+                  "layers": [
+                    {{
+                      "id": 1, "name": "bg2", "type": "tilelayer", "width": 2, "height": 2,
+                      "data": [1, 0, 0, 0],
+                      "properties": [{{ "name": "{prop_name}", "value": {json_val} }}]
+                    }}
+                  ]
+                }}"#
+            );
+            let parsed = parse_tmj(&layer_json);
+            assert!(
+                matches!(
+                    tiled_to_map_def_with_defaults(&parsed, Some("m"), None),
+                    Err(TiledError::InvalidProperty { ref property, .. }) if property == prop_name
+                ),
+                "mistyped tilelayer property '{prop_name}' must be rejected"
+            );
+        }
+
+        // 5. Object properties: spawn `facing` (1), actor `tint` (255), object `id` (7 with name)
+        let facing_tmj = parse_tmj(
+            r#"{
+              "type": "map", "version": "1.10", "orientation": "orthogonal",
+              "infinite": false, "width": 4, "height": 4, "tilewidth": 16, "tileheight": 16,
+              "layers": [
+                {
+                  "id": 1, "name": "spawns", "type": "objectgroup",
+                  "objects": [
+                    {
+                      "id": 1, "name": "entry", "x": 0, "y": 0, "point": true,
+                      "properties": [{ "name": "facing", "type": "int", "value": 1 }]
+                    }
+                  ]
+                }
+              ]
+            }"#,
+        );
+        assert!(matches!(
+            tiled_to_map_def_with_defaults(&facing_tmj, Some("m"), None),
+            Err(TiledError::InvalidProperty { ref property, .. }) if property == "facing"
+        ));
+
+        let tint_tmj = parse_tmj(
+            r#"{
+              "type": "map", "version": "1.10", "orientation": "orthogonal",
+              "infinite": false, "width": 4, "height": 4, "tilewidth": 16, "tileheight": 16,
+              "layers": [
+                {
+                  "id": 1, "name": "actors", "type": "objectgroup",
+                  "objects": [
+                    {
+                      "id": 1, "name": "npc", "x": 0, "y": 0, "width": 16, "height": 16,
+                      "properties": [
+                        { "name": "sprite", "type": "string", "value": "sprites/npc" },
+                        { "name": "tint", "type": "int", "value": 255 }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }"#,
+        );
+        assert!(matches!(
+            tiled_to_map_def_with_defaults(&tint_tmj, Some("m"), None),
+            Err(TiledError::InvalidProperty { ref property, .. }) if property == "tint"
+        ));
+
+        let obj_id_tmj = parse_tmj(
+            r#"{
+              "type": "map", "version": "1.10", "orientation": "orthogonal",
+              "infinite": false, "width": 4, "height": 4, "tilewidth": 16, "tileheight": 16,
+              "layers": [
+                {
+                  "id": 1, "name": "spawns", "type": "objectgroup",
+                  "objects": [
+                    {
+                      "id": 1, "name": "fallback_spawn", "x": 0, "y": 0, "point": true,
+                      "properties": [{ "name": "id", "type": "int", "value": 7 }]
+                    }
+                  ]
+                }
+              ]
+            }"#,
+        );
+        assert!(matches!(
+            tiled_to_map_def_with_defaults(&obj_id_tmj, Some("m"), None),
+            Err(TiledError::InvalidProperty { ref property, .. }) if property == "id"
+        ));
+
+        // 6. Duplicate map property (`era` defined twice)
+        let dup_era_tmj = parse_tmj(
+            r#"{
+              "type": "map", "version": "1.10", "orientation": "orthogonal",
+              "infinite": false, "width": 2, "height": 2, "tilewidth": 16, "tileheight": 16,
+              "properties": [
+                { "name": "era", "type": "string", "value": "millennium_fair" },
+                { "name": "era", "type": "string", "value": "end_of_time" }
+              ],
+              "layers": []
+            }"#,
+        );
+        assert!(matches!(
+            tiled_to_map_def_with_defaults(&dup_era_tmj, Some("m"), None),
+            Err(TiledError::InvalidProperty { ref property, .. }) if property == "era"
+        ));
     }
 }
