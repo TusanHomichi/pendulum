@@ -4,11 +4,33 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{AsBindGroup, ShaderType};
 use bevy::shader::ShaderRef;
 use bevy::sprite_render::{AlphaMode2d, Material2d, Material2dPlugin};
+use pendulum_core::{SNES_SCANLINES, sample_hdma_table};
 use pendulum_schema::{HdmaEffectConfig, HdmaPreset};
 
 use crate::world::{MainCamera, SimResource, WorldSyncSet};
 
 const HDMA_OVERLAY_Z: f32 = 18.0;
+pub(crate) const HDMA_SCANLINE_PACKED_LEN: usize = SNES_SCANLINES / 4;
+
+#[derive(ShaderType, Clone, Copy, Debug, PartialEq)]
+pub(crate) struct PpuPlaneHdmaUniform {
+    // x: plane_w_px, y: plane_h_px, z: plane_top_world_y, w: cam_top_world_y
+    pub(crate) plane_viewport: Vec4,
+    // x: logical_h_px, y: active (> 0.5 applies scanline scroll_x_px), z/w: unused
+    pub(crate) camera_window: Vec4,
+    // Packed 224 SNES scanline horizontal scroll offsets in pixels (4 per vec4).
+    pub(crate) scanline_scroll_px: [Vec4; HDMA_SCANLINE_PACKED_LEN],
+}
+
+impl Default for PpuPlaneHdmaUniform {
+    fn default() -> Self {
+        Self {
+            plane_viewport: Vec4::ZERO,
+            camera_window: Vec4::new(224.0, 0.0, 0.0, 0.0),
+            scanline_scroll_px: [Vec4::ZERO; HDMA_SCANLINE_PACKED_LEN],
+        }
+    }
+}
 
 #[derive(ShaderType, Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct HdmaScanlineUniform {
@@ -51,6 +73,79 @@ pub fn plugin(app: &mut App) {
         .init_resource::<HdmaRenderState>()
         .add_systems(Startup, setup_hdma_overlay)
         .add_systems(Update, sync_hdma_overlay.after(WorldSyncSet));
+}
+
+pub(crate) fn pack_hdma_scanline_scrolls(
+    cfg: &HdmaEffectConfig,
+    tick: u64,
+) -> ([Vec4; HDMA_SCANLINE_PACKED_LEN], bool) {
+    debug_assert_eq!(SNES_SCANLINES, 224);
+    let table = sample_hdma_table(cfg, tick);
+    let mut packed = [Vec4::ZERO; HDMA_SCANLINE_PACKED_LEN];
+    let mut has_nonzero_scroll = false;
+    for (idx, sample) in table.iter().enumerate() {
+        if sample.scroll_x_px.abs() > 1e-4 {
+            has_nonzero_scroll = true;
+        }
+        let vec = &mut packed[idx / 4];
+        match idx % 4 {
+            0 => vec.x = sample.scroll_x_px,
+            1 => vec.y = sample.scroll_x_px,
+            2 => vec.z = sample.scroll_x_px,
+            _ => vec.w = sample.scroll_x_px,
+        }
+    }
+    (packed, has_nonzero_scroll)
+}
+
+pub(crate) fn build_plane_hdma_uniform(
+    plane_w: f32,
+    plane_h: f32,
+    plane_center_y: f32,
+    cam_center_y: f32,
+    logical_h: f32,
+    packed_scrolls: Option<&[Vec4; HDMA_SCANLINE_PACKED_LEN]>,
+) -> PpuPlaneHdmaUniform {
+    let lh = logical_h.max(1.0);
+    let plane_top_y = plane_center_y + plane_h * 0.5;
+    let cam_top_y = cam_center_y + lh * 0.5;
+    let (scrolls, active) = match packed_scrolls {
+        Some(buf) => (*buf, 1.0),
+        None => ([Vec4::ZERO; HDMA_SCANLINE_PACKED_LEN], 0.0),
+    };
+    PpuPlaneHdmaUniform {
+        plane_viewport: Vec4::new(plane_w.max(1.0), plane_h.max(1.0), plane_top_y, cam_top_y),
+        camera_window: Vec4::new(lh, active, 0.0, 0.0),
+        scanline_scroll_px: scrolls,
+    }
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn apply_plane_hdma_uv(uv: Vec2, hdma: &PpuPlaneHdmaUniform) -> Vec2 {
+    if hdma.camera_window.y <= 0.5 {
+        return uv;
+    }
+    let plane_w = hdma.plane_viewport.x.max(1.0);
+    let plane_h = hdma.plane_viewport.y.max(1.0);
+    let plane_top_y = hdma.plane_viewport.z;
+    let cam_top_y = hdma.plane_viewport.w;
+    let logical_h = hdma.camera_window.x.max(1.0);
+
+    let world_y = plane_top_y - uv.y * plane_h;
+    let screen_v = ((cam_top_y - world_y) / logical_h).clamp(0.0, 0.999_999);
+    let line = ((screen_v * SNES_SCANLINES as f32).floor() as usize).min(SNES_SCANLINES - 1);
+    let scroll_x_px = hdma.scanline_scroll_px[line / 4][line % 4];
+    Vec2::new((uv.x + scroll_x_px / plane_w).clamp(0.0, 1.0), uv.y)
+}
+
+pub(crate) fn camera_logical_size(projection: &Projection) -> (f32, f32) {
+    match projection {
+        Projection::Orthographic(ortho) => match ortho.scaling_mode {
+            ScalingMode::Fixed { width, height } => (width.max(1.0), height.max(1.0)),
+            _ => (256.0, 224.0),
+        },
+        _ => (256.0, 224.0),
+    }
 }
 
 pub(crate) fn build_hdma_uniform(cfg: &HdmaEffectConfig, tick: u64) -> HdmaScanlineUniform {
@@ -134,13 +229,7 @@ fn sync_hdma_overlay(
     let Ok((projection, cam_tf)) = camera_q.single() else {
         return;
     };
-    let (logical_w, logical_h) = match projection {
-        Projection::Orthographic(ortho) => match ortho.scaling_mode {
-            ScalingMode::Fixed { width, height } => (width.max(1.0), height.max(1.0)),
-            _ => (256.0, 224.0),
-        },
-        _ => (256.0, 224.0),
-    };
+    let (logical_w, logical_h) = camera_logical_size(projection);
 
     if let Some(mat_handle) = &state.material
         && let Some(mut mat) = materials.get_mut(mat_handle)
@@ -192,6 +281,64 @@ mod tests {
             assert!((u0.time_tint_window.w - 0.15).abs() < 1e-6);
             assert!(u0.top_tint.x > u0.top_tint.z);
             assert!(u0.bottom_tint.z > u0.bottom_tint.x);
+        }
+    }
+
+    #[test]
+    fn world_plane_hdma_packs_and_offsets_scanlines_for_wave_presets() {
+        for wave_preset in [HdmaPreset::WaterShimmer, HdmaPreset::HeatWave] {
+            let cfg = HdmaEffectConfig {
+                preset: wave_preset,
+                wave_amplitude_px: 4.0,
+                wave_frequency: 4.0,
+                wave_speed: 2.0,
+                ..HdmaEffectConfig::default()
+            };
+            let (packed0, active0) = pack_hdma_scanline_scrolls(&cfg, 0);
+            let (packed30, active30) = pack_hdma_scanline_scrolls(&cfg, 30);
+            assert!(
+                active0 && active30,
+                "expected active scanline scroll for {wave_preset:?}"
+            );
+            let table0 = sample_hdma_table(&cfg, 0);
+            for (line, sample) in table0.iter().enumerate() {
+                assert!((packed0[line / 4][line % 4] - sample.scroll_x_px).abs() < 1e-6);
+            }
+
+            let plane_w = 512.0;
+            let plane_h = 224.0;
+            let uniform0 =
+                build_plane_hdma_uniform(plane_w, plane_h, 112.0, 112.0, 224.0, Some(&packed0));
+            let uniform30 =
+                build_plane_hdma_uniform(plane_w, plane_h, 112.0, 112.0, 224.0, Some(&packed30));
+
+            let shifted_a = apply_plane_hdma_uv(Vec2::new(0.5, 0.25), &uniform0);
+            let expected_line = ((0.25f32 * 224.0).floor() as usize).min(223);
+            assert!(
+                (shifted_a.x - (0.5 + table0[expected_line].scroll_x_px / plane_w)).abs() < 1e-6
+            );
+            assert_eq!(shifted_a.y, 0.25);
+
+            let shifted_tick30 = apply_plane_hdma_uv(Vec2::new(0.5, 0.25), &uniform30);
+            assert_ne!(shifted_a.x, shifted_tick30.x);
+        }
+
+        for non_wave in [
+            HdmaPreset::None,
+            HdmaPreset::VerticalGradient,
+            HdmaPreset::SpotlightWindow,
+        ] {
+            let cfg = HdmaEffectConfig {
+                preset: non_wave,
+                ..HdmaEffectConfig::default()
+            };
+            let (_, active) = pack_hdma_scanline_scrolls(&cfg, 0);
+            assert!(!active, "expected no scanline scroll for {non_wave:?}");
+            let uniform = build_plane_hdma_uniform(512.0, 224.0, 112.0, 112.0, 224.0, None);
+            assert_eq!(
+                apply_plane_hdma_uv(Vec2::new(0.5, 0.25), &uniform),
+                Vec2::new(0.5, 0.25)
+            );
         }
     }
 }

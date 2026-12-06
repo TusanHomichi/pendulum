@@ -23,6 +23,9 @@ use pendulum_core::{
 };
 use pendulum_schema::{BlendMode, PaletteDef, Rgba8, SpriteAnimDef, SpriteFrame};
 
+use crate::hdma_render::{
+    PpuPlaneHdmaUniform, build_plane_hdma_uniform, camera_logical_size, pack_hdma_scanline_scrolls,
+};
 use crate::world::{
     ActorSprite, BattleCombatantSprite, MainCamera, PartyFollowerSprite, PlayerSprite, SimResource,
     WorldSyncSet,
@@ -40,6 +43,9 @@ pub(crate) struct PpuPlaneEntity {
     parallax_y: f32,
     base_x: f32,
     base_y: f32,
+    width: f32,
+    height: f32,
+    material: Handle<PpuColorMathMaterial>,
 }
 
 #[derive(Component)]
@@ -73,6 +79,8 @@ struct PpuColorMathMaterial {
     #[texture(0)]
     #[sampler(1)]
     texture: Handle<Image>,
+    #[uniform(2)]
+    hdma: PpuPlaneHdmaUniform,
     blend: BlendMode,
 }
 
@@ -175,7 +183,7 @@ pub fn plugin(app: &mut App) {
             Update,
             (
                 sync_map_ppu_planes.in_set(PpuSyncSet),
-                sync_parallax_planes.after(WorldSyncSet),
+                sync_parallax_planes.after(WorldSyncSet).after(PpuSyncSet),
                 sync_animated_sprites.after(WorldSyncSet),
                 sync_portal_distortion.after(WorldSyncSet),
             ),
@@ -298,35 +306,31 @@ fn sync_map_ppu_planes(
         }
         for plane in planes {
             let handle = images.add(rgba_to_bevy_image(plane.width, plane.height, plane.pixels));
+            let plane_w = plane.width as f32;
+            let plane_h = plane.height as f32;
+            let mesh = meshes.add(Rectangle::new(plane_w, plane_h));
+            let material = color_math_materials.add(PpuColorMathMaterial {
+                texture: handle.clone(),
+                hdma: PpuPlaneHdmaUniform::default(),
+                blend: plane.blend,
+            });
             let plane_marker = PpuPlaneEntity {
                 parallax_x: plane.parallax_x,
                 parallax_y: plane.parallax_y,
                 base_x,
                 base_y,
+                width: plane_w,
+                height: plane_h,
+                material: material.clone(),
             };
-            let entity = if matches!(plane.blend, BlendMode::Additive | BlendMode::Subtractive) {
-                let mesh = meshes.add(Rectangle::new(plane.width as f32, plane.height as f32));
-                let material = color_math_materials.add(PpuColorMathMaterial {
-                    texture: handle.clone(),
-                    blend: plane.blend,
-                });
-                commands
-                    .spawn((
-                        plane_marker,
-                        Mesh2d(mesh),
-                        MeshMaterial2d(material),
-                        Transform::from_xyz(base_x, base_y, plane.z),
-                    ))
-                    .id()
-            } else {
-                commands
-                    .spawn((
-                        plane_marker,
-                        Sprite::from_image(handle.clone()),
-                        Transform::from_xyz(base_x, base_y, plane.z),
-                    ))
-                    .id()
-            };
+            let entity = commands
+                .spawn((
+                    plane_marker,
+                    Mesh2d(mesh),
+                    MeshMaterial2d(material),
+                    Transform::from_xyz(base_x, base_y, plane.z),
+                ))
+                .id();
             state.planes.push(SpawnedPpuPlane {
                 entity,
                 image: handle,
@@ -345,8 +349,12 @@ fn sync_map_ppu_planes(
     state.last_palette_sig = pal_sig;
 }
 
-type CameraPosQuery<'w, 's> =
-    Query<'w, 's, &'static Transform, (With<MainCamera>, Without<PpuPlaneEntity>)>;
+type CameraPosQuery<'w, 's> = Query<
+    'w,
+    's,
+    (&'static Projection, &'static Transform),
+    (With<MainCamera>, Without<PpuPlaneEntity>),
+>;
 type ParallaxPlaneQuery<'w, 's> = Query<
     'w,
     's,
@@ -360,25 +368,45 @@ type ParallaxPlaneQuery<'w, 's> = Query<
 
 fn sync_parallax_planes(
     sim_res: Res<SimResource>,
+    mut color_math_materials: ResMut<Assets<PpuColorMathMaterial>>,
     camera_q: CameraPosQuery,
     mut planes_q: ParallaxPlaneQuery,
 ) {
     let hide_for_mode7 = sim_res.sim.is_mode7_active();
-    let cam_tf = camera_q.single().ok();
+    let cam_info = camera_q.single().ok().map(|(proj, tf)| {
+        let (_, logical_h) = camera_logical_size(proj);
+        (tf.translation.x, tf.translation.y, logical_h)
+    });
+    let packed_scrolls = (!hide_for_mode7)
+        .then(|| sim_res.sim.active_hdma())
+        .flatten()
+        .and_then(|cfg| {
+            let (packed, has_scroll) = pack_hdma_scanline_scrolls(cfg, sim_res.sim.tick_count());
+            has_scroll.then_some(packed)
+        });
+
     for (plane, mut tf, mut vis) in &mut planes_q {
         *vis = if hide_for_mode7 {
             Visibility::Hidden
         } else {
             Visibility::Inherited
         };
-        if let Some(cam_tf) = cam_tf
-            && ((plane.parallax_x - 1.0).abs() > f32::EPSILON
-                || (plane.parallax_y - 1.0).abs() > f32::EPSILON)
+        let (cam_x, cam_y, logical_h) = cam_info.unwrap_or((plane.base_x, plane.base_y, 224.0));
+        if (plane.parallax_x - 1.0).abs() > f32::EPSILON
+            || (plane.parallax_y - 1.0).abs() > f32::EPSILON
         {
-            tf.translation.x =
-                plane.base_x + (cam_tf.translation.x - plane.base_x) * (1.0 - plane.parallax_x);
-            tf.translation.y =
-                plane.base_y + (cam_tf.translation.y - plane.base_y) * (1.0 - plane.parallax_y);
+            tf.translation.x = plane.base_x + (cam_x - plane.base_x) * (1.0 - plane.parallax_x);
+            tf.translation.y = plane.base_y + (cam_y - plane.base_y) * (1.0 - plane.parallax_y);
+        }
+        if let Some(mut mat) = color_math_materials.get_mut(&plane.material) {
+            mat.hdma = build_plane_hdma_uniform(
+                plane.width,
+                plane.height,
+                tf.translation.y,
+                cam_y,
+                logical_h,
+                packed_scrolls.as_ref(),
+            );
         }
     }
 }
