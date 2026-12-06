@@ -32,6 +32,13 @@ cargo run -p pendulum-importer --bin pendulum-import -- verify <path/to/rom.sfc>
 cargo run -p pendulum-importer --bin pendulum-import -- import <path/to/rom.sfc> --out packs/base
 ```
 
+To author or edit pack maps visually in Tiled (`.tmj`):
+
+```sh
+cargo run -p pendulum-client -- tmj export packs/sandbox/maps --out target/tmj
+cargo run -p pendulum-client -- tmj import target/tmj --out packs/my_mod/maps
+```
+
 Or run the full verification gate:
 
 ```sh

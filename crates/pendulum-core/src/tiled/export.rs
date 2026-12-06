@@ -1,0 +1,435 @@
+use pendulum_schema::{MapDef, TileCell, TileZone};
+
+use super::{
+    TILED_FLIP_H, TILED_FLIP_V, TiledError, TiledLayer, TiledMap, TiledObject, TiledTileset,
+    blend_name, default_compressionlevel, default_map_type, default_orientation,
+    default_renderorder, default_tiledversion, default_version, map_kind_name, prop_bool,
+    prop_color, prop_int, prop_str,
+};
+
+fn encode_cell_gid(cell: TileCell) -> u32 {
+    if cell.tile == 0 {
+        return 0;
+    }
+    let mut gid = u32::from(cell.tile);
+    if cell.flip_x {
+        gid |= TILED_FLIP_H;
+    }
+    if cell.flip_y {
+        gid |= TILED_FLIP_V;
+    }
+    gid
+}
+
+fn make_objectgroup(
+    layer_id: &mut u32,
+    name: &str,
+    role: &str,
+    objects: Vec<TiledObject>,
+) -> TiledLayer {
+    let id = *layer_id;
+    *layer_id += 1;
+    TiledLayer {
+        id,
+        name: name.to_string(),
+        layer_type: "objectgroup".to_string(),
+        visible: true,
+        opacity: 1.0,
+        x: 0,
+        y: 0,
+        width: None,
+        height: None,
+        parallaxx: None,
+        parallaxy: None,
+        encoding: None,
+        compression: None,
+        data: None,
+        objects,
+        layers: Vec::new(),
+        properties: vec![prop_str("pendulum_role", role)],
+    }
+}
+
+fn zone_objects(
+    zones: &[TileZone],
+    tile_px: f64,
+    next_object_id: &mut u32,
+    obj_type: &str,
+) -> Vec<TiledObject> {
+    zones
+        .iter()
+        .map(|z| {
+            let id = *next_object_id;
+            *next_object_id += 1;
+            TiledObject {
+                id,
+                name: z.id.clone(),
+                object_type: obj_type.to_string(),
+                x: f64::from(z.tile_x) * tile_px,
+                y: f64::from(z.tile_y) * tile_px,
+                width: f64::from(z.width) * tile_px,
+                height: f64::from(z.height) * tile_px,
+                gid: None,
+                point: false,
+                visible: true,
+                properties: Vec::new(),
+            }
+        })
+        .collect()
+}
+
+/// Converts a [`MapDef`] into a Tiled `.tmj` 1.10 [`TiledMap`] preserving all layers, flags, objects, and engine metadata.
+pub fn map_def_to_tiled(map: &MapDef) -> Result<TiledMap, TiledError> {
+    if map.width == 0 || map.height == 0 || map.tile_size == 0 {
+        return Err(TiledError::InvalidMapDef(format!(
+            "map '{}' dimensions ({}x{} @ {}px) must all be > 0",
+            map.id, map.width, map.height, map.tile_size
+        )));
+    }
+    let expected_len = usize::from(map.width) * usize::from(map.height);
+    if map.collision.len() != expected_len {
+        return Err(TiledError::InvalidMapDef(format!(
+            "map '{}' collision length {} does not match {}x{} ({expected_len})",
+            map.id,
+            map.collision.len(),
+            map.width,
+            map.height
+        )));
+    }
+
+    let width = u32::from(map.width);
+    let height = u32::from(map.height);
+    let tile_size = u32::from(map.tile_size);
+    let tile_px = f64::from(map.tile_size);
+
+    let mut properties = vec![
+        prop_str("id", &map.id),
+        prop_str("name", &map.name),
+        prop_str("kind", map_kind_name(map.kind)),
+    ];
+    for (key, val) in [
+        ("era", &map.era),
+        ("tileset", &map.tileset),
+        ("palette", &map.palette),
+        ("music", &map.music),
+        ("script", &map.script),
+    ] {
+        if let Some(v) = val {
+            properties.push(prop_str(key, v));
+        }
+    }
+    if let Some(m7) = &map.mode7 {
+        let mut stripped = m7.clone();
+        stripped.landing_zones.clear();
+        let json = serde_json::to_string(&stripped)
+            .map_err(|err| TiledError::InvalidMapDef(err.to_string()))?;
+        properties.push(prop_str("mode7_json", &json));
+    }
+    if let Some(wh) = &map.wind_hazard {
+        let mut stripped = wh.clone();
+        stripped.shelter_zones.clear();
+        stripped.slip_zones.clear();
+        let json = serde_json::to_string(&stripped)
+            .map_err(|err| TiledError::InvalidMapDef(err.to_string()))?;
+        properties.push(prop_str("wind_hazard_json", &json));
+    }
+    if let Some(hdma) = &map.hdma {
+        let json = serde_json::to_string(hdma)
+            .map_err(|err| TiledError::InvalidMapDef(err.to_string()))?;
+        properties.push(prop_str("hdma_json", &json));
+    }
+
+    let mut max_tile_id = 1u16;
+    let mut layers = Vec::new();
+    let mut next_layer_id = 1u32;
+
+    for layer in &map.layers {
+        if layer.tiles.len() != expected_len {
+            return Err(TiledError::DimensionMismatch {
+                layer: layer.name.clone(),
+                expected: expected_len,
+                actual: layer.tiles.len(),
+            });
+        }
+        let mut base_data = Vec::with_capacity(expected_len);
+        let mut prio_data = vec![0u32; expected_len];
+        let mut has_prio = false;
+        let mut palette_pairs = Vec::new();
+
+        for (idx, &cell) in layer.tiles.iter().enumerate() {
+            max_tile_id = max_tile_id.max(cell.tile);
+            if cell.palette != 0 {
+                palette_pairs.push(format!("{idx}:{}", cell.palette));
+            }
+            if cell.tile > 0 && cell.high_priority {
+                has_prio = true;
+                base_data.push(0);
+                prio_data[idx] = encode_cell_gid(cell);
+            } else {
+                base_data.push(encode_cell_gid(cell));
+            }
+        }
+
+        let mut layer_props = vec![
+            prop_int("z_order", i64::from(layer.z_order)),
+            prop_str("blend", blend_name(layer.blend)),
+        ];
+        if let Some(ts) = &layer.tileset {
+            layer_props.push(prop_str("tileset", ts));
+        }
+        if !palette_pairs.is_empty() {
+            layer_props.push(prop_str("palettes", &palette_pairs.join(",")));
+        }
+
+        layers.push(TiledLayer {
+            id: next_layer_id,
+            name: layer.name.clone(),
+            layer_type: "tilelayer".to_string(),
+            visible: true,
+            opacity: layer.opacity,
+            x: 0,
+            y: 0,
+            width: Some(width),
+            height: Some(height),
+            parallaxx: Some(layer.parallax_x),
+            parallaxy: Some(layer.parallax_y),
+            encoding: None,
+            compression: None,
+            data: Some(base_data),
+            objects: Vec::new(),
+            layers: Vec::new(),
+            properties: layer_props,
+        });
+        next_layer_id += 1;
+
+        if has_prio {
+            layers.push(TiledLayer {
+                id: next_layer_id,
+                name: format!("{}:priority", layer.name),
+                layer_type: "tilelayer".to_string(),
+                visible: true,
+                opacity: layer.opacity,
+                x: 0,
+                y: 0,
+                width: Some(width),
+                height: Some(height),
+                parallaxx: Some(layer.parallax_x),
+                parallaxy: Some(layer.parallax_y),
+                encoding: None,
+                compression: None,
+                data: Some(prio_data),
+                objects: Vec::new(),
+                layers: Vec::new(),
+                properties: vec![
+                    prop_str("pendulum_role", "priority"),
+                    prop_str("target_layer", &layer.name),
+                ],
+            });
+            next_layer_id += 1;
+        }
+    }
+
+    let collision_data: Vec<u32> = map
+        .collision
+        .iter()
+        .map(|&solid| u32::from(solid))
+        .collect();
+    layers.push(TiledLayer {
+        id: next_layer_id,
+        name: "collision".to_string(),
+        layer_type: "tilelayer".to_string(),
+        visible: false,
+        opacity: 1.0,
+        x: 0,
+        y: 0,
+        width: Some(width),
+        height: Some(height),
+        parallaxx: None,
+        parallaxy: None,
+        encoding: None,
+        compression: None,
+        data: Some(collision_data),
+        objects: Vec::new(),
+        layers: Vec::new(),
+        properties: vec![prop_str("pendulum_role", "collision")],
+    });
+    next_layer_id += 1;
+
+    let mut next_object_id = 1u32;
+    let spawn_objs = map
+        .spawns
+        .iter()
+        .map(|sp| {
+            let id = next_object_id;
+            next_object_id += 1;
+            TiledObject {
+                id,
+                name: sp.id.clone(),
+                object_type: "spawn".to_string(),
+                x: f64::from(sp.tile_x) * tile_px,
+                y: f64::from(sp.tile_y) * tile_px,
+                width: tile_px,
+                height: tile_px,
+                gid: None,
+                point: false,
+                visible: true,
+                properties: vec![prop_str("facing", &sp.facing)],
+            }
+        })
+        .collect();
+    layers.push(make_objectgroup(
+        &mut next_layer_id,
+        "spawns",
+        "spawns",
+        spawn_objs,
+    ));
+
+    let exit_objs = map
+        .exits
+        .iter()
+        .map(|ex| {
+            let id = next_object_id;
+            next_object_id += 1;
+            TiledObject {
+                id,
+                name: ex.id.clone(),
+                object_type: "exit".to_string(),
+                x: f64::from(ex.tile_x) * tile_px,
+                y: f64::from(ex.tile_y) * tile_px,
+                width: f64::from(ex.width) * tile_px,
+                height: f64::from(ex.height) * tile_px,
+                gid: None,
+                point: false,
+                visible: true,
+                properties: vec![
+                    prop_str("target_map", &ex.target_map),
+                    prop_str("target_spawn", &ex.target_spawn),
+                ],
+            }
+        })
+        .collect();
+    layers.push(make_objectgroup(
+        &mut next_layer_id,
+        "exits",
+        "exits",
+        exit_objs,
+    ));
+
+    let actor_objs = map
+        .actors
+        .iter()
+        .map(|act| {
+            let id = next_object_id;
+            next_object_id += 1;
+            TiledObject {
+                id,
+                name: act.id.clone(),
+                object_type: "actor".to_string(),
+                x: f64::from(act.tile_x) * tile_px,
+                y: f64::from(act.tile_y) * tile_px,
+                width: tile_px,
+                height: tile_px,
+                gid: None,
+                point: false,
+                visible: true,
+                properties: vec![
+                    prop_str("display_name", &act.name),
+                    prop_str("sprite", &act.sprite),
+                    prop_bool("solid", act.solid),
+                    prop_color("tint", act.tint),
+                ],
+            }
+        })
+        .collect();
+    layers.push(make_objectgroup(
+        &mut next_layer_id,
+        "actors",
+        "actors",
+        actor_objs,
+    ));
+
+    if let Some(m7) = &map.mode7 {
+        let lz_objs = m7
+            .landing_zones
+            .iter()
+            .map(|lz| {
+                let id = next_object_id;
+                next_object_id += 1;
+                TiledObject {
+                    id,
+                    name: lz.id.clone(),
+                    object_type: "landing_zone".to_string(),
+                    x: f64::from(lz.tile_x) * tile_px,
+                    y: f64::from(lz.tile_y) * tile_px,
+                    width: f64::from(lz.width) * tile_px,
+                    height: f64::from(lz.height) * tile_px,
+                    gid: None,
+                    point: false,
+                    visible: true,
+                    properties: Vec::new(),
+                }
+            })
+            .collect();
+        layers.push(make_objectgroup(
+            &mut next_layer_id,
+            "landing_zones",
+            "landing_zones",
+            lz_objs,
+        ));
+    }
+
+    if let Some(wh) = &map.wind_hazard {
+        let shelter_objs = zone_objects(
+            &wh.shelter_zones,
+            tile_px,
+            &mut next_object_id,
+            "shelter_zone",
+        );
+        layers.push(make_objectgroup(
+            &mut next_layer_id,
+            "wind_shelters",
+            "wind_shelters",
+            shelter_objs,
+        ));
+        let slip_objs = zone_objects(&wh.slip_zones, tile_px, &mut next_object_id, "slip_zone");
+        layers.push(make_objectgroup(
+            &mut next_layer_id,
+            "wind_slips",
+            "wind_slips",
+            slip_objs,
+        ));
+    }
+
+    let tileset_name = map
+        .tileset
+        .clone()
+        .unwrap_or_else(|| format!("{}_tileset", map.id));
+    let tilecount = u32::from(max_tile_id);
+
+    Ok(TiledMap {
+        map_type: default_map_type(),
+        version: default_version(),
+        tiledversion: default_tiledversion(),
+        orientation: default_orientation(),
+        renderorder: default_renderorder(),
+        compressionlevel: default_compressionlevel(),
+        infinite: false,
+        width,
+        height,
+        tilewidth: tile_size,
+        tileheight: tile_size,
+        nextlayerid: next_layer_id,
+        nextobjectid: next_object_id,
+        tilesets: vec![TiledTileset {
+            firstgid: 1,
+            name: tileset_name,
+            tilewidth: tile_size,
+            tileheight: tile_size,
+            tilecount,
+            columns: tilecount.clamp(1, 16),
+            image: None,
+        }],
+        layers,
+        properties,
+    })
+}

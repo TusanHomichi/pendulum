@@ -1,0 +1,1030 @@
+mod export;
+mod import;
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use pendulum_schema::{BlendMode, MapDef, MapKind};
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+use crate::vfs::ContentError;
+use crate::vfs_validate::{validate_map_hdma, validate_map_mode7, validate_map_wind_hazard};
+
+pub use export::map_def_to_tiled;
+pub use import::{tiled_to_map_def, tiled_to_map_def_with_defaults};
+
+/// Standard Tiled GID horizontal flip bit (`1 << 31`).
+pub const TILED_FLIP_H: u32 = 0x8000_0000;
+/// Standard Tiled GID vertical flip bit (`1 << 30`).
+pub const TILED_FLIP_V: u32 = 0x4000_0000;
+/// Standard Tiled GID anti-diagonal flip bit (`1 << 29`, rejected on import).
+pub const TILED_FLIP_D: u32 = 0x2000_0000;
+pub(super) const TILED_FLIP_ALL: u32 = 0xF000_0000;
+
+#[derive(Debug, Error)]
+pub enum TiledError {
+    #[error("failed to read or write {path}: {source}")]
+    Io {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("failed to parse or serialize Tiled JSON {path}: {source}")]
+    Json {
+        path: PathBuf,
+        #[source]
+        source: serde_json::Error,
+    },
+    #[error("invalid map header: {0}")]
+    InvalidMapHeader(String),
+    #[error("unsupported Tiled orientation '{0}' (expected 'orthogonal')")]
+    UnsupportedOrientation(String),
+    #[error("infinite Tiled maps are not supported")]
+    UnsupportedInfiniteMap,
+    #[error("non-square Tiled tiles ({width}x{height}) are not supported")]
+    NonSquareTiles { width: u32, height: u32 },
+    #[error("unsupported tile layer encoding/compression in layer '{layer}': {detail}")]
+    UnsupportedEncoding { layer: String, detail: String },
+    #[error("layer '{layer}' dimensions/data length {actual} do not match expected {expected}")]
+    DimensionMismatch {
+        layer: String,
+        expected: usize,
+        actual: usize,
+    },
+    #[error("diagonal tile flip bit in layer '{layer}' is not supported by Pendulum")]
+    UnsupportedDiagonalFlip { layer: String },
+    #[error("tile GID {gid} in layer '{layer}' is invalid or overflows 16-bit local tile ID")]
+    TileIdOverflow { layer: String, gid: u32 },
+    #[error("visual layer '{layer}' mixes tiles from multiple tilesets")]
+    MixedTilesetsInLayer { layer: String },
+    #[error("priority layer '{layer}' references missing target visual layer '{target}'")]
+    MissingPriorityTargetLayer { layer: String, target: String },
+    #[error("missing required property '{property}' in {context}")]
+    MissingProperty { context: String, property: String },
+    #[error("invalid property '{property}' in {context}: {reason}")]
+    InvalidProperty {
+        context: String,
+        property: String,
+        reason: String,
+    },
+    #[error(
+        "object '{object}' in layer '{layer}' is negative or exceeds map bounds {width}x{height}"
+    )]
+    ObjectOutOfBounds {
+        layer: String,
+        object: String,
+        width: u16,
+        height: u16,
+    },
+    #[error("invalid map definition: {0}")]
+    InvalidMapDef(String),
+    #[error(transparent)]
+    MapValidation(#[from] ContentError),
+}
+
+/// Top-level Tiled JSON (`.tmj` 1.10) map document.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TiledMap {
+    #[serde(rename = "type", default = "default_map_type")]
+    pub map_type: String,
+    #[serde(default = "default_version")]
+    pub version: String,
+    #[serde(default = "default_tiledversion")]
+    pub tiledversion: String,
+    #[serde(default = "default_orientation")]
+    pub orientation: String,
+    #[serde(default = "default_renderorder")]
+    pub renderorder: String,
+    #[serde(default = "default_compressionlevel")]
+    pub compressionlevel: i32,
+    #[serde(default)]
+    pub infinite: bool,
+    pub width: u32,
+    pub height: u32,
+    pub tilewidth: u32,
+    pub tileheight: u32,
+    #[serde(default = "default_next_id")]
+    pub nextlayerid: u32,
+    #[serde(default = "default_next_id")]
+    pub nextobjectid: u32,
+    #[serde(default)]
+    pub tilesets: Vec<TiledTileset>,
+    #[serde(default)]
+    pub layers: Vec<TiledLayer>,
+    #[serde(default)]
+    pub properties: Vec<TiledProperty>,
+}
+
+/// Tileset reference entry in a Tiled `.tmj` document.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TiledTileset {
+    pub firstgid: u32,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub tilewidth: u32,
+    #[serde(default)]
+    pub tileheight: u32,
+    #[serde(default)]
+    pub tilecount: u32,
+    #[serde(default)]
+    pub columns: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
+}
+
+/// Layer entry (`tilelayer`, `objectgroup`, or nested `group`) in a Tiled `.tmj` document.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TiledLayer {
+    #[serde(default)]
+    pub id: u32,
+    pub name: String,
+    #[serde(rename = "type")]
+    pub layer_type: String,
+    #[serde(default = "default_true")]
+    pub visible: bool,
+    #[serde(default = "default_one_f32")]
+    pub opacity: f32,
+    #[serde(default)]
+    pub x: i32,
+    #[serde(default)]
+    pub y: i32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parallaxx: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parallaxy: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encoding: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compression: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data: Option<Vec<u32>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub objects: Vec<TiledObject>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub layers: Vec<TiledLayer>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub properties: Vec<TiledProperty>,
+}
+
+/// Object entry inside a Tiled `objectgroup` layer.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TiledObject {
+    #[serde(default)]
+    pub id: u32,
+    #[serde(default)]
+    pub name: String,
+    #[serde(rename = "type", alias = "class", default)]
+    pub object_type: String,
+    pub x: f64,
+    pub y: f64,
+    #[serde(default)]
+    pub width: f64,
+    #[serde(default)]
+    pub height: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gid: Option<u32>,
+    #[serde(default)]
+    pub point: bool,
+    #[serde(default = "default_true")]
+    pub visible: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub properties: Vec<TiledProperty>,
+}
+
+/// Custom property attached to a map, layer, or object in Tiled.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TiledProperty {
+    pub name: String,
+    #[serde(rename = "type", default = "default_string_prop_type")]
+    pub property_type: String,
+    pub value: serde_json::Value,
+}
+
+pub(super) fn default_map_type() -> String {
+    "map".to_string()
+}
+
+pub(super) fn default_version() -> String {
+    "1.10".to_string()
+}
+
+pub(super) fn default_tiledversion() -> String {
+    "1.10.2".to_string()
+}
+
+pub(super) fn default_orientation() -> String {
+    "orthogonal".to_string()
+}
+
+pub(super) fn default_renderorder() -> String {
+    "right-down".to_string()
+}
+
+pub(super) const fn default_compressionlevel() -> i32 {
+    -1
+}
+
+const fn default_next_id() -> u32 {
+    1
+}
+
+const fn default_true() -> bool {
+    true
+}
+
+const fn default_one_f32() -> f32 {
+    1.0
+}
+
+fn default_string_prop_type() -> String {
+    "string".to_string()
+}
+
+pub(super) fn prop_str(name: &str, value: &str) -> TiledProperty {
+    TiledProperty {
+        name: name.to_string(),
+        property_type: "string".to_string(),
+        value: serde_json::Value::String(value.to_string()),
+    }
+}
+
+pub(super) fn prop_int(name: &str, value: i64) -> TiledProperty {
+    TiledProperty {
+        name: name.to_string(),
+        property_type: "int".to_string(),
+        value: serde_json::json!(value),
+    }
+}
+
+pub(super) fn prop_bool(name: &str, value: bool) -> TiledProperty {
+    TiledProperty {
+        name: name.to_string(),
+        property_type: "bool".to_string(),
+        value: serde_json::Value::Bool(value),
+    }
+}
+
+pub(super) fn prop_color(name: &str, rgba: [u8; 4]) -> TiledProperty {
+    TiledProperty {
+        name: name.to_string(),
+        property_type: "color".to_string(),
+        value: serde_json::Value::String(format!(
+            "#{:02x}{:02x}{:02x}{:02x}",
+            rgba[3], rgba[0], rgba[1], rgba[2]
+        )),
+    }
+}
+
+pub(super) fn blend_name(blend: BlendMode) -> &'static str {
+    match blend {
+        BlendMode::Normal => "normal",
+        BlendMode::Additive => "additive",
+        BlendMode::Subtractive => "subtractive",
+        BlendMode::AlphaHalf => "alpha_half",
+    }
+}
+
+pub(super) fn parse_blend(value: &str, context: &str) -> Result<BlendMode, TiledError> {
+    match value {
+        "normal" => Ok(BlendMode::Normal),
+        "additive" => Ok(BlendMode::Additive),
+        "subtractive" => Ok(BlendMode::Subtractive),
+        "alpha_half" => Ok(BlendMode::AlphaHalf),
+        other => Err(TiledError::InvalidProperty {
+            context: context.to_string(),
+            property: "blend".to_string(),
+            reason: format!("unknown blend mode '{other}'"),
+        }),
+    }
+}
+
+pub(super) fn map_kind_name(kind: MapKind) -> &'static str {
+    match kind {
+        MapKind::Interior => "interior",
+        MapKind::Overworld => "overworld",
+    }
+}
+
+pub(super) fn parse_map_kind(value: &str, context: &str) -> Result<MapKind, TiledError> {
+    match value {
+        "interior" => Ok(MapKind::Interior),
+        "overworld" => Ok(MapKind::Overworld),
+        other => Err(TiledError::InvalidProperty {
+            context: context.to_string(),
+            property: "kind".to_string(),
+            reason: format!("unknown map kind '{other}'"),
+        }),
+    }
+}
+
+fn read_json_file<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, TiledError> {
+    let text = fs::read_to_string(path).map_err(|source| TiledError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    serde_json::from_str(&text).map_err(|source| TiledError::Json {
+        path: path.to_path_buf(),
+        source,
+    })
+}
+
+fn write_json_pretty<T: Serialize>(path: &Path, value: &T) -> Result<(), TiledError> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent).map_err(|source| TiledError::Io {
+            path: parent.to_path_buf(),
+            source,
+        })?;
+    }
+    let json = serde_json::to_string_pretty(value).map_err(|source| TiledError::Json {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    fs::write(path, format!("{json}\n")).map_err(|source| TiledError::Io {
+        path: path.to_path_buf(),
+        source,
+    })
+}
+
+/// Exports one `maps/<id>.json` [`MapDef`] file into a Tiled `.tmj` file, returning the map ID.
+pub fn export_map_file_to_tmj(input: &Path, output: &Path) -> Result<String, TiledError> {
+    let map: MapDef = read_json_file(input)?;
+    let tiled = map_def_to_tiled(&map)?;
+    write_json_pretty(output, &tiled)?;
+    Ok(map.id)
+}
+
+/// Imports one Tiled `.tmj` file into a validated `maps/<id>.json` [`MapDef`] file.
+pub fn import_tmj_file_to_map(
+    input: &Path,
+    output: &Path,
+    id_override: Option<&str>,
+    name_override: Option<&str>,
+) -> Result<MapDef, TiledError> {
+    if let Some(id) = id_override
+        && id.trim().is_empty()
+    {
+        return Err(TiledError::InvalidProperty {
+            context: "map".to_string(),
+            property: "id".to_string(),
+            reason: "explicit map id override must not be empty".to_string(),
+        });
+    }
+    if let Some(name) = name_override
+        && name.trim().is_empty()
+    {
+        return Err(TiledError::InvalidProperty {
+            context: "map".to_string(),
+            property: "name".to_string(),
+            reason: "explicit map name override must not be empty".to_string(),
+        });
+    }
+
+    let tiled: TiledMap = read_json_file(input)?;
+    let stem = input.file_stem().and_then(|s| s.to_str());
+    let mut map = tiled_to_map_def_with_defaults(&tiled, id_override.or(stem), name_override)?;
+    if let Some(id) = id_override {
+        map.id = id.to_string();
+    }
+    if let Some(name) = name_override {
+        map.name = name.to_string();
+    }
+    validate_map_mode7(&map)?;
+    validate_map_wind_hazard(&map)?;
+    validate_map_hdma(&map)?;
+    write_json_pretty(output, &map)?;
+    Ok(map)
+}
+
+fn sorted_files_with_ext(dir: &Path, ext: &str) -> Result<Vec<PathBuf>, TiledError> {
+    let mut files: Vec<PathBuf> = fs::read_dir(dir)
+        .map_err(|source| TiledError::Io {
+            path: dir.to_path_buf(),
+            source,
+        })?
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.is_file()
+                && path
+                    .extension()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(|s| s.eq_ignore_ascii_case(ext))
+        })
+        .collect();
+    files.sort();
+    Ok(files)
+}
+
+/// Batch-exports all `.json` maps in `input_dir` to `<stem>.tmj` files inside `output_dir`.
+pub fn export_maps_dir_to_tmj(
+    input_dir: &Path,
+    output_dir: &Path,
+) -> Result<Vec<PathBuf>, TiledError> {
+    let mut written = Vec::new();
+    for path in sorted_files_with_ext(input_dir, "json")? {
+        let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("map");
+        let out_path = output_dir.join(format!("{stem}.tmj"));
+        export_map_file_to_tmj(&path, &out_path)?;
+        written.push(out_path);
+    }
+    Ok(written)
+}
+
+/// Batch-imports all `.tmj` files in `input_dir` to `<map.id>.json` files inside `output_dir`.
+pub fn import_tmj_dir_to_maps(
+    input_dir: &Path,
+    output_dir: &Path,
+) -> Result<Vec<PathBuf>, TiledError> {
+    let mut written = Vec::new();
+    let mut seen_ids = BTreeSet::new();
+    for path in sorted_files_with_ext(input_dir, "tmj")? {
+        let tiled: TiledMap = read_json_file(&path)?;
+        let stem = path.file_stem().and_then(|s| s.to_str());
+        let map = tiled_to_map_def_with_defaults(&tiled, stem, None)?;
+        if !seen_ids.insert(map.id.clone()) {
+            return Err(TiledError::InvalidMapDef(format!(
+                "duplicate map id '{}' resolved from '{}' during directory import",
+                map.id,
+                path.display()
+            )));
+        }
+        let out_path = output_dir.join(format!("{}.json", map.id));
+        write_json_pretty(&out_path, &map)?;
+        written.push(out_path);
+    }
+    Ok(written)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    use pendulum_schema::{
+        ActorSpawn, HdmaEffectConfig, HdmaPreset, LandingZone, MapExit, MapLayer, MapSpawn,
+        Mode7Config, TileCell, TileZone, WindHazardConfig,
+    };
+
+    use crate::{ContentStack, WorldSim};
+
+    use super::*;
+
+    fn temp_dir(label: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock after epoch")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "pendulum-tiled-{label}-{}-{nanos}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir).expect("create temp dir");
+        dir
+    }
+
+    fn sandbox_maps_dir() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join("packs/sandbox/maps")
+    }
+
+    #[test]
+    fn roundtrips_all_sandbox_maps_losslessly() {
+        let maps_dir = sandbox_maps_dir();
+        let map_files = sorted_files_with_ext(&maps_dir, "json").expect("list sandbox maps");
+        assert_eq!(map_files.len(), 5, "expected all 5 sandbox maps");
+
+        let mod_dir = temp_dir("sandbox-roundtrip-pack");
+        fs::write(
+            mod_dir.join("pack.json"),
+            r#"{"id":"tmj_roundtrip","name":"TMJ Roundtrip","version":"0.1.0","author":"Test","dependencies":["sandbox"]}"#,
+        )
+        .unwrap();
+        fs::create_dir_all(mod_dir.join("maps")).unwrap();
+
+        for path in &map_files {
+            let original: MapDef = read_json_file(path).expect("read sandbox map");
+            let tiled = map_def_to_tiled(&original).expect("export to TiledMap");
+            let encoded = serde_json::to_string_pretty(&tiled).expect("serialize tmj");
+            let decoded: TiledMap = serde_json::from_str(&encoded).expect("deserialize tmj");
+            let roundtripped = tiled_to_map_def(&decoded).expect("import from TiledMap");
+            assert_eq!(
+                roundtripped, original,
+                "lossless round-trip failed for {}",
+                original.id
+            );
+
+            let out_map = mod_dir.join(format!("maps/{}.json", roundtripped.id));
+            write_json_pretty(&out_map, &roundtripped).unwrap();
+        }
+
+        let sandbox_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join("packs/sandbox");
+        let stack = ContentStack::mount([&sandbox_dir, &mod_dir]).expect("mount roundtrip stack");
+        let db = stack.load_database().expect("validate roundtrip database");
+        let _sim = WorldSim::new(db).expect("boot sim with roundtripped maps");
+
+        let _ = fs::remove_dir_all(&mod_dir);
+    }
+
+    #[test]
+    fn roundtrips_full_feature_map_with_palettes_flips_priority_parallax_mode7_wind_and_hdma() {
+        let w = 4u16;
+        let h = 4u16;
+        let mut bg2_tiles = vec![TileCell::default(); usize::from(w * h)];
+        for (idx, cell) in bg2_tiles.iter_mut().enumerate() {
+            cell.tile = (idx as u16) + 1;
+            cell.palette = (idx % 8) as u8;
+            cell.flip_x = idx % 2 == 1;
+            cell.flip_y = idx % 3 == 0;
+        }
+        let mut bg1_tiles = vec![TileCell::default(); usize::from(w * h)];
+        bg1_tiles[1] = TileCell {
+            tile: 12,
+            palette: 0,
+            flip_x: false,
+            flip_y: false,
+            high_priority: true,
+        };
+        bg1_tiles[6] = TileCell {
+            tile: 25,
+            palette: 7,
+            flip_x: true,
+            flip_y: true,
+            high_priority: true,
+        };
+        bg1_tiles[10] = TileCell {
+            tile: 3,
+            palette: 4,
+            flip_x: true,
+            flip_y: false,
+            high_priority: false,
+        };
+
+        let bg3_tiles = vec![
+            TileCell {
+                tile: 40,
+                palette: 2,
+                flip_x: false,
+                flip_y: true,
+                high_priority: false,
+            };
+            usize::from(w * h)
+        ];
+
+        let mut collision = vec![false; usize::from(w * h)];
+        collision[0] = true;
+        collision[15] = true;
+
+        let map = MapDef {
+            id: "full_feature_world".to_string(),
+            name: "Full Feature World".to_string(),
+            width: w,
+            height: h,
+            tile_size: 16,
+            kind: MapKind::Overworld,
+            era: Some("era.clockwork_present".to_string()),
+            mode7: Some(Mode7Config {
+                horizon_fraction: 0.35,
+                focal_length: 1.25,
+                cruise_altitude_px: 48.0,
+                wrap_edges: false,
+                sky_top: [10, 20, 60, 255],
+                sky_horizon: [120, 180, 220, 255],
+                fog_strength: 0.4,
+                vehicle_spawn: Some([2, 2]),
+                vehicle_name: Some("Epoch Wing".to_string()),
+                landing_zones: vec![LandingZone {
+                    id: "lz_north".to_string(),
+                    tile_x: 1,
+                    tile_y: 0,
+                    width: 2,
+                    height: 1,
+                }],
+            }),
+            wind_hazard: Some(WindHazardConfig {
+                calm_ticks: 90,
+                warning_ticks: 30,
+                gust_ticks: 60,
+                push_x_subpx: -12,
+                push_y_subpx: 24,
+                calm_flag: Some("gale_ridge_calmed".to_string()),
+                shelter_zones: vec![TileZone {
+                    id: "alcove".to_string(),
+                    tile_x: 2,
+                    tile_y: 2,
+                    width: 1,
+                    height: 1,
+                }],
+                slip_zones: vec![TileZone {
+                    id: "ledge".to_string(),
+                    tile_x: 0,
+                    tile_y: 3,
+                    width: 4,
+                    height: 1,
+                }],
+                slip_reset_spawn: Some("start".to_string()),
+                slip_reset_map: None,
+            }),
+            hdma: Some(HdmaEffectConfig {
+                preset: HdmaPreset::WaterShimmer,
+                wave_amplitude_px: 2.5,
+                wave_frequency: 4.5,
+                wave_speed: 3.0,
+                top_tint: [30, 80, 190, 255],
+                bottom_tint: [12, 32, 96, 255],
+                tint_strength: 0.25,
+                window_radius: 0.5,
+                window_softness: 0.12,
+            }),
+            tileset: Some("overworld_main".to_string()),
+            palette: Some("sandbox_overworld".to_string()),
+            music: Some("square_theme".to_string()),
+            script: Some("full_feature_script".to_string()),
+            layers: vec![
+                MapLayer {
+                    name: "bg2".to_string(),
+                    z_order: -5,
+                    tileset: None,
+                    blend: BlendMode::Normal,
+                    opacity: 1.0,
+                    parallax_x: 1.0,
+                    parallax_y: 1.0,
+                    tiles: bg2_tiles,
+                },
+                MapLayer {
+                    name: "bg1".to_string(),
+                    z_order: 10,
+                    tileset: Some("bridges_2bpp".to_string()),
+                    blend: BlendMode::AlphaHalf,
+                    opacity: 0.875,
+                    parallax_x: 1.25,
+                    parallax_y: 0.75,
+                    tiles: bg1_tiles,
+                },
+                MapLayer {
+                    name: "bg3".to_string(),
+                    z_order: 20,
+                    tileset: Some("fog_2bpp".to_string()),
+                    blend: BlendMode::Additive,
+                    opacity: 0.5,
+                    parallax_x: 0.5,
+                    parallax_y: 0.5,
+                    tiles: bg3_tiles,
+                },
+                MapLayer {
+                    name: "bg_shadow".to_string(),
+                    z_order: 25,
+                    tileset: None,
+                    blend: BlendMode::Subtractive,
+                    opacity: 0.35,
+                    parallax_x: 1.0,
+                    parallax_y: 1.0,
+                    tiles: vec![TileCell::default(); usize::from(w * h)],
+                },
+            ],
+            collision,
+            spawns: vec![MapSpawn {
+                id: "start".to_string(),
+                tile_x: 1,
+                tile_y: 1,
+                facing: "up".to_string(),
+            }],
+            exits: vec![MapExit {
+                id: "south_gate".to_string(),
+                tile_x: 1,
+                tile_y: 3,
+                width: 2,
+                height: 1,
+                target_map: "clockwork_square".to_string(),
+                target_spawn: "default".to_string(),
+            }],
+            actors: vec![ActorSpawn {
+                id: "watchman".to_string(),
+                name: "Gate Watchman".to_string(),
+                sprite: "sprites/warden".to_string(),
+                tile_x: 2,
+                tile_y: 1,
+                solid: false,
+                tint: [88, 177, 240, 200],
+            }],
+        };
+
+        let tiled = map_def_to_tiled(&map).expect("export full feature map");
+        let json = serde_json::to_string_pretty(&tiled).unwrap();
+        let parsed: TiledMap = serde_json::from_str(&json).unwrap();
+        let back = tiled_to_map_def(&parsed).expect("import full feature map");
+        assert_eq!(back, map);
+    }
+
+    #[test]
+    fn imports_hand_authored_tiled_map_with_groups_tile_objects_and_multi_tilesets() {
+        let tmj = r##"{
+          "type": "map",
+          "version": "1.10",
+          "orientation": "orthogonal",
+          "infinite": false,
+          "width": 4,
+          "height": 3,
+          "tilewidth": 16,
+          "tileheight": 16,
+          "tilesets": [
+            { "firstgid": 1, "name": "ground_tiles", "tilewidth": 16, "tileheight": 16, "tilecount": 256, "columns": 16 },
+            { "firstgid": 257, "name": "canopy_tiles", "tilewidth": 16, "tileheight": 16, "tilecount": 64, "columns": 8 }
+          ],
+          "layers": [
+            {
+              "id": 1,
+              "name": "WorldGroup",
+              "type": "group",
+              "layers": [
+                {
+                  "id": 2,
+                  "name": "bg2",
+                  "type": "tilelayer",
+                  "width": 4,
+                  "height": 3,
+                  "data": [1, 2, 0, 0, 3, 4, 0, 0, 0, 0, 0, 0]
+                },
+                {
+                  "id": 3,
+                  "name": "canopy",
+                  "type": "tilelayer",
+                  "width": 4,
+                  "height": 3,
+                  "data": [0, 0, 258, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+                  "properties": [
+                    { "name": "high_priority", "type": "bool", "value": true },
+                    { "name": "z_order", "type": "int", "value": 15 }
+                  ]
+                }
+              ]
+            },
+            {
+              "id": 4,
+              "name": "spawns",
+              "type": "objectgroup",
+              "objects": [
+                { "id": 1, "name": "entry", "x": 16, "y": 32, "point": true }
+              ]
+            },
+            {
+              "id": 5,
+              "name": "actors",
+              "type": "objectgroup",
+              "objects": [
+                {
+                  "id": 2,
+                  "name": "Clockwork Clerk",
+                  "class": "npc",
+                  "x": 32,
+                  "y": 32,
+                  "width": 16,
+                  "height": 16,
+                  "gid": 259,
+                  "properties": [
+                    { "name": "id", "type": "string", "value": "clerk" },
+                    { "name": "sprite", "type": "string", "value": "sprites/clerk" },
+                    { "name": "tint", "type": "color", "value": "#336699" }
+                  ]
+                }
+              ]
+            }
+          ]
+        }"##;
+
+        let parsed: TiledMap = serde_json::from_str(tmj).expect("parse hand-authored tmj");
+        let map = tiled_to_map_def_with_defaults(&parsed, Some("market_hall"), Some("Market Hall"))
+            .expect("import hand-authored tmj");
+
+        assert_eq!(map.id, "market_hall");
+        assert_eq!(map.name, "Market Hall");
+        assert_eq!(map.collision, vec![false; 12]);
+        assert_eq!(map.layers.len(), 2);
+        assert_eq!(map.layers[0].tileset, None);
+        assert_eq!(map.layers[0].z_order, 0);
+        assert_eq!(map.layers[1].name, "canopy");
+        assert_eq!(map.layers[1].z_order, 15);
+        assert_eq!(map.layers[1].tileset.as_deref(), Some("canopy_tiles"));
+        assert_eq!(map.layers[1].tiles[2].tile, 2);
+        assert!(map.layers[1].tiles[2].high_priority);
+        assert_eq!(map.spawns[0].id, "entry");
+        assert_eq!((map.spawns[0].tile_x, map.spawns[0].tile_y), (1, 2));
+        assert_eq!(map.actors[0].id, "clerk");
+        assert_eq!(map.actors[0].name, "Clockwork Clerk");
+        // Tile object bottom-left y=32, height=16 -> top_y=16 -> tile_y=1.
+        assert_eq!((map.actors[0].tile_x, map.actors[0].tile_y), (2, 1));
+        assert_eq!(map.actors[0].tint, [0x33, 0x66, 0x99, 0xFF]);
+    }
+
+    #[test]
+    fn rejects_invalid_tiled_maps_with_actionable_errors() {
+        let base_map = MapDef {
+            id: "valid".to_string(),
+            name: "Valid".to_string(),
+            width: 2,
+            height: 2,
+            tile_size: 16,
+            kind: MapKind::Interior,
+            era: None,
+            mode7: None,
+            wind_hazard: None,
+            hdma: None,
+            tileset: None,
+            palette: None,
+            music: None,
+            script: None,
+            layers: vec![MapLayer {
+                name: "bg2".to_string(),
+                z_order: 0,
+                tileset: None,
+                blend: BlendMode::Normal,
+                opacity: 1.0,
+                parallax_x: 1.0,
+                parallax_y: 1.0,
+                tiles: vec![TileCell::default(); 4],
+            }],
+            collision: vec![false; 4],
+            spawns: Vec::new(),
+            exits: Vec::new(),
+            actors: Vec::new(),
+        };
+        let valid_tmj = map_def_to_tiled(&base_map).unwrap();
+
+        let mut inf = valid_tmj.clone();
+        inf.infinite = true;
+        assert!(matches!(
+            tiled_to_map_def(&inf),
+            Err(TiledError::UnsupportedInfiniteMap)
+        ));
+
+        let mut iso = valid_tmj.clone();
+        iso.orientation = "isometric".to_string();
+        assert!(matches!(
+            tiled_to_map_def(&iso),
+            Err(TiledError::UnsupportedOrientation(_))
+        ));
+
+        let mut nonsq = valid_tmj.clone();
+        nonsq.tileheight = 32;
+        assert!(matches!(
+            tiled_to_map_def(&nonsq),
+            Err(TiledError::NonSquareTiles { .. })
+        ));
+
+        let mut b64 = valid_tmj.clone();
+        b64.layers[0].encoding = Some("base64".to_string());
+        assert!(matches!(
+            tiled_to_map_def(&b64),
+            Err(TiledError::UnsupportedEncoding { .. })
+        ));
+
+        let mut diag = valid_tmj.clone();
+        diag.layers[0].data = Some(vec![TILED_FLIP_D | 1, 0, 0, 0]);
+        assert!(matches!(
+            tiled_to_map_def(&diag),
+            Err(TiledError::UnsupportedDiagonalFlip { .. })
+        ));
+
+        let mut mixed = valid_tmj.clone();
+        mixed.tilesets.push(TiledTileset {
+            firstgid: 10,
+            name: "second".to_string(),
+            tilewidth: 16,
+            tileheight: 16,
+            tilecount: 10,
+            columns: 5,
+            image: None,
+        });
+        mixed.layers[0].data = Some(vec![1, 10, 0, 0]);
+        assert!(matches!(
+            tiled_to_map_def(&mixed),
+            Err(TiledError::MixedTilesetsInLayer { .. })
+        ));
+
+        let mut orphan_prio = valid_tmj.clone();
+        orphan_prio.layers.push(TiledLayer {
+            id: 99,
+            name: "ghost:priority".to_string(),
+            layer_type: "tilelayer".to_string(),
+            visible: true,
+            opacity: 1.0,
+            x: 0,
+            y: 0,
+            width: Some(2),
+            height: Some(2),
+            parallaxx: None,
+            parallaxy: None,
+            encoding: None,
+            compression: None,
+            data: Some(vec![0, 0, 0, 0]),
+            objects: Vec::new(),
+            layers: Vec::new(),
+            properties: Vec::new(),
+        });
+        assert!(matches!(
+            tiled_to_map_def(&orphan_prio),
+            Err(TiledError::MissingPriorityTargetLayer { .. })
+        ));
+
+        let mut oob = valid_tmj.clone();
+        oob.layers[2].objects.push(TiledObject {
+            id: 50,
+            name: "outside".to_string(),
+            object_type: "spawn".to_string(),
+            x: 64.0,
+            y: 0.0,
+            width: 16.0,
+            height: 16.0,
+            gid: None,
+            point: false,
+            visible: true,
+            properties: Vec::new(),
+        });
+        assert!(matches!(
+            tiled_to_map_def(&oob),
+            Err(TiledError::ObjectOutOfBounds { .. })
+        ));
+
+        let mut bad_tint = valid_tmj.clone();
+        bad_tint.layers[4].objects.push(TiledObject {
+            id: 51,
+            name: "npc".to_string(),
+            object_type: "actor".to_string(),
+            x: 0.0,
+            y: 0.0,
+            width: 16.0,
+            height: 16.0,
+            gid: None,
+            point: false,
+            visible: true,
+            properties: vec![
+                prop_str("sprite", "sprites/npc"),
+                prop_str("tint", "#äöü123"),
+            ],
+        });
+        assert!(matches!(
+            tiled_to_map_def(&bad_tint),
+            Err(TiledError::InvalidProperty { .. })
+        ));
+
+        let mut bad_hdma = valid_tmj;
+        bad_hdma.properties.push(prop_str(
+            "hdma_json",
+            r#"{"preset":"heat_wave","wave_amplitude_px":99.0}"#,
+        ));
+        assert!(matches!(
+            tiled_to_map_def(&bad_hdma),
+            Err(TiledError::MapValidation(
+                ContentError::InvalidHdmaConfig { .. }
+            ))
+        ));
+
+        // Duplicate map ID across two .tmj files must fail instead of silently overwriting.
+        let dup_dir = temp_dir("dup-id");
+        let tmj_in = dup_dir.join("in");
+        let maps_out = dup_dir.join("out");
+        let src_valid = sandbox_maps_dir().join("clockwork_square.json");
+        export_map_file_to_tmj(&src_valid, &tmj_in.join("a.tmj")).unwrap();
+        export_map_file_to_tmj(&src_valid, &tmj_in.join("b.tmj")).unwrap();
+        assert!(matches!(
+            import_tmj_dir_to_maps(&tmj_in, &maps_out),
+            Err(TiledError::InvalidMapDef(_))
+        ));
+        let _ = fs::remove_dir_all(&dup_dir);
+    }
+
+    #[test]
+    fn batch_directory_export_and_import_roundtrips_sandbox_maps_on_disk() {
+        let sandbox_maps = sandbox_maps_dir();
+        let root = temp_dir("batch-dir");
+        let tmj_dir = root.join("tmj");
+        let reimported_dir = root.join("maps");
+
+        let exported =
+            export_maps_dir_to_tmj(&sandbox_maps, &tmj_dir).expect("batch export sandbox maps");
+        assert_eq!(exported.len(), 5);
+
+        let imported =
+            import_tmj_dir_to_maps(&tmj_dir, &reimported_dir).expect("batch import tmj maps");
+        assert_eq!(imported.len(), 5);
+
+        for orig_path in sorted_files_with_ext(&sandbox_maps, "json").unwrap() {
+            let orig: MapDef = read_json_file(&orig_path).unwrap();
+            let round: MapDef =
+                read_json_file(&reimported_dir.join(format!("{}.json", orig.id))).unwrap();
+            assert_eq!(round, orig);
+        }
+
+        let _ = fs::remove_dir_all(&root);
+    }
+}
