@@ -22,6 +22,44 @@ pub(super) struct ObjectGrid {
     pub(super) map_h: u16,
 }
 
+fn grid_aligned_tiles(
+    grid: ObjectGrid,
+    layer_name: &str,
+    object_label: &str,
+    axis: &str,
+    px: f64,
+    min_tiles: u16,
+    max_tiles: u16,
+) -> Result<u16, TiledError> {
+    let oob = || TiledError::ObjectOutOfBounds {
+        layer: layer_name.to_string(),
+        object: object_label.to_string(),
+        width: grid.map_w,
+        height: grid.map_h,
+    };
+    if !px.is_finite() {
+        return Err(oob());
+    }
+    let units = px / grid.tile_px;
+    if !units.is_finite() || units < -1e-6 || units > f64::from(max_tiles) + 1e-6 {
+        return Err(oob());
+    }
+    let rounded = units.round();
+    if (px - rounded * grid.tile_px).abs() > 1e-4 {
+        return Err(TiledError::OffGridObject {
+            layer: layer_name.to_string(),
+            object: object_label.to_string(),
+            axis: axis.to_string(),
+            value: px,
+            tile_size: grid.tile_px as u16,
+        });
+    }
+    if rounded < f64::from(min_tiles) || rounded > f64::from(max_tiles) {
+        return Err(oob());
+    }
+    Ok(rounded as u16)
+}
+
 fn object_tile_rect(
     obj: &TiledObject,
     layer_name: &str,
@@ -58,6 +96,9 @@ fn object_tile_rect(
     } else {
         obj.height
     };
+    let grid_w = grid_aligned_tiles(grid, layer_name, &label, "width", eff_w, 1, grid.map_w)?;
+    let grid_h = grid_aligned_tiles(grid, layer_name, &label, "height", eff_h, 1, grid.map_h)?;
+
     let abs_x = obj.x + grid.offset_x;
     // Tiled tile objects (`gid.is_some()`) anchor `(x, y)` at bottom-left instead of top-left.
     let top_y = if obj.gid.is_some() {
@@ -66,26 +107,17 @@ fn object_tile_rect(
         obj.y + grid.offset_y
     };
 
-    if abs_x < -1e-6 || top_y < -1e-6 {
-        return Err(oob());
-    }
-    let tx = (abs_x / grid.tile_px).round() as i64;
-    let ty = (top_y / grid.tile_px).round() as i64;
-    let tw = if sized {
-        (eff_w / grid.tile_px).round().max(1.0) as i64
-    } else {
-        1
-    };
-    let th = if sized {
-        (eff_h / grid.tile_px).round().max(1.0) as i64
-    } else {
-        1
-    };
+    let tx = grid_aligned_tiles(grid, layer_name, &label, "x", abs_x, 0, grid.map_w)?;
+    let ty = grid_aligned_tiles(grid, layer_name, &label, "y", top_y, 0, grid.map_h)?;
+    let tw = if sized { grid_w } else { 1 };
+    let th = if sized { grid_h } else { 1 };
 
-    if tx < 0 || ty < 0 || tx + tw > i64::from(grid.map_w) || ty + th > i64::from(grid.map_h) {
+    if u32::from(tx) + u32::from(tw) > u32::from(grid.map_w)
+        || u32::from(ty) + u32::from(th) > u32::from(grid.map_h)
+    {
         return Err(oob());
     }
-    Ok((tx as u16, ty as u16, tw as u16, th as u16))
+    Ok((tx, ty, tw, th))
 }
 
 fn object_id(obj: &TiledObject, context: &str) -> Result<String, TiledError> {

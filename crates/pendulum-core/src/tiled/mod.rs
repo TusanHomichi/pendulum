@@ -84,6 +84,16 @@ pub enum TiledError {
         width: u16,
         height: u16,
     },
+    #[error(
+        "object '{object}' in layer '{layer}' has off-grid {axis} ({value}px is not a multiple of {tile_size}px)"
+    )]
+    OffGridObject {
+        layer: String,
+        object: String,
+        axis: String,
+        value: f64,
+        tile_size: u16,
+    },
     #[error("layer '{layer}' has unsupported non-zero tile offset ({offset_x}, {offset_y})")]
     UnsupportedLayerOffset {
         layer: String,
@@ -2365,5 +2375,198 @@ mod tests {
             serde_json::from_str(white_tint_tmj).expect("parse white-tinted tmj");
         tiled_to_map_def_with_defaults(&white_tint, Some("white_tint"), None)
             .expect("identity #ffffff/#ffffffff tintcolor must be accepted");
+    }
+
+    #[test]
+    fn rejects_off_grid_object_coordinates_and_dimensions() {
+        let off_grid_pos_tmj = r#"{
+          "type": "map",
+          "version": "1.10",
+          "orientation": "orthogonal",
+          "infinite": false,
+          "width": 4,
+          "height": 4,
+          "tilewidth": 16,
+          "tileheight": 16,
+          "layers": [
+            {
+              "id": 1,
+              "name": "spawns",
+              "type": "objectgroup",
+              "objects": [
+                { "id": 1, "name": "entry", "x": 15.0, "y": 0.0, "point": true }
+              ]
+            }
+          ]
+        }"#;
+        let off_pos: TiledMap =
+            serde_json::from_str(off_grid_pos_tmj).expect("parse off-grid spawn tmj");
+        assert!(
+            matches!(
+                tiled_to_map_def_with_defaults(&off_pos, Some("off_grid_pos"), None),
+                Err(TiledError::OffGridObject { ref axis, .. }) if axis == "x"
+            ),
+            "off-grid object position x=15.0 on 16px grid must be rejected"
+        );
+
+        let off_grid_size_tmj = r#"{
+          "type": "map",
+          "version": "1.10",
+          "orientation": "orthogonal",
+          "infinite": false,
+          "width": 4,
+          "height": 4,
+          "tilewidth": 16,
+          "tileheight": 16,
+          "layers": [
+            {
+              "id": 1,
+              "name": "exits",
+              "type": "objectgroup",
+              "objects": [
+                {
+                  "id": 2,
+                  "name": "door",
+                  "x": 0.0,
+                  "y": 0.0,
+                  "width": 24.0,
+                  "height": 16.0,
+                  "properties": [
+                    { "name": "target_map", "type": "string", "value": "other" },
+                    { "name": "target_spawn", "type": "string", "value": "start" }
+                  ]
+                }
+              ]
+            }
+          ]
+        }"#;
+        let off_size: TiledMap =
+            serde_json::from_str(off_grid_size_tmj).expect("parse off-grid exit tmj");
+        assert!(
+            matches!(
+                tiled_to_map_def_with_defaults(&off_size, Some("off_grid_size"), None),
+                Err(TiledError::OffGridObject { ref axis, .. }) if axis == "width"
+            ),
+            "off-grid exit width=24.0 on 16px grid must be rejected"
+        );
+
+        let small_off_grid_size_tmj = r#"{
+          "type": "map",
+          "version": "1.10",
+          "orientation": "orthogonal",
+          "infinite": false,
+          "width": 4,
+          "height": 4,
+          "tilewidth": 16,
+          "tileheight": 16,
+          "layers": [
+            {
+              "id": 1,
+              "name": "exits",
+              "type": "objectgroup",
+              "objects": [
+                {
+                  "id": 3,
+                  "name": "narrow_door",
+                  "x": 0.0,
+                  "y": 0.0,
+                  "width": 4.0,
+                  "height": 16.0,
+                  "properties": [
+                    { "name": "target_map", "type": "string", "value": "other" },
+                    { "name": "target_spawn", "type": "string", "value": "start" }
+                  ]
+                }
+              ]
+            }
+          ]
+        }"#;
+        let small_off_size: TiledMap =
+            serde_json::from_str(small_off_grid_size_tmj).expect("parse small off-grid exit tmj");
+        assert!(
+            matches!(
+                tiled_to_map_def_with_defaults(&small_off_size, Some("small_off_grid"), None),
+                Err(TiledError::OffGridObject { ref axis, .. }) if axis == "width"
+            ),
+            "off-grid exit width=4.0 on 16px grid must be rejected"
+        );
+    }
+
+    #[test]
+    fn rejects_huge_finite_object_coordinates_and_dimensions_without_overflow() {
+        let huge_exit_tmj = r#"{
+          "type": "map",
+          "version": "1.10",
+          "orientation": "orthogonal",
+          "infinite": false,
+          "width": 4,
+          "height": 4,
+          "tilewidth": 16,
+          "tileheight": 16,
+          "layers": [
+            {
+              "id": 1,
+              "name": "exits",
+              "type": "objectgroup",
+              "objects": [
+                {
+                  "id": 1,
+                  "name": "huge_exit",
+                  "x": 1e30,
+                  "y": 0.0,
+                  "width": 1e30,
+                  "height": 16.0,
+                  "properties": [
+                    { "name": "target_map", "type": "string", "value": "other" },
+                    { "name": "target_spawn", "type": "string", "value": "start" }
+                  ]
+                }
+              ]
+            }
+          ]
+        }"#;
+        let huge_exit: TiledMap = serde_json::from_str(huge_exit_tmj).expect("parse huge exit tmj");
+        assert!(matches!(
+            tiled_to_map_def_with_defaults(&huge_exit, Some("huge_exit"), None),
+            Err(TiledError::ObjectOutOfBounds { .. })
+        ));
+
+        let huge_actor_tmj = r#"{
+          "type": "map",
+          "version": "1.10",
+          "orientation": "orthogonal",
+          "infinite": false,
+          "width": 4,
+          "height": 4,
+          "tilewidth": 16,
+          "tileheight": 16,
+          "layers": [
+            {
+              "id": 1,
+              "name": "actors",
+              "type": "objectgroup",
+              "objects": [
+                {
+                  "id": 2,
+                  "name": "huge_actor",
+                  "x": 0.0,
+                  "y": 1e30,
+                  "width": 16.0,
+                  "height": 1e30,
+                  "gid": 1,
+                  "properties": [
+                    { "name": "sprite", "type": "string", "value": "sprites/npc" }
+                  ]
+                }
+              ]
+            }
+          ]
+        }"#;
+        let huge_actor: TiledMap =
+            serde_json::from_str(huge_actor_tmj).expect("parse huge actor tmj");
+        assert!(matches!(
+            tiled_to_map_def_with_defaults(&huge_actor, Some("huge_actor"), None),
+            Err(TiledError::ObjectOutOfBounds { .. })
+        ));
     }
 }
