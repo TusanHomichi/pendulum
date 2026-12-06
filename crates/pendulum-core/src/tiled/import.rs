@@ -11,7 +11,7 @@ use super::objects::{ObjectGrid, ParsedObjects, import_objectgroup};
 use super::{
     TILED_FLIP_ALL, TILED_FLIP_D, TILED_FLIP_H, TILED_FLIP_V, TiledError, TiledLayer,
     TiledLayerData, TiledMap, TiledProperty, TiledTileset, parse_blend, parse_map_kind,
-    validate_map_id,
+    parse_tiled_color, validate_map_id,
 };
 
 pub(super) const MAX_MAP_CELLS: usize = 4 * 1024 * 1024;
@@ -148,6 +148,16 @@ fn flatten_layers<'a>(
                 property: "opacity".to_string(),
                 reason: format!("opacity {} must be in 0.0..=1.0", layer.opacity),
             });
+        }
+        if let Some(raw_tint) = layer.tintcolor.as_deref() {
+            let rgba =
+                parse_tiled_color(raw_tint, &format!("layer '{}'", layer.name), "tintcolor")?;
+            if rgba != [255, 255, 255, 255] {
+                return Err(TiledError::UnsupportedLayerTint {
+                    layer: layer.name.clone(),
+                    tintcolor: raw_tint.to_string(),
+                });
+            }
         }
         let px = layer.parallaxx.unwrap_or(1.0);
         let py = layer.parallaxy.unwrap_or(1.0);
@@ -553,11 +563,12 @@ pub fn tiled_to_map_def_with_defaults(
             }
             let data = check_tilelayer_data(layer, tiled.width, tiled.height)?;
             if is_collision {
-                collision = Some(
-                    data.iter()
-                        .map(|&raw| (raw & !TILED_FLIP_ALL) != 0)
-                        .collect(),
-                );
+                let grid = collision.get_or_insert_with(|| vec![false; expected_cells]);
+                for (dst, &raw) in grid.iter_mut().zip(data.iter()) {
+                    if (raw & !TILED_FLIP_ALL) != 0 {
+                        *dst = true;
+                    }
+                }
                 continue;
             }
             if is_priority {
@@ -661,6 +672,11 @@ pub fn tiled_to_map_def_with_defaults(
                 },
                 &mut parsed_objects,
             )?;
+        } else {
+            return Err(TiledError::UnsupportedLayerType {
+                layer: layer.name.clone(),
+                layer_type: layer.layer_type.clone(),
+            });
         }
     }
 

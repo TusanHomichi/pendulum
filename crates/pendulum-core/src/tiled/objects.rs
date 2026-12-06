@@ -1,7 +1,7 @@
 use pendulum_schema::{ActorSpawn, LandingZone, MapExit, MapSpawn, TileZone};
 
 use super::import::{get_bool_prop, get_non_empty_string_prop};
-use super::{TiledError, TiledLayer, TiledObject};
+use super::{TiledError, TiledLayer, TiledObject, parse_tiled_color};
 
 #[derive(Default)]
 pub(super) struct ParsedObjects {
@@ -20,33 +20,6 @@ pub(super) struct ObjectGrid {
     pub(super) tile_px: f64,
     pub(super) map_w: u16,
     pub(super) map_h: u16,
-}
-
-fn parse_tiled_color(raw: &str, context: &str) -> Result<[u8; 4], TiledError> {
-    let hex = raw.strip_prefix('#').unwrap_or(raw);
-    if !hex.is_ascii() {
-        return Err(TiledError::InvalidProperty {
-            context: context.to_string(),
-            property: "tint".to_string(),
-            reason: format!("invalid hex color '{raw}'"),
-        });
-    }
-    let byte = |range: std::ops::Range<usize>| {
-        u8::from_str_radix(&hex[range], 16).map_err(|_| TiledError::InvalidProperty {
-            context: context.to_string(),
-            property: "tint".to_string(),
-            reason: format!("invalid hex color '{raw}'"),
-        })
-    };
-    match hex.len() {
-        6 => Ok([byte(0..2)?, byte(2..4)?, byte(4..6)?, 255]),
-        8 => Ok([byte(2..4)?, byte(4..6)?, byte(6..8)?, byte(0..2)?]),
-        _ => Err(TiledError::InvalidProperty {
-            context: context.to_string(),
-            property: "tint".to_string(),
-            reason: format!("expected #RRGGBB or #AARRGGBB color, got '{raw}'"),
-        }),
-    }
 }
 
 fn object_tile_rect(
@@ -192,7 +165,7 @@ pub(super) fn import_objectgroup(
                     })?;
                 let solid = get_bool_prop(&obj.properties, "solid", &ctx)?.unwrap_or(true);
                 let tint = match get_non_empty_string_prop(&obj.properties, "tint") {
-                    Some(raw) => parse_tiled_color(&raw, &ctx)?,
+                    Some(raw) => parse_tiled_color(&raw, &ctx, "tint")?,
                     None => [235, 195, 95, 255],
                 };
                 out.actors.push(ActorSpawn {

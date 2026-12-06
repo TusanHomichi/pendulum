@@ -44,6 +44,7 @@ fn make_objectgroup(
         layer_type: "objectgroup".to_string(),
         visible: true,
         opacity: 1.0,
+        tintcolor: None,
         x: 0,
         y: 0,
         offsetx: 0.0,
@@ -158,8 +159,12 @@ pub fn map_def_to_tiled(map: &MapDef) -> Result<TiledMap, TiledError> {
         properties.push(prop_str("hdma_json", &json));
     }
 
+    let mut ordered_layers: Vec<(usize, &pendulum_schema::MapLayer)> =
+        map.layers.iter().enumerate().collect();
+    ordered_layers.sort_by_key(|(idx, layer)| (layer.z_order, *idx));
+
     let mut tileset_specs: Vec<(Option<String>, u16)> = vec![(map.tileset.clone(), 1)];
-    for layer in &map.layers {
+    for (_, layer) in &ordered_layers {
         if layer.tiles.len() != expected_len {
             return Err(TiledError::DimensionMismatch {
                 layer: layer.name.clone(),
@@ -238,7 +243,7 @@ pub fn map_def_to_tiled(map: &MapDef) -> Result<TiledMap, TiledError> {
     let mut layers = Vec::new();
     let mut next_layer_id = 1u32;
 
-    for layer in &map.layers {
+    for (_, layer) in &ordered_layers {
         let ts_idx = match &layer.tileset {
             Some(ts_id) if map.tileset.as_deref() != Some(ts_id.as_str()) => tileset_specs
                 .iter()
@@ -285,6 +290,7 @@ pub fn map_def_to_tiled(map: &MapDef) -> Result<TiledMap, TiledError> {
             layer_type: "tilelayer".to_string(),
             visible: true,
             opacity: layer.opacity,
+            tintcolor: None,
             x: 0,
             y: 0,
             offsetx: 0.0,
@@ -309,6 +315,7 @@ pub fn map_def_to_tiled(map: &MapDef) -> Result<TiledMap, TiledError> {
                 layer_type: "tilelayer".to_string(),
                 visible: true,
                 opacity: layer.opacity,
+                tintcolor: None,
                 x: 0,
                 y: 0,
                 offsetx: 0.0,
@@ -343,6 +350,7 @@ pub fn map_def_to_tiled(map: &MapDef) -> Result<TiledMap, TiledError> {
         layer_type: "tilelayer".to_string(),
         visible: false,
         opacity: 1.0,
+        tintcolor: None,
         x: 0,
         y: 0,
         offsetx: 0.0,

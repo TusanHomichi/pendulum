@@ -90,6 +90,10 @@ pub enum TiledError {
         offset_x: f64,
         offset_y: f64,
     },
+    #[error("unsupported Tiled layer type '{layer_type}' on layer '{layer}'")]
+    UnsupportedLayerType { layer: String, layer_type: String },
+    #[error("layer '{layer}' has unsupported non-default tintcolor '{tintcolor}'")]
+    UnsupportedLayerTint { layer: String, tintcolor: String },
     #[error("invalid map definition: {0}")]
     InvalidMapDef(String),
     #[error(
@@ -179,6 +183,8 @@ pub struct TiledLayer {
     pub visible: bool,
     #[serde(default = "default_one_f32")]
     pub opacity: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tintcolor: Option<String>,
     #[serde(default)]
     pub x: i32,
     #[serde(default)]
@@ -319,6 +325,37 @@ pub(super) fn prop_color(name: &str, rgba: [u8; 4]) -> TiledProperty {
             "#{:02x}{:02x}{:02x}{:02x}",
             rgba[3], rgba[0], rgba[1], rgba[2]
         )),
+    }
+}
+
+pub(super) fn parse_tiled_color(
+    raw: &str,
+    context: &str,
+    property: &str,
+) -> Result<[u8; 4], TiledError> {
+    let hex = raw.strip_prefix('#').unwrap_or(raw);
+    if !hex.is_ascii() {
+        return Err(TiledError::InvalidProperty {
+            context: context.to_string(),
+            property: property.to_string(),
+            reason: format!("invalid hex color '{raw}'"),
+        });
+    }
+    let byte = |range: std::ops::Range<usize>| {
+        u8::from_str_radix(&hex[range], 16).map_err(|_| TiledError::InvalidProperty {
+            context: context.to_string(),
+            property: property.to_string(),
+            reason: format!("invalid hex color '{raw}'"),
+        })
+    };
+    match hex.len() {
+        6 => Ok([byte(0..2)?, byte(2..4)?, byte(4..6)?, 255]),
+        8 => Ok([byte(2..4)?, byte(4..6)?, byte(6..8)?, byte(0..2)?]),
+        _ => Err(TiledError::InvalidProperty {
+            context: context.to_string(),
+            property: property.to_string(),
+            reason: format!("expected #RRGGBB or #AARRGGBB color, got '{raw}'"),
+        }),
     }
 }
 
@@ -1021,6 +1058,7 @@ mod tests {
             layer_type: "tilelayer".to_string(),
             visible: true,
             opacity: 1.0,
+            tintcolor: None,
             x: 0,
             y: 0,
             offsetx: 0.0,
@@ -2074,5 +2112,258 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn exports_layers_ordered_by_z_order_matching_ppu() {
+        let make_layer = |name: &str, z_order: i16| MapLayer {
+            name: name.to_string(),
+            z_order,
+            tileset: None,
+            blend: BlendMode::Normal,
+            opacity: 1.0,
+            parallax_x: 1.0,
+            parallax_y: 1.0,
+            tiles: vec![TileCell::default(); 4],
+        };
+        let map = MapDef {
+            id: "z_order_test".to_string(),
+            name: "Z Order Test".to_string(),
+            width: 2,
+            height: 2,
+            tile_size: 16,
+            kind: MapKind::Interior,
+            era: None,
+            mode7: None,
+            wind_hazard: None,
+            hdma: None,
+            tileset: None,
+            palette: None,
+            music: None,
+            script: None,
+            layers: vec![
+                make_layer("top", 20),
+                make_layer("bottom", -5),
+                make_layer("mid_a", 10),
+                make_layer("mid_b", 10),
+            ],
+            collision: vec![false; 4],
+            spawns: Vec::new(),
+            exits: Vec::new(),
+            actors: Vec::new(),
+        };
+        let tiled = map_def_to_tiled(&map).expect("export z-order map");
+        let names: Vec<&str> = tiled
+            .layers
+            .iter()
+            .filter(|l| l.layer_type == "tilelayer" && l.name != "collision")
+            .map(|l| l.name.as_str())
+            .collect();
+        assert_eq!(names, vec!["bottom", "mid_a", "mid_b", "top"]);
+    }
+
+    #[test]
+    fn merges_multiple_collision_layers_without_dropping_blocked_tiles() {
+        let tmj = r#"{
+          "type": "map",
+          "version": "1.10",
+          "orientation": "orthogonal",
+          "infinite": false,
+          "width": 2,
+          "height": 2,
+          "tilewidth": 16,
+          "tileheight": 16,
+          "layers": [
+            {
+              "id": 1,
+              "name": "collision_walls",
+              "type": "tilelayer",
+              "visible": false,
+              "width": 2,
+              "height": 2,
+              "data": [1, 0, 0, 0],
+              "properties": [{ "name": "pendulum_role", "type": "string", "value": "collision" }]
+            },
+            {
+              "id": 2,
+              "name": "collision_props",
+              "type": "tilelayer",
+              "visible": false,
+              "width": 2,
+              "height": 2,
+              "data": [0, 0, 0, 1],
+              "properties": [{ "name": "pendulum_role", "type": "string", "value": "collision" }]
+            }
+          ]
+        }"#;
+        let parsed: TiledMap = serde_json::from_str(tmj).expect("parse multi-collision tmj");
+        let map = tiled_to_map_def_with_defaults(&parsed, Some("multi_col"), None)
+            .expect("import merged collision layers");
+        assert_eq!(map.collision, vec![true, false, false, true]);
+    }
+
+    #[test]
+    fn rejects_unsupported_image_layers() {
+        let tmj = r#"{
+          "type": "map",
+          "version": "1.10",
+          "orientation": "orthogonal",
+          "infinite": false,
+          "width": 2,
+          "height": 2,
+          "tilewidth": 16,
+          "tileheight": 16,
+          "tilesets": [
+            { "firstgid": 1, "name": "test_tiles", "tilewidth": 16, "tileheight": 16, "tilecount": 4, "columns": 2 }
+          ],
+          "layers": [
+            { "id": 1, "name": "bg2", "type": "tilelayer", "width": 2, "height": 2, "data": [1, 0, 0, 0] },
+            { "id": 2, "name": "backdrop", "type": "imagelayer", "image": "sky.png" }
+          ]
+        }"#;
+        let parsed: TiledMap = serde_json::from_str(tmj).expect("parse imagelayer tmj");
+        assert!(
+            matches!(
+                tiled_to_map_def_with_defaults(&parsed, Some("img_room"), None),
+                Err(TiledError::UnsupportedLayerType { .. })
+            ),
+            "imagelayer must be rejected instead of silently dropped"
+        );
+    }
+
+    #[test]
+    fn rejects_non_default_layer_and_group_tint_colors_while_allowing_white() {
+        let tinted_tile_tmj = r##"{
+          "type": "map",
+          "version": "1.10",
+          "orientation": "orthogonal",
+          "infinite": false,
+          "width": 2,
+          "height": 2,
+          "tilewidth": 16,
+          "tileheight": 16,
+          "tilesets": [
+            { "firstgid": 1, "name": "test_tiles", "tilewidth": 16, "tileheight": 16, "tilecount": 4, "columns": 2 }
+          ],
+          "layers": [
+            {
+              "id": 1,
+              "name": "bg2",
+              "type": "tilelayer",
+              "tintcolor": "#ff8844",
+              "width": 2,
+              "height": 2,
+              "data": [1, 0, 0, 0]
+            }
+          ]
+        }"##;
+        let tinted_tile: TiledMap =
+            serde_json::from_str(tinted_tile_tmj).expect("parse tinted tilelayer");
+        assert!(
+            matches!(
+                tiled_to_map_def_with_defaults(&tinted_tile, Some("tinted_tile"), None),
+                Err(TiledError::UnsupportedLayerTint { .. })
+            ),
+            "non-white tilelayer tintcolor must be rejected"
+        );
+
+        let tinted_group_tmj = r##"{
+          "type": "map",
+          "version": "1.10",
+          "orientation": "orthogonal",
+          "infinite": false,
+          "width": 2,
+          "height": 2,
+          "tilewidth": 16,
+          "tileheight": 16,
+          "tilesets": [
+            { "firstgid": 1, "name": "test_tiles", "tilewidth": 16, "tileheight": 16, "tilecount": 4, "columns": 2 }
+          ],
+          "layers": [
+            {
+              "id": 1,
+              "name": "TintedGroup",
+              "type": "group",
+              "tintcolor": "#80ffffff",
+              "layers": [
+                { "id": 2, "name": "bg2", "type": "tilelayer", "width": 2, "height": 2, "data": [1, 0, 0, 0] }
+              ]
+            }
+          ]
+        }"##;
+        let tinted_group: TiledMap =
+            serde_json::from_str(tinted_group_tmj).expect("parse tinted group");
+        assert!(
+            matches!(
+                tiled_to_map_def_with_defaults(&tinted_group, Some("tinted_group"), None),
+                Err(TiledError::UnsupportedLayerTint { .. })
+            ),
+            "translucent group tintcolor must be rejected"
+        );
+
+        let bad_tint_tmj = r##"{
+          "type": "map",
+          "version": "1.10",
+          "orientation": "orthogonal",
+          "infinite": false,
+          "width": 2,
+          "height": 2,
+          "tilewidth": 16,
+          "tileheight": 16,
+          "layers": [
+            {
+              "id": 1,
+              "name": "bg2",
+              "type": "tilelayer",
+              "tintcolor": "#xyz",
+              "width": 2,
+              "height": 2,
+              "data": [0, 0, 0, 0]
+            }
+          ]
+        }"##;
+        let bad_tint: TiledMap =
+            serde_json::from_str(bad_tint_tmj).expect("parse malformed tintcolor tmj");
+        assert!(matches!(
+            tiled_to_map_def_with_defaults(&bad_tint, Some("bad_tint"), None),
+            Err(TiledError::InvalidProperty { ref property, .. }) if property == "tintcolor"
+        ));
+
+        let white_tint_tmj = r##"{
+          "type": "map",
+          "version": "1.10",
+          "orientation": "orthogonal",
+          "infinite": false,
+          "width": 2,
+          "height": 2,
+          "tilewidth": 16,
+          "tileheight": 16,
+          "tilesets": [
+            { "firstgid": 1, "name": "test_tiles", "tilewidth": 16, "tileheight": 16, "tilecount": 4, "columns": 2 }
+          ],
+          "layers": [
+            {
+              "id": 1,
+              "name": "WhiteGroup",
+              "type": "group",
+              "tintcolor": "#ffffff",
+              "layers": [
+                {
+                  "id": 2,
+                  "name": "bg2",
+                  "type": "tilelayer",
+                  "tintcolor": "#ffffffff",
+                  "width": 2,
+                  "height": 2,
+                  "data": [1, 0, 0, 0]
+                }
+              ]
+            }
+          ]
+        }"##;
+        let white_tint: TiledMap =
+            serde_json::from_str(white_tint_tmj).expect("parse white-tinted tmj");
+        tiled_to_map_def_with_defaults(&white_tint, Some("white_tint"), None)
+            .expect("identity #ffffff/#ffffffff tintcolor must be accepted");
     }
 }
