@@ -1,6 +1,7 @@
 mod atlas;
 mod export;
 mod import;
+mod objects;
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -62,6 +63,10 @@ pub enum TiledError {
     MixedTilesetsInLayer { layer: String },
     #[error("priority layer '{layer}' references missing target visual layer '{target}'")]
     MissingPriorityTargetLayer { layer: String, target: String },
+    #[error(
+        "priority layer '{layer}' ambiguously matches multiple visual layers '{target}'; use unique layer names or a 'target_layer_id' property"
+    )]
+    AmbiguousPriorityTargetLayer { layer: String, target: String },
     #[error("missing required property '{property}' in {context}")]
     MissingProperty { context: String, property: String },
     #[error("invalid property '{property}' in {context}: {reason}")]
@@ -1883,5 +1888,191 @@ mod tests {
         );
         assert!(!tmj_path.exists());
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn roundtrips_duplicate_visual_layer_names_with_priority_and_rejects_ambiguous_name_pairing() {
+        let map = MapDef {
+            id: "dup_layer_names".to_string(),
+            name: "Duplicate Layer Names".to_string(),
+            width: 2,
+            height: 2,
+            tile_size: 16,
+            kind: MapKind::Interior,
+            era: None,
+            mode7: None,
+            wind_hazard: None,
+            hdma: None,
+            tileset: None,
+            palette: None,
+            music: None,
+            script: None,
+            layers: vec![
+                MapLayer {
+                    name: "bg1".to_string(),
+                    z_order: 10,
+                    tileset: None,
+                    blend: BlendMode::Normal,
+                    opacity: 1.0,
+                    parallax_x: 1.0,
+                    parallax_y: 1.0,
+                    tiles: vec![
+                        TileCell {
+                            tile: 5,
+                            high_priority: true,
+                            ..TileCell::default()
+                        },
+                        TileCell::default(),
+                        TileCell::default(),
+                        TileCell::default(),
+                    ],
+                },
+                MapLayer {
+                    name: "bg1".to_string(),
+                    z_order: 15,
+                    tileset: None,
+                    blend: BlendMode::Normal,
+                    opacity: 1.0,
+                    parallax_x: 1.0,
+                    parallax_y: 1.0,
+                    tiles: vec![
+                        TileCell::default(),
+                        TileCell {
+                            tile: 2,
+                            high_priority: false,
+                            ..TileCell::default()
+                        },
+                        TileCell::default(),
+                        TileCell::default(),
+                    ],
+                },
+            ],
+            collision: vec![false; 4],
+            spawns: Vec::new(),
+            exits: Vec::new(),
+            actors: Vec::new(),
+        };
+
+        let tiled = map_def_to_tiled(&map).expect("export duplicate layer names map");
+        let back = tiled_to_map_def(&tiled).expect("re-import duplicate layer names map");
+        assert_eq!(back, map);
+
+        let ambiguous_tmj = r#"{
+          "type": "map",
+          "version": "1.10",
+          "orientation": "orthogonal",
+          "infinite": false,
+          "width": 2,
+          "height": 2,
+          "tilewidth": 16,
+          "tileheight": 16,
+          "tilesets": [
+            { "firstgid": 1, "name": "test_tiles", "tilewidth": 16, "tileheight": 16, "tilecount": 16, "columns": 4 }
+          ],
+          "layers": [
+            { "id": 1, "name": "bg1", "type": "tilelayer", "width": 2, "height": 2, "data": [1, 0, 0, 0] },
+            { "id": 2, "name": "bg1", "type": "tilelayer", "width": 2, "height": 2, "data": [0, 2, 0, 0] },
+            { "id": 3, "name": "bg1:priority", "type": "tilelayer", "width": 2, "height": 2, "data": [0, 0, 3, 0] }
+          ]
+        }"#;
+        let parsed: TiledMap = serde_json::from_str(ambiguous_tmj).expect("parse ambiguous tmj");
+        assert!(
+            matches!(
+                tiled_to_map_def_with_defaults(&parsed, Some("ambig"), None),
+                Err(TiledError::AmbiguousPriorityTargetLayer { .. })
+            ),
+            "ambiguous name-only priority pairing must be rejected"
+        );
+    }
+
+    #[test]
+    fn bounds_map_cell_count_and_csv_preallocation_for_oversized_dimensions() {
+        let huge_empty_tmj = r#"{
+          "type": "map",
+          "version": "1.10",
+          "orientation": "orthogonal",
+          "infinite": false,
+          "width": 4096,
+          "height": 4096,
+          "tilewidth": 16,
+          "tileheight": 16,
+          "layers": []
+        }"#;
+        let parsed: TiledMap =
+            serde_json::from_str(huge_empty_tmj).expect("parse oversized empty tmj");
+        assert!(
+            matches!(
+                tiled_to_map_def_with_defaults(&parsed, Some("huge_empty"), None),
+                Err(TiledError::InvalidMapHeader(_))
+            ),
+            "4096x4096 map must exceed MAX_MAP_CELLS"
+        );
+
+        let huge_csv_tmj = r#"{
+          "type": "map",
+          "version": "1.10",
+          "orientation": "orthogonal",
+          "infinite": false,
+          "width": 65535,
+          "height": 65535,
+          "tilewidth": 16,
+          "tileheight": 16,
+          "layers": [
+            {
+              "id": 1,
+              "name": "bg2",
+              "type": "tilelayer",
+              "width": 65535,
+              "height": 65535,
+              "encoding": "csv",
+              "data": "1,2,3"
+            }
+          ]
+        }"#;
+        let huge_csv: TiledMap = serde_json::from_str(huge_csv_tmj).expect("parse 65535 csv tmj");
+        assert!(matches!(
+            tiled_to_map_def_with_defaults(&huge_csv, Some("huge_csv"), None),
+            Err(TiledError::InvalidMapHeader(_))
+        ));
+        assert!(matches!(
+            import::check_tilelayer_data(&huge_csv.layers[0], 65535, 65535),
+            Err(TiledError::DimensionMismatch {
+                expected: 4_294_836_225,
+                actual: 3,
+                ..
+            })
+        ));
+
+        let within_cap_short_csv_tmj = r#"{
+          "type": "map",
+          "version": "1.10",
+          "orientation": "orthogonal",
+          "infinite": false,
+          "width": 2048,
+          "height": 2048,
+          "tilewidth": 16,
+          "tileheight": 16,
+          "layers": [
+            {
+              "id": 1,
+              "name": "bg2",
+              "type": "tilelayer",
+              "width": 2048,
+              "height": 2048,
+              "encoding": "csv",
+              "data": "1,2,3"
+            }
+          ]
+        }"#;
+        let short_csv: TiledMap =
+            serde_json::from_str(within_cap_short_csv_tmj).expect("parse 2048 short csv tmj");
+        assert!(matches!(
+            tiled_to_map_def_with_defaults(&short_csv, Some("short_csv"), None),
+            Err(TiledError::DimensionMismatch {
+                expected: 4_194_304,
+                actual: 3,
+                ..
+            })
+        ));
     }
 }

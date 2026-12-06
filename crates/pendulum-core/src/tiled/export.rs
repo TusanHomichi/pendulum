@@ -98,7 +98,14 @@ pub fn map_def_to_tiled(map: &MapDef) -> Result<TiledMap, TiledError> {
             map.id, map.width, map.height, map.tile_size
         )));
     }
-    let expected_len = usize::from(map.width) * usize::from(map.height);
+    let expected_len = usize::from(map.width)
+        .checked_mul(usize::from(map.height))
+        .ok_or_else(|| {
+            TiledError::InvalidMapDef(format!(
+                "map '{}' dimensions ({}x{}) overflow usize",
+                map.id, map.width, map.height
+            ))
+        })?;
     if map.collision.len() != expected_len {
         return Err(TiledError::InvalidMapDef(format!(
             "map '{}' collision length {} does not match {}x{} ({expected_len})",
@@ -271,8 +278,9 @@ pub fn map_def_to_tiled(map: &MapDef) -> Result<TiledMap, TiledError> {
             layer_props.push(prop_str("palettes", &palette_pairs.join(",")));
         }
 
+        let base_layer_id = next_layer_id;
         layers.push(TiledLayer {
-            id: next_layer_id,
+            id: base_layer_id,
             name: layer.name.clone(),
             layer_type: "tilelayer".to_string(),
             visible: true,
@@ -316,6 +324,7 @@ pub fn map_def_to_tiled(map: &MapDef) -> Result<TiledMap, TiledError> {
                 layers: Vec::new(),
                 properties: vec![
                     prop_str("pendulum_role", "priority"),
+                    prop_int("target_layer_id", i64::from(base_layer_id)),
                     prop_str("target_layer", &layer.name),
                 ],
             });

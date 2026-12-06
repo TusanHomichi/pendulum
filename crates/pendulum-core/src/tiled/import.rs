@@ -2,17 +2,19 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use pendulum_schema::{
-    ActorSpawn, BlendMode, HdmaEffectConfig, LandingZone, MapDef, MapExit, MapKind, MapLayer,
-    MapSpawn, Mode7Config, TileCell, TileZone, WindHazardConfig,
+    BlendMode, HdmaEffectConfig, MapDef, MapKind, MapLayer, Mode7Config, TileCell, WindHazardConfig,
 };
 
 use crate::vfs_validate::{validate_map_hdma, validate_map_mode7, validate_map_wind_hazard};
 
+use super::objects::{ObjectGrid, ParsedObjects, import_objectgroup};
 use super::{
     TILED_FLIP_ALL, TILED_FLIP_D, TILED_FLIP_H, TILED_FLIP_V, TiledError, TiledLayer,
-    TiledLayerData, TiledMap, TiledObject, TiledProperty, TiledTileset, parse_blend,
-    parse_map_kind, validate_map_id,
+    TiledLayerData, TiledMap, TiledProperty, TiledTileset, parse_blend, parse_map_kind,
+    validate_map_id,
 };
+
+pub(super) const MAX_MAP_CELLS: usize = 4 * 1024 * 1024;
 
 fn find_prop<'a>(props: &'a [TiledProperty], name: &str) -> Option<&'a TiledProperty> {
     props.iter().find(|p| p.name == name)
@@ -22,11 +24,11 @@ fn get_string_prop(props: &[TiledProperty], name: &str) -> Option<String> {
     find_prop(props, name).and_then(|p| p.value.as_str().map(str::to_string))
 }
 
-fn get_non_empty_string_prop(props: &[TiledProperty], name: &str) -> Option<String> {
+pub(super) fn get_non_empty_string_prop(props: &[TiledProperty], name: &str) -> Option<String> {
     get_string_prop(props, name).filter(|s| !s.trim().is_empty())
 }
 
-fn get_bool_prop(
+pub(super) fn get_bool_prop(
     props: &[TiledProperty],
     name: &str,
     context: &str,
@@ -69,31 +71,35 @@ fn get_i16_prop(
         })
 }
 
-fn parse_tiled_color(raw: &str, context: &str) -> Result<[u8; 4], TiledError> {
-    let hex = raw.strip_prefix('#').unwrap_or(raw);
-    if !hex.is_ascii() {
+fn get_u32_prop(
+    props: &[TiledProperty],
+    name: &str,
+    context: &str,
+) -> Result<Option<u32>, TiledError> {
+    let Some(prop) = find_prop(props, name) else {
+        return Ok(None);
+    };
+    let val = prop
+        .value
+        .as_u64()
+        .ok_or_else(|| TiledError::InvalidProperty {
+            context: context.to_string(),
+            property: name.to_string(),
+            reason: "expected positive integer value".to_string(),
+        })?;
+    let parsed = u32::try_from(val).map_err(|_| TiledError::InvalidProperty {
+        context: context.to_string(),
+        property: name.to_string(),
+        reason: format!("integer {val} outside u32 range"),
+    })?;
+    if parsed == 0 {
         return Err(TiledError::InvalidProperty {
             context: context.to_string(),
-            property: "tint".to_string(),
-            reason: format!("invalid hex color '{raw}'"),
+            property: name.to_string(),
+            reason: "target layer id must be >= 1".to_string(),
         });
     }
-    let byte = |range: std::ops::Range<usize>| {
-        u8::from_str_radix(&hex[range], 16).map_err(|_| TiledError::InvalidProperty {
-            context: context.to_string(),
-            property: "tint".to_string(),
-            reason: format!("invalid hex color '{raw}'"),
-        })
-    };
-    match hex.len() {
-        6 => Ok([byte(0..2)?, byte(2..4)?, byte(4..6)?, 255]),
-        8 => Ok([byte(2..4)?, byte(4..6)?, byte(6..8)?, byte(0..2)?]),
-        _ => Err(TiledError::InvalidProperty {
-            context: context.to_string(),
-            property: "tint".to_string(),
-            reason: format!("expected #RRGGBB or #AARRGGBB color, got '{raw}'"),
-        }),
-    }
+    Ok(Some(parsed))
 }
 
 struct FlattenedLayer<'a> {
@@ -248,7 +254,7 @@ fn decode_gid(
     ))
 }
 
-fn check_tilelayer_data(
+pub(super) fn check_tilelayer_data(
     layer: &TiledLayer,
     map_w: u32,
     map_h: u32,
@@ -287,7 +293,15 @@ fn check_tilelayer_data(
             actual: h as usize,
         });
     }
-    let expected = (map_w as usize) * (map_h as usize);
+    let w_usize = usize::try_from(map_w).map_err(|_| {
+        TiledError::InvalidMapHeader("map width exceeds platform address space".to_string())
+    })?;
+    let h_usize = usize::try_from(map_h).map_err(|_| {
+        TiledError::InvalidMapHeader("map height exceeds platform address space".to_string())
+    })?;
+    let expected = w_usize.checked_mul(h_usize).ok_or_else(|| {
+        TiledError::InvalidMapHeader(format!("map dimensions {map_w}x{map_h} overflow usize"))
+    })?;
     let payload = layer
         .data
         .as_ref()
@@ -306,7 +320,19 @@ fn check_tilelayer_data(
                 });
             }
             let trimmed = raw.trim();
-            let mut parsed = Vec::with_capacity(expected);
+            let token_count = if trimmed.is_empty() {
+                0
+            } else {
+                trimmed.bytes().filter(|&b| b == b',').count() + 1
+            };
+            if token_count != expected {
+                return Err(TiledError::DimensionMismatch {
+                    layer: layer.name.clone(),
+                    expected,
+                    actual: token_count,
+                });
+            }
+            let mut parsed = Vec::with_capacity(token_count);
             if !trimmed.is_empty() {
                 for token in trimmed.split(',') {
                     let g: u32 =
@@ -394,88 +420,22 @@ fn parse_palette_overrides(
     Ok(out)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn object_tile_rect(
-    obj: &TiledObject,
-    layer_name: &str,
-    offset_x: f64,
-    offset_y: f64,
-    tile_px: f64,
-    map_w: u16,
-    map_h: u16,
-    sized: bool,
-) -> Result<(u16, u16, u16, u16), TiledError> {
-    let label = if obj.name.is_empty() {
-        format!("#{}", obj.id)
-    } else {
-        obj.name.clone()
-    };
-    let oob = || TiledError::ObjectOutOfBounds {
-        layer: layer_name.to_string(),
-        object: label.clone(),
-        width: map_w,
-        height: map_h,
-    };
-
-    if !obj.x.is_finite() || !obj.y.is_finite() || !obj.width.is_finite() || !obj.height.is_finite()
-    {
-        return Err(oob());
+fn resolve_priority_target(
+    indices: Option<&[usize]>,
+    prio_layer_name: &str,
+    target_label: impl FnOnce() -> String,
+) -> Result<usize, TiledError> {
+    match indices {
+        Some([idx]) => Ok(*idx),
+        Some([]) | None => Err(TiledError::MissingPriorityTargetLayer {
+            layer: prio_layer_name.to_string(),
+            target: target_label(),
+        }),
+        Some(_) => Err(TiledError::AmbiguousPriorityTargetLayer {
+            layer: prio_layer_name.to_string(),
+            target: target_label(),
+        }),
     }
-    if obj.width < 0.0 || obj.height < 0.0 {
-        return Err(oob());
-    }
-
-    let eff_w = if obj.point || obj.width == 0.0 {
-        tile_px
-    } else {
-        obj.width
-    };
-    let eff_h = if obj.point || obj.height == 0.0 {
-        tile_px
-    } else {
-        obj.height
-    };
-    let abs_x = obj.x + offset_x;
-    // Tiled tile objects (`gid.is_some()`) anchor `(x, y)` at bottom-left instead of top-left.
-    let top_y = if obj.gid.is_some() {
-        obj.y - eff_h + offset_y
-    } else {
-        obj.y + offset_y
-    };
-
-    if abs_x < -1e-6 || top_y < -1e-6 {
-        return Err(oob());
-    }
-    let tx = (abs_x / tile_px).round() as i64;
-    let ty = (top_y / tile_px).round() as i64;
-    let tw = if sized {
-        (eff_w / tile_px).round().max(1.0) as i64
-    } else {
-        1
-    };
-    let th = if sized {
-        (eff_h / tile_px).round().max(1.0) as i64
-    } else {
-        1
-    };
-
-    if tx < 0 || ty < 0 || tx + tw > i64::from(map_w) || ty + th > i64::from(map_h) {
-        return Err(oob());
-    }
-    Ok((tx as u16, ty as u16, tw as u16, th as u16))
-}
-
-fn object_id(obj: &TiledObject, context: &str) -> Result<String, TiledError> {
-    if let Some(id) = get_non_empty_string_prop(&obj.properties, "id") {
-        return Ok(id);
-    }
-    if !obj.name.trim().is_empty() {
-        return Ok(obj.name.clone());
-    }
-    Err(TiledError::MissingProperty {
-        context: context.to_string(),
-        property: "name/id".to_string(),
-    })
 }
 
 /// Converts a parsed [`TiledMap`] into a validated [`MapDef`], using optional fallback `id`/`name`.
@@ -527,6 +487,15 @@ pub fn tiled_to_map_def_with_defaults(
         None => MapKind::Interior,
     };
 
+    let expected_cells = usize::from(map_w)
+        .checked_mul(usize::from(map_h))
+        .filter(|&cells| cells <= MAX_MAP_CELLS)
+        .ok_or_else(|| {
+            TiledError::InvalidMapHeader(format!(
+                "map dimensions {map_w}x{map_h} exceed maximum supported {MAX_MAP_CELLS} cells"
+            ))
+        })?;
+
     let mut flat_layers = Vec::new();
     flatten_layers(
         &tiled.layers,
@@ -548,18 +517,19 @@ pub fn tiled_to_map_def_with_defaults(
         tileset_idx: Option<usize>,
     }
 
-    let expected_cells = usize::from(map_w) * usize::from(map_h);
-    let mut visual_layers: Vec<ParsedVisualLayer> = Vec::new();
-    let mut visual_index_by_name: BTreeMap<String, usize> = BTreeMap::new();
-    let mut priority_layers: Vec<(&TiledLayer, String, Cow<'_, [u32]>)> = Vec::new();
-    let mut collision: Option<Vec<bool>> = None;
+    struct PendingPriority<'a> {
+        layer: &'a TiledLayer,
+        target_id: Option<u32>,
+        target_name: Option<String>,
+        data: Cow<'a, [u32]>,
+    }
 
-    let mut spawns = Vec::new();
-    let mut exits = Vec::new();
-    let mut actors = Vec::new();
-    let mut landing_zones_opt: Option<Vec<LandingZone>> = None;
-    let mut wind_shelters_opt: Option<Vec<TileZone>> = None;
-    let mut wind_slips_opt: Option<Vec<TileZone>> = None;
+    let mut visual_layers: Vec<ParsedVisualLayer> = Vec::new();
+    let mut visual_indices_by_id: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
+    let mut visual_indices_by_name: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    let mut priority_layers: Vec<PendingPriority<'_>> = Vec::new();
+    let mut collision: Option<Vec<bool>> = None;
+    let mut parsed_objects = ParsedObjects::default();
     let tile_px = f64::from(tile_size);
 
     for flat in &flat_layers {
@@ -591,13 +561,25 @@ pub fn tiled_to_map_def_with_defaults(
                 continue;
             }
             if is_priority {
-                let target = get_non_empty_string_prop(&layer.properties, "target_layer")
-                    .or_else(|| layer.name.strip_suffix(":priority").map(str::to_string))
-                    .ok_or_else(|| TiledError::MissingPriorityTargetLayer {
+                let target_id = get_u32_prop(
+                    &layer.properties,
+                    "target_layer_id",
+                    &format!("tilelayer '{}'", layer.name),
+                )?;
+                let target_name = get_non_empty_string_prop(&layer.properties, "target_layer")
+                    .or_else(|| layer.name.strip_suffix(":priority").map(str::to_string));
+                if target_id.is_none() && target_name.is_none() {
+                    return Err(TiledError::MissingPriorityTargetLayer {
                         layer: layer.name.clone(),
                         target: "<unspecified>".to_string(),
-                    })?;
-                priority_layers.push((layer, target, data));
+                    });
+                }
+                priority_layers.push(PendingPriority {
+                    layer,
+                    target_id,
+                    target_name,
+                    data,
+                });
                 continue;
             }
 
@@ -640,7 +622,17 @@ pub fn tiled_to_map_def_with_defaults(
             let explicit_tileset = get_non_empty_string_prop(&layer.properties, "tileset");
             let has_explicit_tileset = explicit_tileset.is_some();
             let palettes_raw = get_string_prop(&layer.properties, "palettes");
-            visual_index_by_name.insert(layer.name.clone(), visual_layers.len());
+            let visual_idx = visual_layers.len();
+            if layer.id != 0 {
+                visual_indices_by_id
+                    .entry(layer.id)
+                    .or_default()
+                    .push(visual_idx);
+            }
+            visual_indices_by_name
+                .entry(layer.name.clone())
+                .or_default()
+                .push(visual_idx);
             visual_layers.push(ParsedVisualLayer {
                 layer: MapLayer {
                     name: layer.name.clone(),
@@ -657,176 +649,45 @@ pub fn tiled_to_map_def_with_defaults(
                 tileset_idx: layer_ts,
             });
         } else if layer.layer_type == "objectgroup" {
-            match role {
-                "spawns" => {
-                    for obj in &layer.objects {
-                        let id = object_id(obj, &format!("objectgroup '{}'", layer.name))?;
-                        let (tx, ty, _, _) = object_tile_rect(
-                            obj,
-                            &layer.name,
-                            flat.offset_x,
-                            flat.offset_y,
-                            tile_px,
-                            map_w,
-                            map_h,
-                            false,
-                        )?;
-                        let facing = get_non_empty_string_prop(&obj.properties, "facing")
-                            .unwrap_or_else(|| "down".to_string());
-                        spawns.push(MapSpawn {
-                            id,
-                            tile_x: tx,
-                            tile_y: ty,
-                            facing,
-                        });
-                    }
-                }
-                "exits" => {
-                    for obj in &layer.objects {
-                        let id = object_id(obj, &format!("objectgroup '{}'", layer.name))?;
-                        let (tx, ty, tw, th) = object_tile_rect(
-                            obj,
-                            &layer.name,
-                            flat.offset_x,
-                            flat.offset_y,
-                            tile_px,
-                            map_w,
-                            map_h,
-                            true,
-                        )?;
-                        let ctx = format!("exit '{id}'");
-                        let target_map = get_non_empty_string_prop(&obj.properties, "target_map")
-                            .ok_or_else(|| TiledError::MissingProperty {
-                            context: ctx.clone(),
-                            property: "target_map".to_string(),
-                        })?;
-                        let target_spawn =
-                            get_non_empty_string_prop(&obj.properties, "target_spawn").ok_or_else(
-                                || TiledError::MissingProperty {
-                                    context: ctx,
-                                    property: "target_spawn".to_string(),
-                                },
-                            )?;
-                        exits.push(MapExit {
-                            id,
-                            tile_x: tx,
-                            tile_y: ty,
-                            width: tw,
-                            height: th,
-                            target_map,
-                            target_spawn,
-                        });
-                    }
-                }
-                "actors" => {
-                    for obj in &layer.objects {
-                        let id = object_id(obj, &format!("objectgroup '{}'", layer.name))?;
-                        let (tx, ty, _, _) = object_tile_rect(
-                            obj,
-                            &layer.name,
-                            flat.offset_x,
-                            flat.offset_y,
-                            tile_px,
-                            map_w,
-                            map_h,
-                            false,
-                        )?;
-                        let ctx = format!("actor '{id}'");
-                        let name = get_non_empty_string_prop(&obj.properties, "display_name")
-                            .or_else(|| (!obj.name.trim().is_empty()).then(|| obj.name.clone()))
-                            .unwrap_or_else(|| id.clone());
-                        let sprite = get_non_empty_string_prop(&obj.properties, "sprite")
-                            .ok_or_else(|| TiledError::MissingProperty {
-                                context: ctx.clone(),
-                                property: "sprite".to_string(),
-                            })?;
-                        let solid = get_bool_prop(&obj.properties, "solid", &ctx)?.unwrap_or(true);
-                        let tint = match get_non_empty_string_prop(&obj.properties, "tint") {
-                            Some(raw) => parse_tiled_color(&raw, &ctx)?,
-                            None => [235, 195, 95, 255],
-                        };
-                        actors.push(ActorSpawn {
-                            id,
-                            name,
-                            sprite,
-                            tile_x: tx,
-                            tile_y: ty,
-                            solid,
-                            tint,
-                        });
-                    }
-                }
-                "landing_zones" => {
-                    let list = landing_zones_opt.get_or_insert_with(Vec::new);
-                    for obj in &layer.objects {
-                        let id = object_id(obj, &format!("objectgroup '{}'", layer.name))?;
-                        let (tx, ty, tw, th) = object_tile_rect(
-                            obj,
-                            &layer.name,
-                            flat.offset_x,
-                            flat.offset_y,
-                            tile_px,
-                            map_w,
-                            map_h,
-                            true,
-                        )?;
-                        list.push(LandingZone {
-                            id,
-                            tile_x: tx,
-                            tile_y: ty,
-                            width: tw,
-                            height: th,
-                        });
-                    }
-                }
-                "wind_shelters" | "wind_slips" => {
-                    let target = if role == "wind_shelters" {
-                        wind_shelters_opt.get_or_insert_with(Vec::new)
-                    } else {
-                        wind_slips_opt.get_or_insert_with(Vec::new)
-                    };
-                    for obj in &layer.objects {
-                        let id = object_id(obj, &format!("objectgroup '{}'", layer.name))?;
-                        let (tx, ty, tw, th) = object_tile_rect(
-                            obj,
-                            &layer.name,
-                            flat.offset_x,
-                            flat.offset_y,
-                            tile_px,
-                            map_w,
-                            map_h,
-                            true,
-                        )?;
-                        target.push(TileZone {
-                            id,
-                            tile_x: tx,
-                            tile_y: ty,
-                            width: tw,
-                            height: th,
-                        });
-                    }
-                }
-                _ => {}
-            }
+            import_objectgroup(
+                layer,
+                role,
+                ObjectGrid {
+                    offset_x: flat.offset_x,
+                    offset_y: flat.offset_y,
+                    tile_px,
+                    map_w,
+                    map_h,
+                },
+                &mut parsed_objects,
+            )?;
         }
     }
 
-    for (prio_layer, target_name, data) in priority_layers {
-        let Some(&target_idx) = visual_index_by_name.get(&target_name) else {
-            return Err(TiledError::MissingPriorityTargetLayer {
-                layer: prio_layer.name.clone(),
-                target: target_name,
-            });
+    for pending in priority_layers {
+        let target_idx = if let Some(id) = pending.target_id {
+            resolve_priority_target(
+                visual_indices_by_id.get(&id).map(Vec::as_slice),
+                &pending.layer.name,
+                || pending.target_name.unwrap_or_else(|| format!("id={id}")),
+            )?
+        } else {
+            let target_name = pending.target_name.unwrap_or_default();
+            resolve_priority_target(
+                visual_indices_by_name.get(&target_name).map(Vec::as_slice),
+                &pending.layer.name,
+                || target_name,
+            )?
         };
         let target = &mut visual_layers[target_idx];
-        for (i, &raw_gid) in data.iter().enumerate() {
-            let (cell, ts_idx) = decode_gid(raw_gid, &prio_layer.name, &tilesets, true)?;
+        for (i, &raw_gid) in pending.data.iter().enumerate() {
+            let (cell, ts_idx) = decode_gid(raw_gid, &pending.layer.name, &tilesets, true)?;
             if cell.tile > 0 {
                 if let Some(actual_ts) = ts_idx {
                     match target.tileset_idx {
                         Some(expected_ts) if expected_ts != actual_ts => {
                             return Err(TiledError::MixedTilesetsInLayer {
-                                layer: prio_layer.name.clone(),
+                                layer: pending.layer.name.clone(),
                             });
                         }
                         None => target.tileset_idx = Some(actual_ts),
@@ -858,7 +719,7 @@ pub fn tiled_to_map_def_with_defaults(
 
     let mode7 = match (
         get_non_empty_string_prop(&tiled.properties, "mode7_json"),
-        landing_zones_opt,
+        parsed_objects.landing_zones,
     ) {
         (Some(raw), zones) => {
             let mut cfg: Mode7Config =
@@ -881,8 +742,8 @@ pub fn tiled_to_map_def_with_defaults(
 
     let wind_hazard = match (
         get_non_empty_string_prop(&tiled.properties, "wind_hazard_json"),
-        wind_shelters_opt,
-        wind_slips_opt,
+        parsed_objects.wind_shelters,
+        parsed_objects.wind_slips,
     ) {
         (Some(raw), shelters, slips) => {
             let mut cfg: WindHazardConfig =
@@ -953,9 +814,9 @@ pub fn tiled_to_map_def_with_defaults(
         script: get_non_empty_string_prop(&tiled.properties, "script"),
         layers,
         collision: collision.unwrap_or_else(|| vec![false; expected_cells]),
-        spawns,
-        exits,
-        actors,
+        spawns: parsed_objects.spawns,
+        exits: parsed_objects.exits,
+        actors: parsed_objects.actors,
     };
 
     validate_map_mode7(&map)?;
