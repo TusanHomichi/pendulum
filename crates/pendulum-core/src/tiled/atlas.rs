@@ -1,9 +1,9 @@
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use pendulum_schema::{MapDef, PaletteDef, Rgba8};
 
-use super::{TiledError, TiledMap};
+use super::{TiledError, TiledMap, validate_map_id};
 
 /// Extracts `(width, height)` from a PNG header if `bytes` begins with a valid `IHDR` chunk.
 pub(super) fn read_png_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
@@ -162,7 +162,21 @@ fn infer_pack_root(input_map_path: &Path) -> Option<PathBuf> {
     None
 }
 
+fn is_safe_relative_asset_path(rel: &str) -> bool {
+    if rel.is_empty() || rel.contains('\\') || rel.contains('\0') {
+        return false;
+    }
+    let mut comps = Path::new(rel).components();
+    let Some(first) = comps.next() else {
+        return false;
+    };
+    matches!(first, Component::Normal(_)) && comps.all(|c| matches!(c, Component::Normal(_)))
+}
+
 fn find_pack_tileset_png(pack_root: &Path, tileset_id: &str) -> Option<PathBuf> {
+    if !is_safe_relative_asset_path(tileset_id) {
+        return None;
+    }
     let candidates = [
         pack_root.join(format!("assets/tilesets/{tileset_id}.png")),
         pack_root.join(tileset_id),
@@ -171,6 +185,7 @@ fn find_pack_tileset_png(pack_root: &Path, tileset_id: &str) -> Option<PathBuf> 
 }
 
 fn load_pack_palette(pack_root: &Path, palette_id: &str) -> Option<PaletteDef> {
+    validate_map_id(palette_id).ok()?;
     let dir = pack_root.join("assets/palettes");
     let direct = dir.join(format!("{palette_id}.json"));
     if let Ok(text) = fs::read_to_string(&direct)
@@ -197,6 +212,7 @@ pub(super) fn materialize_tileset_image(
     output_tmj_path: &Path,
     tiled: &mut TiledMap,
 ) -> Result<PathBuf, TiledError> {
+    validate_map_id(&map.id)?;
     let file_name = format!("{}_tileset.png", map.id);
     let out_dir = output_tmj_path
         .parent()

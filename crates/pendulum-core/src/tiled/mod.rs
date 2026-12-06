@@ -4,7 +4,7 @@ mod import;
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use pendulum_schema::{BlendMode, MapDef, MapKind};
 use serde::{Deserialize, Serialize};
@@ -79,6 +79,12 @@ pub enum TiledError {
         width: u16,
         height: u16,
     },
+    #[error("layer '{layer}' has unsupported non-zero tile offset ({offset_x}, {offset_y})")]
+    UnsupportedLayerOffset {
+        layer: String,
+        offset_x: f64,
+        offset_y: f64,
+    },
     #[error("invalid map definition: {0}")]
     InvalidMapDef(String),
     #[error(transparent)]
@@ -119,7 +125,7 @@ pub struct TiledMap {
 }
 
 /// Tileset reference entry in a Tiled `.tmj` document.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TiledTileset {
     pub firstgid: u32,
     #[serde(default)]
@@ -138,6 +144,8 @@ pub struct TiledTileset {
     pub imagewidth: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub imageheight: Option<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub properties: Vec<TiledProperty>,
 }
 
 /// Tile layer GID payload as either a JSON integer array or an encoded string (such as CSV).
@@ -164,6 +172,10 @@ pub struct TiledLayer {
     pub x: i32,
     #[serde(default)]
     pub y: i32,
+    #[serde(default, skip_serializing_if = "is_zero_f64")]
+    pub offsetx: f64,
+    #[serde(default, skip_serializing_if = "is_zero_f64")]
+    pub offsety: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub width: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -254,6 +266,10 @@ const fn default_true() -> bool {
 
 const fn default_one_f32() -> f32 {
     1.0
+}
+
+fn is_zero_f64(value: &f64) -> bool {
+    *value == 0.0
 }
 
 fn default_string_prop_type() -> String {
@@ -367,6 +383,32 @@ fn write_json_pretty<T: Serialize>(path: &Path, value: &T) -> Result<(), TiledEr
     })
 }
 
+pub(super) fn validate_map_id(id: &str) -> Result<(), TiledError> {
+    if id.is_empty() || id.trim() != id {
+        return Err(TiledError::InvalidProperty {
+            context: "map".to_string(),
+            property: "id".to_string(),
+            reason: "map id must not be empty or contain leading/trailing whitespace".to_string(),
+        });
+    }
+    if id.contains('/') || id.contains('\\') || id.contains('\0') {
+        return Err(TiledError::InvalidProperty {
+            context: "map".to_string(),
+            property: "id".to_string(),
+            reason: format!("map id '{id}' must not contain path separators or null bytes"),
+        });
+    }
+    let mut components = Path::new(id).components();
+    match (components.next(), components.next()) {
+        (Some(Component::Normal(_)), None) => Ok(()),
+        _ => Err(TiledError::InvalidProperty {
+            context: "map".to_string(),
+            property: "id".to_string(),
+            reason: format!("map id '{id}' must be a single normal path component"),
+        }),
+    }
+}
+
 /// Exports one `maps/<id>.json` [`MapDef`] file into a Tiled `.tmj` file, returning the map ID.
 pub fn export_map_file_to_tmj(input: &Path, output: &Path) -> Result<String, TiledError> {
     let map: MapDef = read_json_file(input)?;
@@ -383,14 +425,8 @@ pub fn import_tmj_file_to_map(
     id_override: Option<&str>,
     name_override: Option<&str>,
 ) -> Result<MapDef, TiledError> {
-    if let Some(id) = id_override
-        && id.trim().is_empty()
-    {
-        return Err(TiledError::InvalidProperty {
-            context: "map".to_string(),
-            property: "id".to_string(),
-            reason: "explicit map id override must not be empty".to_string(),
-        });
+    if let Some(id) = id_override {
+        validate_map_id(id)?;
     }
     if let Some(name) = name_override
         && name.trim().is_empty()
@@ -411,6 +447,7 @@ pub fn import_tmj_file_to_map(
     if let Some(name) = name_override {
         map.name = name.to_string();
     }
+    validate_map_id(&map.id)?;
     validate_map_mode7(&map)?;
     validate_map_wind_hazard(&map)?;
     validate_map_hdma(&map)?;
@@ -464,6 +501,7 @@ pub fn import_tmj_dir_to_maps(
         let tiled: TiledMap = read_json_file(&path)?;
         let stem = path.file_stem().and_then(|s| s.to_str());
         let map = tiled_to_map_def_with_defaults(&tiled, stem, None)?;
+        validate_map_id(&map.id)?;
         if !seen_ids.insert(map.id.clone()) {
             return Err(TiledError::InvalidMapDef(format!(
                 "duplicate map id '{}' resolved from '{}' during directory import",
@@ -822,6 +860,7 @@ mod tests {
 
         assert_eq!(map.id, "market_hall");
         assert_eq!(map.name, "Market Hall");
+        assert_eq!(map.tileset.as_deref(), Some("ground_tiles"));
         assert_eq!(map.collision, vec![false; 12]);
         assert_eq!(map.layers.len(), 2);
         assert_eq!(map.layers[0].tileset, None);
@@ -920,6 +959,7 @@ mod tests {
             image: None,
             imagewidth: None,
             imageheight: None,
+            properties: Vec::new(),
         });
         mixed.layers[0].data = Some(TiledLayerData::Array(vec![1, 10, 0, 0]));
         assert!(matches!(
@@ -936,6 +976,8 @@ mod tests {
             opacity: 1.0,
             x: 0,
             y: 0,
+            offsetx: 0.0,
+            offsety: 0.0,
             width: Some(2),
             height: Some(2),
             parallaxx: None,
@@ -1190,5 +1232,149 @@ mod tests {
         assert_eq!(copied, sheet_png);
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rejects_path_traversal_and_absolute_map_ids() {
+        let root = temp_dir("path-traversal");
+        let tmj_in = root.join("tmj");
+        let maps_out = root.join("maps");
+        fs::create_dir_all(&tmj_in).unwrap();
+        fs::create_dir_all(&maps_out).unwrap();
+
+        let src = sandbox_maps_dir().join("clockwork_square.json");
+        let orig: MapDef = read_json_file(&src).unwrap();
+        let mut base_tmj = map_def_to_tiled(&orig).unwrap();
+
+        for bad_id in ["../escape", "/tmp/evil", "sub/dir", "sub\\dir", "..", "."] {
+            for prop in &mut base_tmj.properties {
+                if prop.name == "id" {
+                    prop.value = serde_json::Value::String(bad_id.to_string());
+                }
+            }
+            let err = tiled_to_map_def(&base_tmj)
+                .expect_err(&format!("unsafe map id '{bad_id}' must be rejected"));
+            assert!(
+                matches!(err, TiledError::InvalidProperty { ref property, .. } if property == "id"),
+                "unexpected error for '{bad_id}': {err:?}"
+            );
+        }
+
+        // Batch directory import must reject traversal IDs without writing outside maps_out.
+        for prop in &mut base_tmj.properties {
+            if prop.name == "id" {
+                prop.value = serde_json::Value::String("../outside".to_string());
+            }
+        }
+        write_json_pretty(&tmj_in.join("bad.tmj"), &base_tmj).unwrap();
+        assert!(import_tmj_dir_to_maps(&tmj_in, &maps_out).is_err());
+        assert!(
+            !root.join("outside.json").exists(),
+            "directory import must never write files outside output_dir"
+        );
+
+        // Single-file import must also reject unsafe --id override.
+        let valid_tmj_path = root.join("valid.tmj");
+        export_map_file_to_tmj(&src, &valid_tmj_path).unwrap();
+        assert!(
+            import_tmj_file_to_map(
+                &valid_tmj_path,
+                &maps_out.join("safe.json"),
+                Some("../evil"),
+                None,
+            )
+            .is_err()
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn handles_group_layer_offsets_for_objects_and_rejects_shifted_tilelayers() {
+        let obj_offset_tmj = r#"{
+          "type": "map",
+          "version": "1.10",
+          "orientation": "orthogonal",
+          "infinite": false,
+          "width": 4,
+          "height": 4,
+          "tilewidth": 16,
+          "tileheight": 16,
+          "tilesets": [
+            { "firstgid": 1, "name": "test_tiles", "tilewidth": 16, "tileheight": 16, "tilecount": 4, "columns": 2 }
+          ],
+          "layers": [
+            {
+              "id": 1,
+              "name": "bg2",
+              "type": "tilelayer",
+              "width": 4,
+              "height": 4,
+              "data": [1,1,1,1, 1,1,1,1, 1,1,1,1, 1,1,1,1]
+            },
+            {
+              "id": 2,
+              "name": "OffsetGroup",
+              "type": "group",
+              "offsetx": 16.0,
+              "offsety": 16.0,
+              "layers": [
+                {
+                  "id": 3,
+                  "name": "spawns",
+                  "type": "objectgroup",
+                  "objects": [
+                    { "id": 10, "name": "entry", "x": 16.0, "y": 0.0, "point": true }
+                  ]
+                }
+              ]
+            }
+          ]
+        }"#;
+        let parsed: TiledMap =
+            serde_json::from_str(obj_offset_tmj).expect("parse group offset tmj");
+        let imported = tiled_to_map_def_with_defaults(&parsed, Some("offset_room"), None)
+            .expect("import group-offset objectgroup");
+        assert_eq!(imported.spawns[0].tile_x, 2);
+        assert_eq!(imported.spawns[0].tile_y, 1);
+
+        let tile_offset_tmj = r#"{
+          "type": "map",
+          "version": "1.10",
+          "orientation": "orthogonal",
+          "infinite": false,
+          "width": 2,
+          "height": 2,
+          "tilewidth": 16,
+          "tileheight": 16,
+          "layers": [
+            {
+              "id": 1,
+              "name": "ShiftedGroup",
+              "type": "group",
+              "offsetx": 16.0,
+              "offsety": 0.0,
+              "layers": [
+                {
+                  "id": 2,
+                  "name": "bg2",
+                  "type": "tilelayer",
+                  "width": 2,
+                  "height": 2,
+                  "data": [1, 1, 1, 1]
+                }
+              ]
+            }
+          ]
+        }"#;
+        let shifted_parsed: TiledMap =
+            serde_json::from_str(tile_offset_tmj).expect("parse shifted tilegroup");
+        assert!(
+            matches!(
+                tiled_to_map_def_with_defaults(&shifted_parsed, Some("shifted_room"), None),
+                Err(TiledError::UnsupportedLayerOffset { .. })
+            ),
+            "non-zero offset on a tilelayer must be rejected"
+        );
     }
 }

@@ -4,7 +4,7 @@ use super::{
     TILED_FLIP_H, TILED_FLIP_V, TiledError, TiledLayer, TiledLayerData, TiledMap, TiledObject,
     TiledTileset, blend_name, default_compressionlevel, default_map_type, default_orientation,
     default_renderorder, default_tiledversion, default_version, map_kind_name, prop_bool,
-    prop_color, prop_int, prop_str,
+    prop_color, prop_int, prop_str, validate_map_id,
 };
 
 fn encode_cell_gid(cell: TileCell) -> u32 {
@@ -37,6 +37,8 @@ fn make_objectgroup(
         opacity: 1.0,
         x: 0,
         y: 0,
+        offsetx: 0.0,
+        offsety: 0.0,
         width: None,
         height: None,
         parallaxx: None,
@@ -80,6 +82,7 @@ fn zone_objects(
 
 /// Converts a [`MapDef`] into a Tiled `.tmj` 1.10 [`TiledMap`] preserving all layers, flags, objects, and engine metadata.
 pub fn map_def_to_tiled(map: &MapDef) -> Result<TiledMap, TiledError> {
+    validate_map_id(&map.id)?;
     if map.width == 0 || map.height == 0 || map.tile_size == 0 {
         return Err(TiledError::InvalidMapDef(format!(
             "map '{}' dimensions ({}x{} @ {}px) must all be > 0",
@@ -189,6 +192,8 @@ pub fn map_def_to_tiled(map: &MapDef) -> Result<TiledMap, TiledError> {
             opacity: layer.opacity,
             x: 0,
             y: 0,
+            offsetx: 0.0,
+            offsety: 0.0,
             width: Some(width),
             height: Some(height),
             parallaxx: Some(layer.parallax_x),
@@ -211,6 +216,8 @@ pub fn map_def_to_tiled(map: &MapDef) -> Result<TiledMap, TiledError> {
                 opacity: layer.opacity,
                 x: 0,
                 y: 0,
+                offsetx: 0.0,
+                offsety: 0.0,
                 width: Some(width),
                 height: Some(height),
                 parallaxx: Some(layer.parallax_x),
@@ -242,6 +249,8 @@ pub fn map_def_to_tiled(map: &MapDef) -> Result<TiledMap, TiledError> {
         opacity: 1.0,
         x: 0,
         y: 0,
+        offsetx: 0.0,
+        offsety: 0.0,
         width: Some(width),
         height: Some(height),
         parallaxx: None,
@@ -413,6 +422,12 @@ pub fn map_def_to_tiled(map: &MapDef) -> Result<TiledMap, TiledError> {
         None => format!("{}_tileset.png", map.id),
     };
 
+    let tileset_properties = if map.tileset.is_none() {
+        vec![prop_bool("pendulum_procedural", true)]
+    } else {
+        Vec::new()
+    };
+
     Ok(TiledMap {
         map_type: default_map_type(),
         version: default_version(),
@@ -437,6 +452,7 @@ pub fn map_def_to_tiled(map: &MapDef) -> Result<TiledMap, TiledError> {
             image: Some(tileset_image),
             imagewidth: Some(columns * tile_size),
             imageheight: Some(rows * tile_size),
+            properties: tileset_properties,
         }],
         layers,
         properties,

@@ -11,7 +11,7 @@ use crate::vfs_validate::{validate_map_hdma, validate_map_mode7, validate_map_wi
 use super::{
     TILED_FLIP_ALL, TILED_FLIP_D, TILED_FLIP_H, TILED_FLIP_V, TiledError, TiledLayer,
     TiledLayerData, TiledMap, TiledObject, TiledProperty, TiledTileset, parse_blend,
-    parse_map_kind,
+    parse_map_kind, validate_map_id,
 };
 
 fn find_prop<'a>(props: &'a [TiledProperty], name: &str) -> Option<&'a TiledProperty> {
@@ -96,14 +96,46 @@ fn parse_tiled_color(raw: &str, context: &str) -> Result<[u8; 4], TiledError> {
     }
 }
 
-fn flatten_layers<'a>(layers: &'a [TiledLayer], out: &mut Vec<&'a TiledLayer>) {
+struct FlattenedLayer<'a> {
+    layer: &'a TiledLayer,
+    offset_x: f64,
+    offset_y: f64,
+}
+
+fn flatten_layers<'a>(
+    layers: &'a [TiledLayer],
+    parent_x: f64,
+    parent_y: f64,
+    out: &mut Vec<FlattenedLayer<'a>>,
+) -> Result<(), TiledError> {
     for layer in layers {
+        if layer.x != 0 || layer.y != 0 {
+            return Err(TiledError::UnsupportedLayerOffset {
+                layer: layer.name.clone(),
+                offset_x: f64::from(layer.x),
+                offset_y: f64::from(layer.y),
+            });
+        }
+        if !layer.offsetx.is_finite() || !layer.offsety.is_finite() {
+            return Err(TiledError::InvalidProperty {
+                context: format!("layer '{}'", layer.name),
+                property: "offsetx/offsety".to_string(),
+                reason: "layer offsets must be finite".to_string(),
+            });
+        }
+        let cum_x = parent_x + layer.offsetx;
+        let cum_y = parent_y + layer.offsety;
         if layer.layer_type == "group" {
-            flatten_layers(&layer.layers, out);
+            flatten_layers(&layer.layers, cum_x, cum_y, out)?;
         } else {
-            out.push(layer);
+            out.push(FlattenedLayer {
+                layer,
+                offset_x: cum_x,
+                offset_y: cum_y,
+            });
         }
     }
+    Ok(())
 }
 
 fn validate_tilesets(tilesets: &[TiledTileset]) -> Result<Vec<TiledTileset>, TiledError> {
@@ -318,9 +350,12 @@ fn parse_palette_overrides(
     Ok(out)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn object_tile_rect(
     obj: &TiledObject,
     layer_name: &str,
+    offset_x: f64,
+    offset_y: f64,
     tile_px: f64,
     map_w: u16,
     map_h: u16,
@@ -356,17 +391,18 @@ fn object_tile_rect(
     } else {
         obj.height
     };
+    let abs_x = obj.x + offset_x;
     // Tiled tile objects (`gid.is_some()`) anchor `(x, y)` at bottom-left instead of top-left.
     let top_y = if obj.gid.is_some() {
-        obj.y - eff_h
+        obj.y - eff_h + offset_y
     } else {
-        obj.y
+        obj.y + offset_y
     };
 
-    if obj.x < -1e-6 || top_y < -1e-6 {
+    if abs_x < -1e-6 || top_y < -1e-6 {
         return Err(oob());
     }
-    let tx = (obj.x / tile_px).round() as i64;
+    let tx = (abs_x / tile_px).round() as i64;
     let ty = (top_y / tile_px).round() as i64;
     let tw = if sized {
         (eff_w / tile_px).round().max(1.0) as i64
@@ -438,6 +474,7 @@ pub fn tiled_to_map_def_with_defaults(
             context: "map".to_string(),
             property: "id".to_string(),
         })?;
+    validate_map_id(&map_id)?;
     let map_name = get_non_empty_string_prop(&tiled.properties, "name")
         .or_else(|| default_name.map(str::to_string))
         .unwrap_or_else(|| map_id.clone());
@@ -447,7 +484,7 @@ pub fn tiled_to_map_def_with_defaults(
     };
 
     let mut flat_layers = Vec::new();
-    flatten_layers(&tiled.layers, &mut flat_layers);
+    flatten_layers(&tiled.layers, 0.0, 0.0, &mut flat_layers)?;
 
     struct ParsedVisualLayer {
         layer: MapLayer,
@@ -470,11 +507,19 @@ pub fn tiled_to_map_def_with_defaults(
     let mut wind_slips_opt: Option<Vec<TileZone>> = None;
     let tile_px = f64::from(tile_size);
 
-    for layer in &flat_layers {
+    for flat in &flat_layers {
+        let layer = flat.layer;
         let explicit_role = get_non_empty_string_prop(&layer.properties, "pendulum_role");
         let role = explicit_role.as_deref().unwrap_or(layer.name.as_str());
 
         if layer.layer_type == "tilelayer" {
+            if flat.offset_x.abs() > 1e-6 || flat.offset_y.abs() > 1e-6 {
+                return Err(TiledError::UnsupportedLayerOffset {
+                    layer: layer.name.clone(),
+                    offset_x: flat.offset_x,
+                    offset_y: flat.offset_y,
+                });
+            }
             let data = check_tilelayer_data(layer, tiled.width, tiled.height)?;
             if role == "collision" {
                 collision = Some(
@@ -573,8 +618,16 @@ pub fn tiled_to_map_def_with_defaults(
                 "spawns" => {
                     for obj in &layer.objects {
                         let id = object_id(obj, &format!("objectgroup '{}'", layer.name))?;
-                        let (tx, ty, _, _) =
-                            object_tile_rect(obj, &layer.name, tile_px, map_w, map_h, false)?;
+                        let (tx, ty, _, _) = object_tile_rect(
+                            obj,
+                            &layer.name,
+                            flat.offset_x,
+                            flat.offset_y,
+                            tile_px,
+                            map_w,
+                            map_h,
+                            false,
+                        )?;
                         let facing = get_non_empty_string_prop(&obj.properties, "facing")
                             .unwrap_or_else(|| "down".to_string());
                         spawns.push(MapSpawn {
@@ -588,8 +641,16 @@ pub fn tiled_to_map_def_with_defaults(
                 "exits" => {
                     for obj in &layer.objects {
                         let id = object_id(obj, &format!("objectgroup '{}'", layer.name))?;
-                        let (tx, ty, tw, th) =
-                            object_tile_rect(obj, &layer.name, tile_px, map_w, map_h, true)?;
+                        let (tx, ty, tw, th) = object_tile_rect(
+                            obj,
+                            &layer.name,
+                            flat.offset_x,
+                            flat.offset_y,
+                            tile_px,
+                            map_w,
+                            map_h,
+                            true,
+                        )?;
                         let ctx = format!("exit '{id}'");
                         let target_map = get_non_empty_string_prop(&obj.properties, "target_map")
                             .ok_or_else(|| TiledError::MissingProperty {
@@ -617,8 +678,16 @@ pub fn tiled_to_map_def_with_defaults(
                 "actors" => {
                     for obj in &layer.objects {
                         let id = object_id(obj, &format!("objectgroup '{}'", layer.name))?;
-                        let (tx, ty, _, _) =
-                            object_tile_rect(obj, &layer.name, tile_px, map_w, map_h, false)?;
+                        let (tx, ty, _, _) = object_tile_rect(
+                            obj,
+                            &layer.name,
+                            flat.offset_x,
+                            flat.offset_y,
+                            tile_px,
+                            map_w,
+                            map_h,
+                            false,
+                        )?;
                         let ctx = format!("actor '{id}'");
                         let name = get_non_empty_string_prop(&obj.properties, "display_name")
                             .or_else(|| (!obj.name.trim().is_empty()).then(|| obj.name.clone()))
@@ -648,8 +717,16 @@ pub fn tiled_to_map_def_with_defaults(
                     let list = landing_zones_opt.get_or_insert_with(Vec::new);
                     for obj in &layer.objects {
                         let id = object_id(obj, &format!("objectgroup '{}'", layer.name))?;
-                        let (tx, ty, tw, th) =
-                            object_tile_rect(obj, &layer.name, tile_px, map_w, map_h, true)?;
+                        let (tx, ty, tw, th) = object_tile_rect(
+                            obj,
+                            &layer.name,
+                            flat.offset_x,
+                            flat.offset_y,
+                            tile_px,
+                            map_w,
+                            map_h,
+                            true,
+                        )?;
                         list.push(LandingZone {
                             id,
                             tile_x: tx,
@@ -667,8 +744,16 @@ pub fn tiled_to_map_def_with_defaults(
                     };
                     for obj in &layer.objects {
                         let id = object_id(obj, &format!("objectgroup '{}'", layer.name))?;
-                        let (tx, ty, tw, th) =
-                            object_tile_rect(obj, &layer.name, tile_px, map_w, map_h, true)?;
+                        let (tx, ty, tw, th) = object_tile_rect(
+                            obj,
+                            &layer.name,
+                            flat.offset_x,
+                            flat.offset_y,
+                            tile_px,
+                            map_w,
+                            map_h,
+                            true,
+                        )?;
                         target.push(TileZone {
                             id,
                             tile_x: tx,
@@ -792,6 +877,22 @@ pub fn tiled_to_map_def_with_defaults(
         None => None,
     };
 
+    let map_tileset = match get_non_empty_string_prop(&tiled.properties, "tileset") {
+        Some(ts) => Some(ts),
+        None => match tilesets.first() {
+            Some(ts) => {
+                let is_procedural = get_bool_prop(
+                    &ts.properties,
+                    "pendulum_procedural",
+                    &format!("tileset '{}'", ts.name),
+                )?
+                .unwrap_or(false);
+                (!is_procedural && !ts.name.trim().is_empty()).then(|| ts.name.clone())
+            }
+            None => None,
+        },
+    };
+
     let map = MapDef {
         id: map_id,
         name: map_name,
@@ -803,7 +904,7 @@ pub fn tiled_to_map_def_with_defaults(
         mode7,
         wind_hazard,
         hdma,
-        tileset: get_non_empty_string_prop(&tiled.properties, "tileset"),
+        tileset: map_tileset,
         palette: get_non_empty_string_prop(&tiled.properties, "palette"),
         music: get_non_empty_string_prop(&tiled.properties, "music"),
         script: get_non_empty_string_prop(&tiled.properties, "script"),
