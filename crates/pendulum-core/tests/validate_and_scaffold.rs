@@ -535,3 +535,58 @@ fn script_parse_with_diagnostics_reports_multiple_errors_and_suggestions() {
     assert_eq!(diags[1].span_len, 5);
     assert!(diags[1].format_human().contains("demo.script:3:22"));
 }
+
+#[test]
+fn rejects_activate_and_touch_handlers_targeting_missing_bound_actors() {
+    let dir = temp_dir("missing-handler-actor");
+    scaffold_pack(
+        &dir,
+        &ScaffoldOptions {
+            id: "handler_typo".to_string(),
+            name: "Handler Typo".to_string(),
+            author: "Tester".to_string(),
+            total_conversion: true,
+            dependency: None,
+            schemas_rel_path: None,
+        },
+    )
+    .expect("scaffold baseline pack");
+
+    fs::write(
+        dir.join("scripts/opening_clearing.script"),
+        concat!(
+            "handler activate(\"guidee\") {\n",
+            "  say(\"guide.greeting\")\n",
+            "}\n",
+            "handler touch(\"shrin\") {\n",
+            "  say(\"guide.again\")\n",
+            "}\n",
+        ),
+    )
+    .unwrap();
+
+    let report = validate_packs([&dir]);
+    assert!(!report.is_ok());
+
+    let missing_actor_diags: Vec<_> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == DiagnosticSeverity::Error && d.code == "script.missing_actor")
+        .collect();
+    assert_eq!(
+        missing_actor_diags.len(),
+        2,
+        "expected 2 script.missing_actor errors, got:\n{}",
+        report.format_human()
+    );
+    assert_eq!(missing_actor_diags[0].line, Some(1));
+    assert_eq!(missing_actor_diags[0].column, Some(18));
+    assert_eq!(missing_actor_diags[1].line, Some(4));
+    assert_eq!(missing_actor_diags[1].column, Some(15));
+
+    let formatted = report.format_human();
+    assert!(formatted.contains("did you mean `guide`?"), "{formatted}");
+    assert!(formatted.contains("did you mean `shrine`?"), "{formatted}");
+
+    let _ = fs::remove_dir_all(&dir);
+}

@@ -14,7 +14,9 @@ use pendulum_schema::{
 use serde::de::DeserializeOwned;
 
 use crate::diagnostics::{Diagnostic, ValidationReport, suggest_closest};
-use crate::script::{ScriptHandlerKind, SpannedScriptOp, parse_spanned_with_diagnostics};
+use crate::script::{
+    ScriptHandlerKind, SpannedHandlerTarget, SpannedScriptOp, parse_spanned_with_diagnostics,
+};
 
 use maps::{validate_entry_points, validate_maps};
 use script_refs::{
@@ -57,6 +59,7 @@ pub(super) struct ParsedScriptFile {
     pub(super) path: PathBuf,
     pub(super) raw_lines: Vec<String>,
     pub(super) spanned_handlers: BTreeMap<(ScriptHandlerKind, String), Vec<SpannedScriptOp>>,
+    pub(super) handler_targets: Vec<SpannedHandlerTarget>,
 }
 
 /// Validates an ordered list of content packs and collects all structural, syntax, and
@@ -251,6 +254,7 @@ where
             id: script_id,
             path: &parsed.path,
             raw_lines: parsed.raw_lines.iter().map(String::as_str).collect(),
+            handler_targets: &parsed.handler_targets,
             ops,
         };
         let bound_actors = bound_actors_by_script.get(script_id);
@@ -534,6 +538,7 @@ fn load_scripts(
                 path,
                 raw_lines: src.lines().map(str::to_string).collect(),
                 spanned_handlers: parsed.spanned_handlers,
+                handler_targets: parsed.handler_targets,
             },
         );
     }

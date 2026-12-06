@@ -6,7 +6,10 @@ use pendulum_schema::{
 };
 
 use crate::diagnostics::{Diagnostic, suggest_closest};
-use crate::script::{ScriptCondition, ScriptOp, ScriptSpan, SpannedOpKind, SpannedScriptOp};
+use crate::script::{
+    ScriptCondition, ScriptHandlerKind, ScriptOp, ScriptSpan, SpannedHandlerTarget, SpannedOpKind,
+    SpannedScriptOp,
+};
 
 use super::LoadedTable;
 
@@ -14,6 +17,7 @@ pub(super) struct ScriptFileAst<'a> {
     pub(super) id: &'a str,
     pub(super) path: &'a Path,
     pub(super) raw_lines: Vec<&'a str>,
+    pub(super) handler_targets: &'a [SpannedHandlerTarget],
     pub(super) ops: Vec<&'a SpannedScriptOp>,
 }
 
@@ -65,6 +69,29 @@ pub(super) fn validate_script_ast(
         db,
         bound_actors,
     };
+    if db.maps.ok
+        && let Some(actors) = bound_actors
+    {
+        for handler in script.handler_targets {
+            let kind_name = match handler.kind {
+                ScriptHandlerKind::Activate => "activate",
+                ScriptHandlerKind::Touch => "touch",
+                _ => continue,
+            };
+            if !actors.contains(&handler.target) {
+                diags.push(ctx.error(
+                    handler.span,
+                    "script.missing_actor",
+                    format!(
+                        "script '{}' declares `{kind_name}` handler for actor '{}' not present on bound map(s)",
+                        ctx.script_id, handler.target
+                    ),
+                    &handler.target,
+                    actors.iter().map(String::as_str),
+                ));
+            }
+        }
+    }
     for op in &script.ops {
         check_op(&ctx, op, diags);
     }

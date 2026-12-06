@@ -9,7 +9,7 @@ use super::stmt::{
 };
 use super::{
     ScriptChoiceOption, ScriptCondition, ScriptHandlerKind, ScriptOp, ScriptProgram, ScriptSpan,
-    SpannedOpKind, SpannedScriptOp,
+    SpannedHandlerTarget, SpannedOpKind, SpannedScriptOp,
 };
 
 const KNOWN_CONDITIONS: &[&str] = &["flag", "has_item", "in_party", "has_gold", "era"];
@@ -18,6 +18,7 @@ const KNOWN_CONDITIONS: &[&str] = &["flag", "has_item", "in_party", "has_gold", 
 pub(crate) struct ParsedScriptOutput {
     pub(crate) program: Option<ScriptProgram>,
     pub(crate) spanned_handlers: BTreeMap<(ScriptHandlerKind, String), Vec<SpannedScriptOp>>,
+    pub(crate) handler_targets: Vec<SpannedHandlerTarget>,
     pub(crate) diagnostics: Vec<Diagnostic>,
 }
 
@@ -109,6 +110,7 @@ pub(crate) fn parse_spanned_with_diagnostics(
     let mut handlers: BTreeMap<(ScriptHandlerKind, String), Vec<ScriptOp>> = BTreeMap::new();
     let mut spanned_handlers: BTreeMap<(ScriptHandlerKind, String), Vec<SpannedScriptOp>> =
         BTreeMap::new();
+    let mut handler_targets = Vec::new();
     let mut cursor = 0usize;
 
     while cursor < lines.len() {
@@ -189,6 +191,11 @@ pub(crate) fn parse_spanned_with_diagnostics(
                     "touch" => ScriptHandlerKind::Touch,
                     other => ScriptHandlerKind::Custom(other.to_string()),
                 };
+                handler_targets.push(SpannedHandlerTarget {
+                    kind: kind.clone(),
+                    target: target.clone(),
+                    span: slice_span(line, args[0]),
+                });
                 header_key = Some((kind, target));
             }
         }
@@ -223,6 +230,7 @@ pub(crate) fn parse_spanned_with_diagnostics(
     ParsedScriptOutput {
         program,
         spanned_handlers,
+        handler_targets,
         diagnostics: ctx.diagnostics,
     }
 }

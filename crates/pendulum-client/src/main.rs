@@ -173,7 +173,7 @@ fn run_tmj_command(action: TmjCommand) -> Result<String, Box<dyn std::error::Err
 
 fn run_validate_command(packs: &[PathBuf], strict: bool) -> Result<String, String> {
     let report = validate_packs(packs);
-    let output = report.format_human();
+    let output = report.format_human_strict(strict);
     if report.error_count() > 0 || (strict && report.warning_count() > 0) {
         Err(output)
     } else {
@@ -599,16 +599,19 @@ mod tests {
         fs::write(
             &warn_script,
             format!(
-                "{orig_script}\nhandler activate(\"extra_warn\") {{\n  if flag(\"met_guied\") {{\n    say(\"guide.again\")\n  }}\n}}\n"
+                "{orig_script}\nhandler touch(\"guide\") {{\n  if flag(\"met_guied\") {{\n    say(\"guide.again\")\n  }}\n}}\n"
             ),
         )
         .unwrap();
         let non_strict = run_validate_command(std::slice::from_ref(&tc_dir), false)
             .expect("warning-only pack passes without --strict");
         assert!(non_strict.contains("warning[script.unknown_flag]"));
+        assert!(non_strict.contains("validation passed:"));
         let strict_err = run_validate_command(std::slice::from_ref(&tc_dir), true)
             .expect_err("warning-only pack fails with --strict");
         assert!(strict_err.contains("did you mean `met_guide`?"));
+        assert!(strict_err.contains("validation failed (--strict):"));
+        assert!(!strict_err.contains("validation passed"));
 
         // Break syntax and confirm error output + typo suggestion.
         fs::write(

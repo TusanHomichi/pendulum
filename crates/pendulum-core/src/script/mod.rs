@@ -194,6 +194,14 @@ pub(crate) struct SpannedScriptOp {
     pub(crate) arg_spans: Vec<ScriptSpan>,
 }
 
+/// Parsed handler declaration target and source span for cross-reference validation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SpannedHandlerTarget {
+    pub(crate) kind: ScriptHandlerKind,
+    pub(crate) target: String,
+    pub(crate) span: ScriptSpan,
+}
+
 /// Compiled event script containing handlers keyed by `(kind, target_id)`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ScriptProgram {

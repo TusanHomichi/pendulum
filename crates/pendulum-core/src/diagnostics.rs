@@ -187,6 +187,10 @@ impl ValidationReport {
     }
 
     pub fn format_human(&self) -> String {
+        self.format_human_strict(false)
+    }
+
+    pub fn format_human_strict(&self, strict: bool) -> String {
         let mut sections: Vec<String> = self
             .diagnostics
             .iter()
@@ -203,9 +207,13 @@ impl ValidationReport {
                 self.pack_ids.join(" -> ")
             )
         };
-        if errors == 0 {
+        if errors == 0 && (!strict || warnings == 0) {
             sections.push(format!(
                 "validation passed: {packs}, {errors} error(s), {warnings} warning(s)"
+            ));
+        } else if errors == 0 {
+            sections.push(format!(
+                "validation failed (--strict): {packs}, {errors} error(s), {warnings} warning(s)"
             ));
         } else {
             sections.push(format!(
