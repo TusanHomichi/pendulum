@@ -97,25 +97,38 @@ pub fn discover_packs(packs_dir: &Path, extra_dirs: &[PathBuf]) -> Vec<Discovere
     found
 }
 
-/// Resolves a persisted list of pack IDs into ordered filesystem directories.
+/// Resolves persisted pack IDs or directory paths into ordered pack directories.
 pub fn resolve_saved_pack_order(
-    saved_ids: &[String],
+    saved_entries: &[String],
     discovered: &[DiscoveredPack],
 ) -> Result<Vec<PathBuf>, String> {
-    if saved_ids.is_empty() {
+    if saved_entries.is_empty() {
         return Err("Saved pack order is empty.".to_string());
     }
-    let mut seen = BTreeSet::new();
-    let mut resolved = Vec::with_capacity(saved_ids.len());
-    for id in saved_ids {
-        if !seen.insert(id.as_str()) {
-            return Err(format!("Saved pack order repeats pack '{id}'."));
+    let mut seen_entries = BTreeSet::new();
+    let mut seen_paths = BTreeSet::new();
+    let mut resolved = Vec::with_capacity(saved_entries.len());
+    for entry in saved_entries {
+        if !seen_entries.insert(entry.as_str()) {
+            return Err(format!("Saved pack order repeats pack '{entry}'."));
         }
-        let pack = discovered
-            .iter()
-            .find(|p| p.id == *id)
-            .ok_or_else(|| format!("Saved pack '{id}' was not found on disk."))?;
-        resolved.push(pack.dir.clone());
+        let path = if let Some(pack) = discovered.iter().find(|p| p.id == *entry) {
+            pack.dir.clone()
+        } else {
+            let candidate = PathBuf::from(entry);
+            if inspect_pack_dir(&candidate).is_some() {
+                candidate
+            } else {
+                return Err(format!("Saved pack '{entry}' was not found on disk."));
+            }
+        };
+        if !seen_paths.insert(canonical_or_owned(&path)) {
+            return Err(format!(
+                "Saved pack order repeats pack root '{}'.",
+                path.display()
+            ));
+        }
+        resolved.push(path);
     }
     Ok(resolved)
 }
@@ -158,8 +171,9 @@ pub fn boot_with_settings_or_fallback(
 
     match saved_attempt {
         Ok((stack, sim)) => {
-            let open_launcher =
-                saved_pack_order == ["sandbox"] && !launcher::has_bootable_manifest(base_dir);
+            let open_launcher = stack.packs().len() == 1
+                && canonical_or_owned(&stack.packs()[0].root) == canonical_or_owned(sandbox_dir)
+                && !launcher::has_bootable_manifest(base_dir);
             Ok(StartupBoot {
                 stack,
                 sim,
@@ -417,6 +431,28 @@ impl ModManagerState {
         notes
     }
 
+    fn persistable_pack_order(&self, stack: &ContentStack) -> Option<Vec<String>> {
+        let standard = discover_packs(
+            &self.packs_dir,
+            &[self.base_dir.clone(), self.sandbox_dir.clone()],
+        );
+        let mut out = Vec::with_capacity(stack.packs().len());
+        for pack in stack.packs() {
+            let canon = canonical_or_owned(&pack.root);
+            let matches_standard = standard
+                .iter()
+                .find(|p| p.id == pack.manifest.id)
+                .is_some_and(|p| canonical_or_owned(&p.dir) == canon);
+            if matches_standard {
+                out.push(pack.manifest.id.clone());
+            } else {
+                let path_str = canon.to_str()?;
+                out.push(path_str.to_string());
+            }
+        }
+        Some(out)
+    }
+
     /// Validates, mounts, and activates the enabled load order; rolls back cleanly on any failure.
     pub fn apply_to_sim(
         &mut self,
@@ -463,17 +499,22 @@ impl ModManagerState {
         if effective_dirs == current_dirs {
             let mounted_ids = sim_res.mounted_pack_ids();
             let mounted_dirs = sim_res.mounted_pack_dirs();
-            if settings.settings.pack_order != mounted_ids {
-                settings.settings.pack_order = mounted_ids.clone();
-                settings.dirty = true;
-                settings.save_if_dirty();
-            }
-            self.sync_from_mounted(&mounted_dirs);
-            self.open = false;
-            self.status_message = format!(
+            let mut status = format!(
                 "Load order unchanged [{}]; kept active session.",
                 mounted_ids.join(" -> ")
             );
+            if let Some(order) = self.persistable_pack_order(&sim_res.stack) {
+                if settings.settings.pack_order != order {
+                    settings.settings.pack_order = order;
+                    settings.dirty = true;
+                    settings.save_if_dirty();
+                }
+            } else {
+                status.push_str(" (session-only: non-UTF-8 pack path not saved)");
+            }
+            self.sync_from_mounted(&mounted_dirs);
+            self.open = false;
+            self.status_message = status;
             return Ok(());
         }
 
@@ -485,22 +526,27 @@ impl ModManagerState {
         sim_res.apply_pack_swap(stack, sim);
         let mounted_ids = sim_res.mounted_pack_ids();
         let mounted_dirs = sim_res.mounted_pack_dirs();
-        settings.settings.pack_order = mounted_ids.clone();
-        settings.dirty = true;
-        settings.save_if_dirty();
+        let saved_note = if let Some(order) = self.persistable_pack_order(&sim_res.stack) {
+            settings.settings.pack_order = order;
+            settings.dirty = true;
+            settings.save_if_dirty();
+            ""
+        } else {
+            " (session-only: non-UTF-8 pack path not saved)"
+        };
 
         self.sync_from_mounted(&mounted_dirs);
         self.open = false;
         let warnings = report.warning_count();
         self.status_message = if warnings > 0 {
             format!(
-                "Applied {} pack(s) [{}] with {warnings} warning(s).",
+                "Applied {} pack(s) [{}] with {warnings} warning(s).{saved_note}",
                 mounted_ids.len(),
                 mounted_ids.join(" -> ")
             )
         } else {
             format!(
-                "Applied {} pack(s) [{}].",
+                "Applied {} pack(s) [{}].{saved_note}",
                 mounted_ids.len(),
                 mounted_ids.join(" -> ")
             )
@@ -812,6 +858,124 @@ mod tests {
         assert!(sim_res.sim.flag("flag.kept"));
         assert_eq!(mgr.enabled_ids(), vec!["tc_pack"]);
         assert!(mgr.status_message.contains("unchanged"));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn persists_and_reboots_external_cli_pack_outside_packs_dir() {
+        let root = temp_dir("external-cli");
+        let packs_dir = root.join("packs");
+        let base_dir = root.join("base");
+        let sandbox_dir = packs_dir.join("sandbox");
+        let external_addon = root.join("external/cli_addon");
+        let external_sandbox = root.join("external/sandbox_override");
+        let settings_path = root.join("settings.json");
+
+        write_pack(&sandbox_dir, "sandbox", false, vec![], true);
+        write_pack(&external_addon, "cli_addon", false, vec!["sandbox"], false);
+        write_pack(&external_sandbox, "sandbox", true, vec![], true);
+
+        let (stack, sim) = mount_sim(std::slice::from_ref(&sandbox_dir)).unwrap();
+        let mut sim_res = SimResource {
+            sim,
+            stack,
+            pack_generation: 0,
+            rendered_map_id: "room".to_string(),
+            queued_confirm: false,
+            queued_cancel: false,
+        };
+        let mut settings = SettingsState::load_or_default(&settings_path);
+
+        let mounted_with_cli = vec![sandbox_dir.clone(), external_addon.clone()];
+        let mut mgr = ModManagerState::new(
+            packs_dir.clone(),
+            base_dir.clone(),
+            sandbox_dir.clone(),
+            &mounted_with_cli,
+        );
+        // Apply swap from [sandbox] to [sandbox, external/cli_addon], then repeat unchanged.
+        mgr.apply_to_sim(&mut sim_res, &mut settings)
+            .expect("apply external addon cleanly");
+        assert_eq!(sim_res.pack_generation, 1);
+        mgr.apply_to_sim(&mut sim_res, &mut settings)
+            .expect("unchanged re-apply preserves generation");
+        assert_eq!(sim_res.pack_generation, 1);
+
+        let expected_addon_path = canonical_or_owned(&external_addon)
+            .to_str()
+            .expect("utf-8 temp path")
+            .to_string();
+        assert_eq!(
+            settings.settings.pack_order,
+            vec!["sandbox".to_string(), expected_addon_path]
+        );
+
+        let reloaded = SettingsState::load_or_default(&settings_path);
+        let boot = boot_with_settings_or_fallback(
+            &[],
+            &packs_dir,
+            &base_dir,
+            &sandbox_dir,
+            &reloaded.settings.pack_order,
+            true,
+        )
+        .expect("reboot resolves saved external pack path");
+        assert!(boot.notice.is_none());
+        assert!(!boot.open_launcher);
+        let ids: Vec<String> = boot
+            .stack
+            .packs()
+            .iter()
+            .map(|p| p.manifest.id.clone())
+            .collect();
+        assert_eq!(ids, vec!["sandbox", "cli_addon"]);
+        assert_eq!(
+            canonical_or_owned(&boot.stack.packs()[1].root),
+            canonical_or_owned(&external_addon)
+        );
+
+        // External pack shadowing the built-in sandbox ID persists its external root path.
+        let (ext_stack, ext_sim) = mount_sim(std::slice::from_ref(&external_sandbox)).unwrap();
+        let mut ext_sim_res = SimResource {
+            sim: ext_sim,
+            stack: ext_stack,
+            pack_generation: 0,
+            rendered_map_id: "room".to_string(),
+            queued_confirm: false,
+            queued_cancel: false,
+        };
+        let mut ext_mgr = ModManagerState::new(
+            packs_dir.clone(),
+            base_dir.clone(),
+            sandbox_dir.clone(),
+            std::slice::from_ref(&external_sandbox),
+        );
+        ext_mgr
+            .apply_to_sim(&mut ext_sim_res, &mut settings)
+            .expect("persist shadowed external sandbox root");
+        let expected_ext_sandbox = canonical_or_owned(&external_sandbox)
+            .to_str()
+            .expect("utf-8 temp path")
+            .to_string();
+        assert_eq!(settings.settings.pack_order, vec![expected_ext_sandbox]);
+
+        let ext_reloaded = SettingsState::load_or_default(&settings_path);
+        let ext_boot = boot_with_settings_or_fallback(
+            &[],
+            &packs_dir,
+            &base_dir,
+            &sandbox_dir,
+            &ext_reloaded.settings.pack_order,
+            true,
+        )
+        .expect("reboot resolves external sandbox override");
+        assert!(ext_boot.notice.is_none());
+        assert!(!ext_boot.open_launcher);
+        assert_eq!(
+            canonical_or_owned(&ext_boot.stack.packs()[0].root),
+            canonical_or_owned(&external_sandbox)
+        );
 
         let _ = fs::remove_dir_all(&root);
     }
