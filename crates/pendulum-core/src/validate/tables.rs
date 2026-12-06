@@ -8,8 +8,8 @@ use pendulum_schema::{
 use crate::diagnostics::Diagnostic;
 use crate::sim::can_character_equip;
 use crate::vfs_validate::{
-    validate_ending_rules, validate_enemy_phase_cycles, validate_hdma_config,
-    validate_minigame_rules, validate_phase_trigger, validate_single_enemy_ai,
+    collect_ending_rule_errors, collect_enemy_ai_errors, collect_enemy_phase_cycle_errors,
+    collect_hdma_config_errors, collect_minigame_rule_errors, validate_phase_trigger,
 };
 
 use super::{LoadedTable, diag_at_json_key, suggest_help};
@@ -271,17 +271,17 @@ pub(super) fn validate_enemies(
                     None,
                 ));
             }
-            if let Some(hdma) = &tr.hdma_effect
-                && let Err(err) = validate_hdma_config(&format!("enemy:{enemy_id}"), hdma)
-            {
-                diags.push(diag_at_json_key(
-                    "vfs.invalid_hdma",
-                    err.to_string(),
-                    &rec.file,
-                    &rec.text,
-                    enemy_id,
-                    None,
-                ));
+            if let Some(hdma) = &tr.hdma_effect {
+                for err in collect_hdma_config_errors(&format!("enemy:{enemy_id}"), hdma) {
+                    diags.push(diag_at_json_key(
+                        "vfs.invalid_hdma",
+                        err.to_string(),
+                        &rec.file,
+                        &rec.text,
+                        enemy_id,
+                        None,
+                    ));
+                }
             }
         }
     }
@@ -291,18 +291,26 @@ pub(super) fn validate_enemies(
             .iter()
             .map(|(k, r)| (k.clone(), r.value.clone()))
             .collect();
-        if let Err(err) = validate_enemy_phase_cycles(&plain) {
-            diags.push(Diagnostic::error(
-                "vfs.invalid_enemy_phase",
-                err.to_string(),
-            ));
+        for (enemy_id, err) in collect_enemy_phase_cycle_errors(&plain) {
+            let diag = match enemies.entries.get(&enemy_id) {
+                Some(rec) => diag_at_json_key(
+                    "vfs.invalid_enemy_phase",
+                    err.to_string(),
+                    &rec.file,
+                    &rec.text,
+                    &enemy_id,
+                    None,
+                ),
+                None => Diagnostic::error("vfs.invalid_enemy_phase", err.to_string()),
+            };
+            diags.push(diag);
         }
     }
 }
 
 pub(super) fn validate_enemy_ai(enemy_ai: &LoadedTable<EnemyAiDef>, diags: &mut Vec<Diagnostic>) {
     for (ai_id, rec) in &enemy_ai.entries {
-        if let Err(err) = validate_single_enemy_ai(ai_id, &rec.value) {
+        for err in collect_enemy_ai_errors(ai_id, &rec.value) {
             diags.push(diag_at_json_key(
                 "vfs.invalid_enemy_ai",
                 err.to_string(),
@@ -431,7 +439,7 @@ pub(super) fn validate_minigames_multi(
             _ => None,
         };
 
-        if let Err(err) = validate_minigame_rules(id, &rec.value, track) {
+        for err in collect_minigame_rule_errors(id, &rec.value, track) {
             diags.push(diag_at_json_key(
                 "vfs.invalid_minigame",
                 err.to_string(),
@@ -451,7 +459,7 @@ pub(super) fn validate_endings_multi(
     diags: &mut Vec<Diagnostic>,
 ) {
     for (id, rec) in &endings.entries {
-        if let Err(err) = validate_ending_rules(id, &rec.value) {
+        for err in collect_ending_rule_errors(id, &rec.value) {
             diags.push(diag_at_json_key(
                 "vfs.invalid_ending",
                 err.to_string(),

@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -7,7 +8,9 @@ use pendulum_core::{
     WorldSim, map_def_to_tiled, scaffold_pack, tiled_to_map_def, validate_packs,
     vscode_settings_json,
 };
-use pendulum_schema::{ActorSpawn, MapDef, MapExit};
+use pendulum_schema::{
+    ActorSpawn, EnemyAiAction, EnemyAiCondition, EnemyAiDef, EnemyAiRule, MapDef, MapExit,
+};
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -745,6 +748,106 @@ fn rejects_out_of_bounds_map_spawns_exits_and_actors() {
             report.format_human()
         );
     }
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn collects_multiple_invalid_rules_within_single_enemy_ai_and_configs() {
+    let dir = temp_dir("multi-rule-errors");
+    scaffold_pack(
+        &dir,
+        &ScaffoldOptions {
+            id: "multi_rule_pack".to_string(),
+            name: "Multi Rule Pack".to_string(),
+            author: "Tester".to_string(),
+            total_conversion: true,
+            dependency: None,
+            schemas_rel_path: None,
+        },
+    )
+    .expect("scaffold baseline pack");
+
+    let mut enemy_ai = BTreeMap::new();
+    enemy_ai.insert(
+        "ai.broken_boss".to_string(),
+        EnemyAiDef {
+            turn_rules: vec![
+                EnemyAiRule {
+                    condition: EnemyAiCondition::TurnModulo {
+                        every: 0,
+                        offset: 0,
+                    },
+                    action: EnemyAiAction::ReviveMultipartPart {
+                        label: "Rebuild".to_string(),
+                        hp_pct: 0,
+                    },
+                    cooldown_turns: 0,
+                },
+                EnemyAiRule {
+                    condition: EnemyAiCondition::HpBelowPct { pct: 150 },
+                    action: EnemyAiAction::Heal {
+                        label: "Mend".to_string(),
+                        power: 10,
+                        target: Default::default(),
+                    },
+                    cooldown_turns: 0,
+                },
+            ],
+            counter_rules: vec![EnemyAiRule {
+                condition: EnemyAiCondition::HpAtOrAbovePct { pct: 120 },
+                action: EnemyAiAction::ReviveMultipartPart {
+                    label: "Restore".to_string(),
+                    hp_pct: 105,
+                },
+                cooldown_turns: 0,
+            }],
+        },
+    );
+    fs::write(
+        dir.join("data/enemy_ai.json"),
+        serde_json::to_string_pretty(&enemy_ai).unwrap(),
+    )
+    .unwrap();
+
+    fs::write(
+        dir.join("data/endings.json"),
+        r#"{
+  "ending.broken": {
+    "title": "",
+    "epilogue_lines": []
+  }
+}
+"#,
+    )
+    .unwrap();
+
+    let report = validate_packs([&dir]);
+    assert!(!report.is_ok());
+
+    let ai_errors: Vec<_> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == DiagnosticSeverity::Error && d.code == "vfs.invalid_enemy_ai")
+        .collect();
+    assert_eq!(
+        ai_errors.len(),
+        5,
+        "expected 5 vfs.invalid_enemy_ai errors across turn and counter rules, got:\n{}",
+        report.format_human()
+    );
+
+    let ending_errors: Vec<_> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == DiagnosticSeverity::Error && d.code == "vfs.invalid_ending")
+        .collect();
+    assert_eq!(
+        ending_errors.len(),
+        2,
+        "expected 2 vfs.invalid_ending errors on ending.broken, got:\n{}",
+        report.format_human()
+    );
 
     let _ = fs::remove_dir_all(&dir);
 }

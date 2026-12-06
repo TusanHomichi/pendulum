@@ -4,7 +4,7 @@ use pendulum_schema::{EraDef, MapDef, PaletteDef};
 
 use crate::diagnostics::Diagnostic;
 use crate::vfs_validate::{
-    validate_map_hdma, validate_map_mode7, validate_map_wind_hazard,
+    collect_map_hdma_errors, collect_map_mode7_errors, collect_map_wind_hazard_errors,
     validate_single_map_wind_hazard_target,
 };
 
@@ -307,16 +307,19 @@ pub(super) fn validate_maps(
                 }
             }
         }
-        for (key, res) in [
-            ("mode7", validate_map_mode7(map)),
-            ("wind_hazard", validate_map_wind_hazard(map)),
+        for (key, errs) in [
+            ("mode7", collect_map_mode7_errors(map)),
+            ("wind_hazard", collect_map_wind_hazard_errors(map)),
             (
                 "wind_hazard",
-                validate_single_map_wind_hazard_target(map, &plain_maps),
+                validate_single_map_wind_hazard_target(map, &plain_maps)
+                    .err()
+                    .into_iter()
+                    .collect(),
             ),
-            ("hdma", validate_map_hdma(map)),
+            ("hdma", collect_map_hdma_errors(map)),
         ] {
-            if let Err(err) = res {
+            for err in errs {
                 diags.push(diag_at_json_key(
                     "vfs.invalid_map_config",
                     err.to_string(),
