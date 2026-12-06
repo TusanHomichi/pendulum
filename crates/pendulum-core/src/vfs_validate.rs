@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 
 use pendulum_schema::{
     CharacterDef, EndingDef, EnemyAiAction, EnemyAiCondition, EnemyAiDef, EnemyDef,
-    EnemyPhaseTrigger, EraDef, HdmaEffectConfig, ItemDef, MapDef, MinigameDef, MinigameKind,
-    ShopDef, TechDef, TechKind,
+    EnemyPhaseTrigger, EraDef, FlagDef, HdmaEffectConfig, ItemDef, MapDef, MinigameDef,
+    MinigameKind, ShopDef, TechDef, TechKind,
 };
 
 use crate::script::{ScriptCondition, ScriptOp};
@@ -674,6 +674,7 @@ pub(crate) fn validate_minigames(
 pub(crate) fn validate_endings(
     endings: &BTreeMap<String, EndingDef>,
     characters: &BTreeMap<String, CharacterDef>,
+    flags: &BTreeMap<String, FlagDef>,
 ) -> Result<(), ContentError> {
     for (id, ending) in endings {
         let err = |reason: String| ContentError::InvalidEnding {
@@ -696,9 +697,21 @@ pub(crate) fn validate_endings(
             }
         }
         for flag in &ending.required_flags {
+            if !flags.contains_key(flag) {
+                return Err(err(format!(
+                    "required_flags references undeclared flag '{flag}'"
+                )));
+            }
             if ending.forbidden_flags.contains(flag) {
                 return Err(err(format!(
                     "flag '{flag}' appears in both required_flags and forbidden_flags"
+                )));
+            }
+        }
+        for flag in &ending.forbidden_flags {
+            if !flags.contains_key(flag) {
+                return Err(err(format!(
+                    "forbidden_flags references undeclared flag '{flag}'"
                 )));
             }
         }

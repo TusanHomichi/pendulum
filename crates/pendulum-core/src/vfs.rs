@@ -245,7 +245,7 @@ impl ContentStack {
         let dialogue = self.merge_dialogue_dir("data/dialogue")?;
 
         validate_database_tables(&characters, &enemies, &enemy_ai, &techs, &items, &shops)?;
-        validate_endings(&endings, &characters)?;
+        validate_endings(&endings, &characters, &flags)?;
 
         let mut maps = BTreeMap::new();
         for (_stem, path) in self.collect_dir_files("maps", "json")? {
@@ -1723,11 +1723,54 @@ mod tests {
             "invalid-ending-contradictory-flags",
             &[(
                 "data/endings.json",
-                r#"{"ending.bad":{"title":"End","required_flags":["win"],"forbidden_flags":["win"],"epilogue_lines":["Line"]}}"#,
+                r#"{"ending.bad":{"title":"End","required_flags":["sovereign_defeated"],"forbidden_flags":["sovereign_defeated"],"epilogue_lines":["Line"]}}"#,
             )],
         )
         .expect_err("overlapping required and forbidden flags must fail");
-        assert!(matches!(err, ContentError::InvalidEnding { .. }), "{err:?}");
+        assert!(
+            matches!(
+                err,
+                ContentError::InvalidEnding { ref reason, .. }
+                    if reason.contains("both required_flags and forbidden_flags")
+            ),
+            "{err:?}"
+        );
+
+        let err = load_with_overlay(
+            "invalid-ending-unknown-required-flag",
+            &[(
+                "data/endings.json",
+                r#"{"ending.bad":{"title":"End","required_flags":["nonexistent_required_flag"],"epilogue_lines":["Line"]}}"#,
+            )],
+        )
+        .expect_err("unknown required_flags entry must fail");
+        assert!(
+            matches!(
+                err,
+                ContentError::InvalidEnding { ref reason, .. }
+                    if reason.contains("required_flags")
+                        && reason.contains("nonexistent_required_flag")
+            ),
+            "{err:?}"
+        );
+
+        let err = load_with_overlay(
+            "invalid-ending-unknown-forbidden-flag",
+            &[(
+                "data/endings.json",
+                r#"{"ending.bad":{"title":"End","forbidden_flags":["nonexistent_forbidden_flag"],"epilogue_lines":["Line"]}}"#,
+            )],
+        )
+        .expect_err("unknown forbidden_flags entry must fail");
+        assert!(
+            matches!(
+                err,
+                ContentError::InvalidEnding { ref reason, .. }
+                    if reason.contains("forbidden_flags")
+                        && reason.contains("nonexistent_forbidden_flag")
+            ),
+            "{err:?}"
+        );
 
         let err = load_with_overlay(
             "script-missing-ending",
@@ -1744,7 +1787,7 @@ mod tests {
             &[
                 (
                     "data/endings.json",
-                    r#"{"ending.good":{"title":"Good End","epilogue_lines":["Peace returns."],"credits":["Created by Pendulum"]}}"#,
+                    r#"{"ending.good":{"title":"Good End","required_flags":["sovereign_defeated"],"forbidden_flags":["met_clockmaker"],"epilogue_lines":["Peace returns."],"credits":["Created by Pendulum"]}}"#,
                 ),
                 (
                     "scripts/clockwork_square.script",

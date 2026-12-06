@@ -98,7 +98,9 @@ impl WorldSim {
             self.clear_count = self.clear_count.saturating_add(1);
         }
 
-        self.pre_ending_music = self.active_music.clone();
+        if self.active_ending.is_none() {
+            self.pre_ending_music = self.active_music.clone();
+        }
         if let Some(track) = &def.music {
             self.active_music = Some(track.clone());
         }
@@ -172,9 +174,8 @@ impl WorldSim {
 
     /// Closes the ending overlay and restores pre-ending field music.
     pub fn dismiss_ending(&mut self) {
-        self.active_ending = None;
-        if let Some(music) = self.pre_ending_music.take() {
-            self.active_music = Some(music);
+        if self.active_ending.take().is_some() {
+            self.active_music = self.pre_ending_music.take();
         }
     }
 
@@ -814,5 +815,43 @@ mod tests {
         assert_eq!(sim.clear_count(), 2);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn dismiss_ending_restores_silent_and_active_pre_ending_music() {
+        // Silent map case: pre-ending music is None, ending replaces it with square_theme,
+        // and dismissing restores None.
+        let mut silent_db = sandbox_db();
+        let entry_map = silent_db.entry_map.clone();
+        let map = silent_db.maps.get_mut(&entry_map).expect("entry map");
+        map.music = None;
+        map.script = None;
+        silent_db.endings.insert(
+            "ending.silent_test".to_string(),
+            ending_def("Silent Map Ending", 0, &[], &[], &[], 0),
+        );
+        let mut silent_sim = WorldSim::new(silent_db).expect("boot silent sim");
+        assert_eq!(silent_sim.active_music(), None);
+        assert!(silent_sim.start_ending(Some("ending.silent_test")));
+        assert_eq!(silent_sim.active_music(), Some("square_theme"));
+        silent_sim.dismiss_ending();
+        assert_eq!(silent_sim.active_music(), None);
+
+        // Active music + idempotent double-dismiss case.
+        let mut music_db = sandbox_db();
+        let mut custom = ending_def("Custom Music Ending", 0, &[], &[], &[], 0);
+        custom.music = Some("fairground_theme".to_string());
+        music_db
+            .endings
+            .insert("ending.custom_music".to_string(), custom);
+        let mut music_sim = WorldSim::new(music_db).expect("boot music sim");
+        assert_eq!(music_sim.active_music(), Some("square_theme"));
+        assert!(music_sim.start_ending(Some("ending.custom_music")));
+        assert_eq!(music_sim.active_music(), Some("fairground_theme"));
+        music_sim.dismiss_ending();
+        assert_eq!(music_sim.active_music(), Some("square_theme"));
+        // Calling dismiss_ending again with no active ending must remain idempotent.
+        music_sim.dismiss_ending();
+        assert_eq!(music_sim.active_music(), Some("square_theme"));
     }
 }
