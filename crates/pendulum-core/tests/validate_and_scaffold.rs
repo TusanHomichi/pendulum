@@ -7,7 +7,7 @@ use pendulum_core::{
     WorldSim, map_def_to_tiled, scaffold_pack, tiled_to_map_def, validate_packs,
     vscode_settings_json,
 };
-use pendulum_schema::MapDef;
+use pendulum_schema::{ActorSpawn, MapDef, MapExit};
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -691,4 +691,60 @@ fn scaffold_pack_resolves_schema_paths_for_external_and_nested_dirs() {
     );
 
     let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn rejects_out_of_bounds_map_spawns_exits_and_actors() {
+    let dir = temp_dir("map-bounds");
+    scaffold_pack(
+        &dir,
+        &ScaffoldOptions {
+            id: "oob_pack".to_string(),
+            name: "Out of Bounds Pack".to_string(),
+            author: "Tester".to_string(),
+            total_conversion: true,
+            dependency: None,
+            schemas_rel_path: None,
+        },
+    )
+    .expect("scaffold baseline pack");
+
+    let map_path = dir.join("maps/opening_clearing.json");
+    let mut map: MapDef =
+        serde_json::from_str(&fs::read_to_string(&map_path).unwrap()).expect("parse map");
+    map.spawns[0].tile_x = map.width;
+    map.exits.push(MapExit {
+        id: "bad_exit".to_string(),
+        tile_x: map.width - 1,
+        tile_y: 0,
+        width: 2,
+        height: 1,
+        target_map: "opening_clearing".to_string(),
+        target_spawn: "start".to_string(),
+    });
+    map.actors.push(ActorSpawn {
+        id: "offscreen_npc".to_string(),
+        name: "Offscreen".to_string(),
+        sprite: "sprites/npc".to_string(),
+        tile_x: 0,
+        tile_y: map.height,
+        solid: true,
+        tint: [255, 255, 255, 255],
+    });
+    fs::write(&map_path, serde_json::to_string_pretty(&map).unwrap()).unwrap();
+
+    let report = validate_packs([&dir]);
+    assert!(!report.is_ok());
+    for code in ["vfs.invalid_spawn", "vfs.invalid_exit", "vfs.invalid_actor"] {
+        assert!(
+            report
+                .diagnostics
+                .iter()
+                .any(|d| d.severity == DiagnosticSeverity::Error && d.code == code),
+            "expected {code} error diagnostic, got:\n{}",
+            report.format_human()
+        );
+    }
+
+    let _ = fs::remove_dir_all(&dir);
 }

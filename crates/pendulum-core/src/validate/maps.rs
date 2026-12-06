@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use pendulum_schema::{EraDef, MapDef, PaletteDef};
 
@@ -127,6 +127,101 @@ pub(super) fn validate_maps(
                     &layer.name,
                     None,
                 ));
+            }
+        }
+        if map.width > 0 && map.height > 0 {
+            let mut seen_spawns: BTreeSet<&str> = BTreeSet::new();
+            for spawn in &map.spawns {
+                if !seen_spawns.insert(spawn.id.as_str()) {
+                    diags.push(diag_at_json_key(
+                        "vfs.duplicate_id",
+                        format!("map '{map_id}' defines duplicate spawn '{}'", spawn.id),
+                        &rec.file,
+                        &rec.text,
+                        &spawn.id,
+                        None,
+                    ));
+                }
+                if spawn.tile_x >= map.width || spawn.tile_y >= map.height {
+                    diags.push(diag_at_json_key(
+                        "vfs.invalid_spawn",
+                        format!(
+                            "map '{map_id}' spawn '{}' at ({}, {}) is outside map bounds ({}x{})",
+                            spawn.id, spawn.tile_x, spawn.tile_y, map.width, map.height
+                        ),
+                        &rec.file,
+                        &rec.text,
+                        &spawn.id,
+                        None,
+                    ));
+                }
+                if !matches!(spawn.facing.as_str(), "up" | "down" | "left" | "right") {
+                    let help = suggest_help(&spawn.facing, ["up", "down", "left", "right"]);
+                    diags.push(diag_at_json_key(
+                        "vfs.invalid_spawn",
+                        format!(
+                            "map '{map_id}' spawn '{}' has invalid facing '{}'",
+                            spawn.id, spawn.facing
+                        ),
+                        &rec.file,
+                        &rec.text,
+                        &spawn.facing,
+                        help,
+                    ));
+                }
+            }
+            for exit in &map.exits {
+                if exit.width == 0
+                    || exit.height == 0
+                    || usize::from(exit.tile_x).saturating_add(usize::from(exit.width))
+                        > usize::from(map.width)
+                    || usize::from(exit.tile_y).saturating_add(usize::from(exit.height))
+                        > usize::from(map.height)
+                {
+                    diags.push(diag_at_json_key(
+                        "vfs.invalid_exit",
+                        format!(
+                            "map '{map_id}' exit '{}' ({}x{} at {}, {}) is outside map bounds ({}x{})",
+                            exit.id,
+                            exit.width,
+                            exit.height,
+                            exit.tile_x,
+                            exit.tile_y,
+                            map.width,
+                            map.height
+                        ),
+                        &rec.file,
+                        &rec.text,
+                        &exit.id,
+                        None,
+                    ));
+                }
+            }
+            let mut seen_actors: BTreeSet<&str> = BTreeSet::new();
+            for actor in &map.actors {
+                if !seen_actors.insert(actor.id.as_str()) {
+                    diags.push(diag_at_json_key(
+                        "vfs.duplicate_id",
+                        format!("map '{map_id}' defines duplicate actor '{}'", actor.id),
+                        &rec.file,
+                        &rec.text,
+                        &actor.id,
+                        None,
+                    ));
+                }
+                if actor.tile_x >= map.width || actor.tile_y >= map.height {
+                    diags.push(diag_at_json_key(
+                        "vfs.invalid_actor",
+                        format!(
+                            "map '{map_id}' actor '{}' at ({}, {}) is outside map bounds ({}x{})",
+                            actor.id, actor.tile_x, actor.tile_y, map.width, map.height
+                        ),
+                        &rec.file,
+                        &rec.text,
+                        &actor.id,
+                        None,
+                    ));
+                }
             }
         }
         if eras.ok

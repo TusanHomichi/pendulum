@@ -209,34 +209,43 @@ fn run_new_pack_command(
     } else {
         "addon mod"
     };
+    let root_arg = shell_quote_arg(&outcome.root.display().to_string());
     if outcome.dependencies.is_empty() {
         Ok(format!(
-            "Created {kind} pack '{id}' in '{}' ({} files).\nNext steps:\n  pendulum validate {}\n  pendulum --pack {}",
+            "Created {kind} pack '{id}' in '{}' ({} files).\nNext steps:\n  pendulum validate {root_arg}\n  pendulum --pack {root_arg}",
             outcome.root.display(),
             outcome.files.len(),
-            outcome.root.display(),
-            outcome.root.display(),
         ))
     } else {
         let validate_deps = outcome
             .dependencies
             .iter()
-            .map(|dep| format!("packs/{dep}"))
+            .map(|dep| shell_quote_arg(&format!("packs/{dep}")))
             .collect::<Vec<_>>()
             .join(" ");
         let pack_deps = outcome
             .dependencies
             .iter()
-            .map(|dep| format!("--pack packs/{dep}"))
+            .map(|dep| format!("--pack {}", shell_quote_arg(&format!("packs/{dep}"))))
             .collect::<Vec<_>>()
             .join(" ");
         Ok(format!(
-            "Created {kind} pack '{id}' in '{}' ({} files).\nNext steps (mount dependencies first in load order):\n  pendulum validate {validate_deps} {}\n  pendulum {pack_deps} --pack {}",
+            "Created {kind} pack '{id}' in '{}' ({} files).\nNext steps (mount dependencies first in load order):\n  pendulum validate {validate_deps} {root_arg}\n  pendulum {pack_deps} --pack {root_arg}",
             outcome.root.display(),
             outcome.files.len(),
-            outcome.root.display(),
-            outcome.root.display(),
         ))
+    }
+}
+
+fn shell_quote_arg(arg: &str) -> String {
+    if !arg.is_empty()
+        && arg.chars().all(|c| {
+            c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '/' | '-' | ':' | '@' | '+' | '=')
+        })
+    {
+        arg.to_string()
+    } else {
+        format!("'{}'", arg.replace('\'', "'\\''"))
     }
 }
 
@@ -678,6 +687,68 @@ mod tests {
             run_validate_command(&[tc_dir], false).expect_err("syntax typo must fail validate");
         assert!(err_report.contains("error[script.unknown_command]"));
         assert!(err_report.contains("did you mean `say`?"));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn new_pack_shell_quotes_paths_with_spaces_and_quotes() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock after epoch")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "pendulum-cli-quote-test-{}-{nanos}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&root).unwrap();
+
+        let tc_dir = root.join("my story's pack");
+        let tc_msg = run_new_pack_command(
+            tc_dir.clone(),
+            "quoted_story".to_string(),
+            "Quoted Story".to_string(),
+            "Creator".to_string(),
+            true,
+            None,
+            None,
+        )
+        .expect("scaffold quoted TC pack");
+        let tc_quoted = format!("'{}'", tc_dir.display().to_string().replace('\'', "'\\''"));
+        assert!(
+            tc_msg.contains(&format!("  pendulum validate {tc_quoted}")),
+            "{tc_msg}"
+        );
+        assert!(
+            tc_msg.contains(&format!("  pendulum --pack {tc_quoted}")),
+            "{tc_msg}"
+        );
+
+        let addon_dir = root.join("my addon's pack");
+        let addon_msg = run_new_pack_command(
+            addon_dir.clone(),
+            "quoted_addon".to_string(),
+            "Quoted Addon".to_string(),
+            "Creator".to_string(),
+            false,
+            Some("sandbox".to_string()),
+            None,
+        )
+        .expect("scaffold quoted addon pack");
+        let addon_quoted = format!(
+            "'{}'",
+            addon_dir.display().to_string().replace('\'', "'\\''")
+        );
+        assert!(
+            addon_msg.contains(&format!("  pendulum validate packs/sandbox {addon_quoted}")),
+            "{addon_msg}"
+        );
+        assert!(
+            addon_msg.contains(&format!(
+                "  pendulum --pack packs/sandbox --pack {addon_quoted}"
+            )),
+            "{addon_msg}"
+        );
 
         let _ = fs::remove_dir_all(&root);
     }
