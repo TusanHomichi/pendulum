@@ -40,7 +40,7 @@ cargo run -p pendulum-client -- validate packs/my_story --strict
 cargo run -p pendulum-client -- --dev --pack packs/my_story
 ```
 
-Inside the running client, press `F3` to open the in-game Mod & Load-Order Manager (`--packs-dir` defaults to `packs/`), or use `--dev` (`F5` force reload, `F6` toggle auto-reload) for event-driven hot-reload while editing JSON, scripts, maps, or audio.
+Inside the running client, press `Esc` / `F1` to tune display (`Crisp Raw` / `CRT Subtle` / `CRT Classic` WGSL post-process shader, scaling, aspect ratio, fullscreen, VSync), audio, Wait/Active ATB, text speed, and keybindings; press `F4` to toggle Turbo speed; press `F3` to open the in-game Mod & Load-Order Manager (`--packs-dir` defaults to `packs/`); or launch with `--dev` (`F5` force reload, `F6` toggle auto-reload) for event-driven hot-reload while editing JSON, scripts, maps, or audio.
 
 To author or edit pack maps visually in Tiled (`.tmj`):
 

@@ -12,7 +12,7 @@ use pendulum_audio::{
     ResolvedTrack, SpcSampleSource, decode_audio_file, render_brr_sample_pcm,
     render_spc_one_shot_pcm,
 };
-use pendulum_schema::AudioSource;
+use pendulum_schema::{AudioSettings, AudioSource};
 
 use crate::settings_store::SettingsState;
 use crate::world::{SimResource, WorldSyncSet};
@@ -82,15 +82,30 @@ impl Decodable for ExternalMusicAsset {
 struct MusicPlaybackEntity;
 
 #[derive(Component)]
+struct AmbientPlaybackEntity;
+
+#[derive(Component)]
 struct SfxPlaybackEntity;
+
+#[derive(Component)]
+struct AmbientSfxPlaybackEntity;
+
+#[derive(Clone, Copy)]
+enum LoopingChannel {
+    Music,
+    Ambient,
+}
 
 #[derive(Resource, Default)]
 struct AudioPlaybackState {
     rendered_pack_generation: u64,
     active_source: Option<AudioSource>,
     active_resolved: Option<ResolvedTrack>,
+    active_ambient: Option<ResolvedTrack>,
     music_entity: Option<Entity>,
+    ambient_entity: Option<Entity>,
     last_music_gain: f32,
+    last_ambient_gain: f32,
     last_sfx_gain: f32,
     sfx_pcm_cache: BTreeMap<ResolvedSfx, Option<Handle<PcmAudioAsset>>>,
     brr_bank_cache: BTreeMap<String, Arc<[u8]>>,
@@ -108,7 +123,11 @@ impl AudioPlaybackState {
             self.sfx_pcm_cache.clear();
             self.brr_bank_cache.clear();
             self.active_resolved = None;
+            self.active_ambient = None;
             if let Some(entity) = self.music_entity.take() {
+                commands.entity(entity).despawn();
+            }
+            if let Some(entity) = self.ambient_entity.take() {
                 commands.entity(entity).despawn();
             }
         }
@@ -126,7 +145,11 @@ pub fn plugin(app: &mut App) {
         .init_resource::<AudioPlaybackState>()
         .add_systems(
             Update,
-            (sync_music_playback, drain_and_play_sfx)
+            (
+                sync_music_playback,
+                sync_ambient_playback,
+                drain_and_play_sfx,
+            )
                 .chain()
                 .after(WorldSyncSet),
         );
@@ -140,7 +163,7 @@ fn sync_music_playback(
     mut spc_assets: ResMut<Assets<SpcTrackAsset>>,
     mut ext_music_assets: ResMut<Assets<ExternalMusicAsset>>,
     mut state: ResMut<AudioPlaybackState>,
-    mut music_sinks: Query<&mut AudioSink, (With<MusicPlaybackEntity>, Without<SfxPlaybackEntity>)>,
+    mut music_sinks: Query<&mut AudioSink, With<MusicPlaybackEntity>>,
 ) {
     state.sync_pack_and_source(
         &mut commands,
@@ -174,6 +197,74 @@ fn sync_music_playback(
     }
 }
 
+fn is_ambient_sfx_id(sfx_id: &str) -> bool {
+    sfx_id.starts_with("ambient.")
+}
+
+fn resolve_active_ambient(sim_res: &SimResource, audio: &AudioSettings) -> Option<ResolvedTrack> {
+    let map_id = &sim_res.sim.current_map().id;
+    if let Some(track) = AudioRouter::resolve_ambient(&sim_res.stack, map_id, audio) {
+        return Some(track);
+    }
+    if sim_res
+        .sim
+        .wind_hazard()
+        .is_some_and(|wind| !wind.suppressed_by_flag)
+        && let Some(track) = AudioRouter::resolve_ambient(&sim_res.stack, "wind", audio)
+    {
+        return Some(track);
+    }
+    sim_res
+        .sim
+        .current_era()
+        .and_then(|era_id| AudioRouter::resolve_ambient(&sim_res.stack, era_id, audio))
+}
+
+type AmbientSinkQuery<'w, 's> = Query<
+    'w,
+    's,
+    &'static mut AudioSink,
+    Or<(With<AmbientPlaybackEntity>, With<AmbientSfxPlaybackEntity>)>,
+>;
+
+#[allow(clippy::too_many_arguments)]
+fn sync_ambient_playback(
+    mut commands: Commands,
+    sim_res: Res<SimResource>,
+    settings: Res<SettingsState>,
+    mut spc_assets: ResMut<Assets<SpcTrackAsset>>,
+    mut ext_music_assets: ResMut<Assets<ExternalMusicAsset>>,
+    mut state: ResMut<AudioPlaybackState>,
+    mut ambient_sinks: AmbientSinkQuery,
+) {
+    state.sync_pack_and_source(
+        &mut commands,
+        sim_res.pack_generation,
+        settings.settings.audio.source,
+    );
+
+    let gains = AudioRouter::gains(&settings.settings.audio);
+    let desired = resolve_active_ambient(&sim_res, &settings.settings.audio);
+
+    if desired != state.active_ambient {
+        switch_ambient_track(
+            &mut commands,
+            desired,
+            gains.ambient,
+            &mut spc_assets,
+            &mut ext_music_assets,
+            &mut state,
+        );
+    }
+
+    if (gains.ambient - state.last_ambient_gain).abs() > 1e-4 {
+        state.last_ambient_gain = gains.ambient;
+        for mut sink in &mut ambient_sinks {
+            sink.set_volume(Volume::Linear(gains.ambient));
+        }
+    }
+}
+
 fn switch_music_track(
     commands: &mut Commands,
     desired: Option<ResolvedTrack>,
@@ -182,29 +273,85 @@ fn switch_music_track(
     ext_music_assets: &mut Assets<ExternalMusicAsset>,
     state: &mut AudioPlaybackState,
 ) {
-    if let Some(prev) = state.music_entity.take() {
+    replace_looping_track(
+        commands,
+        &mut state.music_entity,
+        &mut state.active_resolved,
+        &mut state.last_music_gain,
+        desired,
+        music_gain,
+        LoopingChannel::Music,
+        spc_assets,
+        ext_music_assets,
+    );
+}
+
+fn switch_ambient_track(
+    commands: &mut Commands,
+    desired: Option<ResolvedTrack>,
+    ambient_gain: f32,
+    spc_assets: &mut Assets<SpcTrackAsset>,
+    ext_music_assets: &mut Assets<ExternalMusicAsset>,
+    state: &mut AudioPlaybackState,
+) {
+    replace_looping_track(
+        commands,
+        &mut state.ambient_entity,
+        &mut state.active_ambient,
+        &mut state.last_ambient_gain,
+        desired,
+        ambient_gain,
+        LoopingChannel::Ambient,
+        spc_assets,
+        ext_music_assets,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn replace_looping_track(
+    commands: &mut Commands,
+    slot_entity: &mut Option<Entity>,
+    slot_resolved: &mut Option<ResolvedTrack>,
+    slot_gain: &mut f32,
+    desired: Option<ResolvedTrack>,
+    gain: f32,
+    channel: LoopingChannel,
+    spc_assets: &mut Assets<SpcTrackAsset>,
+    ext_music_assets: &mut Assets<ExternalMusicAsset>,
+) {
+    if let Some(prev) = slot_entity.take() {
         commands.entity(prev).despawn();
     }
-    state.active_resolved = desired.clone();
-    state.last_music_gain = music_gain;
+    *slot_resolved = desired.clone();
+    *slot_gain = gain;
 
     if let Some(track) = desired {
         // SpcSampleSource and ExternalMusicSource already loop internally, so ONCE
         // avoids PlaybackMode::Loop's repeat_infinite().buffered() unbounded RAM growth.
-        let playback = PlaybackSettings::ONCE.with_volume(Volume::Linear(music_gain));
+        let playback = PlaybackSettings::ONCE.with_volume(Volume::Linear(gain));
         let spawned = match &track {
-            ResolvedTrack::Spc(path) => load_spc_music(path, spc_assets).map(|handle| {
-                commands
-                    .spawn((MusicPlaybackEntity, AudioPlayer(handle), playback))
-                    .id()
-            }),
-            ResolvedTrack::External(path) => load_ext_music(path, ext_music_assets).map(|handle| {
-                commands
-                    .spawn((MusicPlaybackEntity, AudioPlayer(handle), playback))
-                    .id()
-            }),
+            ResolvedTrack::Spc(path) => {
+                load_spc_music(path, spc_assets).map(|handle| match channel {
+                    LoopingChannel::Music => commands
+                        .spawn((MusicPlaybackEntity, AudioPlayer(handle), playback))
+                        .id(),
+                    LoopingChannel::Ambient => commands
+                        .spawn((AmbientPlaybackEntity, AudioPlayer(handle), playback))
+                        .id(),
+                })
+            }
+            ResolvedTrack::External(path) => {
+                load_ext_music(path, ext_music_assets).map(|handle| match channel {
+                    LoopingChannel::Music => commands
+                        .spawn((MusicPlaybackEntity, AudioPlayer(handle), playback))
+                        .id(),
+                    LoopingChannel::Ambient => commands
+                        .spawn((AmbientPlaybackEntity, AudioPlayer(handle), playback))
+                        .id(),
+                })
+            }
         };
-        state.music_entity = spawned;
+        *slot_entity = spawned;
     }
 }
 
@@ -215,7 +362,7 @@ fn drain_and_play_sfx(
     settings: Res<SettingsState>,
     mut pcm_assets: ResMut<Assets<PcmAudioAsset>>,
     mut state: ResMut<AudioPlaybackState>,
-    mut sfx_sinks: Query<&mut AudioSink, (With<SfxPlaybackEntity>, Without<MusicPlaybackEntity>)>,
+    mut sfx_sinks: Query<&mut AudioSink, With<SfxPlaybackEntity>>,
 ) {
     state.sync_pack_and_source(
         &mut commands,
@@ -239,11 +386,19 @@ fn drain_and_play_sfx(
             continue;
         };
         if let Some(handle) = load_or_cache_sfx(&resolved, &mut pcm_assets, &mut state) {
-            commands.spawn((
-                SfxPlaybackEntity,
-                AudioPlayer(handle),
-                PlaybackSettings::DESPAWN.with_volume(Volume::Linear(gains.sfx)),
-            ));
+            if is_ambient_sfx_id(&sfx_id) {
+                commands.spawn((
+                    AmbientSfxPlaybackEntity,
+                    AudioPlayer(handle),
+                    PlaybackSettings::DESPAWN.with_volume(Volume::Linear(gains.ambient)),
+                ));
+            } else {
+                commands.spawn((
+                    SfxPlaybackEntity,
+                    AudioPlayer(handle),
+                    PlaybackSettings::DESPAWN.with_volume(Volume::Linear(gains.sfx)),
+                ));
+            }
         }
     }
 }
@@ -426,11 +581,14 @@ mod tests {
     fn audio_playback_state_invalidates_caches_on_pack_and_source_changes() {
         let mut world = World::new();
         let entity = world.spawn_empty().id();
+        let ambient_entity = world.spawn_empty().id();
         let mut state = AudioPlaybackState {
             rendered_pack_generation: 0,
             active_source: Some(AudioSource::AuthenticSpc),
             active_resolved: Some(ResolvedTrack::Spc(PathBuf::from("a.spc"))),
+            active_ambient: Some(ResolvedTrack::Spc(PathBuf::from("wind.spc"))),
             music_entity: Some(entity),
+            ambient_entity: Some(ambient_entity),
             ..default()
         };
         state
@@ -448,6 +606,7 @@ mod tests {
         assert!(state.sfx_pcm_cache.is_empty());
         assert_eq!(state.brr_bank_cache.len(), 1);
         assert!(world.get_entity(entity).is_ok());
+        assert!(world.get_entity(ambient_entity).is_ok());
 
         {
             let mut commands = world.commands();
@@ -457,8 +616,194 @@ mod tests {
         assert!(state.sfx_pcm_cache.is_empty());
         assert!(state.brr_bank_cache.is_empty());
         assert!(state.active_resolved.is_none());
+        assert!(state.active_ambient.is_none());
         assert!(state.music_entity.is_none());
+        assert!(state.ambient_entity.is_none());
         assert!(world.get_entity(entity).is_err());
+        assert!(world.get_entity(ambient_entity).is_err());
+    }
+
+    #[test]
+    fn ambient_playback_resolves_map_wind_era_and_routes_ambient_gain() {
+        use pendulum_core::{ContentStack, WorldSim};
+        use pendulum_schema::{EraDef, MapDef, MapKind, MapSpawn, PackManifest, WindHazardConfig};
+
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock after epoch")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("pendulum-ambient-test-{nanos}"));
+        fs::create_dir_all(root.join("maps")).unwrap();
+        fs::create_dir_all(root.join("data")).unwrap();
+        fs::create_dir_all(root.join("assets/audio/ambient")).unwrap();
+
+        let manifest = PackManifest {
+            id: "amb_test".to_string(),
+            name: "Ambient Test".to_string(),
+            version: "0.1.0".to_string(),
+            author: "Tester".to_string(),
+            description: String::new(),
+            schema_version: 1,
+            replaces_base: false,
+            dependencies: Vec::new(),
+            entry_map: Some("ridge".to_string()),
+            entry_spawn: Some("start".to_string()),
+        };
+        fs::write(
+            root.join("pack.json"),
+            serde_json::to_string_pretty(&manifest).unwrap(),
+        )
+        .unwrap();
+
+        let mut eras = BTreeMap::new();
+        eras.insert(
+            "antiquity".to_string(),
+            EraDef {
+                name: "Antiquity".to_string(),
+                year_label: "12000 B.C.".to_string(),
+                overworld_map: "ridge".to_string(),
+                default_spawn: Some("start".to_string()),
+                unlock_flag: None,
+                sort_order: 0,
+            },
+        );
+        fs::write(
+            root.join("data/eras.json"),
+            serde_json::to_string_pretty(&eras).unwrap(),
+        )
+        .unwrap();
+
+        let ridge = MapDef {
+            id: "ridge".to_string(),
+            name: "Wind Ridge".to_string(),
+            width: 2,
+            height: 2,
+            tile_size: 16,
+            kind: MapKind::Interior,
+            era: Some("antiquity".to_string()),
+            mode7: None,
+            wind_hazard: Some(WindHazardConfig::default()),
+            hdma: None,
+            tileset: None,
+            palette: None,
+            music: None,
+            script: None,
+            layers: Vec::new(),
+            collision: vec![false; 4],
+            spawns: vec![MapSpawn {
+                id: "start".to_string(),
+                tile_x: 0,
+                tile_y: 0,
+                facing: "down".to_string(),
+            }],
+            exits: Vec::new(),
+            actors: Vec::new(),
+        };
+        fs::write(
+            root.join("maps/ridge.json"),
+            serde_json::to_string_pretty(&ridge).unwrap(),
+        )
+        .unwrap();
+
+        let wav_bytes =
+            pendulum_audio::sandbox_synth::encode_wav_pcm16_mono(&[1_000, -1_000], 22_050);
+        let era_wav = root.join("assets/audio/ambient/antiquity.wav");
+        let wind_wav = root.join("assets/audio/ambient/wind.wav");
+        let map_wav = root.join("assets/audio/ambient/ridge.wav");
+        fs::write(&era_wav, &wav_bytes).unwrap();
+        fs::write(&wind_wav, &wav_bytes).unwrap();
+        fs::write(&map_wav, &wav_bytes).unwrap();
+
+        let stack = ContentStack::mount(std::slice::from_ref(&root)).unwrap();
+        let db = stack.load_database().unwrap();
+        let sim = WorldSim::new(db).unwrap();
+        let sim_res = SimResource {
+            sim,
+            stack,
+            pack_generation: 0,
+            rendered_map_id: String::new(),
+            queued_confirm: false,
+            queued_cancel: false,
+        };
+        let audio_settings = AudioSettings {
+            master_volume: 50,
+            ambient_volume: 40,
+            ..AudioSettings::default()
+        };
+        assert!((AudioRouter::gains(&audio_settings).ambient - 0.2).abs() < 1e-6);
+
+        // Precedence: map ID > active wind hazard ("wind") > era ID.
+        assert_eq!(
+            resolve_active_ambient(&sim_res, &audio_settings),
+            Some(ResolvedTrack::External(map_wav.clone()))
+        );
+        fs::remove_file(&map_wav).unwrap();
+        assert_eq!(
+            resolve_active_ambient(&sim_res, &audio_settings),
+            Some(ResolvedTrack::External(wind_wav.clone()))
+        );
+        fs::remove_file(&wind_wav).unwrap();
+        assert_eq!(
+            resolve_active_ambient(&sim_res, &audio_settings),
+            Some(ResolvedTrack::External(era_wav.clone()))
+        );
+        assert!(is_ambient_sfx_id("ambient.gust"));
+        assert!(!is_ambient_sfx_id("sfx.cursor"));
+
+        // Removing the current ambient track cleans up spawned AmbientPlaybackEntity & asset handle.
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<SpcTrackAsset>()
+            .init_asset::<ExternalMusicAsset>()
+            .init_resource::<AudioPlaybackState>();
+        {
+            let world = app.world_mut();
+            world.resource_scope(|world, mut spc_assets: Mut<Assets<SpcTrackAsset>>| {
+                world.resource_scope(|world, mut ext_assets: Mut<Assets<ExternalMusicAsset>>| {
+                    world.resource_scope(|world, mut state: Mut<AudioPlaybackState>| {
+                        let mut commands = world.commands();
+                        switch_ambient_track(
+                            &mut commands,
+                            Some(ResolvedTrack::External(era_wav)),
+                            0.2,
+                            &mut spc_assets,
+                            &mut ext_assets,
+                            &mut state,
+                        );
+                    });
+                });
+            });
+            app.update();
+        }
+        assert_eq!(
+            app.world().resource::<Assets<ExternalMusicAsset>>().len(),
+            1
+        );
+        {
+            let world = app.world_mut();
+            world.resource_scope(|world, mut spc_assets: Mut<Assets<SpcTrackAsset>>| {
+                world.resource_scope(|world, mut ext_assets: Mut<Assets<ExternalMusicAsset>>| {
+                    world.resource_scope(|world, mut state: Mut<AudioPlaybackState>| {
+                        let mut commands = world.commands();
+                        switch_ambient_track(
+                            &mut commands,
+                            None,
+                            0.0,
+                            &mut spc_assets,
+                            &mut ext_assets,
+                            &mut state,
+                        );
+                    });
+                });
+            });
+            app.update();
+        }
+        assert_eq!(
+            app.world().resource::<Assets<ExternalMusicAsset>>().len(),
+            0
+        );
+
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

@@ -1,7 +1,8 @@
 use bevy::prelude::*;
 use pendulum_core::{ActiveTimedReflex, ReflexJudgment, ReflexPhase, WindHazardState, WindPhase};
-use pendulum_schema::FontStyle;
+use pendulum_schema::{FontStyle, InputBindings};
 
+use crate::input_map::{cancel_hint_label, confirm_full_hint_label, confirm_hint_label};
 use crate::launcher::LauncherState;
 use crate::settings_store::SettingsState;
 use crate::world::SimResource;
@@ -32,7 +33,9 @@ pub fn plugin(app: &mut App) {
 pub(crate) fn format_reflex_minigame_panel(
     reflex: &ActiveTimedReflex,
     item_label: Option<&str>,
+    bindings: &InputBindings,
 ) -> (String, String) {
+    let cancel_key = cancel_hint_label(bindings);
     match &reflex.phase {
         ReflexPhase::Active => {
             const SLOTS: usize = 21;
@@ -71,8 +74,9 @@ pub(crate) fn format_reflex_minigame_panel(
                 None => "Strike when the needle crosses '*'!".to_string(),
             };
             let secs = f32::from(reflex.round_ticks_remaining) / 60.0;
+            let confirm_full = confirm_full_hint_label(bindings);
             let body = format!(
-                "Round {}/{}  |  Score: {} / {}  |  Streak: {}  |  Timer: {secs:.1}s\n\nMeter:  {meter}\n{last_line}\n\n[Z / Enter / Space] Strike Bell    [X] Forfeit",
+                "Round {}/{}  |  Score: {} / {}  |  Streak: {}  |  Timer: {secs:.1}s\n\nMeter:  {meter}\n{last_line}\n\n[{confirm_full}] Strike Bell    [{cancel_key}] Forfeit",
                 reflex.round.saturating_add(1).min(reflex.total_rounds),
                 reflex.total_rounds,
                 reflex.score,
@@ -95,8 +99,12 @@ pub(crate) fn format_reflex_minigame_panel(
             } else {
                 format!("Prizes: {}", rewards.join(", "))
             };
+            let continue_hint = format!(
+                "{} / {cancel_key}",
+                confirm_hint_label(bindings).replace('/', " / ")
+            );
             let body = format!(
-                "{}\nFinal Score: {} / {}  |  {reward_line}\n\n[Z / Enter / X] Continue",
+                "{}\nFinal Score: {} / {}  |  {reward_line}\n\n[{continue_hint}] Continue",
                 result.summary, reflex.score, reflex.target_score
             );
             (format!("{} — Complete", reflex.name), body)
@@ -261,7 +269,7 @@ fn sync_reflex_minigame_panel(
             .and_then(|(id, _)| sim_res.sim.db().items.get(id).map(|def| def.name.as_str())),
         ReflexPhase::Active => None,
     };
-    let (title, body) = format_reflex_minigame_panel(reflex, item_label);
+    let (title, body) = format_reflex_minigame_panel(reflex, item_label, &settings.settings.input);
     let (title_px, body_px) = match settings.settings.graphics.font_style {
         FontStyle::ClassicPixel => (17.0, 14.0),
         FontStyle::ModernHd => (20.0, 16.0),
@@ -411,11 +419,29 @@ mod tests {
         let mut sim = pendulum_core::WorldSim::new(db).expect("boot sim");
         assert!(sim.start_minigame("mg.bell"));
         let active_reflex = sim.active_timed_reflex().expect("active reflex");
-        let (title, body) = format_reflex_minigame_panel(active_reflex, None);
+        let defaults = InputBindings::default();
+        let (title, body) = format_reflex_minigame_panel(active_reflex, None, &defaults);
         assert_eq!(title, "Pendulum Bell");
         assert!(body.contains("Round 1/3"), "{body}");
         assert!(body.contains("Score: 0 / 200"), "{body}");
         assert!(body.contains("Meter:  ["), "{body}");
+
+        let mut rebound = InputBindings::default();
+        crate::input_map::assign_binding(
+            &mut rebound,
+            crate::input_map::RebindAction::Confirm,
+            KeyCode::KeyJ,
+        )
+        .unwrap();
+        crate::input_map::assign_binding(
+            &mut rebound,
+            crate::input_map::RebindAction::Cancel,
+            KeyCode::KeyQ,
+        )
+        .unwrap();
+        let (_, rbody) = format_reflex_minigame_panel(active_reflex, None, &rebound);
+        assert!(rbody.contains("[Q] Forfeit"), "{rbody}");
+        assert!(!rbody.contains("[X] Forfeit"), "{rbody}");
 
         let mut finished = active_reflex.clone();
         finished.phase = ReflexPhase::Finished(MinigameResult {
@@ -425,9 +451,12 @@ mod tests {
             item_awarded: Some(("item.ether".to_string(), 1)),
         });
         finished.score = 300;
-        let (ftitle, fbody) = format_reflex_minigame_panel(&finished, Some("Aether Phial"));
+        let (ftitle, fbody) =
+            format_reflex_minigame_panel(&finished, Some("Aether Phial"), &defaults);
         assert_eq!(ftitle, "Pendulum Bell — Complete");
         assert!(fbody.contains("+50 GP"), "{fbody}");
         assert!(fbody.contains("+1x Aether Phial"), "{fbody}");
+        let (_, rfbody) = format_reflex_minigame_panel(&finished, Some("Aether Phial"), &rebound);
+        assert!(rfbody.contains("[J / Enter / Q] Continue"), "{rfbody}");
     }
 }

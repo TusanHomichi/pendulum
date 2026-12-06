@@ -1,18 +1,28 @@
 use std::path::PathBuf;
 
-use bevy::camera::{ScalingMode, Viewport};
+use bevy::camera::visibility::RenderLayers;
+use bevy::camera::{RenderTarget, ScalingMode, Viewport};
 use bevy::prelude::*;
-use bevy::window::PrimaryWindow;
+use bevy::window::{MonitorSelection, PresentMode, PrimaryWindow, WindowMode};
 use pendulum_core::{
-    BattleCombatant, BattleMenuFocus, CombatantSide, ContentStack, InputFrame, WorldSim,
-    clamp_camera, compute_viewport,
+    BattleCombatant, BattleMenuFocus, BattleMode, CombatantSide, ContentStack, InputFrame,
+    WorldSim, clamp_camera, compute_viewport,
 };
 use pendulum_schema::FramePacing;
 
+use crate::crt_overlay::{ActiveViewportMetrics, SceneRenderTarget, WORLD_RENDER_LAYER};
+use crate::input_map::{cancel_just_pressed, confirm_just_pressed};
 use crate::launcher::{LauncherInputSet, LauncherState};
 use crate::menu_state::FieldMenuState;
 use crate::mod_manager::ModManagerState;
 use crate::settings_store::SettingsState;
+use crate::ui::DialogueRevealState;
+
+/// Global turbo / fast-forward toggle (`F4`), stepping simulation by `turbo_multiplier` per tick.
+#[derive(Resource, Debug, Default, Clone, Copy)]
+pub struct TurboState {
+    pub active: bool,
+}
 
 /// Ordering set for world/camera/combatant transform sync before PPU parallax & sprite animation updates.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
@@ -128,18 +138,30 @@ pub fn plugin(app: &mut App) {
         );
 }
 
-fn setup_camera(mut commands: Commands) {
-    commands.spawn((
-        MainCamera,
-        Camera2d,
-        Projection::Orthographic(OrthographicProjection {
-            scaling_mode: ScalingMode::Fixed {
-                width: 256.0,
-                height: 224.0,
-            },
-            ..OrthographicProjection::default_2d()
-        }),
-    ));
+fn setup_camera(mut commands: Commands, scene_rt: Option<Res<SceneRenderTarget>>) {
+    let camera = Camera {
+        order: 0,
+        ..default()
+    };
+    let projection = Projection::Orthographic(OrthographicProjection {
+        scaling_mode: ScalingMode::Fixed {
+            width: 256.0,
+            height: 224.0,
+        },
+        ..OrthographicProjection::default_2d()
+    });
+    if let Some(rt) = scene_rt {
+        commands.spawn((
+            MainCamera,
+            Camera2d,
+            camera,
+            RenderTarget::Image(rt.image.clone().into()),
+            RenderLayers::layer(WORLD_RENDER_LAYER),
+            projection,
+        ));
+    } else {
+        commands.spawn((MainCamera, Camera2d, camera, projection));
+    }
 }
 
 fn setup_screen_fade(mut commands: Commands) {
@@ -157,11 +179,14 @@ fn setup_screen_fade(mut commands: Commands) {
     ));
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn capture_discrete_input(
     keys: Res<ButtonInput<KeyCode>>,
     settings: Res<SettingsState>,
     launcher: Res<LauncherState>,
     mod_manager: Option<Res<ModManagerState>>,
+    mut turbo: Option<ResMut<TurboState>>,
+    mut dialogue_reveal: Option<ResMut<DialogueRevealState>>,
     mut menu: ResMut<FieldMenuState>,
     mut sim_res: ResMut<SimResource>,
 ) {
@@ -175,25 +200,50 @@ pub(crate) fn capture_discrete_input(
     {
         return;
     }
-    if keys.just_pressed(KeyCode::KeyZ)
-        || keys.just_pressed(KeyCode::Enter)
-        || keys.just_pressed(KeyCode::Space)
+
+    if keys.just_pressed(KeyCode::F4)
+        && let Some(turbo_state) = turbo.as_deref_mut()
     {
+        turbo_state.active = !turbo_state.active;
+    }
+
+    if confirm_just_pressed(&keys, &settings.settings.input) {
+        if let Some(dialogue) = sim_res.sim.active_dialogue()
+            && let Some(reveal) = dialogue_reveal.as_deref_mut()
+        {
+            reveal.sync_with_dialogue(Some(dialogue), settings.settings.gameplay.text_speed);
+            if !reveal.is_complete() {
+                reveal.complete_now();
+                return;
+            }
+        }
         sim_res.queued_confirm = true;
     }
-    if keys.just_pressed(KeyCode::KeyX) || keys.just_pressed(KeyCode::Backspace) {
+    if cancel_just_pressed(&keys, &settings.settings.input) {
         sim_res.queued_cancel = true;
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn step_simulation(
     keys: Res<ButtonInput<KeyCode>>,
     settings: Res<SettingsState>,
     launcher: Res<LauncherState>,
     mod_manager: Option<Res<ModManagerState>>,
+    turbo: Option<Res<TurboState>>,
+    mut dialogue_reveal: Option<ResMut<DialogueRevealState>>,
     menu: Res<FieldMenuState>,
     mut sim_res: ResMut<SimResource>,
 ) {
+    let target_battle_mode = if settings.settings.gameplay.wait_mode_atb {
+        BattleMode::Wait
+    } else {
+        BattleMode::Active
+    };
+    if sim_res.sim.battle_mode() != target_battle_mode {
+        sim_res.sim.set_battle_mode(target_battle_mode);
+    }
+
     if settings.menu_open
         || launcher.open
         || mod_manager.as_ref().is_some_and(|m| m.open)
@@ -230,12 +280,29 @@ fn step_simulation(
     sim_res.queued_confirm = false;
     sim_res.queued_cancel = false;
 
-    sim_res.sim.tick(InputFrame {
-        move_x,
-        move_y,
-        confirm_pressed,
-        cancel_pressed,
-    });
+    let steps = if turbo.as_ref().is_some_and(|t| t.active)
+        && sim_res.sim.active_dialogue().is_none()
+        && sim_res.sim.active_choice().is_none()
+    {
+        usize::from(settings.settings.gameplay.turbo_multiplier.clamp(2, 4))
+    } else {
+        1
+    };
+
+    for step_idx in 0..steps {
+        sim_res.sim.tick(InputFrame {
+            move_x,
+            move_y,
+            confirm_pressed: step_idx == 0 && confirm_pressed,
+            cancel_pressed: step_idx == 0 && cancel_pressed,
+        });
+        if let Some(reveal) = dialogue_reveal.as_deref_mut() {
+            reveal.advance_tick(
+                sim_res.sim.active_dialogue(),
+                settings.settings.gameplay.text_speed,
+            );
+        }
+    }
 }
 
 fn sync_map_if_changed(
@@ -536,7 +603,9 @@ fn sync_entities_and_camera(
     fixed_time: Res<Time<Fixed>>,
     settings: Res<SettingsState>,
     sim_res: Res<SimResource>,
-    window_q: Query<&Window, With<PrimaryWindow>>,
+    scene_rt: Option<Res<SceneRenderTarget>>,
+    mut active_viewport: Option<ResMut<ActiveViewportMetrics>>,
+    mut window_q: Query<&mut Window, With<PrimaryWindow>>,
     mut player_q: PlayerTransformQuery,
     mut actor_q: ActorTransformQuery,
     mut follower_q: FollowerTransformQuery,
@@ -605,9 +674,26 @@ fn sync_entities_and_camera(
         *vis = visibility_for(fade_alpha > 0.001);
     }
 
-    let Ok(window) = window_q.single() else {
+    let Ok(mut window) = window_q.single_mut() else {
         return;
     };
+    let target_mode = if settings.settings.graphics.fullscreen {
+        WindowMode::BorderlessFullscreen(MonitorSelection::Current)
+    } else {
+        WindowMode::Windowed
+    };
+    if window.mode != target_mode {
+        window.mode = target_mode;
+    }
+    let target_present = if settings.settings.graphics.vsync {
+        PresentMode::AutoVsync
+    } else {
+        PresentMode::AutoNoVsync
+    };
+    if window.present_mode != target_present {
+        window.present_mode = target_present;
+    }
+
     let Ok((mut camera, mut projection, mut cam_tf)) = camera_q.single_mut() else {
         return;
     };
@@ -622,12 +708,19 @@ fn sync_entities_and_camera(
         settings.settings.graphics.aspect_mode,
         settings.settings.graphics.scaling,
     );
+    if let Some(vp) = active_viewport.as_deref_mut() {
+        vp.metrics = metrics;
+    }
 
-    camera.viewport = Some(Viewport {
-        physical_position: UVec2::new(metrics.output_rect.x, metrics.output_rect.y),
-        physical_size: UVec2::new(metrics.output_rect.width, metrics.output_rect.height),
-        ..default()
-    });
+    if scene_rt.is_some() {
+        camera.viewport = None;
+    } else {
+        camera.viewport = Some(Viewport {
+            physical_position: UVec2::new(metrics.output_rect.x, metrics.output_rect.y),
+            physical_size: UVec2::new(metrics.output_rect.width, metrics.output_rect.height),
+            ..default()
+        });
+    }
 
     if let Projection::Orthographic(ortho) = &mut *projection {
         ortho.scaling_mode = ScalingMode::Fixed {
