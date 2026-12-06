@@ -176,6 +176,15 @@ pub fn settings_just_pressed(keys: &ButtonInput<KeyCode>, bindings: &InputBindin
     keys.just_pressed(p[3]) || keys.just_pressed(KeyCode::F1)
 }
 
+/// Returns `true` when `Escape` is pressed and not bound as primary key for Confirm, Cancel, or Menu.
+pub fn escape_dismiss_just_pressed(keys: &ButtonInput<KeyCode>, bindings: &InputBindings) -> bool {
+    let p = primary_keys(bindings);
+    p[0] != KeyCode::Escape
+        && p[1] != KeyCode::Escape
+        && p[2] != KeyCode::Escape
+        && keys.just_pressed(KeyCode::Escape)
+}
+
 fn binding_slot_mut(bindings: &mut InputBindings, action: RebindAction) -> &mut String {
     match action {
         RebindAction::Confirm => &mut bindings.confirm,
@@ -297,5 +306,24 @@ mod tests {
         reset_default_bindings(&mut bindings);
         assert_eq!(bindings.confirm, "KeyZ");
         assert_eq!(bindings.cancel, "KeyX");
+    }
+
+    #[test]
+    fn escape_dismiss_respects_rebound_actions() {
+        let esc = press(KeyCode::Escape);
+        let mut bindings = InputBindings::default();
+        assert!(escape_dismiss_just_pressed(&esc, &bindings));
+
+        assign_binding(&mut bindings, RebindAction::Confirm, KeyCode::Escape).unwrap();
+        assert!(!escape_dismiss_just_pressed(&esc, &bindings));
+        assert!(confirm_just_pressed(&esc, &bindings));
+
+        assign_binding(&mut bindings, RebindAction::Cancel, KeyCode::Escape).unwrap();
+        assert!(!escape_dismiss_just_pressed(&esc, &bindings));
+        assert!(cancel_just_pressed(&esc, &bindings));
+
+        assign_binding(&mut bindings, RebindAction::Menu, KeyCode::Escape).unwrap();
+        assert!(!escape_dismiss_just_pressed(&esc, &bindings));
+        assert!(menu_just_pressed(&esc, &bindings));
     }
 }

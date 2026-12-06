@@ -1,7 +1,10 @@
 use bevy::prelude::*;
 use pendulum_schema::{FontStyle, InputBindings};
 
-use crate::input_map::{cancel_just_pressed, confirm_just_pressed, menu_just_pressed};
+use crate::input_map::{
+    cancel_just_pressed, confirm_just_pressed, escape_dismiss_just_pressed, menu_just_pressed,
+    settings_just_pressed,
+};
 use crate::launcher::{LauncherInputSet, LauncherState};
 use crate::menu_render::{render_field_menu, render_shop_overlay};
 use crate::menu_state::{FieldMenuState, ShopTab, ShopUiState};
@@ -187,12 +190,21 @@ fn handle_menu_and_shop_input(
     }
 
     menu.mark_world_input_locked();
-    if keys.just_pressed(KeyCode::Escape) {
+    if settings_just_pressed(&keys, &settings.settings.input) {
+        menu.mark_escape_locked();
+    }
+    if escape_dismiss_just_pressed(&keys, &settings.settings.input) {
         menu.close(true);
         return;
     }
 
-    if keys.just_pressed(KeyCode::KeyQ) || keys.just_pressed(KeyCode::BracketLeft) {
+    if confirm_just_pressed(&keys, &settings.settings.input) {
+        if menu.confirm(&mut sim_res.sim) {
+            sim_res.rendered_map_id.clear();
+        }
+    } else if cancel_just_pressed(&keys, &settings.settings.input) {
+        menu.cancel();
+    } else if keys.just_pressed(KeyCode::KeyQ) || keys.just_pressed(KeyCode::BracketLeft) {
         menu.switch_tab(-1);
     } else if keys.just_pressed(KeyCode::KeyE) || keys.just_pressed(KeyCode::BracketRight) {
         menu.switch_tab(1);
@@ -204,12 +216,6 @@ fn handle_menu_and_shop_input(
         menu.move_horizontal(-1, &sim_res.sim);
     } else if keys.just_pressed(KeyCode::ArrowRight) || keys.just_pressed(KeyCode::KeyD) {
         menu.move_horizontal(1, &sim_res.sim);
-    } else if confirm_just_pressed(&keys, &settings.settings.input) {
-        if menu.confirm(&mut sim_res.sim) {
-            sim_res.rendered_map_id.clear();
-        }
-    } else if cancel_just_pressed(&keys, &settings.settings.input) {
-        menu.cancel();
     }
 }
 
@@ -220,17 +226,20 @@ fn handle_shop_keys(
     shop_ui: &mut ShopUiState,
     sim_res: &mut SimResource,
 ) {
-    if keys.just_pressed(KeyCode::Escape) {
+    if settings_just_pressed(keys, bindings) {
+        menu.mark_escape_locked();
+    }
+    if escape_dismiss_just_pressed(keys, bindings) {
         sim_res.sim.close_shop();
         menu.mark_escape_locked();
         return;
     }
-    if cancel_just_pressed(keys, bindings) {
-        sim_res.sim.close_shop();
-        return;
-    }
 
-    if keys.just_pressed(KeyCode::ArrowLeft) || keys.just_pressed(KeyCode::KeyA) {
+    if confirm_just_pressed(keys, bindings) {
+        shop_ui.confirm(&mut sim_res.sim);
+    } else if cancel_just_pressed(keys, bindings) {
+        sim_res.sim.close_shop();
+    } else if keys.just_pressed(KeyCode::ArrowLeft) || keys.just_pressed(KeyCode::KeyA) {
         shop_ui.switch_tab(ShopTab::Buy);
     } else if keys.just_pressed(KeyCode::ArrowRight) || keys.just_pressed(KeyCode::KeyD) {
         shop_ui.switch_tab(ShopTab::Sell);
@@ -238,8 +247,6 @@ fn handle_shop_keys(
         shop_ui.move_selection(-1, &sim_res.sim);
     } else if keys.just_pressed(KeyCode::ArrowDown) || keys.just_pressed(KeyCode::KeyS) {
         shop_ui.move_selection(1, &sim_res.sim);
-    } else if confirm_just_pressed(keys, bindings) {
-        shop_ui.confirm(&mut sim_res.sim);
     }
 }
 
@@ -343,5 +350,111 @@ fn sync_menu_and_shop_overlays(
         } else {
             Visibility::Hidden
         };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    use pendulum_core::{ContentStack, WorldSim};
+
+    use crate::input_map::{RebindAction, assign_binding};
+
+    use super::*;
+
+    #[test]
+    fn escape_bound_confirm_confirms_instead_of_closing_menu_and_shop() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock after epoch")
+            .as_nanos();
+        let temp_root = std::env::temp_dir().join(format!(
+            "pendulum-menu-escape-test-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&temp_root).expect("create temp dir");
+
+        let sandbox_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join("packs/sandbox");
+        let stack = ContentStack::mount([&sandbox_dir]).expect("mount sandbox");
+        let db = stack.load_database().expect("load sandbox");
+        let mut sim = WorldSim::new(db).expect("boot sandbox sim");
+        let mut save = sim.to_save_data();
+        save.gold = 100;
+        sim.restore_save(&save).unwrap();
+
+        let mut settings = SettingsState::load_or_default(temp_root.join("settings.json"));
+        assign_binding(
+            &mut settings.settings.input,
+            RebindAction::Confirm,
+            KeyCode::Escape,
+        )
+        .expect("rebind Confirm to Escape");
+
+        let mut menu = FieldMenuState::new(temp_root.join("saves"));
+        menu.open_default();
+        menu.switch_tab(1); // Equip tab -> at_tab_root() == true
+
+        let mut app = App::new();
+        app.insert_resource(ButtonInput::<KeyCode>::default())
+            .insert_resource(LauncherState::new(
+                false,
+                temp_root.join("base"),
+                sandbox_dir,
+                temp_root.join("roms"),
+            ))
+            .insert_resource(settings)
+            .insert_resource(menu)
+            .insert_resource(ShopUiState::default())
+            .insert_resource(SimResource {
+                sim,
+                stack,
+                pack_generation: 0,
+                rendered_map_id: "clockwork_square".to_string(),
+                queued_confirm: false,
+                queued_cancel: false,
+            })
+            .add_systems(Update, handle_menu_and_shop_input);
+
+        let press_esc = |app: &mut App| {
+            let mut keys = ButtonInput::<KeyCode>::default();
+            keys.press(KeyCode::Escape);
+            app.insert_resource(keys);
+            app.update();
+        };
+
+        // 1. Inside field menu, Escape confirms into Equip slot selection rather than closing menu.
+        press_esc(&mut app);
+        {
+            let menu = app.world().resource::<FieldMenuState>();
+            assert!(menu.open);
+            assert!(
+                !menu.at_tab_root(),
+                "Escape bound to Confirm must drill into Equip slot instead of closing menu"
+            );
+        }
+
+        // 2. Inside active shop, Escape buys item.tonic rather than closing shop.
+        {
+            let mut menu = app.world_mut().resource_mut::<FieldMenuState>();
+            menu.close(false);
+            let mut sim_res = app.world_mut().resource_mut::<SimResource>();
+            sim_res
+                .sim
+                .open_shop("shop.clockwork_armory")
+                .expect("open sandbox armory");
+        }
+        press_esc(&mut app);
+        {
+            let sim_res = app.world().resource::<SimResource>();
+            assert!(sim_res.sim.active_shop().is_some());
+            assert_eq!(sim_res.sim.gold(), 90);
+            assert_eq!(sim_res.sim.item_count("item.tonic"), 1);
+        }
+
+        let _ = std::fs::remove_dir_all(&temp_root);
     }
 }
