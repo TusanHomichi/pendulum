@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use pendulum_schema::{ActorSpawn, LandingZone, MapExit, MapSpawn, TileZone};
 
 use super::import::{get_bool_prop, get_non_empty_string_prop};
@@ -11,6 +13,28 @@ pub(super) struct ParsedObjects {
     pub(super) landing_zones: Option<Vec<LandingZone>>,
     pub(super) wind_shelters: Option<Vec<TileZone>>,
     pub(super) wind_slips: Option<Vec<TileZone>>,
+    seen_spawn_ids: BTreeSet<String>,
+    seen_exit_ids: BTreeSet<String>,
+    seen_actor_ids: BTreeSet<String>,
+    seen_landing_zone_ids: BTreeSet<String>,
+    seen_wind_shelter_ids: BTreeSet<String>,
+    seen_wind_slip_ids: BTreeSet<String>,
+}
+
+fn register_unique_id(
+    seen: &mut BTreeSet<String>,
+    id: &str,
+    role: &str,
+    layer: &str,
+) -> Result<(), TiledError> {
+    if !seen.insert(id.to_string()) {
+        return Err(TiledError::DuplicateObjectId {
+            layer: layer.to_string(),
+            role: role.to_string(),
+            id: id.to_string(),
+        });
+    }
+    Ok(())
 }
 
 #[derive(Clone, Copy)]
@@ -178,6 +202,7 @@ pub(super) fn import_objectgroup(
         "spawns" => {
             for obj in &mut visible_objects {
                 let id = object_id(obj, &format!("objectgroup '{}'", layer.name))?;
+                register_unique_id(&mut out.seen_spawn_ids, &id, role, &layer.name)?;
                 let (tx, ty, _, _) = object_tile_rect(obj, &layer.name, grid, false)?;
                 let facing = get_non_empty_string_prop(&obj.properties, "facing")
                     .unwrap_or_else(|| "down".to_string());
@@ -192,6 +217,7 @@ pub(super) fn import_objectgroup(
         "exits" => {
             for obj in &mut visible_objects {
                 let id = object_id(obj, &format!("objectgroup '{}'", layer.name))?;
+                register_unique_id(&mut out.seen_exit_ids, &id, role, &layer.name)?;
                 let (tx, ty, tw, th) = object_tile_rect(obj, &layer.name, grid, true)?;
                 let ctx = format!("exit '{id}'");
                 let target_map = get_non_empty_string_prop(&obj.properties, "target_map")
@@ -218,6 +244,7 @@ pub(super) fn import_objectgroup(
         "actors" => {
             for obj in &mut visible_objects {
                 let id = object_id(obj, &format!("objectgroup '{}'", layer.name))?;
+                register_unique_id(&mut out.seen_actor_ids, &id, role, &layer.name)?;
                 let (tx, ty, _, _) = object_tile_rect(obj, &layer.name, grid, false)?;
                 let ctx = format!("actor '{id}'");
                 let name = get_non_empty_string_prop(&obj.properties, "display_name")
@@ -250,6 +277,7 @@ pub(super) fn import_objectgroup(
             let list = out.landing_zones.get_or_insert_with(Vec::new);
             for obj in &mut visible_objects {
                 let id = object_id(obj, &format!("objectgroup '{}'", layer.name))?;
+                register_unique_id(&mut out.seen_landing_zone_ids, &id, role, &layer.name)?;
                 let (tx, ty, tw, th) = object_tile_rect(obj, &layer.name, grid, true)?;
                 list.push(LandingZone {
                     id,
@@ -261,13 +289,20 @@ pub(super) fn import_objectgroup(
             }
         }
         "wind_shelters" | "wind_slips" => {
-            let target = if role == "wind_shelters" {
-                out.wind_shelters.get_or_insert_with(Vec::new)
+            let (target, seen) = if role == "wind_shelters" {
+                (
+                    out.wind_shelters.get_or_insert_with(Vec::new),
+                    &mut out.seen_wind_shelter_ids,
+                )
             } else {
-                out.wind_slips.get_or_insert_with(Vec::new)
+                (
+                    out.wind_slips.get_or_insert_with(Vec::new),
+                    &mut out.seen_wind_slip_ids,
+                )
             };
             for obj in &mut visible_objects {
                 let id = object_id(obj, &format!("objectgroup '{}'", layer.name))?;
+                register_unique_id(seen, &id, role, &layer.name)?;
                 let (tx, ty, tw, th) = object_tile_rect(obj, &layer.name, grid, true)?;
                 target.push(TileZone {
                     id,

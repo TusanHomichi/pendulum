@@ -112,6 +112,12 @@ pub enum TiledError {
         object: String,
         detail: String,
     },
+    #[error("duplicate {role} id '{id}' in objectgroup '{layer}'")]
+    DuplicateObjectId {
+        layer: String,
+        role: String,
+        id: String,
+    },
     #[error("invalid map definition: {0}")]
     InvalidMapDef(String),
     #[error(
@@ -3199,5 +3205,203 @@ mod tests {
             .shelter_zones;
         assert_eq!(shelters.len(), 1);
         assert_eq!(shelters[0].id, "s_vis");
+    }
+
+    #[test]
+    fn rejects_non_finite_inherited_parallax_and_offset_accumulations() {
+        let inf_parallax_tmj = r#"{
+          "type": "map",
+          "version": "1.10",
+          "orientation": "orthogonal",
+          "infinite": false,
+          "width": 2,
+          "height": 2,
+          "tilewidth": 16,
+          "tileheight": 16,
+          "tilesets": [
+            { "firstgid": 1, "name": "test_tiles", "tilewidth": 16, "tileheight": 16, "tilecount": 4, "columns": 2 }
+          ],
+          "layers": [
+            {
+              "id": 1,
+              "name": "OuterGroup",
+              "type": "group",
+              "parallaxx": 1e20,
+              "layers": [
+                {
+                  "id": 2,
+                  "name": "bg2",
+                  "type": "tilelayer",
+                  "parallaxx": 1e20,
+                  "width": 2,
+                  "height": 2,
+                  "data": [1, 0, 0, 0]
+                }
+              ]
+            }
+          ]
+        }"#;
+        let parsed_parallax: TiledMap =
+            serde_json::from_str(inf_parallax_tmj).expect("parse overflowing parallax tmj");
+        assert!(matches!(
+            tiled_to_map_def_with_defaults(&parsed_parallax, Some("inf_p"), None),
+            Err(TiledError::InvalidProperty { ref property, .. }) if property == "parallax"
+        ));
+
+        let inf_offset_tmj = r#"{
+          "type": "map",
+          "version": "1.10",
+          "orientation": "orthogonal",
+          "infinite": false,
+          "width": 2,
+          "height": 2,
+          "tilewidth": 16,
+          "tileheight": 16,
+          "layers": [
+            {
+              "id": 1,
+              "name": "OuterOffset",
+              "type": "group",
+              "offsetx": 1e308,
+              "layers": [
+                {
+                  "id": 2,
+                  "name": "InnerOffset",
+                  "type": "group",
+                  "offsetx": 1e308,
+                  "layers": []
+                }
+              ]
+            }
+          ]
+        }"#;
+        let parsed_offset: TiledMap =
+            serde_json::from_str(inf_offset_tmj).expect("parse overflowing offset tmj");
+        assert!(matches!(
+            tiled_to_map_def_with_defaults(&parsed_offset, Some("inf_off"), None),
+            Err(TiledError::InvalidProperty { ref property, .. }) if property == "offsetx/offsety"
+        ));
+    }
+
+    #[test]
+    fn rejects_duplicate_object_ids_within_and_across_objectgroups() {
+        let dup_spawn_tmj = r#"{
+          "type": "map",
+          "version": "1.10",
+          "orientation": "orthogonal",
+          "infinite": false,
+          "width": 4,
+          "height": 4,
+          "tilewidth": 16,
+          "tileheight": 16,
+          "layers": [
+            {
+              "id": 1,
+              "name": "spawns",
+              "type": "objectgroup",
+              "objects": [
+                { "id": 1, "name": "entry", "x": 0, "y": 0, "point": true },
+                { "id": 2, "name": "entry", "x": 16, "y": 16, "point": true }
+              ]
+            }
+          ]
+        }"#;
+        let parsed_spawn: TiledMap =
+            serde_json::from_str(dup_spawn_tmj).expect("parse duplicate spawn tmj");
+        assert!(
+            matches!(
+                tiled_to_map_def_with_defaults(&parsed_spawn, Some("dup_spawn"), None),
+                Err(TiledError::DuplicateObjectId { ref role, ref id, .. })
+                    if role == "spawns" && id == "entry"
+            ),
+            "duplicate spawn name/id must be rejected"
+        );
+
+        let dup_actor_tmj = r#"{
+          "type": "map",
+          "version": "1.10",
+          "orientation": "orthogonal",
+          "infinite": false,
+          "width": 4,
+          "height": 4,
+          "tilewidth": 16,
+          "tileheight": 16,
+          "layers": [
+            {
+              "id": 1,
+              "name": "actors",
+              "type": "objectgroup",
+              "objects": [
+                {
+                  "id": 1,
+                  "name": "clerk",
+                  "x": 0,
+                  "y": 0,
+                  "width": 16,
+                  "height": 16,
+                  "properties": [{ "name": "sprite", "type": "string", "value": "sprites/npc" }]
+                }
+              ]
+            },
+            {
+              "id": 2,
+              "name": "more_actors",
+              "type": "objectgroup",
+              "properties": [{ "name": "pendulum_role", "type": "string", "value": "actors" }],
+              "objects": [
+                {
+                  "id": 2,
+                  "name": "Display Clerk",
+                  "x": 16,
+                  "y": 16,
+                  "width": 16,
+                  "height": 16,
+                  "properties": [
+                    { "name": "id", "type": "string", "value": "clerk" },
+                    { "name": "sprite", "type": "string", "value": "sprites/npc" }
+                  ]
+                }
+              ]
+            }
+          ]
+        }"#;
+        let parsed_actor: TiledMap =
+            serde_json::from_str(dup_actor_tmj).expect("parse duplicate actor tmj");
+        assert!(
+            matches!(
+                tiled_to_map_def_with_defaults(&parsed_actor, Some("dup_actor"), None),
+                Err(TiledError::DuplicateObjectId { ref role, ref id, .. })
+                    if role == "actors" && id == "clerk"
+            ),
+            "duplicate actor id across objectgroups must be rejected"
+        );
+
+        let hidden_dup_tmj = r#"{
+          "type": "map",
+          "version": "1.10",
+          "orientation": "orthogonal",
+          "infinite": false,
+          "width": 4,
+          "height": 4,
+          "tilewidth": 16,
+          "tileheight": 16,
+          "layers": [
+            {
+              "id": 1,
+              "name": "spawns",
+              "type": "objectgroup",
+              "objects": [
+                { "id": 1, "name": "entry", "x": 0, "y": 0, "point": true, "visible": false },
+                { "id": 2, "name": "entry", "x": 16, "y": 16, "point": true, "visible": true }
+              ]
+            }
+          ]
+        }"#;
+        let parsed_hidden: TiledMap =
+            serde_json::from_str(hidden_dup_tmj).expect("parse hidden duplicate spawn tmj");
+        let ok_map = tiled_to_map_def_with_defaults(&parsed_hidden, Some("hidden_dup_ok"), None)
+            .expect("hidden duplicate spawn must not collide with visible spawn");
+        assert_eq!(ok_map.spawns.len(), 1);
+        assert_eq!((ok_map.spawns[0].tile_x, ok_map.spawns[0].tile_y), (1, 1));
     }
 }

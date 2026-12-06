@@ -176,6 +176,20 @@ fn flatten_layers<'a>(
             parallax_x: parent.parallax_x * px,
             parallax_y: parent.parallax_y * py,
         };
+        if !child_ctx.offset_x.is_finite() || !child_ctx.offset_y.is_finite() {
+            return Err(TiledError::InvalidProperty {
+                context: format!("layer '{}'", layer.name),
+                property: "offsetx/offsety".to_string(),
+                reason: "accumulated layer offsets must be finite".to_string(),
+            });
+        }
+        if !child_ctx.parallax_x.is_finite() || !child_ctx.parallax_y.is_finite() {
+            return Err(TiledError::InvalidProperty {
+                context: format!("layer '{}'", layer.name),
+                property: "parallax".to_string(),
+                reason: "accumulated parallax values must be finite".to_string(),
+            });
+        }
         if layer.layer_type == "group" {
             flatten_layers(&layer.layers, child_ctx, out)?;
         } else {
