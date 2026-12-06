@@ -50,7 +50,9 @@ pub fn plugin(app: &mut App) {
                     .in_set(MenuInputSet)
                     .before(SettingsInputSet)
                     .before(LauncherInputSet),
-                sync_menu_and_shop_overlays.after(MenuInputSet),
+                sync_menu_and_shop_overlays
+                    .after(MenuInputSet)
+                    .after(SettingsInputSet),
             ),
         );
 }
@@ -190,9 +192,6 @@ fn handle_menu_and_shop_input(
     }
 
     menu.mark_world_input_locked();
-    if settings_just_pressed(&keys, &settings.settings.input) {
-        menu.mark_escape_locked();
-    }
     if escape_dismiss_just_pressed(&keys, &settings.settings.input) {
         menu.close(true);
         return;
@@ -202,9 +201,16 @@ fn handle_menu_and_shop_input(
         if menu.confirm(&mut sim_res.sim) {
             sim_res.rendered_map_id.clear();
         }
-    } else if cancel_just_pressed(&keys, &settings.settings.input) {
+        return;
+    }
+    if cancel_just_pressed(&keys, &settings.settings.input) {
         menu.cancel();
-    } else if keys.just_pressed(KeyCode::KeyQ) || keys.just_pressed(KeyCode::BracketLeft) {
+        return;
+    }
+    if settings_just_pressed(&keys, &settings.settings.input) {
+        return;
+    }
+    if keys.just_pressed(KeyCode::KeyQ) || keys.just_pressed(KeyCode::BracketLeft) {
         menu.switch_tab(-1);
     } else if keys.just_pressed(KeyCode::KeyE) || keys.just_pressed(KeyCode::BracketRight) {
         menu.switch_tab(1);
@@ -226,9 +232,6 @@ fn handle_shop_keys(
     shop_ui: &mut ShopUiState,
     sim_res: &mut SimResource,
 ) {
-    if settings_just_pressed(keys, bindings) {
-        menu.mark_escape_locked();
-    }
     if escape_dismiss_just_pressed(keys, bindings) {
         sim_res.sim.close_shop();
         menu.mark_escape_locked();
@@ -237,9 +240,16 @@ fn handle_shop_keys(
 
     if confirm_just_pressed(keys, bindings) {
         shop_ui.confirm(&mut sim_res.sim);
-    } else if cancel_just_pressed(keys, bindings) {
+        return;
+    }
+    if cancel_just_pressed(keys, bindings) {
         sim_res.sim.close_shop();
-    } else if keys.just_pressed(KeyCode::ArrowLeft) || keys.just_pressed(KeyCode::KeyA) {
+        return;
+    }
+    if settings_just_pressed(keys, bindings) {
+        return;
+    }
+    if keys.just_pressed(KeyCode::ArrowLeft) || keys.just_pressed(KeyCode::KeyA) {
         shop_ui.switch_tab(ShopTab::Buy);
     } else if keys.just_pressed(KeyCode::ArrowRight) || keys.just_pressed(KeyCode::KeyD) {
         shop_ui.switch_tab(ShopTab::Sell);
@@ -362,19 +372,17 @@ mod tests {
     use pendulum_core::{ContentStack, WorldSim};
 
     use crate::input_map::{RebindAction, assign_binding};
+    use crate::menu_state::MenuTab;
 
     use super::*;
 
-    #[test]
-    fn escape_bound_confirm_confirms_instead_of_closing_menu_and_shop() {
+    fn setup_menu_test_app(prefix: &str) -> (App, std::path::PathBuf) {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .expect("clock after epoch")
             .as_nanos();
-        let temp_root = std::env::temp_dir().join(format!(
-            "pendulum-menu-escape-test-{}-{nanos}",
-            std::process::id()
-        ));
+        let temp_root =
+            std::env::temp_dir().join(format!("pendulum-{prefix}-{}-{nanos}", std::process::id()));
         std::fs::create_dir_all(&temp_root).expect("create temp dir");
 
         let sandbox_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -387,17 +395,8 @@ mod tests {
         save.gold = 100;
         sim.restore_save(&save).unwrap();
 
-        let mut settings = SettingsState::load_or_default(temp_root.join("settings.json"));
-        assign_binding(
-            &mut settings.settings.input,
-            RebindAction::Confirm,
-            KeyCode::Escape,
-        )
-        .expect("rebind Confirm to Escape");
-
-        let mut menu = FieldMenuState::new(temp_root.join("saves"));
-        menu.open_default();
-        menu.switch_tab(1); // Equip tab -> at_tab_root() == true
+        let settings = SettingsState::load_or_default(temp_root.join("settings.json"));
+        let menu = FieldMenuState::new(temp_root.join("saves"));
 
         let mut app = App::new();
         app.insert_resource(ButtonInput::<KeyCode>::default())
@@ -418,27 +417,58 @@ mod tests {
                 queued_confirm: false,
                 queued_cancel: false,
             })
-            .add_systems(Update, handle_menu_and_shop_input);
+            .add_systems(
+                Update,
+                (handle_menu_and_shop_input, crate::ui::handle_settings_input).chain(),
+            );
+        (app, temp_root)
+    }
 
-        let press_esc = |app: &mut App| {
-            let mut keys = ButtonInput::<KeyCode>::default();
-            keys.press(KeyCode::Escape);
-            app.insert_resource(keys);
-            app.update();
-        };
+    fn press_key(app: &mut App, key: KeyCode) {
+        let mut keys = ButtonInput::<KeyCode>::default();
+        keys.press(key);
+        app.insert_resource(keys);
+        app.update();
+    }
 
-        // 1. Inside field menu, Escape confirms into Equip slot selection rather than closing menu.
-        press_esc(&mut app);
+    #[test]
+    fn escape_bound_confirm_confirms_instead_of_closing_menu_and_shop() {
+        let (mut app, temp_root) = setup_menu_test_app("menu-escape-test");
+        {
+            let mut settings = app.world_mut().resource_mut::<SettingsState>();
+            assign_binding(
+                &mut settings.settings.input,
+                RebindAction::Confirm,
+                KeyCode::Escape,
+            )
+            .expect("rebind Confirm to Escape");
+        }
+        {
+            let mut menu = app.world_mut().resource_mut::<FieldMenuState>();
+            menu.open_default();
+            menu.switch_tab(1); // Equip tab -> at_tab_root() == true
+        }
+
+        // 1. Inside field menu, Escape confirms into Equip slot selection rather than closing menu or opening Settings.
+        press_key(&mut app, KeyCode::Escape);
         {
             let menu = app.world().resource::<FieldMenuState>();
+            let settings = app.world().resource::<SettingsState>();
             assert!(menu.open);
             assert!(
                 !menu.at_tab_root(),
                 "Escape bound to Confirm must drill into Equip slot instead of closing menu"
             );
+            assert!(!settings.menu_open);
         }
 
-        // 2. Inside active shop, Escape buys item.tonic rather than closing shop.
+        // Swapped Settings binding (KeyZ) and F1 still open Settings from the field menu.
+        press_key(&mut app, KeyCode::KeyZ);
+        assert!(app.world().resource::<SettingsState>().menu_open);
+        press_key(&mut app, KeyCode::F1);
+        assert!(!app.world().resource::<SettingsState>().menu_open);
+
+        // 2. Inside active shop, Escape buys item.tonic rather than closing shop or opening Settings.
         {
             let mut menu = app.world_mut().resource_mut::<FieldMenuState>();
             menu.close(false);
@@ -448,12 +478,115 @@ mod tests {
                 .open_shop("shop.clockwork_armory")
                 .expect("open sandbox armory");
         }
-        press_esc(&mut app);
+        press_key(&mut app, KeyCode::Escape);
         {
             let sim_res = app.world().resource::<SimResource>();
+            let settings = app.world().resource::<SettingsState>();
             assert!(sim_res.sim.active_shop().is_some());
             assert_eq!(sim_res.sim.gold(), 90);
             assert_eq!(sim_res.sim.item_count("item.tonic"), 1);
+            assert!(!settings.menu_open);
+        }
+
+        // F1 and swapped KeyZ also open Settings from Shop.
+        press_key(&mut app, KeyCode::F1);
+        assert!(app.world().resource::<SettingsState>().menu_open);
+
+        let _ = std::fs::remove_dir_all(&temp_root);
+    }
+
+    #[test]
+    fn f1_and_rebound_settings_open_settings_from_menu_and_shop_while_escape_dismisses() {
+        let (mut app, temp_root) = setup_menu_test_app("menu-settings-access-test");
+
+        // 1a. Default bindings in Field Menu: F1 opens Settings; Escape closes menu without opening Settings.
+        app.world_mut()
+            .resource_mut::<FieldMenuState>()
+            .open_default();
+        press_key(&mut app, KeyCode::F1);
+        assert!(app.world().resource::<SettingsState>().menu_open);
+        press_key(&mut app, KeyCode::F1);
+        assert!(!app.world().resource::<SettingsState>().menu_open);
+
+        app.world_mut()
+            .resource_mut::<FieldMenuState>()
+            .open_default();
+        press_key(&mut app, KeyCode::Escape);
+        assert!(!app.world().resource::<FieldMenuState>().open);
+        assert!(!app.world().resource::<SettingsState>().menu_open);
+
+        // 1b. Default bindings in Shop: F1 opens Settings (keeping shop intact); Escape closes shop without opening Settings.
+        app.world_mut()
+            .resource_mut::<SimResource>()
+            .sim
+            .open_shop("shop.clockwork_armory")
+            .expect("open shop");
+        press_key(&mut app, KeyCode::F1);
+        assert!(app.world().resource::<SettingsState>().menu_open);
+        assert!(
+            app.world()
+                .resource::<SimResource>()
+                .sim
+                .active_shop()
+                .is_some()
+        );
+        press_key(&mut app, KeyCode::F1);
+        assert!(!app.world().resource::<SettingsState>().menu_open);
+
+        press_key(&mut app, KeyCode::Escape);
+        assert!(
+            app.world()
+                .resource::<SimResource>()
+                .sim
+                .active_shop()
+                .is_none()
+        );
+        assert!(!app.world().resource::<SettingsState>().menu_open);
+
+        // 2a. Non-Escape Settings = KeyQ in Field Menu opens Settings without switching tabs.
+        {
+            let mut settings = app.world_mut().resource_mut::<SettingsState>();
+            assign_binding(
+                &mut settings.settings.input,
+                RebindAction::Settings,
+                KeyCode::KeyQ,
+            )
+            .expect("rebind Settings to KeyQ");
+        }
+        app.world_mut()
+            .resource_mut::<FieldMenuState>()
+            .open_default();
+        press_key(&mut app, KeyCode::KeyQ);
+        {
+            let menu = app.world().resource::<FieldMenuState>();
+            let settings = app.world().resource::<SettingsState>();
+            assert!(settings.menu_open);
+            assert_eq!(menu.tab, MenuTab::Items);
+        }
+
+        // 2b. Non-Escape Settings = KeyO in Shop opens Settings while keeping shop open underneath.
+        press_key(&mut app, KeyCode::F1);
+        assert!(!app.world().resource::<SettingsState>().menu_open);
+        {
+            let mut settings = app.world_mut().resource_mut::<SettingsState>();
+            assign_binding(
+                &mut settings.settings.input,
+                RebindAction::Settings,
+                KeyCode::KeyO,
+            )
+            .expect("rebind Settings to KeyO");
+        }
+        app.world_mut()
+            .resource_mut::<SimResource>()
+            .sim
+            .open_shop("shop.clockwork_armory")
+            .expect("reopen shop");
+        press_key(&mut app, KeyCode::KeyO);
+        {
+            let sim_res = app.world().resource::<SimResource>();
+            let settings = app.world().resource::<SettingsState>();
+            assert!(settings.menu_open);
+            assert!(sim_res.sim.active_shop().is_some());
         }
 
         let _ = std::fs::remove_dir_all(&temp_root);

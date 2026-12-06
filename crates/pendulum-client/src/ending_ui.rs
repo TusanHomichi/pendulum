@@ -4,7 +4,7 @@ use pendulum_schema::{FontStyle, InputBindings};
 
 use crate::input_map::{
     cancel_just_pressed, cancel_or_escape_hint_label, confirm_full_hint_label, confirm_hint_label,
-    confirm_just_pressed, escape_dismiss_just_pressed,
+    confirm_just_pressed, escape_dismiss_just_pressed, settings_just_pressed,
 };
 use crate::launcher::{LauncherInputSet, LauncherState};
 use crate::menu_state::FieldMenuState;
@@ -214,7 +214,9 @@ fn handle_ending_input(
                     sim_res.queued_cancel = false;
                     ending_ui.selected_action = 0;
                 }
-            } else if cancel {
+                return;
+            }
+            if cancel {
                 sim_res.sim.dismiss_ending();
                 sim_res.queued_confirm = false;
                 sim_res.queued_cancel = false;
@@ -222,7 +224,12 @@ fn handle_ending_input(
                     menu.mark_escape_locked();
                 }
                 ending_ui.selected_action = 0;
-            } else if keys.just_pressed(KeyCode::ArrowUp)
+                return;
+            }
+            if settings_just_pressed(&keys, &settings.settings.input) {
+                return;
+            }
+            if keys.just_pressed(KeyCode::ArrowUp)
                 || keys.just_pressed(KeyCode::KeyW)
                 || keys.just_pressed(KeyCode::ArrowLeft)
                 || keys.just_pressed(KeyCode::KeyA)
