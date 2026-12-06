@@ -4,6 +4,7 @@ mod crt_overlay;
 mod ending_ui;
 mod hdma_render;
 mod hot_reload;
+mod input_map;
 mod launcher;
 mod menu_render;
 mod menu_state;
@@ -21,19 +22,19 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use bevy::prelude::*;
-use bevy::window::PresentMode;
+use bevy::window::{MonitorSelection, PresentMode, WindowMode};
 use clap::{Parser, Subcommand};
 use hot_reload::DevHotReloadState;
 use launcher::LauncherState;
 use menu_state::{FieldMenuState, ShopUiState};
 use mod_manager::ModManagerState;
 use pendulum_core::{
-    ScaffoldOptions, export_map_file_to_tmj, export_maps_dir_to_tmj, import_tmj_dir_to_maps,
-    import_tmj_file_to_map, scaffold_pack, validate_packs,
+    BattleMode, ScaffoldOptions, export_map_file_to_tmj, export_maps_dir_to_tmj,
+    import_tmj_dir_to_maps, import_tmj_file_to_map, scaffold_pack, validate_packs,
 };
 use pendulum_importer::{ExportOptions, RomImage, export_base_pack};
 use settings_store::SettingsState;
-use world::SimResource;
+use world::{SimResource, TurboState};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -331,7 +332,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
 
     let has_saved_settings = cli.settings.is_file();
     let mut settings = SettingsState::load_or_default(&cli.settings);
-    let boot = mod_manager::boot_with_settings_or_fallback(
+    let mut boot = mod_manager::boot_with_settings_or_fallback(
         &cli.packs,
         &cli.packs_dir,
         &cli.base_dir,
@@ -339,6 +340,12 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         &settings.settings.pack_order,
         has_saved_settings,
     )?;
+    boot.sim
+        .set_battle_mode(if settings.settings.gameplay.wait_mode_atb {
+            BattleMode::Wait
+        } else {
+            BattleMode::Active
+        });
     if cli.packs.is_empty() && !has_saved_settings {
         settings.settings.pack_order = boot
             .stack
@@ -371,6 +378,11 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     } else {
         PresentMode::AutoNoVsync
     };
+    let mode = if settings.settings.graphics.fullscreen {
+        WindowMode::BorderlessFullscreen(MonitorSelection::Current)
+    } else {
+        WindowMode::Windowed
+    };
 
     let mut app = App::new();
     app.add_plugins(DefaultPlugins.set(WindowPlugin {
@@ -378,6 +390,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             title: "Pendulum".to_string(),
             resolution: (1280, 720).into(),
             present_mode,
+            mode,
             ..default()
         }),
         ..default()
@@ -387,6 +400,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     .insert_resource(launcher_state)
     .insert_resource(mod_manager_state)
     .insert_resource(hot_reload_state)
+    .insert_resource(TurboState::default())
     .insert_resource(FieldMenuState::new(cli.save_dir))
     .insert_resource(ShopUiState::default())
     .insert_resource(SimResource {

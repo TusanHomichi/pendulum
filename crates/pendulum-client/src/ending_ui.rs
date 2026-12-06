@@ -2,6 +2,7 @@ use bevy::prelude::*;
 use pendulum_core::{ActiveEnding, CREDITS_TICKS_PER_LINE, EndingPhase};
 use pendulum_schema::FontStyle;
 
+use crate::input_map::{cancel_just_pressed, confirm_just_pressed};
 use crate::launcher::{LauncherInputSet, LauncherState};
 use crate::menu_state::FieldMenuState;
 use crate::menu_ui::MenuInputSet;
@@ -176,12 +177,9 @@ fn handle_ending_input(
     };
     menu.mark_world_input_locked();
 
-    let confirm = keys.just_pressed(KeyCode::KeyZ)
-        || keys.just_pressed(KeyCode::Enter)
-        || keys.just_pressed(KeyCode::Space);
-    let cancel = keys.just_pressed(KeyCode::KeyX)
-        || keys.just_pressed(KeyCode::Backspace)
-        || keys.just_pressed(KeyCode::Escape);
+    let confirm = confirm_just_pressed(&keys, &settings.settings.input);
+    let cancel =
+        cancel_just_pressed(&keys, &settings.settings.input) || keys.just_pressed(KeyCode::Escape);
 
     match ending.phase {
         EndingPhase::Epilogue { .. } | EndingPhase::Credits { .. } => {

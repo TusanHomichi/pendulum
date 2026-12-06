@@ -1,6 +1,7 @@
 use bevy::prelude::*;
-use pendulum_schema::FontStyle;
+use pendulum_schema::{FontStyle, InputBindings};
 
+use crate::input_map::{cancel_just_pressed, confirm_just_pressed, menu_just_pressed};
 use crate::launcher::{LauncherInputSet, LauncherState};
 use crate::menu_render::{render_field_menu, render_shop_overlay};
 use crate::menu_state::{FieldMenuState, ShopTab, ShopUiState};
@@ -158,11 +159,17 @@ fn handle_menu_and_shop_input(
     shop_ui.sync_with_sim(&sim_res.sim);
     if sim_res.sim.active_shop().is_some() {
         menu.mark_world_input_locked();
-        handle_shop_keys(&keys, &mut menu, &mut shop_ui, &mut sim_res);
+        handle_shop_keys(
+            &keys,
+            &settings.settings.input,
+            &mut menu,
+            &mut shop_ui,
+            &mut sim_res,
+        );
         return;
     }
 
-    if (keys.just_pressed(KeyCode::Tab) || keys.just_pressed(KeyCode::KeyM))
+    if menu_just_pressed(&keys, &settings.settings.input)
         && !sim_res.sim.is_script_busy()
         && !sim_res.sim.is_mode7_active()
     {
@@ -197,20 +204,18 @@ fn handle_menu_and_shop_input(
         menu.move_horizontal(-1, &sim_res.sim);
     } else if keys.just_pressed(KeyCode::ArrowRight) || keys.just_pressed(KeyCode::KeyD) {
         menu.move_horizontal(1, &sim_res.sim);
-    } else if keys.just_pressed(KeyCode::KeyZ)
-        || keys.just_pressed(KeyCode::Enter)
-        || keys.just_pressed(KeyCode::Space)
-    {
+    } else if confirm_just_pressed(&keys, &settings.settings.input) {
         if menu.confirm(&mut sim_res.sim) {
             sim_res.rendered_map_id.clear();
         }
-    } else if keys.just_pressed(KeyCode::KeyX) || keys.just_pressed(KeyCode::Backspace) {
+    } else if cancel_just_pressed(&keys, &settings.settings.input) {
         menu.cancel();
     }
 }
 
 fn handle_shop_keys(
     keys: &ButtonInput<KeyCode>,
+    bindings: &InputBindings,
     menu: &mut FieldMenuState,
     shop_ui: &mut ShopUiState,
     sim_res: &mut SimResource,
@@ -220,7 +225,7 @@ fn handle_shop_keys(
         menu.mark_escape_locked();
         return;
     }
-    if keys.just_pressed(KeyCode::KeyX) || keys.just_pressed(KeyCode::Backspace) {
+    if cancel_just_pressed(keys, bindings) {
         sim_res.sim.close_shop();
         return;
     }
@@ -233,10 +238,7 @@ fn handle_shop_keys(
         shop_ui.move_selection(-1, &sim_res.sim);
     } else if keys.just_pressed(KeyCode::ArrowDown) || keys.just_pressed(KeyCode::KeyS) {
         shop_ui.move_selection(1, &sim_res.sim);
-    } else if keys.just_pressed(KeyCode::KeyZ)
-        || keys.just_pressed(KeyCode::Enter)
-        || keys.just_pressed(KeyCode::Space)
-    {
+    } else if confirm_just_pressed(keys, bindings) {
         shop_ui.confirm(&mut sim_res.sim);
     }
 }

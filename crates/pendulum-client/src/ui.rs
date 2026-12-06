@@ -1,14 +1,83 @@
 use bevy::prelude::*;
 use pendulum_audio::AudioRouter;
 use pendulum_core::{ActiveChoice, ActiveDialogue, WorldSim};
-use pendulum_schema::FontStyle;
+use pendulum_schema::{FontStyle, InputBindings};
 
 use crate::hot_reload::DevHotReloadState;
+use crate::input_map::{key_display_label, settings_just_pressed};
 use crate::launcher::{LauncherInputSet, LauncherState};
 use crate::menu_state::FieldMenuState;
 use crate::mod_manager::ModManagerState;
 use crate::settings_store::SettingsState;
-use crate::world::SimResource;
+use crate::world::{SimResource, TurboState};
+
+/// Incremental typewriter reveal tracker driven by `GameplaySettings.text_speed`.
+#[derive(Resource, Debug, Default, Clone)]
+pub struct DialogueRevealState {
+    active_signature: String,
+    full_text: String,
+    total_chars: usize,
+    revealed_chars: usize,
+}
+
+impl DialogueRevealState {
+    pub fn clear(&mut self) {
+        self.active_signature.clear();
+        self.full_text.clear();
+        self.total_chars = 0;
+        self.revealed_chars = 0;
+    }
+
+    pub fn sync_with_dialogue(&mut self, dialogue: Option<&ActiveDialogue>, text_speed: u8) {
+        let Some(dlg) = dialogue else {
+            self.clear();
+            return;
+        };
+        let joined = dlg.lines.join("\n");
+        let sig = format!("{}\0{joined}", dlg.dialogue_id);
+        if sig != self.active_signature {
+            self.active_signature = sig;
+            self.total_chars = joined.chars().count();
+            self.full_text = joined;
+            self.revealed_chars = if text_speed == 0 {
+                self.total_chars
+            } else {
+                usize::from(text_speed).min(self.total_chars)
+            };
+        } else if text_speed == 0 {
+            self.revealed_chars = self.total_chars;
+        }
+    }
+
+    pub fn advance_tick(&mut self, dialogue: Option<&ActiveDialogue>, text_speed: u8) {
+        let prev_sig = self.active_signature.clone();
+        self.sync_with_dialogue(dialogue, text_speed);
+        if dialogue.is_some()
+            && text_speed > 0
+            && self.active_signature == prev_sig
+            && self.revealed_chars < self.total_chars
+        {
+            self.revealed_chars =
+                (self.revealed_chars + usize::from(text_speed)).min(self.total_chars);
+        }
+    }
+
+    pub fn is_complete(&self) -> bool {
+        self.revealed_chars >= self.total_chars
+    }
+
+    pub fn complete_now(&mut self) {
+        self.revealed_chars = self.total_chars;
+    }
+
+    pub fn visible_text(&self) -> String {
+        if self.revealed_chars >= self.total_chars {
+            self.full_text.clone()
+        } else {
+            self.full_text.chars().take(self.revealed_chars).collect()
+        }
+    }
+}
 
 /// Input ordering set separating Settings overlay input from Launcher/World input.
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -36,18 +105,20 @@ struct SettingsListText;
 struct SettingsFooterText;
 
 pub fn plugin(app: &mut App) {
-    app.add_systems(Startup, setup_ui).add_systems(
-        Update,
-        (
-            handle_settings_input
-                .in_set(SettingsInputSet)
-                .before(LauncherInputSet),
-            sync_status_banner,
-            sync_dialogue_panel,
-            sync_settings_overlay,
-        )
-            .chain(),
-    );
+    app.init_resource::<DialogueRevealState>()
+        .add_systems(Startup, setup_ui)
+        .add_systems(
+            Update,
+            (
+                handle_settings_input
+                    .in_set(SettingsInputSet)
+                    .before(LauncherInputSet),
+                sync_status_banner,
+                sync_dialogue_panel,
+                sync_settings_overlay,
+            )
+                .chain(),
+        );
 }
 
 fn setup_ui(mut commands: Commands) {
@@ -106,7 +177,7 @@ fn setup_ui(mut commands: Commands) {
             ));
         });
 
-    // Centered live Settings & Mod Load-Order overlay.
+    // Centered live Settings & QoL overlay.
     commands
         .spawn((
             SettingsOverlay,
@@ -114,10 +185,10 @@ fn setup_ui(mut commands: Commands) {
                 position_type: PositionType::Absolute,
                 left: Val::Percent(18.0),
                 right: Val::Percent(18.0),
-                top: Val::Percent(10.0),
+                top: Val::Percent(5.0),
                 flex_direction: FlexDirection::Column,
-                row_gap: Val::Px(12.0),
-                padding: UiRect::all(Val::Px(20.0)),
+                row_gap: Val::Px(8.0),
+                padding: UiRect::all(Val::Px(14.0)),
                 border: UiRect::all(Val::Px(2.0)),
                 ..default()
             },
@@ -128,20 +199,20 @@ fn setup_ui(mut commands: Commands) {
         ))
         .with_children(|panel| {
             panel.spawn((
-                Text::new("PENDULUM — GRAPHICS, AUDIO & MOD OPTIONS"),
-                TextFont::from_font_size(19.0),
+                Text::new("PENDULUM — GRAPHICS, AUDIO & GAMEPLAY OPTIONS"),
+                TextFont::from_font_size(18.0),
                 TextColor(Color::srgb(0.96, 0.82, 0.45)),
             ));
             panel.spawn((
                 SettingsListText,
                 Text::new(""),
-                TextFont::from_font_size(16.0),
+                TextFont::from_font_size(14.0),
                 TextColor(Color::srgb(0.93, 0.94, 0.97)),
             ));
             panel.spawn((
                 SettingsFooterText,
                 Text::new(""),
-                TextFont::from_font_size(13.0),
+                TextFont::from_font_size(12.0),
                 TextColor(Color::srgb(0.72, 0.76, 0.84)),
             ));
         });
@@ -160,9 +231,24 @@ pub(crate) fn handle_settings_input(
     {
         return;
     }
-    if keys.just_pressed(KeyCode::Escape) || keys.just_pressed(KeyCode::F1) {
+
+    if settings.menu_open && settings.awaiting_rebind.is_some() {
+        if keys.just_pressed(KeyCode::F1) {
+            settings.awaiting_rebind = None;
+            settings.status_note = Some("Rebind cancelled.".to_string());
+            return;
+        }
+        if let Some(pressed) = keys.get_just_pressed().copied().next() {
+            settings.apply_rebind_key(pressed);
+            settings.save_if_dirty();
+        }
+        return;
+    }
+
+    if settings_just_pressed(&keys, &settings.settings.input) {
         settings.menu_open = !settings.menu_open;
         if !settings.menu_open {
+            settings.awaiting_rebind = None;
             settings.save_if_dirty();
         }
         return;
@@ -176,6 +262,13 @@ pub(crate) fn handle_settings_input(
         settings.move_selection(-1);
     } else if keys.just_pressed(KeyCode::ArrowDown) || keys.just_pressed(KeyCode::KeyS) {
         settings.move_selection(1);
+    } else if keys.just_pressed(KeyCode::KeyR) {
+        settings.reset_keybinds();
+        settings.save_if_dirty();
+    } else if settings.selected_rebind_action().is_some()
+        && (keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::Space))
+    {
+        settings.begin_rebind();
     } else if keys.just_pressed(KeyCode::ArrowLeft) || keys.just_pressed(KeyCode::KeyA) {
         settings.adjust_selected(-1);
         settings.save_if_dirty();
@@ -193,24 +286,42 @@ fn sync_status_banner(
     sim_res: Res<SimResource>,
     settings: Res<SettingsState>,
     hot_reload: Option<Res<DevHotReloadState>>,
+    turbo: Option<Res<TurboState>>,
     mut banner_q: Query<(&mut Text, &mut TextFont), With<StatusBanner>>,
 ) {
     let Ok((mut text, mut font)) = banner_q.single_mut() else {
         return;
     };
-    text.0 = format_status_banner(&sim_res.sim, hot_reload.as_ref().is_some_and(|h| h.enabled));
+    let turbo_mult = turbo
+        .as_ref()
+        .is_some_and(|t| t.active)
+        .then_some(settings.settings.gameplay.turbo_multiplier.clamp(2, 4));
+    text.0 = format_status_banner(
+        &sim_res.sim,
+        hot_reload.as_ref().is_some_and(|h| h.enabled),
+        turbo_mult,
+        &settings.settings.input,
+    );
     font.font_size = match settings.settings.graphics.font_style {
         FontStyle::ClassicPixel => FontSize::Px(13.0),
         FontStyle::ModernHd => FontSize::Px(15.0),
     };
 }
 
-fn format_status_banner(sim: &WorldSim, dev_mode: bool) -> String {
+fn format_status_banner(
+    sim: &WorldSim,
+    dev_mode: bool,
+    turbo_multiplier: Option<u8>,
+    bindings: &InputBindings,
+) -> String {
     let map = sim.current_map();
     let map_name = &map.name;
     let packs = sim.db().pack_ids.join(" -> ");
     let keys_held = sim.item_count("item.brass_key");
     let gold = sim.gold();
+    let confirm_key = key_display_label(&bindings.confirm);
+    let menu_key = key_display_label(&bindings.menu);
+    let settings_key = key_display_label(&bindings.settings);
     let era_segment = sim
         .current_era_def()
         .map(|era| {
@@ -222,11 +333,13 @@ fn format_status_banner(sim: &WorldSim, dev_mode: bool) -> String {
         })
         .unwrap_or_default();
     let action_hint = if sim.active_mode7_race().is_some() {
-        "[Left/Right] Steer  [Z/Enter] Turbo Boost  [X] Forfeit".to_string()
+        format!("[Left/Right] Steer  [{confirm_key}/Enter] Turbo Boost  [X] Forfeit")
     } else if sim.active_timed_reflex().is_some() {
-        "[Z/Enter] Strike on Center  [X] Forfeit".to_string()
+        format!("[{confirm_key}/Enter] Strike on Center  [X] Forfeit")
     } else if sim.is_mode7_flight_active() {
-        "[Arrows] Steer/Fly  [Z/X] Land  [Esc] Options  [F2] Launcher  [F3] Mods".to_string()
+        format!(
+            "[Arrows] Steer/Fly  [{confirm_key}/X] Land  [{settings_key}] Options  [F2] Launcher  [F3] Mods"
+        )
     } else if sim.can_board_overworld_vehicle() {
         let craft = map
             .mode7
@@ -234,26 +347,32 @@ fn format_status_banner(sim: &WorldSim, dev_mode: bool) -> String {
             .and_then(|cfg| cfg.vehicle_name.as_deref())
             .unwrap_or("Craft");
         format!(
-            "[WASD/Arrows] Move  [Z] Board {craft}  [Tab] Menu  [Esc] Options  [F2] Launcher  [F3] Mods"
+            "[WASD/Arrows] Move  [{confirm_key}] Board {craft}  [{menu_key}/Tab] Menu  [{settings_key}] Options  [F2] Launcher  [F3] Mods  [F4] Turbo"
         )
     } else if sim.wind_hazard().is_some_and(|w| !w.suppressed_by_flag) {
-        "[WASD/Arrows] Brace in Shelter During Gusts  [Z] Act  [Tab] Menu".to_string()
+        format!(
+            "[WASD/Arrows] Brace in Shelter During Gusts  [{confirm_key}] Act  [{menu_key}/Tab] Menu"
+        )
     } else {
-        "[WASD/Arrows] Move  [Z/Enter] Act  [Tab] Menu  [Esc] Options  [F2] Launcher  [F3] Mods"
-            .to_string()
+        format!(
+            "[WASD/Arrows] Move  [{confirm_key}/Enter] Act  [{menu_key}/Tab] Menu  [{settings_key}] Options  [F2] Launcher  [F3] Mods  [F4] Turbo"
+        )
     };
     let ng_segment = if sim.clear_count() > 0 {
         format!("  |  [NG+ x{}]", sim.clear_count())
     } else {
         String::new()
     };
+    let turbo_segment = turbo_multiplier
+        .map(|mult| format!("  |  [TURBO {mult}x]"))
+        .unwrap_or_default();
     let dev_segment = if dev_mode {
         "  |  [DEV: F5 Reload]"
     } else {
         ""
     };
     format!(
-        "{era_segment}{map_name}{ng_segment}  |  Packs: {packs}  |  GP: {gold}  |  Keys: {keys_held}  |  {action_hint}{dev_segment}"
+        "{era_segment}{map_name}{ng_segment}  |  Packs: {packs}  |  GP: {gold}  |  Keys: {keys_held}  |  {action_hint}{turbo_segment}{dev_segment}"
     )
 }
 
@@ -299,6 +418,7 @@ type DialogueBodyQuery<'w, 's> = Query<
 fn sync_dialogue_panel(
     sim_res: Res<SimResource>,
     settings: Res<SettingsState>,
+    mut dialogue_reveal: Option<ResMut<DialogueRevealState>>,
     mut panel_q: Query<&mut Visibility, With<DialoguePanel>>,
     mut speaker_q: DialogueSpeakerQuery,
     mut body_q: DialogueBodyQuery,
@@ -308,10 +428,30 @@ fn sync_dialogue_panel(
     };
     let confirm_label = settings.settings.input.glyphs.label();
     let (speaker, body) = if let Some(choice) = sim_res.sim.active_choice() {
+        if let Some(reveal) = dialogue_reveal.as_deref_mut() {
+            reveal.clear();
+        }
         format_choice_text(choice, confirm_label)
     } else if let Some(dialogue) = sim_res.sim.active_dialogue() {
-        format_dialogue_text(dialogue, confirm_label)
+        if let Some(reveal) = dialogue_reveal.as_deref_mut() {
+            reveal.sync_with_dialogue(Some(dialogue), settings.settings.gameplay.text_speed);
+            let shown = reveal.visible_text();
+            let prompt_action = if reveal.is_complete() {
+                "to continue"
+            } else {
+                "to finish"
+            };
+            (
+                dialogue.speaker.clone().unwrap_or_default(),
+                format!("{shown}\n\n[Confirm / {confirm_label} {prompt_action}]"),
+            )
+        } else {
+            format_dialogue_text(dialogue, confirm_label)
+        }
     } else {
+        if let Some(reveal) = dialogue_reveal.as_deref_mut() {
+            reveal.clear();
+        }
         *vis = Visibility::Hidden;
         return;
     };
@@ -369,8 +509,13 @@ fn sync_settings_overlay(
             .active_music()
             .and_then(|id| AudioRouter::resolve_music(&sim_res.stack, id, &settings.settings.audio))
             .map_or_else(|| "none (silent)".to_string(), |track| format!("{track:?}"));
+        let note_line = settings
+            .status_note
+            .as_deref()
+            .map(|note| format!("{note}\n"))
+            .unwrap_or_default();
         footer.0 = format!(
-            "Active Pack Stack: {packs}\nMusic Track: {resolved_track}\nEffective Audio Gains: music={:.0}%  sfx={:.0}%  ambient={:.0}%\n[Up/Down] Select   [Left/Right/Enter] Change (auto-saved)   [Esc] Close",
+            "{note_line}Active Pack Stack: {packs}\nMusic Track: {resolved_track}\nEffective Audio Gains: music={:.0}%  sfx={:.0}%  ambient={:.0}%\n[Up/Down] Select   [Left/Right/Enter] Edit/Rebind (auto-saved)   [R] Reset Keys   [Esc/F1] Close",
             gains.music * 100.0,
             gains.sfx * 100.0,
             gains.ambient * 100.0
@@ -397,14 +542,24 @@ mod tests {
             .expect("load sandbox");
         let sim = WorldSim::new(db).expect("boot sandbox sim");
 
-        let banner = format_status_banner(&sim, false);
+        let defaults = InputBindings::default();
+        let banner = format_status_banner(&sim, false, None, &defaults);
         assert!(banner.contains("Clockwork Present (1000 C.E.)"), "{banner}");
         assert!(banner.contains("Clockwork Square"), "{banner}");
         assert!(banner.contains("[F3] Mods"), "{banner}");
+        assert!(banner.contains("[F4] Turbo"), "{banner}");
         assert!(!banner.contains("[DEV: F5 Reload]"), "{banner}");
+        assert!(!banner.contains("[TURBO"), "{banner}");
 
-        let dev_banner = format_status_banner(&sim, true);
-        assert!(dev_banner.contains("[DEV: F5 Reload]"), "{dev_banner}");
+        let dev_turbo_banner = format_status_banner(&sim, true, Some(3), &defaults);
+        assert!(
+            dev_turbo_banner.contains("[DEV: F5 Reload]"),
+            "{dev_turbo_banner}"
+        );
+        assert!(
+            dev_turbo_banner.contains("[TURBO 3x]"),
+            "{dev_turbo_banner}"
+        );
 
         let dialogue = ActiveDialogue {
             dialogue_id: "dlg.test".to_string(),
@@ -415,6 +570,18 @@ mod tests {
         assert_eq!(spk, "Guide");
         assert!(body.contains("Line one\nLine two"));
         assert!(body.contains("Nintendo"));
+
+        let mut reveal = DialogueRevealState::default();
+        reveal.sync_with_dialogue(Some(&dialogue), 2);
+        assert_eq!(reveal.visible_text(), "Li");
+        assert!(!reveal.is_complete());
+        reveal.advance_tick(Some(&dialogue), 2);
+        assert_eq!(reveal.visible_text(), "Line");
+        reveal.complete_now();
+        assert!(reveal.is_complete());
+        assert_eq!(reveal.visible_text(), "Line one\nLine two");
+        reveal.sync_with_dialogue(Some(&dialogue), 0);
+        assert!(reveal.is_complete());
 
         let choice = ActiveChoice {
             dialogue_id: "choice.test".to_string(),
