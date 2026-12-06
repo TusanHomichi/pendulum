@@ -100,12 +100,18 @@ struct FlattenedLayer<'a> {
     layer: &'a TiledLayer,
     offset_x: f64,
     offset_y: f64,
+    opacity: f32,
+    parallax_x: f32,
+    parallax_y: f32,
 }
 
 fn flatten_layers<'a>(
     layers: &'a [TiledLayer],
     parent_x: f64,
     parent_y: f64,
+    parent_opacity: f32,
+    parent_px: f32,
+    parent_py: f32,
     out: &mut Vec<FlattenedLayer<'a>>,
 ) -> Result<(), TiledError> {
     for layer in layers {
@@ -123,15 +129,45 @@ fn flatten_layers<'a>(
                 reason: "layer offsets must be finite".to_string(),
             });
         }
+        if !layer.opacity.is_finite() || !(0.0..=1.0).contains(&layer.opacity) {
+            return Err(TiledError::InvalidProperty {
+                context: format!("layer '{}'", layer.name),
+                property: "opacity".to_string(),
+                reason: format!("opacity {} must be in 0.0..=1.0", layer.opacity),
+            });
+        }
+        let px = layer.parallaxx.unwrap_or(1.0);
+        let py = layer.parallaxy.unwrap_or(1.0);
+        if !px.is_finite() || !py.is_finite() {
+            return Err(TiledError::InvalidProperty {
+                context: format!("layer '{}'", layer.name),
+                property: "parallax".to_string(),
+                reason: "parallax values must be finite".to_string(),
+            });
+        }
         let cum_x = parent_x + layer.offsetx;
         let cum_y = parent_y + layer.offsety;
+        let cum_opacity = parent_opacity * layer.opacity;
+        let cum_px = parent_px * px;
+        let cum_py = parent_py * py;
         if layer.layer_type == "group" {
-            flatten_layers(&layer.layers, cum_x, cum_y, out)?;
+            flatten_layers(
+                &layer.layers,
+                cum_x,
+                cum_y,
+                cum_opacity,
+                cum_px,
+                cum_py,
+                out,
+            )?;
         } else {
             out.push(FlattenedLayer {
                 layer,
                 offset_x: cum_x,
                 offset_y: cum_y,
+                opacity: cum_opacity,
+                parallax_x: cum_px,
+                parallax_y: cum_py,
             });
         }
     }
@@ -484,7 +520,7 @@ pub fn tiled_to_map_def_with_defaults(
     };
 
     let mut flat_layers = Vec::new();
-    flatten_layers(&tiled.layers, 0.0, 0.0, &mut flat_layers)?;
+    flatten_layers(&tiled.layers, 0.0, 0.0, 1.0, 1.0, 1.0, &mut flat_layers)?;
 
     struct ParsedVisualLayer {
         layer: MapLayer,
@@ -541,23 +577,6 @@ pub fn tiled_to_map_def_with_defaults(
                 continue;
             }
 
-            if !layer.opacity.is_finite() || !(0.0..=1.0).contains(&layer.opacity) {
-                return Err(TiledError::InvalidProperty {
-                    context: format!("tilelayer '{}'", layer.name),
-                    property: "opacity".to_string(),
-                    reason: format!("opacity {} must be in 0.0..=1.0", layer.opacity),
-                });
-            }
-            let parallax_x = layer.parallaxx.unwrap_or(1.0);
-            let parallax_y = layer.parallaxy.unwrap_or(1.0);
-            if !parallax_x.is_finite() || !parallax_y.is_finite() {
-                return Err(TiledError::InvalidProperty {
-                    context: format!("tilelayer '{}'", layer.name),
-                    property: "parallax".to_string(),
-                    reason: "parallax values must be finite".to_string(),
-                });
-            }
-
             let high_priority_all = get_bool_prop(
                 &layer.properties,
                 "high_priority",
@@ -604,9 +623,9 @@ pub fn tiled_to_map_def_with_defaults(
                     z_order,
                     tileset: explicit_tileset,
                     blend,
-                    opacity: layer.opacity,
-                    parallax_x,
-                    parallax_y,
+                    opacity: flat.opacity,
+                    parallax_x: flat.parallax_x,
+                    parallax_y: flat.parallax_y,
                     tiles: cells,
                 },
                 palettes_raw,

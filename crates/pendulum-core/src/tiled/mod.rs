@@ -772,6 +772,41 @@ mod tests {
         };
 
         let tiled = map_def_to_tiled(&map).expect("export full feature map");
+        assert_eq!(
+            tiled.tilesets.len(),
+            3,
+            "expected primary + 2 override tilesets"
+        );
+        assert_eq!(tiled.tilesets[0].name, "overworld_main");
+        assert_eq!(tiled.tilesets[1].name, "bridges_2bpp");
+        assert_eq!(tiled.tilesets[2].name, "fog_2bpp");
+        let ts1_start = tiled.tilesets[1].firstgid;
+        let ts1_end = ts1_start + tiled.tilesets[1].tilecount;
+        let ts2_start = tiled.tilesets[2].firstgid;
+        let ts2_end = ts2_start + tiled.tilesets[2].tilecount;
+        assert!(ts1_start > 1 && ts2_start >= ts1_end);
+        let check_layer_gid_range = |layer_name: &str, start: u32, end: u32| {
+            let layer = tiled
+                .layers
+                .iter()
+                .find(|l| l.name == layer_name)
+                .expect(layer_name);
+            let Some(TiledLayerData::Array(gids)) = &layer.data else {
+                panic!("expected array data for {layer_name}");
+            };
+            for &raw in gids {
+                let gid = raw & !TILED_FLIP_ALL;
+                if gid != 0 {
+                    assert!(
+                        (start..end).contains(&gid),
+                        "layer '{layer_name}' gid {gid} outside {start}..{end}"
+                    );
+                }
+            }
+        };
+        check_layer_gid_range("bg1", ts1_start, ts1_end);
+        check_layer_gid_range("bg1:priority", ts1_start, ts1_end);
+        check_layer_gid_range("bg3", ts2_start, ts2_end);
         let json = serde_json::to_string_pretty(&tiled).unwrap();
         let parsed: TiledMap = serde_json::from_str(&json).unwrap();
         let back = tiled_to_map_def(&parsed).expect("import full feature map");
@@ -1376,5 +1411,209 @@ mod tests {
             ),
             "non-zero offset on a tilelayer must be rejected"
         );
+    }
+
+    #[test]
+    fn carries_group_opacity_and_parallax_into_child_tilelayers() {
+        let nested_tmj = r#"{
+          "type": "map",
+          "version": "1.10",
+          "orientation": "orthogonal",
+          "infinite": false,
+          "width": 2,
+          "height": 2,
+          "tilewidth": 16,
+          "tileheight": 16,
+          "tilesets": [
+            { "firstgid": 1, "name": "test_tiles", "tilewidth": 16, "tileheight": 16, "tilecount": 4, "columns": 2 }
+          ],
+          "layers": [
+            {
+              "id": 1,
+              "name": "OuterGroup",
+              "type": "group",
+              "opacity": 0.5,
+              "parallaxx": 0.5,
+              "parallaxy": 0.8,
+              "layers": [
+                {
+                  "id": 2,
+                  "name": "InnerGroup",
+                  "type": "group",
+                  "opacity": 0.8,
+                  "parallaxx": 0.5,
+                  "parallaxy": 1.0,
+                  "layers": [
+                    {
+                      "id": 3,
+                      "name": "bg3",
+                      "type": "tilelayer",
+                      "width": 2,
+                      "height": 2,
+                      "opacity": 0.5,
+                      "parallaxx": 0.5,
+                      "parallaxy": 0.5,
+                      "data": [1, 1, 1, 1]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }"#;
+
+        let parsed: TiledMap = serde_json::from_str(nested_tmj).expect("parse nested group tmj");
+        let map = tiled_to_map_def_with_defaults(&parsed, Some("parallax_room"), None)
+            .expect("import nested group opacity & parallax");
+        let layer = &map.layers[0];
+        assert!((layer.opacity - 0.2).abs() < 1e-5, "got {}", layer.opacity);
+        assert!(
+            (layer.parallax_x - 0.125).abs() < 1e-5,
+            "got {}",
+            layer.parallax_x
+        );
+        assert!(
+            (layer.parallax_y - 0.4).abs() < 1e-5,
+            "got {}",
+            layer.parallax_y
+        );
+
+        let mut bad_opacity = parsed.clone();
+        bad_opacity.layers[0].opacity = 1.5;
+        assert!(matches!(
+            tiled_to_map_def_with_defaults(&bad_opacity, Some("bad_op"), None),
+            Err(TiledError::InvalidProperty { ref property, .. }) if property == "opacity"
+        ));
+
+        let mut bad_parallax = parsed;
+        bad_parallax.layers[0].parallaxx = Some(f32::INFINITY);
+        // Note JSON/runtime construction could provide non-finite values programmatically.
+        assert!(matches!(
+            tiled_to_map_def_with_defaults(&bad_parallax, Some("bad_px"), None),
+            Err(TiledError::InvalidProperty { ref property, .. }) if property == "parallax"
+        ));
+    }
+
+    #[test]
+    fn exports_multi_tileset_map_with_separate_materialized_atlases_and_gid_rebasing() {
+        let root = temp_dir("multi-tileset-atlas");
+        let pack_dir = root.join("pack");
+        let out_dir = root.join("out");
+        fs::create_dir_all(pack_dir.join("maps")).unwrap();
+        fs::create_dir_all(pack_dir.join("assets/tilesets")).unwrap();
+
+        let (_, _, main_rgba) = atlas::render_palette_atlas_rgba(16, 16, 4, None);
+        let main_png = atlas::encode_rgba_png(64, 64, &main_rgba);
+        fs::write(pack_dir.join("assets/tilesets/main_sheet.png"), &main_png).unwrap();
+
+        let (_, _, overlay_rgba) = atlas::render_palette_atlas_rgba(16, 4, 2, None);
+        let overlay_png = atlas::encode_rgba_png(32, 32, &overlay_rgba);
+        fs::write(
+            pack_dir.join("assets/tilesets/overlay_sheet.png"),
+            &overlay_png,
+        )
+        .unwrap();
+
+        let map = MapDef {
+            id: "multi_sheet_map".to_string(),
+            name: "Multi Sheet Map".to_string(),
+            width: 2,
+            height: 2,
+            tile_size: 16,
+            kind: MapKind::Interior,
+            era: None,
+            mode7: None,
+            wind_hazard: None,
+            hdma: None,
+            tileset: Some("main_sheet".to_string()),
+            palette: None,
+            music: None,
+            script: None,
+            layers: vec![
+                MapLayer {
+                    name: "bg2".to_string(),
+                    z_order: 0,
+                    tileset: None,
+                    blend: BlendMode::Normal,
+                    opacity: 1.0,
+                    parallax_x: 1.0,
+                    parallax_y: 1.0,
+                    tiles: vec![
+                        TileCell {
+                            tile: 2,
+                            ..TileCell::default()
+                        },
+                        TileCell::default(),
+                        TileCell::default(),
+                        TileCell::default(),
+                    ],
+                },
+                MapLayer {
+                    name: "bg1".to_string(),
+                    z_order: 10,
+                    tileset: Some("overlay_sheet".to_string()),
+                    blend: BlendMode::Normal,
+                    opacity: 1.0,
+                    parallax_x: 1.0,
+                    parallax_y: 1.0,
+                    tiles: vec![
+                        TileCell {
+                            tile: 3,
+                            flip_x: true,
+                            ..TileCell::default()
+                        },
+                        TileCell {
+                            tile: 4,
+                            high_priority: true,
+                            ..TileCell::default()
+                        },
+                        TileCell::default(),
+                        TileCell::default(),
+                    ],
+                },
+            ],
+            collision: vec![false; 4],
+            spawns: Vec::new(),
+            exits: Vec::new(),
+            actors: Vec::new(),
+        };
+
+        let map_path = pack_dir.join("maps/multi_sheet_map.json");
+        write_json_pretty(&map_path, &map).unwrap();
+        let tmj_path = out_dir.join("multi_sheet_map.tmj");
+        export_map_file_to_tmj(&map_path, &tmj_path).expect("export multi-tileset map");
+
+        let exported: TiledMap = read_json_file(&tmj_path).expect("read multi-tileset tmj");
+        assert_eq!(exported.tilesets.len(), 2);
+        assert_eq!(exported.tilesets[0].firstgid, 1);
+        assert_eq!(exported.tilesets[0].tilecount, 16);
+        assert_eq!(exported.tilesets[1].firstgid, 17);
+        assert_eq!(exported.tilesets[1].tilecount, 4);
+
+        let png0 = fs::read(out_dir.join(exported.tilesets[0].image.as_deref().unwrap())).unwrap();
+        let png1 = fs::read(out_dir.join(exported.tilesets[1].image.as_deref().unwrap())).unwrap();
+        assert_eq!(png0, main_png);
+        assert_eq!(png1, overlay_png);
+
+        let bg1 = exported.layers.iter().find(|l| l.name == "bg1").unwrap();
+        let Some(TiledLayerData::Array(bg1_gids)) = &bg1.data else {
+            panic!("expected bg1 array data");
+        };
+        assert_eq!(bg1_gids[0], TILED_FLIP_H | 19);
+
+        let bg1_prio = exported
+            .layers
+            .iter()
+            .find(|l| l.name == "bg1:priority")
+            .unwrap();
+        let Some(TiledLayerData::Array(prio_gids)) = &bg1_prio.data else {
+            panic!("expected bg1:priority array data");
+        };
+        assert_eq!(prio_gids[1], 20);
+
+        let roundtripped = tiled_to_map_def(&exported).expect("re-import multi-tileset tmj");
+        assert_eq!(roundtripped, map);
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

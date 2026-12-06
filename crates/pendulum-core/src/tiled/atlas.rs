@@ -3,7 +3,7 @@ use std::path::{Component, Path, PathBuf};
 
 use pendulum_schema::{MapDef, PaletteDef, Rgba8};
 
-use super::{TiledError, TiledMap, validate_map_id};
+use super::{TILED_FLIP_ALL, TiledError, TiledLayerData, TiledMap, validate_map_id};
 
 /// Extracts `(width, height)` from a PNG header if `bytes` begins with a valid `IHDR` chunk.
 pub(super) fn read_png_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
@@ -205,15 +205,14 @@ fn load_pack_palette(pack_root: &Path, palette_id: &str) -> Option<PaletteDef> {
     None
 }
 
-/// Ensures `tiled.tilesets[0]` points to a real, readable PNG atlas written alongside `output_tmj_path`.
+/// Materializes renderable PNG atlases for all exported Tiled tilesets and rebases GIDs if needed.
 pub(super) fn materialize_tileset_image(
     map: &MapDef,
     input_map_path: &Path,
     output_tmj_path: &Path,
     tiled: &mut TiledMap,
-) -> Result<PathBuf, TiledError> {
+) -> Result<(), TiledError> {
     validate_map_id(&map.id)?;
-    let file_name = format!("{}_tileset.png", map.id);
     let out_dir = output_tmj_path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -222,60 +221,128 @@ pub(super) fn materialize_tileset_image(
         path: out_dir.to_path_buf(),
         source,
     })?;
-    let atlas_path = out_dir.join(&file_name);
 
     let pack_root = infer_pack_root(input_map_path);
     let tile_size = u32::from(map.tile_size);
-    let min_tiles = tiled.tilesets.first().map_or(1, |ts| ts.tilecount.max(1));
+    let primary_palette = pack_root
+        .as_deref()
+        .zip(map.palette.as_deref())
+        .and_then(|(root, pal_id)| load_pack_palette(root, pal_id));
 
-    if let Some(root) = &pack_root
-        && let Some(ts_id) = &map.tileset
-        && let Some(src_png) = find_pack_tileset_png(root, ts_id)
-        && let Ok(bytes) = fs::read(&src_png)
-        && let Some((w, h)) = read_png_dimensions(&bytes)
-        && w >= tile_size
-        && h >= tile_size
-    {
-        let cols = w / tile_size;
-        let rows = h / tile_size;
-        let capacity = cols.saturating_mul(rows);
-        if capacity >= min_tiles {
-            fs::write(&atlas_path, bytes).map_err(|source| TiledError::Io {
-                path: atlas_path.clone(),
-                source,
-            })?;
-            if let Some(ts) = tiled.tilesets.first_mut() {
-                ts.image = Some(file_name);
+    struct GidRange {
+        old_start: u32,
+        old_end: u32,
+        new_start: u32,
+    }
+
+    let mut ranges = Vec::with_capacity(tiled.tilesets.len());
+    let mut next_firstgid = 1u32;
+
+    for (idx, ts) in tiled.tilesets.iter_mut().enumerate() {
+        let old_start = ts.firstgid;
+        let min_tiles = ts.tilecount.max(1);
+        let old_end = old_start + min_tiles;
+        let new_start = next_firstgid;
+        ts.firstgid = new_start;
+
+        let file_name = if idx == 0 {
+            format!("{}_tileset.png", map.id)
+        } else {
+            format!("{}_tileset_{idx}.png", map.id)
+        };
+        let atlas_path = out_dir.join(&file_name);
+        let ts_asset_id = if idx == 0 {
+            map.tileset.as_deref()
+        } else {
+            Some(ts.name.as_str())
+        };
+
+        let copied_pack_sheet = if let Some(root) = &pack_root
+            && let Some(ts_id) = ts_asset_id
+            && let Some(src_png) = find_pack_tileset_png(root, ts_id)
+            && let Ok(bytes) = fs::read(&src_png)
+            && let Some((w, h)) = read_png_dimensions(&bytes)
+            && w >= tile_size
+            && h >= tile_size
+        {
+            let cols = w / tile_size;
+            let rows = h / tile_size;
+            let capacity = cols.saturating_mul(rows);
+            if capacity >= min_tiles {
+                fs::write(&atlas_path, bytes).map_err(|source| TiledError::Io {
+                    path: atlas_path.clone(),
+                    source,
+                })?;
                 ts.imagewidth = Some(w);
                 ts.imageheight = Some(h);
                 ts.columns = cols;
                 ts.tilecount = capacity;
+                true
+            } else {
+                false
             }
-            return Ok(atlas_path);
+        } else {
+            false
+        };
+
+        if !copied_pack_sheet {
+            let columns = ts.columns.max(1);
+            let pal = if idx == 0 {
+                primary_palette.as_ref()
+            } else {
+                None
+            };
+            let (w, h, rgba) = render_palette_atlas_rgba(tile_size, min_tiles, columns, pal);
+            let png_bytes = encode_rgba_png(w, h, &rgba);
+            fs::write(&atlas_path, png_bytes).map_err(|source| TiledError::Io {
+                path: atlas_path.clone(),
+                source,
+            })?;
+            ts.imagewidth = Some(w);
+            ts.imageheight = Some(h);
+            ts.columns = columns;
+            ts.tilecount = min_tiles;
+        }
+        ts.image = Some(file_name);
+
+        next_firstgid = new_start + ts.tilecount.max(1);
+        ranges.push(GidRange {
+            old_start,
+            old_end,
+            new_start,
+        });
+    }
+
+    if ranges.iter().any(|r| r.old_start != r.new_start) {
+        for layer in &mut tiled.layers {
+            if layer.layer_type != "tilelayer" {
+                continue;
+            }
+            let is_collision = layer.name == "collision"
+                || layer
+                    .properties
+                    .iter()
+                    .any(|p| p.name == "pendulum_role" && p.value.as_str() == Some("collision"));
+            if is_collision {
+                continue;
+            }
+            if let Some(TiledLayerData::Array(gids)) = &mut layer.data {
+                for raw in gids.iter_mut() {
+                    let gid = *raw & !TILED_FLIP_ALL;
+                    if gid == 0 {
+                        continue;
+                    }
+                    let flags = *raw & TILED_FLIP_ALL;
+                    if let Some(r) = ranges
+                        .iter()
+                        .find(|r| (r.old_start..r.old_end).contains(&gid))
+                    {
+                        *raw = flags | (r.new_start + (gid - r.old_start));
+                    }
+                }
+            }
         }
     }
 
-    let palette = pack_root
-        .as_deref()
-        .zip(map.palette.as_deref())
-        .and_then(|(root, pal_id)| load_pack_palette(root, pal_id));
-    let columns = tiled
-        .tilesets
-        .first()
-        .map_or(min_tiles.clamp(1, 16), |ts| ts.columns.max(1));
-    let (w, h, rgba) = render_palette_atlas_rgba(tile_size, min_tiles, columns, palette.as_ref());
-    let png_bytes = encode_rgba_png(w, h, &rgba);
-    fs::write(&atlas_path, png_bytes).map_err(|source| TiledError::Io {
-        path: atlas_path.clone(),
-        source,
-    })?;
-
-    if let Some(ts) = tiled.tilesets.first_mut() {
-        ts.image = Some(file_name);
-        ts.imagewidth = Some(w);
-        ts.imageheight = Some(h);
-        ts.columns = columns;
-        ts.tilecount = min_tiles;
-    }
-    Ok(atlas_path)
+    Ok(())
 }

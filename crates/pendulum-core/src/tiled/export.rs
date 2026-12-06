@@ -7,11 +7,11 @@ use super::{
     prop_color, prop_int, prop_str, validate_map_id,
 };
 
-fn encode_cell_gid(cell: TileCell) -> u32 {
+fn encode_cell_gid(cell: TileCell, firstgid: u32) -> u32 {
     if cell.tile == 0 {
         return 0;
     }
-    let mut gid = u32::from(cell.tile);
+    let mut gid = firstgid + u32::from(cell.tile) - 1;
     if cell.flip_x {
         gid |= TILED_FLIP_H;
     }
@@ -19,6 +19,15 @@ fn encode_cell_gid(cell: TileCell) -> u32 {
         gid |= TILED_FLIP_V;
     }
     gid
+}
+
+fn default_tileset_image_path(tileset_id: Option<&str>, map_id: &str, index: usize) -> String {
+    match tileset_id {
+        Some(ts) if ts.ends_with(".png") => ts.to_string(),
+        Some(ts) => format!("assets/tilesets/{ts}.png"),
+        None if index == 0 => format!("{map_id}_tileset.png"),
+        None => format!("{map_id}_tileset_{index}.png"),
+    }
 }
 
 fn make_objectgroup(
@@ -142,10 +151,7 @@ pub fn map_def_to_tiled(map: &MapDef) -> Result<TiledMap, TiledError> {
         properties.push(prop_str("hdma_json", &json));
     }
 
-    let mut max_tile_id = 1u16;
-    let mut layers = Vec::new();
-    let mut next_layer_id = 1u32;
-
+    let mut tileset_specs: Vec<(Option<String>, u16)> = vec![(map.tileset.clone(), 1)];
     for layer in &map.layers {
         if layer.tiles.len() != expected_len {
             return Err(TiledError::DimensionMismatch {
@@ -154,22 +160,84 @@ pub fn map_def_to_tiled(map: &MapDef) -> Result<TiledMap, TiledError> {
                 actual: layer.tiles.len(),
             });
         }
+        let layer_max = layer.tiles.iter().map(|c| c.tile).max().unwrap_or(0).max(1);
+        let ts_idx = match &layer.tileset {
+            Some(ts_id) if map.tileset.as_deref() != Some(ts_id.as_str()) => {
+                if let Some(pos) = tileset_specs
+                    .iter()
+                    .enumerate()
+                    .skip(1)
+                    .find_map(|(i, (id, _))| (id.as_deref() == Some(ts_id.as_str())).then_some(i))
+                {
+                    pos
+                } else {
+                    tileset_specs.push((Some(ts_id.clone()), layer_max));
+                    tileset_specs.len() - 1
+                }
+            }
+            _ => 0,
+        };
+        tileset_specs[ts_idx].1 = tileset_specs[ts_idx].1.max(layer_max);
+    }
+
+    let mut tilesets = Vec::with_capacity(tileset_specs.len());
+    let mut next_firstgid = 1u32;
+    for (idx, (ts_opt, max_tile)) in tileset_specs.iter().enumerate() {
+        let name = ts_opt
+            .clone()
+            .unwrap_or_else(|| format!("{}_tileset", map.id));
+        let tilecount = u32::from((*max_tile).max(1));
+        let columns = tilecount.clamp(1, 16);
+        let rows = tilecount.div_ceil(columns);
+        let ts_props = if idx == 0 && map.tileset.is_none() {
+            vec![prop_bool("pendulum_procedural", true)]
+        } else {
+            Vec::new()
+        };
+        tilesets.push(TiledTileset {
+            firstgid: next_firstgid,
+            name,
+            tilewidth: tile_size,
+            tileheight: tile_size,
+            tilecount,
+            columns,
+            image: Some(default_tileset_image_path(ts_opt.as_deref(), &map.id, idx)),
+            imagewidth: Some(columns * tile_size),
+            imageheight: Some(rows * tile_size),
+            properties: ts_props,
+        });
+        next_firstgid += tilecount;
+    }
+
+    let mut layers = Vec::new();
+    let mut next_layer_id = 1u32;
+
+    for layer in &map.layers {
+        let ts_idx = match &layer.tileset {
+            Some(ts_id) if map.tileset.as_deref() != Some(ts_id.as_str()) => tileset_specs
+                .iter()
+                .enumerate()
+                .skip(1)
+                .find_map(|(i, (id, _))| (id.as_deref() == Some(ts_id.as_str())).then_some(i))
+                .unwrap_or(0),
+            _ => 0,
+        };
+        let firstgid = tilesets[ts_idx].firstgid;
         let mut base_data = Vec::with_capacity(expected_len);
         let mut prio_data = vec![0u32; expected_len];
         let mut has_prio = false;
         let mut palette_pairs = Vec::new();
 
         for (idx, &cell) in layer.tiles.iter().enumerate() {
-            max_tile_id = max_tile_id.max(cell.tile);
             if cell.palette != 0 {
                 palette_pairs.push(format!("{idx}:{}", cell.palette));
             }
             if cell.tile > 0 && cell.high_priority {
                 has_prio = true;
                 base_data.push(0);
-                prio_data[idx] = encode_cell_gid(cell);
+                prio_data[idx] = encode_cell_gid(cell, firstgid);
             } else {
-                base_data.push(encode_cell_gid(cell));
+                base_data.push(encode_cell_gid(cell, firstgid));
             }
         }
 
@@ -409,25 +477,6 @@ pub fn map_def_to_tiled(map: &MapDef) -> Result<TiledMap, TiledError> {
         ));
     }
 
-    let tileset_name = map
-        .tileset
-        .clone()
-        .unwrap_or_else(|| format!("{}_tileset", map.id));
-    let tilecount = u32::from(max_tile_id);
-    let columns = tilecount.clamp(1, 16);
-    let rows = tilecount.div_ceil(columns);
-    let tileset_image = match &map.tileset {
-        Some(ts) if ts.ends_with(".png") => ts.clone(),
-        Some(ts) => format!("assets/tilesets/{ts}.png"),
-        None => format!("{}_tileset.png", map.id),
-    };
-
-    let tileset_properties = if map.tileset.is_none() {
-        vec![prop_bool("pendulum_procedural", true)]
-    } else {
-        Vec::new()
-    };
-
     Ok(TiledMap {
         map_type: default_map_type(),
         version: default_version(),
@@ -442,18 +491,7 @@ pub fn map_def_to_tiled(map: &MapDef) -> Result<TiledMap, TiledError> {
         tileheight: tile_size,
         nextlayerid: next_layer_id,
         nextobjectid: next_object_id,
-        tilesets: vec![TiledTileset {
-            firstgid: 1,
-            name: tileset_name,
-            tilewidth: tile_size,
-            tileheight: tile_size,
-            tilecount,
-            columns,
-            image: Some(tileset_image),
-            imagewidth: Some(columns * tile_size),
-            imageheight: Some(rows * tile_size),
-            properties: tileset_properties,
-        }],
+        tilesets,
         layers,
         properties,
     })
