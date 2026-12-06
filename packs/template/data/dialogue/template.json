@@ -1,0 +1,35 @@
+{
+  "guide.greeting": {
+    "speaker": "Clearing Guide",
+    "lines": [
+      "Welcome to your standalone Total Conversion template!",
+      "Take this Lantern Sigil and examine the glowing waystone to the east."
+    ]
+  },
+  "guide.again": {
+    "speaker": "Clearing Guide",
+    "lines": [
+      "This pack replaces earlier base packs with replaces_base: true.",
+      "Open packs/template in VS Code or run `pendulum validate packs/template` as you edit."
+    ]
+  },
+  "waystone.locked": {
+    "speaker": "Starlight Waystone",
+    "lines": [
+      "An unlit basin sits beneath an overhanging bough.",
+      "Speak with the Clearing Guide to receive the Lantern Sigil."
+    ]
+  },
+  "waystone.prompt": {
+    "speaker": "Starlight Waystone",
+    "lines": [
+      "Set the Lantern Sigil inside the Starlight Waystone?"
+    ]
+  },
+  "waystone.complete": {
+    "speaker": "Starlight Waystone",
+    "lines": [
+      "Amber dawn light pours across the pines!"
+    ]
+  }
+}

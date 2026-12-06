@@ -1,0 +1,426 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+use pendulum_schema::{
+    CharacterDef, DialogueEntry, EndingDef, EnemyDef, EraDef, ItemDef, MapDef, MinigameDef, ShopDef,
+};
+
+use crate::diagnostics::{Diagnostic, suggest_closest};
+use crate::script::{ScriptCondition, ScriptOp, ScriptSpan, SpannedOpKind, SpannedScriptOp};
+
+use super::LoadedTable;
+
+pub(super) struct ScriptFileAst<'a> {
+    pub(super) id: &'a str,
+    pub(super) path: &'a Path,
+    pub(super) raw_lines: Vec<&'a str>,
+    pub(super) ops: Vec<&'a SpannedScriptOp>,
+}
+
+pub(super) struct ValidationDb<'a> {
+    pub(super) dialogue: &'a LoadedTable<DialogueEntry>,
+    pub(super) items: &'a LoadedTable<ItemDef>,
+    pub(super) characters: &'a LoadedTable<CharacterDef>,
+    pub(super) enemies: &'a LoadedTable<EnemyDef>,
+    pub(super) shops: &'a LoadedTable<ShopDef>,
+    pub(super) eras: &'a LoadedTable<EraDef>,
+    pub(super) minigames: &'a LoadedTable<MinigameDef>,
+    pub(super) endings: &'a LoadedTable<EndingDef>,
+    pub(super) maps: &'a LoadedTable<MapDef>,
+    pub(super) known_flags: &'a BTreeSet<String>,
+}
+
+pub(super) fn collect_set_flags_from_ops(ops: &[SpannedScriptOp], out: &mut BTreeSet<String>) {
+    for op in ops {
+        match &op.kind {
+            SpannedOpKind::Leaf(ScriptOp::SetFlag { flag, .. }) => {
+                out.insert(flag.clone());
+            }
+            SpannedOpKind::Leaf(_) => {}
+            SpannedOpKind::If {
+                then_ops, else_ops, ..
+            } => {
+                collect_set_flags_from_ops(then_ops, out);
+                collect_set_flags_from_ops(else_ops, out);
+            }
+            SpannedOpKind::Choice { options, .. } => {
+                for (_, branch) in options {
+                    collect_set_flags_from_ops(branch, out);
+                }
+            }
+        }
+    }
+}
+
+pub(super) fn validate_script_ast(
+    script: &ScriptFileAst<'_>,
+    db: &ValidationDb<'_>,
+    bound_actors: Option<&BTreeSet<String>>,
+    diags: &mut Vec<Diagnostic>,
+) {
+    let ctx = CheckCtx {
+        script_id: script.id,
+        path: script.path,
+        raw_lines: &script.raw_lines,
+        db,
+        bound_actors,
+    };
+    for op in &script.ops {
+        check_op(&ctx, op, diags);
+    }
+}
+
+struct CheckCtx<'a> {
+    script_id: &'a str,
+    path: &'a Path,
+    raw_lines: &'a [&'a str],
+    db: &'a ValidationDb<'a>,
+    bound_actors: Option<&'a BTreeSet<String>>,
+}
+
+impl<'a> CheckCtx<'a> {
+    fn error<'c, I>(
+        &self,
+        span: ScriptSpan,
+        code: &str,
+        message: String,
+        missing: &str,
+        candidates: I,
+    ) -> Diagnostic
+    where
+        I: IntoIterator<Item = &'c str>,
+    {
+        let src = self.raw_lines.get(span.line.saturating_sub(1)).copied();
+        let mut diag = Diagnostic::error(code, message)
+            .with_file(self.path)
+            .with_location(span.line, span.column, span.len, src.map(str::to_string));
+        if let Some(match_id) = suggest_closest(missing, candidates) {
+            diag = diag.with_suggestion(format!("did you mean `{match_id}`?"));
+        }
+        diag
+    }
+
+    fn warning<'c, I>(
+        &self,
+        span: ScriptSpan,
+        code: &str,
+        message: String,
+        missing: &str,
+        candidates: I,
+    ) -> Diagnostic
+    where
+        I: IntoIterator<Item = &'c str>,
+    {
+        let src = self.raw_lines.get(span.line.saturating_sub(1)).copied();
+        let mut diag = Diagnostic::warning(code, message)
+            .with_file(self.path)
+            .with_location(span.line, span.column, span.len, src.map(str::to_string));
+        if let Some(match_id) = suggest_closest(missing, candidates) {
+            diag = diag.with_suggestion(format!("did you mean `{match_id}`?"));
+        }
+        diag
+    }
+}
+
+fn check_op(ctx: &CheckCtx<'_>, op: &SpannedScriptOp, diags: &mut Vec<Diagnostic>) {
+    let span_for = |arg_idx: usize| op.arg_spans.get(arg_idx).copied().unwrap_or(op.span);
+    match &op.kind {
+        SpannedOpKind::Leaf(leaf) => match leaf {
+            ScriptOp::Say { dialogue_id } => {
+                check_dialogue(ctx, span_for(0), dialogue_id, diags);
+            }
+            ScriptOp::GiveItem { item_id, .. } | ScriptOp::TakeItem { item_id, .. } => {
+                check_item(ctx, span_for(0), item_id, diags);
+            }
+            ScriptOp::AddParty { character_id }
+            | ScriptOp::RemoveParty { character_id }
+            | ScriptOp::SetPartyLeader { character_id } => {
+                check_character(ctx, span_for(0), character_id, diags);
+            }
+            ScriptOp::Warp { map_id, spawn_id } => {
+                check_map_and_spawn(ctx, span_for(0), span_for(1), map_id, spawn_id, diags);
+            }
+            ScriptOp::MoveActor { actor_id, .. }
+            | ScriptOp::FaceActor { actor_id, .. }
+            | ScriptOp::SetActorVisible { actor_id, .. } => {
+                if let Some(actors) = ctx.bound_actors
+                    && !actors.contains(actor_id)
+                {
+                    diags.push(ctx.warning(
+                        span_for(0),
+                        "script.unknown_actor",
+                        format!(
+                            "script '{}' references actor '{}' not present on bound map(s)",
+                            ctx.script_id, actor_id
+                        ),
+                        actor_id,
+                        actors.iter().map(String::as_str),
+                    ));
+                }
+            }
+            ScriptOp::SetEra { era_id } => {
+                check_era(ctx, span_for(0), era_id, diags);
+            }
+            ScriptOp::TravelEra { era_id, spawn_id } => {
+                if ctx.db.eras.ok {
+                    if let Some(era) = ctx.db.eras.entries.get(era_id) {
+                        if let Some(sid) = spawn_id
+                            && ctx.db.maps.ok
+                            && let Some(map) = ctx.db.maps.entries.get(&era.value.overworld_map)
+                            && !map.value.spawns.iter().any(|sp| sp.id == *sid)
+                        {
+                            diags.push(ctx.error(
+                                span_for(1),
+                                "script.missing_spawn",
+                                format!(
+                                    "script '{}' references missing spawn '{}' on era '{}' map '{}'",
+                                    ctx.script_id, sid, era_id, era.value.overworld_map
+                                ),
+                                sid,
+                                map.value.spawns.iter().map(|sp| sp.id.as_str()),
+                            ));
+                        }
+                    } else {
+                        check_era(ctx, span_for(0), era_id, diags);
+                    }
+                }
+            }
+            ScriptOp::StartBattle {
+                encounter_id,
+                enemies,
+            } => {
+                if ctx.db.enemies.ok {
+                    for (i, enemy_id) in enemies.iter().enumerate() {
+                        if !ctx.db.enemies.entries.contains_key(enemy_id) {
+                            diags.push(ctx.error(
+                                span_for(i + 1),
+                                "script.missing_enemy",
+                                format!(
+                                    "script '{}' encounter '{}' references missing enemy '{}'",
+                                    ctx.script_id, encounter_id, enemy_id
+                                ),
+                                enemy_id,
+                                ctx.db.enemies.entries.keys().map(String::as_str),
+                            ));
+                        }
+                    }
+                }
+            }
+            ScriptOp::StartMinigame { minigame_id } => {
+                if ctx.db.minigames.ok && !ctx.db.minigames.entries.contains_key(minigame_id) {
+                    diags.push(ctx.error(
+                        span_for(0),
+                        "script.missing_minigame",
+                        format!(
+                            "script '{}' references missing minigame '{}'",
+                            ctx.script_id, minigame_id
+                        ),
+                        minigame_id,
+                        ctx.db.minigames.entries.keys().map(String::as_str),
+                    ));
+                }
+            }
+            ScriptOp::OpenShop { shop_id } => {
+                if ctx.db.shops.ok && !ctx.db.shops.entries.contains_key(shop_id) {
+                    diags.push(ctx.error(
+                        span_for(0),
+                        "script.missing_shop",
+                        format!(
+                            "script '{}' references missing shop '{}'",
+                            ctx.script_id, shop_id
+                        ),
+                        shop_id,
+                        ctx.db.shops.entries.keys().map(String::as_str),
+                    ));
+                }
+            }
+            ScriptOp::TriggerEnding {
+                ending_id: Some(ending_id),
+            } if ctx.db.endings.ok && !ctx.db.endings.entries.contains_key(ending_id) => {
+                diags.push(ctx.error(
+                    span_for(0),
+                    "script.missing_ending",
+                    format!(
+                        "script '{}' references missing ending '{}'",
+                        ctx.script_id, ending_id
+                    ),
+                    ending_id,
+                    ctx.db.endings.entries.keys().map(String::as_str),
+                ));
+            }
+            _ => {}
+        },
+        SpannedOpKind::Choice {
+            dialogue_id,
+            options,
+        } => {
+            check_dialogue(ctx, span_for(0), dialogue_id, diags);
+            for (_, branch) in options {
+                for sub in branch {
+                    check_op(ctx, sub, diags);
+                }
+            }
+        }
+        SpannedOpKind::If {
+            condition,
+            then_ops,
+            else_ops,
+            ..
+        } => {
+            match condition {
+                ScriptCondition::Flag(flag) => {
+                    if !ctx.db.known_flags.contains(flag) {
+                        diags.push(ctx.warning(
+                            span_for(0),
+                            "script.unknown_flag",
+                            format!(
+                                "script '{}' tests flag '{}' which is never declared in flags.json or set via set_flag",
+                                ctx.script_id, flag
+                            ),
+                            flag,
+                            ctx.db.known_flags.iter().map(String::as_str),
+                        ));
+                    }
+                }
+                ScriptCondition::HasItem { item_id, .. } => {
+                    check_item(ctx, span_for(0), item_id, diags);
+                }
+                ScriptCondition::InParty(character_id) => {
+                    check_character(ctx, span_for(0), character_id, diags);
+                }
+                ScriptCondition::Era(era_id) => {
+                    check_era(ctx, span_for(0), era_id, diags);
+                }
+                ScriptCondition::HasGold(_) => {}
+            }
+            for sub in then_ops {
+                check_op(ctx, sub, diags);
+            }
+            for sub in else_ops {
+                check_op(ctx, sub, diags);
+            }
+        }
+    }
+}
+
+fn check_dialogue(
+    ctx: &CheckCtx<'_>,
+    span: ScriptSpan,
+    dialogue_id: &str,
+    diags: &mut Vec<Diagnostic>,
+) {
+    if ctx.db.dialogue.ok && !ctx.db.dialogue.entries.contains_key(dialogue_id) {
+        diags.push(ctx.error(
+            span,
+            "script.missing_dialogue",
+            format!(
+                "script '{}' references missing dialogue '{}'",
+                ctx.script_id, dialogue_id
+            ),
+            dialogue_id,
+            ctx.db.dialogue.entries.keys().map(String::as_str),
+        ));
+    }
+}
+
+fn check_item(ctx: &CheckCtx<'_>, span: ScriptSpan, item_id: &str, diags: &mut Vec<Diagnostic>) {
+    if ctx.db.items.ok && !ctx.db.items.entries.contains_key(item_id) {
+        diags.push(ctx.error(
+            span,
+            "script.missing_item",
+            format!(
+                "script '{}' references missing item '{}'",
+                ctx.script_id, item_id
+            ),
+            item_id,
+            ctx.db.items.entries.keys().map(String::as_str),
+        ));
+    }
+}
+
+fn check_character(
+    ctx: &CheckCtx<'_>,
+    span: ScriptSpan,
+    character_id: &str,
+    diags: &mut Vec<Diagnostic>,
+) {
+    if ctx.db.characters.ok && !ctx.db.characters.entries.contains_key(character_id) {
+        diags.push(ctx.error(
+            span,
+            "script.missing_character",
+            format!(
+                "script '{}' references missing character '{}'",
+                ctx.script_id, character_id
+            ),
+            character_id,
+            ctx.db.characters.entries.keys().map(String::as_str),
+        ));
+    }
+}
+
+fn check_era(ctx: &CheckCtx<'_>, span: ScriptSpan, era_id: &str, diags: &mut Vec<Diagnostic>) {
+    if ctx.db.eras.ok && !ctx.db.eras.entries.contains_key(era_id) {
+        diags.push(ctx.error(
+            span,
+            "script.missing_era",
+            format!(
+                "script '{}' references missing era '{}'",
+                ctx.script_id, era_id
+            ),
+            era_id,
+            ctx.db.eras.entries.keys().map(String::as_str),
+        ));
+    }
+}
+
+fn check_map_and_spawn(
+    ctx: &CheckCtx<'_>,
+    map_span: ScriptSpan,
+    spawn_span: ScriptSpan,
+    map_id: &str,
+    spawn_id: &str,
+    diags: &mut Vec<Diagnostic>,
+) {
+    if !ctx.db.maps.ok {
+        return;
+    }
+    let Some(map) = ctx.db.maps.entries.get(map_id) else {
+        diags.push(ctx.error(
+            map_span,
+            "script.missing_map",
+            format!(
+                "script '{}' warps to missing map '{}'",
+                ctx.script_id, map_id
+            ),
+            map_id,
+            ctx.db.maps.entries.keys().map(String::as_str),
+        ));
+        return;
+    };
+    if !map.value.spawns.iter().any(|sp| sp.id == spawn_id) {
+        diags.push(ctx.error(
+            spawn_span,
+            "script.missing_spawn",
+            format!(
+                "script '{}' warps to missing spawn '{}' on map '{}'",
+                ctx.script_id, spawn_id, map_id
+            ),
+            spawn_id,
+            map.value.spawns.iter().map(|sp| sp.id.as_str()),
+        ));
+    }
+}
+
+pub(super) fn build_bound_actors(maps: &LoadedTable<MapDef>) -> BTreeMap<String, BTreeSet<String>> {
+    let mut by_script: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for map in maps.entries.values() {
+        let Some(script_id) = &map.value.script else {
+            continue;
+        };
+        let entry = by_script.entry(script_id.clone()).or_default();
+        for actor in &map.value.actors {
+            entry.insert(actor.id.clone());
+        }
+    }
+    by_script
+}

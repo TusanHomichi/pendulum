@@ -1,11 +1,14 @@
 pub mod battle;
+pub mod diagnostics;
 pub mod hdma;
 pub mod mode7;
 pub mod ppu;
 pub mod save_store;
+pub mod scaffold;
 pub mod script;
 pub mod sim;
 pub mod tiled;
+pub mod validate;
 pub mod vfs;
 mod vfs_validate;
 pub mod viewport;
@@ -17,6 +20,7 @@ pub use battle::{
     effective_character_stats, learned_single_techs, physical_attack_raw_damage,
     resolve_elemental_damage, status_short_label, tech_participant_mp_cost, unlocked_combo_techs,
 };
+pub use diagnostics::{Diagnostic, DiagnosticSeverity, ValidationReport, suggest_closest};
 pub use hdma::{HdmaScanlineSample, SNES_SCANLINES, evaluate_hdma_scanline, sample_hdma_table};
 pub use mode7::{
     FLIGHT_TRANSITION_TICKS, FlightPhase, MODE7_CRAFT_SCREEN_V, Mode7Camera, OverworldFlightState,
@@ -28,8 +32,12 @@ pub use ppu::{
     render_portal_distortion_rgba, resolve_sprite_frame,
 };
 pub use save_store::{SAVE_SLOT_COUNT, SaveSlotSummary, SaveStore, SaveStoreError};
+pub use scaffold::{
+    ScaffoldError, ScaffoldOptions, ScaffoldOutcome, scaffold_pack, vscode_settings_json,
+};
 pub use script::{
     ScriptChoiceOption, ScriptCondition, ScriptError, ScriptHandlerKind, ScriptOp, ScriptProgram,
+    ScriptSpan,
 };
 pub use sim::{
     ActiveChoice, ActiveDialogue, ActiveEnding, ActiveMinigame, ActiveMode7Race, ActiveShop,
@@ -44,5 +52,6 @@ pub use tiled::{
     import_tmj_dir_to_maps, import_tmj_file_to_map, map_def_to_tiled, tiled_to_map_def,
     tiled_to_map_def_with_defaults,
 };
+pub use validate::validate_packs;
 pub use vfs::{ContentError, ContentStack, GameDatabase, MountedPack};
 pub use viewport::{ViewportMetrics, ViewportRect, clamp_camera, compute_viewport};

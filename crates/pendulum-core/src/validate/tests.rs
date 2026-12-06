@@ -1,0 +1,509 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use pendulum_schema::MapDef;
+
+use crate::{
+    ContentStack, DiagnosticSeverity, InputFrame, ScaffoldError, ScaffoldOptions, WorldSim,
+    map_def_to_tiled, scaffold_pack, tiled_to_map_def, validate_packs, vscode_settings_json,
+};
+
+fn repo_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn temp_dir(label: &str) -> PathBuf {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock after epoch")
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!(
+        "pendulum-validate-{label}-{}-{nanos}",
+        std::process::id()
+    ));
+    fs::create_dir_all(&dir).expect("create temp dir");
+    dir
+}
+
+fn step_towards(sim: &mut WorldSim, target_x: u16, target_y: u16) {
+    let mut step = InputFrame::default();
+    let dest_x = f32::from(target_x) * 16.0 + 8.0;
+    let dest_y = f32::from(target_y) * 16.0 + 8.0;
+    for _ in 0..240 {
+        let (px, py) = sim.player_pos_px();
+        if (px - dest_x).abs() <= 1.5 && (py - dest_y).abs() <= 1.5 {
+            break;
+        }
+        step.move_x = if px < dest_x - 1.5 {
+            1
+        } else if px > dest_x + 1.5 {
+            -1
+        } else {
+            0
+        };
+        step.move_y = if py < dest_y - 1.5 {
+            1
+        } else if py > dest_y + 1.5 {
+            -1
+        } else {
+            0
+        };
+        step.confirm_pressed = false;
+        sim.tick(step);
+    }
+}
+
+#[test]
+fn sandbox_pack_validates_cleanly_with_zero_errors_and_warnings() {
+    let sandbox = repo_root().join("packs/sandbox");
+    let report = validate_packs([&sandbox]);
+    assert_eq!(
+        report.diagnostics,
+        Vec::new(),
+        "sandbox pack should have 0 diagnostics:\n{}",
+        report.format_human()
+    );
+    assert!(report.is_ok());
+    assert_eq!(report.pack_ids, vec!["sandbox"]);
+}
+
+#[test]
+fn template_pack_validates_cleanly_plays_through_and_roundtrips_tiled() {
+    let root = repo_root();
+    let sandbox = root.join("packs/sandbox");
+    let template = root.join("packs/template");
+
+    let report = validate_packs([&template]);
+    assert_eq!(
+        report.diagnostics,
+        Vec::new(),
+        "template pack should validate with 0 errors/warnings:\n{}",
+        report.format_human()
+    );
+
+    let expected_vscode = vscode_settings_json("../../schemas");
+    let actual_vscode = fs::read_to_string(template.join(".vscode/settings.json"))
+        .expect("read template .vscode/settings.json");
+    assert_eq!(actual_vscode, expected_vscode);
+
+    let stack = ContentStack::mount([&sandbox, &template]).expect("mount template over sandbox");
+    assert_eq!(stack.packs().len(), 1);
+    assert_eq!(stack.packs()[0].manifest.id, "template");
+
+    let db = stack.load_database().expect("load template database");
+    let map: MapDef = serde_json::from_str(
+        &fs::read_to_string(template.join("maps/starlight_clearing.json")).unwrap(),
+    )
+    .unwrap();
+    let tiled = map_def_to_tiled(&map).expect("export template map to Tiled");
+    let roundtripped = tiled_to_map_def(&tiled).expect("reimport template map");
+    assert_eq!(roundtripped, map);
+
+    let mut sim = WorldSim::new(db).expect("boot template world sim");
+    assert_eq!(sim.current_map().id, "starlight_clearing");
+
+    // Walk adjacent to Clearing Guide (tile 7, 6) from (3, 7), face right, and activate.
+    step_towards(&mut sim, 6, 6);
+    sim.tick(InputFrame {
+        move_x: 1,
+        ..Default::default()
+    });
+    sim.tick(InputFrame {
+        confirm_pressed: true,
+        ..Default::default()
+    });
+    for _ in 0..8 {
+        if sim.active_dialogue().is_none() {
+            break;
+        }
+        sim.tick(InputFrame {
+            confirm_pressed: true,
+            ..Default::default()
+        });
+    }
+    assert!(sim.flag("met_guide"));
+    assert_eq!(sim.item_count("item.lantern_sigil"), 1);
+
+    // Walk south around Clearing Guide (solid at 7, 6), then east/north to (11, 6) facing Starlight Waystone (11, 5).
+    step_towards(&mut sim, 7, 8);
+    step_towards(&mut sim, 11, 6);
+    sim.tick(InputFrame {
+        move_y: -1,
+        ..Default::default()
+    });
+    sim.tick(InputFrame {
+        confirm_pressed: true,
+        ..Default::default()
+    });
+    assert!(
+        sim.active_choice().is_some(),
+        "expected waystone choice prompt"
+    );
+    sim.tick(InputFrame {
+        confirm_pressed: true,
+        ..Default::default()
+    });
+    for _ in 0..24 {
+        sim.tick(InputFrame::default());
+    }
+    for _ in 0..6 {
+        if sim.active_ending().is_some() {
+            break;
+        }
+        sim.tick(InputFrame {
+            confirm_pressed: true,
+            ..Default::default()
+        });
+    }
+
+    assert!(sim.flag("lit_beacon"));
+    let ending = sim.active_ending().expect("expected ending.first_dawn");
+    assert_eq!(ending.ending_id, "ending.first_dawn");
+}
+
+#[test]
+fn collects_multiple_errors_with_file_line_column_and_typo_suggestions() {
+    let dir = temp_dir("multi-errors");
+    scaffold_pack(
+        &dir,
+        &ScaffoldOptions {
+            id: "broken_pack".to_string(),
+            name: "Broken Pack".to_string(),
+            author: "Tester".to_string(),
+            total_conversion: true,
+            dependency: None,
+            schemas_rel_path: None,
+        },
+    )
+    .expect("scaffold baseline pack");
+
+    // Break an enemy/shop/character reference across JSON files simultaneously.
+    fs::write(
+        dir.join("data/shops.json"),
+        r#"{
+  "shop.broken": {
+    "name": "Broken Shop",
+    "items": ["item.meadow_tonc"]
+  }
+}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.join("data/enemies.json"),
+        r#"{
+  "enemy.slime": {
+    "name": "Meadow Slime",
+    "sprite": "sprites/slime",
+    "stats": {
+      "hp": 30, "mp": 0, "power": 6, "speed": 6,
+      "magic": 3, "defense": 4, "magic_defense": 3
+    },
+    "exp": 5, "gold": 10, "tech_points": 1
+  }
+}
+"#,
+    )
+    .unwrap();
+
+    // Introduce multiple script errors AND cross-reference errors + warnings in one script.
+    fs::write(
+        dir.join("scripts/opening_clearing.script"),
+        concat!(
+            "handler init(\"opening_clearing\") {\n",
+            "  sayy(\"guide.greeting\")\n",
+            "  if flag(\"met_guied\") {\n",
+            "    set_actor_visible(\"guid\", false)\n",
+            "  }\n",
+            "}\n",
+            "\n",
+            "handler activate(\"guide\") {\n",
+            "  say(\"guide.greting\")\n",
+            "  give_item(\"item.beacon_crst\", 1)\n",
+            "  warp(\"opening_clearing\", \"strt\")\n",
+            "  start_battle(\"ambush\", \"enemy.slim\")\n",
+            "  open_shop(\"shop.brokn\")\n",
+            "  trigger_ending(\"ending.first_horizn\")\n",
+            "}\n",
+        ),
+    )
+    .unwrap();
+
+    let report = validate_packs([&dir]);
+    assert!(!report.is_ok());
+    assert!(
+        report.error_count() >= 8,
+        "expected >= 8 errors across shop + script syntax + script refs, got:\n{}",
+        report.format_human()
+    );
+    assert!(
+        report.warning_count() >= 2,
+        "expected unknown flag & actor warnings, got:\n{}",
+        report.format_human()
+    );
+
+    let formatted = report.format_human();
+    assert!(formatted.contains("did you mean `say`?"), "{formatted}");
+    assert!(
+        formatted.contains("did you mean `item.meadow_tonic`?"),
+        "{formatted}"
+    );
+    assert!(
+        formatted.contains("did you mean `met_guide`?"),
+        "{formatted}"
+    );
+    assert!(formatted.contains("did you mean `guide`?"), "{formatted}");
+    assert!(
+        formatted.contains("did you mean `guide.greeting`?"),
+        "{formatted}"
+    );
+    assert!(
+        formatted.contains("did you mean `item.beacon_crest`?"),
+        "{formatted}"
+    );
+    assert!(formatted.contains("did you mean `start`?"), "{formatted}");
+    assert!(
+        formatted.contains("did you mean `enemy.slime`?"),
+        "{formatted}"
+    );
+    assert!(
+        formatted.contains("did you mean `shop.broken`?"),
+        "{formatted}"
+    );
+    assert!(
+        formatted.contains("did you mean `ending.first_horizon`?"),
+        "{formatted}"
+    );
+    assert!(
+        report
+            .diagnostics
+            .iter()
+            .any(|d| d.severity == DiagnosticSeverity::Warning && d.code == "script.unknown_flag"),
+        "{formatted}"
+    );
+    assert!(
+        report
+            .diagnostics
+            .iter()
+            .any(|d| d.severity == DiagnosticSeverity::Warning && d.code == "script.unknown_actor"),
+        "{formatted}"
+    );
+    assert!(
+        report
+            .diagnostics
+            .iter()
+            .filter(|d| d.file.is_some())
+            .all(|d| d.line.is_some() && d.column.is_some()),
+        "every file-backed diagnostic should include line and column: {:#?}",
+        report.diagnostics
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn scaffold_pack_generates_valid_tc_and_addon_packs_and_refuses_invalid_targets() {
+    let sandbox = repo_root().join("packs/sandbox");
+    let tc_dir = temp_dir("scaffold-tc");
+    let addon_dir = temp_dir("scaffold-addon");
+
+    let tc_out = scaffold_pack(
+        &tc_dir,
+        &ScaffoldOptions {
+            id: "star_tale".to_string(),
+            name: "Star Tale".to_string(),
+            author: "Test Author".to_string(),
+            total_conversion: true,
+            dependency: None,
+            schemas_rel_path: None,
+        },
+    )
+    .expect("scaffold TC pack");
+    assert!(
+        tc_out
+            .files
+            .iter()
+            .any(|p| p.ends_with(".vscode/settings.json"))
+    );
+
+    let tc_report = validate_packs([&tc_dir]);
+    assert_eq!(
+        tc_report.diagnostics,
+        Vec::new(),
+        "scaffolded TC pack must validate with 0 diagnostics:\n{}",
+        tc_report.format_human()
+    );
+    let tc_stack = ContentStack::mount([&tc_dir]).expect("mount scaffolded TC pack");
+    let tc_db = tc_stack
+        .load_database()
+        .expect("load scaffolded TC database");
+    let tc_sim = WorldSim::new(tc_db).expect("boot scaffolded TC sim");
+    assert_eq!(tc_sim.current_map().id, "opening_clearing");
+
+    // Refuses non-empty target directory cleanly
+    let err = scaffold_pack(
+        &tc_dir,
+        &ScaffoldOptions {
+            id: "duplicate".to_string(),
+            name: "Dup".to_string(),
+            author: "A".to_string(),
+            total_conversion: true,
+            dependency: None,
+            schemas_rel_path: None,
+        },
+    )
+    .expect_err("must refuse non-empty directory");
+    assert!(matches!(err, ScaffoldError::TargetNotEmpty(_)), "{err:?}");
+
+    // Refuses unsafe or uppercase pack IDs and conflicting dependency + total_conversion
+    for bad_id in ["../escape", "BadId", "-leading-dash", ""] {
+        let bad_id_err = scaffold_pack(
+            &addon_dir,
+            &ScaffoldOptions {
+                id: bad_id.to_string(),
+                name: "Bad".to_string(),
+                author: "A".to_string(),
+                total_conversion: false,
+                dependency: Some("sandbox".to_string()),
+                schemas_rel_path: None,
+            },
+        )
+        .expect_err("must reject invalid pack id");
+        assert!(
+            matches!(bad_id_err, ScaffoldError::InvalidPackId(_)),
+            "{bad_id_err:?}"
+        );
+    }
+
+    let conflict_err = scaffold_pack(
+        &addon_dir,
+        &ScaffoldOptions {
+            id: "bad_combo".to_string(),
+            name: "Bad Combo".to_string(),
+            author: "A".to_string(),
+            total_conversion: true,
+            dependency: Some("sandbox".to_string()),
+            schemas_rel_path: None,
+        },
+    )
+    .expect_err("must reject dependency + total_conversion");
+    assert!(
+        matches!(conflict_err, ScaffoldError::DependencyOnTotalConversion),
+        "{conflict_err:?}"
+    );
+
+    // Scaffolds valid addon layered atop sandbox
+    scaffold_pack(
+        &addon_dir,
+        &ScaffoldOptions {
+            id: "clockwork_plus".to_string(),
+            name: "Clockwork Plus".to_string(),
+            author: "Modder".to_string(),
+            total_conversion: false,
+            dependency: Some("sandbox".to_string()),
+            schemas_rel_path: None,
+        },
+    )
+    .expect("scaffold addon pack");
+
+    let addon_report = validate_packs([&sandbox, &addon_dir]);
+    assert_eq!(
+        addon_report.diagnostics,
+        Vec::new(),
+        "scaffolded addon pack over sandbox must validate cleanly:\n{}",
+        addon_report.format_human()
+    );
+
+    let _ = fs::remove_dir_all(&tc_dir);
+    let _ = fs::remove_dir_all(&addon_dir);
+}
+
+#[test]
+fn validate_packs_shadows_overridden_files_and_flags_duplicate_ids_and_table_typos() {
+    let base_dir = temp_dir("override-base");
+    let overlay_dir = temp_dir("override-top");
+
+    scaffold_pack(
+        &base_dir,
+        &ScaffoldOptions {
+            id: "base_tc".to_string(),
+            name: "Base TC".to_string(),
+            author: "A".to_string(),
+            total_conversion: true,
+            dependency: None,
+            schemas_rel_path: None,
+        },
+    )
+    .unwrap();
+    let clean_map = fs::read_to_string(base_dir.join("maps/opening_clearing.json")).unwrap();
+    // Corrupt the map in the base pack, then override it cleanly by filename in `overlay_dir`.
+    fs::write(
+        base_dir.join("maps/opening_clearing.json"),
+        "{ invalid json",
+    )
+    .unwrap();
+
+    fs::create_dir_all(overlay_dir.join("maps")).unwrap();
+    fs::write(
+        overlay_dir.join("pack.json"),
+        r#"{
+  "id": "fix_overlay",
+  "name": "Fix Overlay",
+  "version": "0.1.0",
+  "author": "A",
+  "replaces_base": false,
+  "dependencies": ["base_tc"]
+}
+"#,
+    )
+    .unwrap();
+    fs::write(overlay_dir.join("maps/opening_clearing.json"), &clean_map).unwrap();
+
+    let shadowed_report = validate_packs([&base_dir, &overlay_dir]);
+    assert_eq!(
+        shadowed_report.diagnostics,
+        Vec::new(),
+        "overridden map file should shadow broken lower-pack map:\n{}",
+        shadowed_report.format_human()
+    );
+
+    // Distinct map filename declaring the same internal `id` must trigger vfs.duplicate_id.
+    fs::write(overlay_dir.join("maps/duplicate_name.json"), &clean_map).unwrap();
+    let dup_report = validate_packs([&base_dir, &overlay_dir]);
+    assert!(
+        dup_report
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "vfs.duplicate_id"),
+        "expected vfs.duplicate_id:\n{}",
+        dup_report.format_human()
+    );
+
+    // Verify minigame + ending typo hints.
+    let _ = fs::remove_file(overlay_dir.join("maps/duplicate_name.json"));
+    fs::create_dir_all(overlay_dir.join("data")).unwrap();
+    fs::write(
+        overlay_dir.join("data/endings.json"),
+        r#"{
+  "ending.first_horizon": {
+    "title": "Typo Ending",
+    "required_flags": ["lit_shrin"],
+    "epilogue_lines": ["Done."]
+  }
+}
+"#,
+    )
+    .unwrap();
+    let typo_report = validate_packs([&base_dir, &overlay_dir]);
+    assert!(
+        typo_report
+            .format_human()
+            .contains("did you mean `lit_shrine`?"),
+        "expected ending flag typo suggestion:\n{}",
+        typo_report.format_human()
+    );
+
+    let _ = fs::remove_dir_all(&base_dir);
+    let _ = fs::remove_dir_all(&overlay_dir);
+}

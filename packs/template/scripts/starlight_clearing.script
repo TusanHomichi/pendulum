@@ -1,0 +1,37 @@
+# Pendulum Total Conversion Starter Script
+# Demonstrates handlers, flags, dialogue, choices, key items, and endings.
+
+handler init("starlight_clearing") {
+  if flag("lit_beacon") {
+    set_actor_visible("guide", true)
+  }
+}
+
+handler activate("guide") {
+  if flag("met_guide") {
+    say("guide.again")
+  } else {
+    say("guide.greeting")
+    set_flag("met_guide", true)
+    give_item("item.lantern_sigil", 1)
+  }
+}
+
+handler activate("waystone") {
+  if has_item("item.lantern_sigil", 1) {
+    choice("waystone.prompt") {
+      option("Kindle beacon (View Ending)") {
+        set_flag("lit_beacon", true)
+        fade_screen(80, 10, 255, 240, 200)
+        fade_screen(0, 10, 0, 0, 0)
+        say("waystone.complete")
+        trigger_ending("ending.first_dawn")
+      }
+      option("Not right now") {
+        say("guide.again")
+      }
+    }
+  } else {
+    say("waystone.locked")
+  }
+}

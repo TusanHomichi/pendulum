@@ -23,7 +23,8 @@ use clap::{Parser, Subcommand};
 use launcher::LauncherState;
 use menu_state::{FieldMenuState, ShopUiState};
 use pendulum_core::{
-    export_map_file_to_tmj, export_maps_dir_to_tmj, import_tmj_dir_to_maps, import_tmj_file_to_map,
+    ScaffoldOptions, export_map_file_to_tmj, export_maps_dir_to_tmj, import_tmj_dir_to_maps,
+    import_tmj_file_to_map, scaffold_pack, validate_packs,
 };
 use pendulum_importer::{ExportOptions, RomImage, export_base_pack};
 use settings_store::SettingsState;
@@ -79,6 +80,35 @@ enum Command {
     Tmj {
         #[command(subcommand)]
         action: TmjCommand,
+    },
+    /// Validate one or more content packs and report all syntax and cross-reference diagnostics.
+    Validate {
+        /// Content pack directories in mount/load order (earliest = lowest priority).
+        #[arg(required = true)]
+        packs: Vec<PathBuf>,
+        /// Treat warnings as validation failures.
+        #[arg(long)]
+        strict: bool,
+    },
+    /// Scaffold a new Pendulum content pack with starter data and VS Code JSON Schemas.
+    NewPack {
+        /// Destination directory for the new content pack.
+        dir: PathBuf,
+        /// Stable lowercase pack identifier (e.g. `my_story`).
+        #[arg(long)]
+        id: String,
+        /// Human-readable pack title.
+        #[arg(long)]
+        name: String,
+        /// Pack author name.
+        #[arg(long, default_value = "Pendulum Creator")]
+        author: String,
+        /// Scaffold a standalone Total Conversion (`replaces_base: true`).
+        #[arg(long)]
+        total_conversion: bool,
+        /// Base/parent dependency ID for addon packs (default: `base`).
+        #[arg(long, conflicts_with = "total_conversion")]
+        dependency: Option<String>,
     },
 }
 
@@ -141,6 +171,49 @@ fn run_tmj_command(action: TmjCommand) -> Result<String, Box<dyn std::error::Err
     }
 }
 
+fn run_validate_command(packs: &[PathBuf], strict: bool) -> Result<String, String> {
+    let report = validate_packs(packs);
+    let output = report.format_human();
+    if report.error_count() > 0 || (strict && report.warning_count() > 0) {
+        Err(output)
+    } else {
+        Ok(output)
+    }
+}
+
+fn run_new_pack_command(
+    dir: PathBuf,
+    id: String,
+    name: String,
+    author: String,
+    total_conversion: bool,
+    dependency: Option<String>,
+) -> Result<String, Box<dyn std::error::Error>> {
+    let outcome = scaffold_pack(
+        &dir,
+        &ScaffoldOptions {
+            id: id.clone(),
+            name,
+            author,
+            total_conversion,
+            dependency,
+            schemas_rel_path: None,
+        },
+    )?;
+    let kind = if total_conversion {
+        "total conversion"
+    } else {
+        "addon mod"
+    };
+    Ok(format!(
+        "Created {kind} pack '{id}' in '{}' ({} files).\nNext steps:\n  pendulum validate {}\n  pendulum --pack {}",
+        outcome.root.display(),
+        outcome.files.len(),
+        outcome.root.display(),
+        outcome.root.display(),
+    ))
+}
+
 fn main() -> ExitCode {
     match run(Cli::parse()) {
         Ok(()) => ExitCode::SUCCESS,
@@ -170,6 +243,30 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         }
         Some(Command::Tmj { action }) => {
             println!("{}", run_tmj_command(action)?);
+            return Ok(());
+        }
+        Some(Command::Validate { packs, strict }) => match run_validate_command(&packs, strict) {
+            Ok(report) => {
+                println!("{report}");
+                return Ok(());
+            }
+            Err(report) => {
+                eprintln!("{report}");
+                return Err("pack validation failed".into());
+            }
+        },
+        Some(Command::NewPack {
+            dir,
+            id,
+            name,
+            author,
+            total_conversion,
+            dependency,
+        }) => {
+            println!(
+                "{}",
+                run_new_pack_command(dir, id, name, author, total_conversion, dependency)?
+            );
             return Ok(());
         }
         None => {}
@@ -341,6 +438,136 @@ mod tests {
             serde_json::from_str(&fs::read_to_string(&json_out).unwrap()).unwrap();
         assert_eq!(reimported.id, "custom_square");
         assert_eq!(reimported.name, "Custom Square");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn validate_and_new_pack_cli_subcommands_work_end_to_end() {
+        let workspace_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let sandbox = workspace_root.join("packs/sandbox");
+        let template = workspace_root.join("packs/template");
+
+        let val_cli = Cli::try_parse_from([
+            "pendulum",
+            "validate",
+            "packs/sandbox",
+            "packs/template",
+            "--strict",
+        ])
+        .expect("parse validate cli");
+        assert!(matches!(
+            val_cli.command,
+            Some(Command::Validate { strict: true, .. })
+        ));
+
+        let sandbox_ok = run_validate_command(std::slice::from_ref(&sandbox), true)
+            .expect("sandbox validates under --strict");
+        assert!(sandbox_ok.contains("validation passed"));
+
+        let template_ok = run_validate_command(std::slice::from_ref(&template), true)
+            .expect("template validates under --strict");
+        assert!(template_ok.contains("validation passed"));
+
+        let conflict = Cli::try_parse_from([
+            "pendulum",
+            "new-pack",
+            "packs/bad",
+            "--id",
+            "bad",
+            "--name",
+            "Bad",
+            "--total-conversion",
+            "--dependency",
+            "sandbox",
+        ]);
+        assert!(
+            conflict.is_err(),
+            "--total-conversion and --dependency must conflict"
+        );
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock after epoch")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "pendulum-cli-pack-test-{}-{nanos}",
+            std::process::id()
+        ));
+        let tc_dir = root.join("tc_story");
+        let addon_dir = root.join("addon_mod");
+        fs::create_dir_all(&root).unwrap();
+
+        let tc_cli = Cli::try_parse_from([
+            "pendulum",
+            "new-pack",
+            tc_dir.to_str().unwrap(),
+            "--id",
+            "star_story",
+            "--name",
+            "Star Story",
+            "--author",
+            "Creator",
+            "--total-conversion",
+        ])
+        .expect("parse new-pack --total-conversion");
+        let Some(Command::NewPack {
+            dir,
+            id,
+            name,
+            author,
+            total_conversion,
+            dependency,
+        }) = tc_cli.command
+        else {
+            panic!("expected NewPack command");
+        };
+        let msg = run_new_pack_command(dir, id, name, author, total_conversion, dependency)
+            .expect("scaffold TC pack");
+        assert!(msg.contains("total conversion pack 'star_story'"));
+        run_validate_command(std::slice::from_ref(&tc_dir), true)
+            .expect("scaffolded TC validates cleanly under --strict");
+
+        let addon_msg = run_new_pack_command(
+            addon_dir.clone(),
+            "star_addon".to_string(),
+            "Star Addon".to_string(),
+            "Creator".to_string(),
+            false,
+            Some("sandbox".to_string()),
+        )
+        .expect("scaffold addon pack");
+        assert!(addon_msg.contains("addon mod pack 'star_addon'"));
+        run_validate_command(&[sandbox.clone(), addon_dir], true)
+            .expect("scaffolded addon validates cleanly under --strict");
+
+        // Break a flag check (warning only) and confirm --strict rejects while non-strict passes.
+        let warn_script = tc_dir.join("scripts/opening_clearing.script");
+        let orig_script = fs::read_to_string(&warn_script).unwrap();
+        fs::write(
+            &warn_script,
+            format!(
+                "{orig_script}\nhandler activate(\"extra_warn\") {{\n  if flag(\"met_guied\") {{\n    say(\"guide.again\")\n  }}\n}}\n"
+            ),
+        )
+        .unwrap();
+        let non_strict = run_validate_command(std::slice::from_ref(&tc_dir), false)
+            .expect("warning-only pack passes without --strict");
+        assert!(non_strict.contains("warning[script.unknown_flag]"));
+        let strict_err = run_validate_command(std::slice::from_ref(&tc_dir), true)
+            .expect_err("warning-only pack fails with --strict");
+        assert!(strict_err.contains("did you mean `met_guide`?"));
+
+        // Break syntax and confirm error output + typo suggestion.
+        fs::write(
+            &warn_script,
+            "handler activate(\"guide\") {\n  sayy(\"guide.greeting\")\n}\n",
+        )
+        .unwrap();
+        let err_report =
+            run_validate_command(&[tc_dir], false).expect_err("syntax typo must fail validate");
+        assert!(err_report.contains("error[script.unknown_command]"));
+        assert!(err_report.contains("did you mean `say`?"));
 
         let _ = fs::remove_dir_all(&root);
     }

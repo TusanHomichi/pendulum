@@ -1,0 +1,10 @@
+{
+  "met_guide": {
+    "description": "Player spoke with the Clearing Guide.",
+    "default_value": false
+  },
+  "lit_beacon": {
+    "description": "Player kindled the Starlight Waystone ending shrine.",
+    "default_value": false
+  }
+}
