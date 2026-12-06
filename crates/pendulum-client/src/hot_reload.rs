@@ -7,6 +7,7 @@ use notify::event::ModifyKind;
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher, recommended_watcher};
 use pendulum_core::sim::SUBPIXELS_PER_PIXEL;
 use pendulum_core::validate_packs;
+use pendulum_schema::MapDef;
 
 use crate::launcher::{LauncherInputSet, LauncherState};
 use crate::mod_manager::{ModManagerState, summarize_report_failure};
@@ -202,6 +203,53 @@ impl DevHotReloadState {
     }
 }
 
+fn is_tile_collision_free(map: &MapDef, tx: u16, ty: u16) -> bool {
+    if tx >= map.width || ty >= map.height {
+        return false;
+    }
+    let idx = usize::from(ty)
+        .saturating_mul(usize::from(map.width))
+        .saturating_add(usize::from(tx));
+    !map.collision.get(idx).copied().unwrap_or(false)
+}
+
+fn has_solid_actor_at(map: &MapDef, tx: u16, ty: u16) -> bool {
+    map.actors
+        .iter()
+        .any(|actor| actor.solid && actor.tile_x == tx && actor.tile_y == ty)
+}
+
+fn find_safe_recovery_tile(map: &MapDef) -> Option<(u16, u16)> {
+    if let Some(spawn) = map.spawns.iter().find(|s| {
+        is_tile_collision_free(map, s.tile_x, s.tile_y)
+            && !has_solid_actor_at(map, s.tile_x, s.tile_y)
+    }) {
+        return Some((spawn.tile_x, spawn.tile_y));
+    }
+    if let Some(spawn) = map
+        .spawns
+        .iter()
+        .find(|s| is_tile_collision_free(map, s.tile_x, s.tile_y))
+    {
+        return Some((spawn.tile_x, spawn.tile_y));
+    }
+    for ty in 0..map.height {
+        for tx in 0..map.width {
+            if is_tile_collision_free(map, tx, ty) && !has_solid_actor_at(map, tx, ty) {
+                return Some((tx, ty));
+            }
+        }
+    }
+    for ty in 0..map.height {
+        for tx in 0..map.width {
+            if is_tile_collision_free(map, tx, ty) {
+                return Some((tx, ty));
+            }
+        }
+    }
+    None
+}
+
 /// Validates and remounts `pack_dirs`, restoring player position/flags onto `sim_res` safely.
 pub fn reload_sim_preserving_state(
     pack_dirs: &[PathBuf],
@@ -225,35 +273,53 @@ pub fn reload_sim_preserving_state(
         let py = i64::from(snapshot.player_y_subpx);
 
         let in_bounds = px >= 0 && px < map_w_subpx && py >= 0 && py < map_h_subpx;
-        let on_solid = if in_bounds && tile_subpx > 0 {
-            let tx = (px / tile_subpx) as usize;
-            let ty = (py / tile_subpx) as usize;
-            let idx = ty.saturating_mul(usize::from(map.width)).saturating_add(tx);
-            map.collision.get(idx).copied().unwrap_or(false)
+        let on_blocked_tile = if in_bounds && tile_subpx > 0 {
+            match (
+                u16::try_from(px / tile_subpx),
+                u16::try_from(py / tile_subpx),
+            ) {
+                (Ok(tx), Ok(ty)) => {
+                    !is_tile_collision_free(&map, tx, ty) || has_solid_actor_at(&map, tx, ty)
+                }
+                _ => true,
+            }
         } else {
             false
         };
 
-        if (!in_bounds || on_solid)
-            && let Some(spawn) = map.spawns.first()
-        {
-            let center_x_px = i64::from(spawn.tile_x) * tile_px + tile_px / 2;
-            let center_y_px = i64::from(spawn.tile_y) * tile_px + tile_px / 2;
-            snapshot.player_x_subpx = (center_x_px * i64::from(SUBPIXELS_PER_PIXEL))
-                .clamp(i64::from(i32::MIN), i64::from(i32::MAX))
-                as i32;
-            snapshot.player_y_subpx = (center_y_px * i64::from(SUBPIXELS_PER_PIXEL))
-                .clamp(i64::from(i32::MIN), i64::from(i32::MAX))
-                as i32;
-            note = Some("player repositioned to safe spawn".to_string());
-        }
-
-        match new_sim.restore_save(&snapshot) {
-            Ok(()) => true,
-            Err(err) => {
-                note = Some(format!("could not restore live save ({err})"));
+        let can_restore = if !in_bounds || on_blocked_tile {
+            if let Some((safe_x, safe_y)) = find_safe_recovery_tile(&map) {
+                let center_x_px = i64::from(safe_x) * tile_px + tile_px / 2;
+                let center_y_px = i64::from(safe_y) * tile_px + tile_px / 2;
+                snapshot.player_x_subpx = (center_x_px * i64::from(SUBPIXELS_PER_PIXEL))
+                    .clamp(i64::from(i32::MIN), i64::from(i32::MAX))
+                    as i32;
+                snapshot.player_y_subpx = (center_y_px * i64::from(SUBPIXELS_PER_PIXEL))
+                    .clamp(i64::from(i32::MIN), i64::from(i32::MAX))
+                    as i32;
+                note = Some("player repositioned to walkable tile".to_string());
+                true
+            } else {
+                note = Some(format!(
+                    "no walkable tile on map '{}'; reset to entry map",
+                    snapshot.map_id
+                ));
                 false
             }
+        } else {
+            true
+        };
+
+        if can_restore {
+            match new_sim.restore_save(&snapshot) {
+                Ok(()) => true,
+                Err(err) => {
+                    note = Some(format!("could not restore live save ({err})"));
+                    false
+                }
+            }
+        } else {
+            false
         }
     } else {
         note = Some(format!("map '{}' removed in reload", snapshot.map_id));
@@ -666,6 +732,187 @@ mod tests {
             sim_res.sim.db().dialogue["dlg.greet"].lines,
             vec!["Saved live via notify"]
         );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn hot_reload_recovery_prefers_walkable_spawn_and_resets_when_no_walkable_tile_exists() {
+        let root = temp_dir("walkable-recovery");
+        write_test_pack(&root, 2, 2, "Initial line");
+
+        let (stack, mut sim) = mount_sim(std::slice::from_ref(&root)).unwrap();
+        let mut save = sim.to_save_data();
+        save.gold = 321;
+        save.flags.insert("flag.safe".to_string(), true);
+        // Stand on tile (1, 0) initially.
+        save.player_x_subpx = (16 + 8) * SUBPIXELS_PER_PIXEL;
+        save.player_y_subpx = 8 * SUBPIXELS_PER_PIXEL;
+        sim.restore_save(&save).unwrap();
+
+        let mut sim_res = SimResource {
+            sim,
+            stack,
+            pack_generation: 0,
+            rendered_map_id: "room".to_string(),
+            queued_confirm: false,
+            queued_cancel: false,
+        };
+
+        let write_room = |collision: Vec<bool>, spawns: Vec<MapSpawn>, entry: &str| {
+            let manifest = PackManifest {
+                id: "hot_test".to_string(),
+                name: "Hot Test".to_string(),
+                version: "0.1.0".to_string(),
+                author: "Tester".to_string(),
+                description: String::new(),
+                schema_version: 1,
+                replaces_base: false,
+                dependencies: Vec::new(),
+                entry_map: Some(entry.to_string()),
+                entry_spawn: Some("start".to_string()),
+            };
+            fs::write(
+                root.join("pack.json"),
+                serde_json::to_string_pretty(&manifest).unwrap(),
+            )
+            .unwrap();
+            let room = MapDef {
+                id: "room".to_string(),
+                name: "Test Room".to_string(),
+                width: 2,
+                height: 2,
+                tile_size: 16,
+                kind: MapKind::Interior,
+                era: None,
+                mode7: None,
+                wind_hazard: None,
+                hdma: None,
+                tileset: None,
+                palette: None,
+                music: None,
+                script: None,
+                layers: Vec::new(),
+                collision,
+                spawns,
+                exits: Vec::new(),
+                actors: Vec::new(),
+            };
+            fs::write(
+                root.join("maps/room.json"),
+                serde_json::to_string_pretty(&room).unwrap(),
+            )
+            .unwrap();
+        };
+
+        // 1. Player tile (1, 0) and spawns[0] at (0, 0) become solid; spawns[1] at (0, 1) is open.
+        write_room(
+            vec![true, true, false, true],
+            vec![
+                MapSpawn {
+                    id: "start".to_string(),
+                    tile_x: 0,
+                    tile_y: 0,
+                    facing: "down".to_string(),
+                },
+                MapSpawn {
+                    id: "alt".to_string(),
+                    tile_x: 0,
+                    tile_y: 1,
+                    facing: "down".to_string(),
+                },
+            ],
+            "room",
+        );
+        let outcome = reload_sim_preserving_state(std::slice::from_ref(&root), &mut sim_res)
+            .expect("reload recovers to second walkable spawn");
+        assert!(outcome.state_preserved);
+        assert_eq!(sim_res.sim.gold(), 321);
+        assert!(sim_res.sim.flag("flag.safe"));
+        let recovered = sim_res.sim.to_save_data();
+        assert_eq!(recovered.player_x_subpx, 8 * SUBPIXELS_PER_PIXEL);
+        assert_eq!(recovered.player_y_subpx, (16 + 8) * SUBPIXELS_PER_PIXEL);
+
+        // 2. All declared spawns become solid while tile (1, 1) remains walkable -> falls back to (1, 1).
+        write_room(
+            vec![true, true, true, false],
+            vec![
+                MapSpawn {
+                    id: "start".to_string(),
+                    tile_x: 0,
+                    tile_y: 0,
+                    facing: "down".to_string(),
+                },
+                MapSpawn {
+                    id: "alt".to_string(),
+                    tile_x: 0,
+                    tile_y: 1,
+                    facing: "down".to_string(),
+                },
+            ],
+            "room",
+        );
+        let tile_outcome = reload_sim_preserving_state(std::slice::from_ref(&root), &mut sim_res)
+            .expect("reload recovers to open tile (1, 1)");
+        assert!(tile_outcome.state_preserved);
+        assert_eq!(sim_res.sim.gold(), 321);
+        let tile_save = sim_res.sim.to_save_data();
+        assert_eq!(tile_save.player_x_subpx, (16 + 8) * SUBPIXELS_PER_PIXEL);
+        assert_eq!(tile_save.player_y_subpx, (16 + 8) * SUBPIXELS_PER_PIXEL);
+
+        // 3. Entire current map becomes solid while entry map `hall` is walkable -> skips restore_save and resets cleanly.
+        let hall = MapDef {
+            id: "hall".to_string(),
+            name: "Hall".to_string(),
+            width: 2,
+            height: 2,
+            tile_size: 16,
+            kind: MapKind::Interior,
+            era: None,
+            mode7: None,
+            wind_hazard: None,
+            hdma: None,
+            tileset: None,
+            palette: None,
+            music: None,
+            script: None,
+            layers: Vec::new(),
+            collision: vec![false; 4],
+            spawns: vec![MapSpawn {
+                id: "start".to_string(),
+                tile_x: 0,
+                tile_y: 0,
+                facing: "down".to_string(),
+            }],
+            exits: Vec::new(),
+            actors: Vec::new(),
+        };
+        fs::write(
+            root.join("maps/hall.json"),
+            serde_json::to_string_pretty(&hall).unwrap(),
+        )
+        .unwrap();
+        write_room(
+            vec![true; 4],
+            vec![MapSpawn {
+                id: "start".to_string(),
+                tile_x: 0,
+                tile_y: 0,
+                facing: "down".to_string(),
+            }],
+            "hall",
+        );
+
+        let reset_outcome = reload_sim_preserving_state(std::slice::from_ref(&root), &mut sim_res)
+            .expect("all-solid current map triggers entry-map reset");
+        assert!(!reset_outcome.state_preserved);
+        assert!(
+            reset_outcome
+                .note
+                .as_deref()
+                .is_some_and(|n| n.contains("no walkable tile"))
+        );
+        assert_eq!(sim_res.sim.current_map().id, "hall");
 
         let _ = fs::remove_dir_all(&root);
     }
