@@ -542,12 +542,15 @@ impl WorldSim {
             self.flags.insert(win_flag.clone(), true);
         }
 
+        let before_gold = self.gold;
         self.gold = self.gold.saturating_add(def.reward_gold);
+        let gold_awarded = self.gold.saturating_sub(before_gold);
+
         let item_awarded = if let Some(item_id) = &def.reward_item
             && (!def.first_win_only_item || !already_won)
         {
-            add_inventory(&mut self.inventory, item_id, def.reward_item_count);
-            Some((item_id.clone(), def.reward_item_count))
+            let added = add_inventory(&mut self.inventory, item_id, def.reward_item_count);
+            (added > 0).then(|| (item_id.clone(), added))
         } else {
             None
         };
@@ -556,7 +559,7 @@ impl WorldSim {
         MinigameResult {
             won: true,
             summary: summary.to_string(),
-            gold_awarded: def.reward_gold,
+            gold_awarded,
             item_awarded,
         }
     }
@@ -1076,5 +1079,75 @@ mod tests {
         assert_eq!(race_dlg.dialogue_id, "race_marshal.won");
         assert_eq!(sim.current_map().id, "fairground_plaza");
         assert_eq!(sim.active_music(), Some("fairground_theme"));
+    }
+
+    #[test]
+    fn minigame_item_reward_reports_actual_added_quantity_near_stack_cap() {
+        let mut db = sandbox_db();
+        db.minigames.insert(
+            "mg.cap_bell".to_string(),
+            MinigameDef {
+                name: "Cap Bell".to_string(),
+                description: String::new(),
+                music: None,
+                win_flag: Some("won_cap_bell".to_string()),
+                result_flag: Some("last_minigame_won".to_string()),
+                reward_gold: 25,
+                reward_item: Some("item.ether".to_string()),
+                reward_item_count: 3,
+                first_win_only_item: false,
+                kind: MinigameKind::TimedReflex(TimedReflexConfig {
+                    rounds: 1,
+                    target_score: 100,
+                    cursor_speed: 20,
+                    good_half_width: 140,
+                    perfect_half_width: 55,
+                    good_points: 60,
+                    perfect_points: 100,
+                    round_time_ticks: 120,
+                }),
+            },
+        );
+        let mut sim = WorldSim::new(db).expect("boot sim");
+        let mut save = sim.to_save_data();
+        save.inventory.insert("item.ether".to_string(), 98);
+        sim.restore_save(&save).unwrap();
+
+        let win_once = |sim: &mut WorldSim| -> MinigameResult {
+            assert!(sim.start_minigame("mg.cap_bell"));
+            loop {
+                let reflex = sim.active_timed_reflex().expect("reflex active");
+                let step = i32::from(reflex.base_cursor_speed.min(500));
+                let next = (i32::from(reflex.cursor_pos) + i32::from(reflex.cursor_dir) * step)
+                    .clamp(0, 1000) as u16;
+                let press = next.abs_diff(500) <= reflex.perfect_half_width;
+                sim.tick(InputFrame {
+                    confirm_pressed: press,
+                    ..InputFrame::default()
+                });
+                if press {
+                    break;
+                }
+            }
+            let ReflexPhase::Finished(res) = sim.active_timed_reflex().unwrap().phase.clone()
+            else {
+                panic!("expected finished phase");
+            };
+            sim.tick(InputFrame {
+                confirm_pressed: true,
+                ..InputFrame::default()
+            });
+            res
+        };
+
+        let first = win_once(&mut sim);
+        assert!(first.won);
+        assert_eq!(sim.item_count("item.ether"), 99);
+        assert_eq!(first.item_awarded, Some(("item.ether".to_string(), 1)));
+
+        let second = win_once(&mut sim);
+        assert!(second.won);
+        assert_eq!(sim.item_count("item.ether"), 99);
+        assert_eq!(second.item_awarded, None);
     }
 }

@@ -709,12 +709,18 @@ pub(crate) fn can_character_equip(item: &ItemDef, char_id: &str) -> bool {
         && (item.equip_users.is_empty() || item.equip_users.iter().any(|id| id == char_id))
 }
 
-pub(crate) fn add_inventory(inventory: &mut BTreeMap<String, u16>, item_id: &str, count: u16) {
+pub(crate) fn add_inventory(
+    inventory: &mut BTreeMap<String, u16>,
+    item_id: &str,
+    count: u16,
+) -> u16 {
     if count == 0 {
-        return;
+        return 0;
     }
     let entry = inventory.entry(item_id.to_string()).or_insert(0);
-    *entry = entry.saturating_add(count).min(MAX_ITEM_STACK);
+    let before = *entry;
+    *entry = before.saturating_add(count).min(MAX_ITEM_STACK);
+    entry.saturating_sub(before)
 }
 
 pub(crate) fn decrement_inventory(
