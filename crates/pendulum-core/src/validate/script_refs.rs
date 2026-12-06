@@ -56,10 +56,16 @@ pub(super) fn collect_set_flags_from_ops(ops: &[SpannedScriptOp], out: &mut BTre
     }
 }
 
+#[derive(Default)]
+pub(super) struct BoundScriptContext {
+    pub(super) maps: BTreeSet<String>,
+    pub(super) actors: BTreeSet<String>,
+}
+
 pub(super) fn validate_script_ast(
     script: &ScriptFileAst<'_>,
     db: &ValidationDb<'_>,
-    bound_actors: Option<&BTreeSet<String>>,
+    bound: Option<&BoundScriptContext>,
     diags: &mut Vec<Diagnostic>,
 ) {
     let ctx = CheckCtx {
@@ -67,28 +73,47 @@ pub(super) fn validate_script_ast(
         path: script.path,
         raw_lines: &script.raw_lines,
         db,
-        bound_actors,
+        bound,
     };
     if db.maps.ok
-        && let Some(actors) = bound_actors
+        && let Some(bound) = bound
     {
         for handler in script.handler_targets {
-            let kind_name = match handler.kind {
-                ScriptHandlerKind::Activate => "activate",
-                ScriptHandlerKind::Touch => "touch",
-                _ => continue,
-            };
-            if !actors.contains(&handler.target) {
-                diags.push(ctx.error(
-                    handler.span,
-                    "script.missing_actor",
-                    format!(
-                        "script '{}' declares `{kind_name}` handler for actor '{}' not present on bound map(s)",
-                        ctx.script_id, handler.target
-                    ),
-                    &handler.target,
-                    actors.iter().map(String::as_str),
-                ));
+            match handler.kind {
+                ScriptHandlerKind::Init => {
+                    if !bound.maps.contains(&handler.target) {
+                        diags.push(ctx.error(
+                            handler.span,
+                            "script.missing_map",
+                            format!(
+                                "script '{}' declares `init` handler for map '{}' not bound to this script",
+                                ctx.script_id, handler.target
+                            ),
+                            &handler.target,
+                            bound.maps.iter().map(String::as_str),
+                        ));
+                    }
+                }
+                ScriptHandlerKind::Activate | ScriptHandlerKind::Touch => {
+                    if !bound.actors.contains(&handler.target) {
+                        let kind_name = if matches!(handler.kind, ScriptHandlerKind::Activate) {
+                            "activate"
+                        } else {
+                            "touch"
+                        };
+                        diags.push(ctx.error(
+                            handler.span,
+                            "script.missing_actor",
+                            format!(
+                                "script '{}' declares `{kind_name}` handler for actor '{}' not present on bound map(s)",
+                                ctx.script_id, handler.target
+                            ),
+                            &handler.target,
+                            bound.actors.iter().map(String::as_str),
+                        ));
+                    }
+                }
+                ScriptHandlerKind::Custom(_) => {}
             }
         }
     }
@@ -102,7 +127,7 @@ struct CheckCtx<'a> {
     path: &'a Path,
     raw_lines: &'a [&'a str],
     db: &'a ValidationDb<'a>,
-    bound_actors: Option<&'a BTreeSet<String>>,
+    bound: Option<&'a BoundScriptContext>,
 }
 
 impl<'a> CheckCtx<'a> {
@@ -170,8 +195,8 @@ fn check_op(ctx: &CheckCtx<'_>, op: &SpannedScriptOp, diags: &mut Vec<Diagnostic
             ScriptOp::MoveActor { actor_id, .. }
             | ScriptOp::FaceActor { actor_id, .. }
             | ScriptOp::SetActorVisible { actor_id, .. } => {
-                if let Some(actors) = ctx.bound_actors
-                    && !actors.contains(actor_id)
+                if let Some(bound) = ctx.bound
+                    && !bound.actors.contains(actor_id)
                 {
                     diags.push(ctx.warning(
                         span_for(0),
@@ -181,7 +206,7 @@ fn check_op(ctx: &CheckCtx<'_>, op: &SpannedScriptOp, diags: &mut Vec<Diagnostic
                             ctx.script_id, actor_id
                         ),
                         actor_id,
-                        actors.iter().map(String::as_str),
+                        bound.actors.iter().map(String::as_str),
                     ));
                 }
             }
@@ -438,15 +463,18 @@ fn check_map_and_spawn(
     }
 }
 
-pub(super) fn build_bound_actors(maps: &LoadedTable<MapDef>) -> BTreeMap<String, BTreeSet<String>> {
-    let mut by_script: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+pub(super) fn build_bound_script_context(
+    maps: &LoadedTable<MapDef>,
+) -> BTreeMap<String, BoundScriptContext> {
+    let mut by_script: BTreeMap<String, BoundScriptContext> = BTreeMap::new();
     for map in maps.entries.values() {
         let Some(script_id) = &map.value.script else {
             continue;
         };
         let entry = by_script.entry(script_id.clone()).or_default();
+        entry.maps.insert(map.value.id.clone());
         for actor in &map.value.actors {
-            entry.insert(actor.id.clone());
+            entry.actors.insert(actor.id.clone());
         }
     }
     by_script

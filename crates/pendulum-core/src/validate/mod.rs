@@ -20,7 +20,7 @@ use crate::script::{
 
 use maps::{validate_entry_points, validate_maps};
 use script_refs::{
-    ScriptFileAst, ValidationDb, build_bound_actors, collect_set_flags_from_ops,
+    ScriptFileAst, ValidationDb, build_bound_script_context, collect_set_flags_from_ops,
     validate_script_ast,
 };
 use tables::{
@@ -231,7 +231,7 @@ where
         }
     }
 
-    let bound_actors_by_script = build_bound_actors(&maps);
+    let bound_by_script = build_bound_script_context(&maps);
     let db = ValidationDb {
         dialogue: &dialogue,
         items: &items,
@@ -257,8 +257,8 @@ where
             handler_targets: &parsed.handler_targets,
             ops,
         };
-        let bound_actors = bound_actors_by_script.get(script_id);
-        validate_script_ast(&ast, &db, bound_actors, &mut diags);
+        let bound = bound_by_script.get(script_id);
+        validate_script_ast(&ast, &db, bound, &mut diags);
     }
 
     ValidationReport {

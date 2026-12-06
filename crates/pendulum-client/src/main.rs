@@ -109,6 +109,9 @@ enum Command {
         /// Base/parent dependency ID for addon packs (default: `base`).
         #[arg(long, conflicts_with = "total_conversion")]
         dependency: Option<String>,
+        /// Override base path or URL to `schemas/*.schema.json` written into `.vscode/settings.json`.
+        #[arg(long)]
+        schemas_path: Option<String>,
     },
 }
 
@@ -188,6 +191,7 @@ fn run_new_pack_command(
     author: String,
     total_conversion: bool,
     dependency: Option<String>,
+    schemas_path: Option<String>,
 ) -> Result<String, Box<dyn std::error::Error>> {
     let outcome = scaffold_pack(
         &dir,
@@ -197,7 +201,7 @@ fn run_new_pack_command(
             author,
             total_conversion,
             dependency,
-            schemas_rel_path: None,
+            schemas_rel_path: schemas_path,
         },
     )?;
     let kind = if total_conversion {
@@ -284,10 +288,19 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             author,
             total_conversion,
             dependency,
+            schemas_path,
         }) => {
             println!(
                 "{}",
-                run_new_pack_command(dir, id, name, author, total_conversion, dependency)?
+                run_new_pack_command(
+                    dir,
+                    id,
+                    name,
+                    author,
+                    total_conversion,
+                    dependency,
+                    schemas_path,
+                )?
             );
             return Ok(());
         }
@@ -541,12 +554,21 @@ mod tests {
             author,
             total_conversion,
             dependency,
+            schemas_path,
         }) = tc_cli.command
         else {
             panic!("expected NewPack command");
         };
-        let msg = run_new_pack_command(dir, id, name, author, total_conversion, dependency)
-            .expect("scaffold TC pack");
+        let msg = run_new_pack_command(
+            dir,
+            id,
+            name,
+            author,
+            total_conversion,
+            dependency,
+            schemas_path,
+        )
+        .expect("scaffold TC pack");
         assert!(msg.contains("total conversion pack 'star_story'"));
         assert!(msg.contains(&format!("  pendulum validate {}", tc_dir.display())));
         assert!(msg.contains(&format!("  pendulum --pack {}", tc_dir.display())));
@@ -560,6 +582,7 @@ mod tests {
             "Creator".to_string(),
             false,
             Some("sandbox".to_string()),
+            None,
         )
         .expect("scaffold addon pack");
         assert!(addon_msg.contains("addon mod pack 'star_addon'"));
@@ -575,15 +598,47 @@ mod tests {
         run_validate_command(&[sandbox.clone(), addon_dir], true)
             .expect("scaffolded addon validates cleanly under --strict");
 
+        let custom_schema_cli = Cli::try_parse_from([
+            "pendulum",
+            "new-pack",
+            default_addon_dir.to_str().unwrap(),
+            "--id",
+            "base_addon",
+            "--name",
+            "Base Addon",
+            "--schemas-path",
+            "https://example.invalid/schemas",
+        ])
+        .expect("parse new-pack --schemas-path");
+        let Some(Command::NewPack {
+            dir: default_dir,
+            id: default_id,
+            name: default_name,
+            author: default_author,
+            total_conversion: default_tc,
+            dependency: default_dep,
+            schemas_path: default_schemas_path,
+        }) = custom_schema_cli.command
+        else {
+            panic!("expected NewPack command");
+        };
+        assert_eq!(
+            default_schemas_path.as_deref(),
+            Some("https://example.invalid/schemas")
+        );
         let default_addon_msg = run_new_pack_command(
-            default_addon_dir.clone(),
-            "base_addon".to_string(),
-            "Base Addon".to_string(),
-            "Creator".to_string(),
-            false,
-            None,
+            default_dir,
+            default_id,
+            default_name,
+            default_author,
+            default_tc,
+            default_dep,
+            default_schemas_path,
         )
         .expect("scaffold default-dependency addon pack");
+        let custom_settings =
+            fs::read_to_string(default_addon_dir.join(".vscode/settings.json")).unwrap();
+        assert!(custom_settings.contains("https://example.invalid/schemas/pack.schema.json"));
         assert!(default_addon_msg.contains(&format!(
             "  pendulum validate packs/base {}",
             default_addon_dir.display()

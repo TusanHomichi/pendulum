@@ -110,10 +110,14 @@ pub fn scaffold_pack(dir: &Path, opts: &ScaffoldOptions) -> Result<ScaffoldOutco
     })?;
 
     let mut written = Vec::new();
-    let schemas_rel = opts.schemas_rel_path.as_deref().unwrap_or("../../schemas");
+    let schemas_rel = opts
+        .schemas_rel_path
+        .as_deref()
+        .map(str::to_string)
+        .unwrap_or_else(|| resolve_default_schemas_path(dir));
     write_text(
         &dir.join(".vscode/settings.json"),
-        &vscode_settings_json(schemas_rel),
+        &vscode_settings_json(&schemas_rel),
         &mut written,
     )?;
 
@@ -130,9 +134,61 @@ pub fn scaffold_pack(dir: &Path, opts: &ScaffoldOptions) -> Result<ScaffoldOutco
     })
 }
 
+/// Derives a relative POSIX path (or fallback URL) to `schemas/*.schema.json` from `pack_dir`.
+fn resolve_default_schemas_path(pack_dir: &Path) -> String {
+    let Ok(canonical_dir) = fs::canonicalize(pack_dir) else {
+        return "../../schemas".to_string();
+    };
+    let cwd_canonical = std::env::current_dir()
+        .ok()
+        .and_then(|dir| fs::canonicalize(dir).ok());
+
+    let found_schemas = canonical_dir
+        .ancestors()
+        .chain(cwd_canonical.iter().flat_map(|dir| dir.ancestors()))
+        .map(|ancestor| ancestor.join("schemas"))
+        .find(|candidate| candidate.join("pack.schema.json").is_file())
+        .and_then(|candidate| fs::canonicalize(candidate).ok());
+
+    match found_schemas {
+        Some(schemas_dir) => relative_posix_path(&canonical_dir, &schemas_dir),
+        None => "../../schemas".to_string(),
+    }
+}
+
+fn relative_posix_path(from: &Path, to: &Path) -> String {
+    let from_comps: Vec<_> = from.components().collect();
+    let to_comps: Vec<_> = to.components().collect();
+    let common = from_comps
+        .iter()
+        .zip(&to_comps)
+        .take_while(|(a, b)| a == b)
+        .count();
+    if common == 0 {
+        return to.to_string_lossy().replace('\\', "/");
+    }
+
+    let mut segments: Vec<String> = Vec::new();
+    for comp in &from_comps[common..] {
+        if matches!(comp, Component::Normal(_)) {
+            segments.push("..".to_string());
+        }
+    }
+    for comp in &to_comps[common..] {
+        if let Component::Normal(part) = comp {
+            segments.push(part.to_string_lossy().into_owned());
+        }
+    }
+    if segments.is_empty() {
+        ".".to_string()
+    } else {
+        segments.join("/")
+    }
+}
+
 /// Renders `.vscode/settings.json` mapping pack file patterns to generated JSON Schemas.
 pub fn vscode_settings_json(schemas_rel_path: &str) -> String {
-    let base = schemas_rel_path.trim_end_matches('/');
+    let base = schemas_rel_path.trim_end_matches(['/', '\\']);
     let mappings: &[(&str, &str)] = &[
         ("pack.schema.json", "/pack.json"),
         ("map.schema.json", "/maps/*.json"),

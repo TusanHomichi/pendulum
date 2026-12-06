@@ -590,3 +590,105 @@ fn rejects_activate_and_touch_handlers_targeting_missing_bound_actors() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn rejects_init_handler_targeting_unbound_map() {
+    let dir = temp_dir("missing-handler-init");
+    scaffold_pack(
+        &dir,
+        &ScaffoldOptions {
+            id: "init_typo".to_string(),
+            name: "Init Typo".to_string(),
+            author: "Tester".to_string(),
+            total_conversion: true,
+            dependency: None,
+            schemas_rel_path: None,
+        },
+    )
+    .expect("scaffold baseline pack");
+
+    fs::write(
+        dir.join("scripts/opening_clearing.script"),
+        "handler init(\"opening_clearng\") {\n  say(\"guide.greeting\")\n}\n",
+    )
+    .unwrap();
+
+    let report = validate_packs([&dir]);
+    assert!(!report.is_ok());
+    let init_diag = report
+        .diagnostics
+        .iter()
+        .find(|d| d.severity == DiagnosticSeverity::Error && d.code == "script.missing_map")
+        .unwrap_or_else(|| {
+            panic!(
+                "expected script.missing_map error, got:\n{}",
+                report.format_human()
+            )
+        });
+    assert_eq!(init_diag.line, Some(1));
+    assert_eq!(init_diag.column, Some(14));
+    assert!(
+        report
+            .format_human()
+            .contains("did you mean `opening_clearing`?"),
+        "{}",
+        report.format_human()
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn scaffold_pack_resolves_schema_paths_for_external_and_nested_dirs() {
+    let root = temp_dir("schema-resolve");
+    let pack_dir = root.join("nested/deep_pack");
+    scaffold_pack(
+        &pack_dir,
+        &ScaffoldOptions {
+            id: "deep_story".to_string(),
+            name: "Deep Story".to_string(),
+            author: "Tester".to_string(),
+            total_conversion: true,
+            dependency: None,
+            schemas_rel_path: None,
+        },
+    )
+    .expect("scaffold nested external pack");
+
+    let settings: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(pack_dir.join(".vscode/settings.json")).unwrap())
+            .unwrap();
+    let url = settings["json.schemas"][0]["url"]
+        .as_str()
+        .expect("schema url string");
+    assert_ne!(url, "../../schemas/pack.schema.json");
+    assert!(
+        pack_dir.join(url).is_file(),
+        "expected resolved schema URL '{url}' from '{}' to exist on disk",
+        pack_dir.display()
+    );
+
+    let custom_dir = root.join("custom_override");
+    scaffold_pack(
+        &custom_dir,
+        &ScaffoldOptions {
+            id: "custom_schema".to_string(),
+            name: "Custom Schema".to_string(),
+            author: "Tester".to_string(),
+            total_conversion: true,
+            dependency: None,
+            schemas_rel_path: Some("https://example.invalid/schemas".to_string()),
+        },
+    )
+    .expect("scaffold pack with custom schemas path");
+    let custom_settings: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(custom_dir.join(".vscode/settings.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        custom_settings["json.schemas"][0]["url"].as_str(),
+        Some("https://example.invalid/schemas/pack.schema.json")
+    );
+
+    let _ = fs::remove_dir_all(&root);
+}
