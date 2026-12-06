@@ -1,0 +1,83 @@
+{
+  "ending.chronokeeper_encore": {
+    "title": "Beyond the Second Pendulum",
+    "subtitle": "Ending 3 — New Game+ Encore",
+    "priority": 150,
+    "required_flags": ["sovereign_defeated"],
+    "forbidden_flags": [],
+    "required_party": [],
+    "min_clear_count": 1,
+    "epilogue_lines": [
+      "{leader} sets the Synchronized Pendulum onto a second harmonic arc across {era}.",
+      "Even echoes from earlier timelines answer the call—opening roads never charted on the first journey."
+    ],
+    "credits": [
+      "PENDULUM — CHRONO-STYLE ENGINE",
+      "New Game+ Encore: Beyond the Second Pendulum",
+      "Thank you for replaying across every timeline!"
+    ],
+    "music": "square_theme",
+    "unlocks_new_game_plus": true
+  },
+  "ending.true_resonance": {
+    "title": "Dawn of the Synchronized Pendulum",
+    "subtitle": "Ending 1 — True Resonance",
+    "priority": 100,
+    "required_flags": ["sovereign_defeated", "gale_ridge_calmed", "visited_skyward_isle"],
+    "forbidden_flags": [],
+    "required_party": ["hero.traveler", "hero.tinkerer", "hero.warden"],
+    "min_clear_count": 0,
+    "epilogue_lines": [
+      "With Gale Ridge stilled, the Skyward Obelisk awakened, and the Aether Sovereign vanquished, {leader}, {member1}, and {member2} align every chime in Clockwork Square.",
+      "Light settles softly over {era} as past, present, and horizon spin in effortless harmony."
+    ],
+    "credits": [
+      "PENDULUM — CHRONO-STYLE ENGINE",
+      "True Ending: Dawn of the Synchronized Pendulum",
+      "Hero Trio: Rowan, Mina & Kael",
+      "Thank you for playing Pendulum!"
+    ],
+    "music": "square_theme",
+    "unlocks_new_game_plus": true
+  },
+  "ending.sovereign_victory": {
+    "title": "Echoes Above Gale Ridge",
+    "subtitle": "Ending 2 — Sovereign's Fall",
+    "priority": 50,
+    "required_flags": ["sovereign_defeated"],
+    "forbidden_flags": [],
+    "required_party": [],
+    "min_clear_count": 0,
+    "epilogue_lines": [
+      "Though skies above {era} still hold lingering mysteries, {leader} stands victorious over the shattered Aether Sovereign.",
+      "The plaza chimes ring clear across the mountain pass as the expedition returns home with {gold} GP."
+    ],
+    "credits": [
+      "PENDULUM — CHRONO-STYLE ENGINE",
+      "Ending 2: Echoes Above Gale Ridge",
+      "Return via New Game+ or explore Skyward Isle for True Resonance."
+    ],
+    "music": "square_theme",
+    "unlocks_new_game_plus": true
+  },
+  "ending.quiet_clockwork": {
+    "title": "A Quiet Turn of the Gears",
+    "subtitle": "Ending 4 — Early Twilight",
+    "priority": 0,
+    "required_flags": [],
+    "forbidden_flags": [],
+    "required_party": [],
+    "min_clear_count": 0,
+    "epilogue_lines": [
+      "{leader} pauses the brass monument in {era}, letting the town clock unwind into a peaceful twilight.",
+      "Greater storms and distant islands await another cycle whenever you return."
+    ],
+    "credits": [
+      "PENDULUM — CHRONO-STYLE ENGINE",
+      "Ending 4: A Quiet Turn of the Gears",
+      "Seek Gale Ridge and Skyward Isle to unlock more endings!"
+    ],
+    "music": "square_theme",
+    "unlocks_new_game_plus": true
+  }
+}

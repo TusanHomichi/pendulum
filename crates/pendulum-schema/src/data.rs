@@ -561,6 +561,32 @@ impl Default for TimedReflexConfig {
     }
 }
 
+/// Branching campaign ending definition (`data/endings.json`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct EndingDef {
+    pub title: String,
+    #[serde(default)]
+    pub subtitle: String,
+    #[serde(default)]
+    pub priority: i32,
+    #[serde(default)]
+    pub required_flags: Vec<String>,
+    #[serde(default)]
+    pub forbidden_flags: Vec<String>,
+    #[serde(default)]
+    pub required_party: Vec<String>,
+    #[serde(default)]
+    pub min_clear_count: u8,
+    #[serde(default)]
+    pub epilogue_lines: Vec<String>,
+    #[serde(default)]
+    pub credits: Vec<String>,
+    #[serde(default)]
+    pub music: Option<String>,
+    #[serde(default = "default_true_bool")]
+    pub unlocks_new_game_plus: bool,
+}
+
 const fn default_reward_item_count() -> u16 {
     1
 }

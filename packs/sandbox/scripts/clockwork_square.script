@@ -19,11 +19,23 @@ handler activate("clockmaker") {
 }
 
 handler activate("pendulum_monument") {
-  if flag("met_clockmaker") {
-    say("monument.resonates")
-    set_flag("inspected_monument", true)
+  if flag("inspected_monument") {
+    choice("monument.finale_choice") {
+      option("Conclude journey (View Ending)") {
+        say("monument.finale")
+        trigger_ending()
+      }
+      option("Keep exploring") {
+        say("monument.resonates")
+      }
+    }
   } else {
-    say("monument.locked")
+    if flag("met_clockmaker") {
+      say("monument.resonates")
+      set_flag("inspected_monument", true)
+    } else {
+      say("monument.locked")
+    }
   }
 }
 

@@ -144,6 +144,7 @@ fn handle_menu_and_shop_input(
 ) {
     if launcher.open
         || settings.menu_open
+        || sim_res.sim.active_ending().is_some()
         || sim_res.sim.is_mode7_active()
         || sim_res.sim.is_minigame_active()
     {
@@ -190,9 +191,9 @@ fn handle_menu_and_shop_input(
     } else if keys.just_pressed(KeyCode::ArrowDown) || keys.just_pressed(KeyCode::KeyS) {
         menu.move_vertical(1, &sim_res.sim);
     } else if keys.just_pressed(KeyCode::ArrowLeft) || keys.just_pressed(KeyCode::KeyA) {
-        menu.move_horizontal(-1);
+        menu.move_horizontal(-1, &sim_res.sim);
     } else if keys.just_pressed(KeyCode::ArrowRight) || keys.just_pressed(KeyCode::KeyD) {
-        menu.move_horizontal(1);
+        menu.move_horizontal(1, &sim_res.sim);
     } else if keys.just_pressed(KeyCode::KeyZ)
         || keys.just_pressed(KeyCode::Enter)
         || keys.just_pressed(KeyCode::Space)

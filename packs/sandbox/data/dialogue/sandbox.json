@@ -227,5 +227,18 @@
     "lines": [
       "The shattered core rests peacefully in stillness atop Gale Ridge."
     ]
+  },
+  "monument.finale_choice": {
+    "speaker": "Pendulum Monument",
+    "lines": [
+      "The synchronized gears hum cleanly beneath {leader}'s hand.",
+      "Resolve the current timeline into a campaign ending, or keep exploring?"
+    ]
+  },
+  "monument.finale": {
+    "speaker": "Pendulum Monument",
+    "lines": [
+      "All threads of {era} converge as the brass pendulum settles to rest..."
+    ]
   }
 }

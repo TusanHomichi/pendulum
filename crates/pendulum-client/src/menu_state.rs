@@ -251,17 +251,42 @@ impl FieldMenuState {
             MenuFocus::SavePickSlot { slot_idx } => {
                 *slot_idx = step_wrapped(*slot_idx, delta, usize::from(SAVE_SLOT_COUNT));
             }
-            MenuFocus::SavePickAction { action_idx, .. } => {
-                *action_idx = step_wrapped(*action_idx, delta, 2);
+            MenuFocus::SavePickAction {
+                slot_idx,
+                action_idx,
+            } => {
+                let count = Self::slot_action_count(&self.save_store, *slot_idx, sim);
+                *action_idx = step_wrapped(*action_idx, delta, count);
             }
         }
     }
 
-    pub fn move_horizontal(&mut self, delta: isize) {
-        if let MenuFocus::SavePickAction { action_idx, .. } = &mut self.focus {
-            *action_idx = step_wrapped(*action_idx, delta, 2);
+    pub fn move_horizontal(&mut self, delta: isize, sim: &WorldSim) {
+        if let MenuFocus::SavePickAction {
+            slot_idx,
+            action_idx,
+        } = &mut self.focus
+        {
+            let count = Self::slot_action_count(&self.save_store, *slot_idx, sim);
+            *action_idx = step_wrapped(*action_idx, delta, count);
         } else if self.at_tab_root() {
             self.switch_tab(delta);
+        }
+    }
+
+    pub(crate) fn save_slot_action_count(&self, slot_idx: usize, sim: &WorldSim) -> usize {
+        Self::slot_action_count(&self.save_store, slot_idx, sim)
+    }
+
+    fn slot_action_count(save_store: &SaveStore, slot_idx: usize, sim: &WorldSim) -> usize {
+        let slots = save_store.list_slots(sim.db());
+        if slots
+            .get(clamp_idx(slot_idx, slots.len()))
+            .is_some_and(|s| s.occupied && s.compatible && s.clear_count > 0)
+        {
+            3
+        } else {
+            2
         }
     }
 
@@ -511,8 +536,9 @@ impl FieldMenuState {
                 action_idx,
             } => {
                 let slot = (slot_idx as u8).saturating_add(1).min(SAVE_SLOT_COUNT);
-                if action_idx % 2 == 0 {
-                    match self.save_store.save_slot(slot, sim) {
+                let count = self.save_slot_action_count(slot_idx, sim);
+                match action_idx % count {
+                    0 => match self.save_store.save_slot(slot, sim) {
                         Ok(()) => {
                             self.feedback = format!("Saved progress to Slot {slot}.");
                             self.focus = MenuFocus::SavePickSlot { slot_idx };
@@ -520,9 +546,8 @@ impl FieldMenuState {
                         Err(err) => {
                             self.feedback = format!("Save failed: {err}");
                         }
-                    }
-                } else {
-                    match self.save_store.load_slot(slot, sim) {
+                    },
+                    1 => match self.save_store.load_slot(slot, sim) {
                         Ok(()) => {
                             self.feedback = format!("Loaded Slot {slot}.");
                             self.close(false);
@@ -531,7 +556,17 @@ impl FieldMenuState {
                         Err(err) => {
                             self.feedback = format!("Load failed: {err}");
                         }
-                    }
+                    },
+                    _ => match self.save_store.load_slot_new_game_plus(slot, sim) {
+                        Ok(()) => {
+                            self.feedback = format!("Started New Game+ from Slot {slot}!");
+                            self.close(false);
+                            map_reloaded = true;
+                        }
+                        Err(err) => {
+                            self.feedback = format!("New Game+ failed: {err}");
+                        }
+                    },
                 }
             }
         }
@@ -784,11 +819,61 @@ mod tests {
         assert_eq!(sim.gold(), 999);
 
         assert!(!menu.confirm(&mut sim)); // Slot 0 -> SavePickAction
-        menu.move_horizontal(1); // action_idx = 1 (Load)
+        menu.move_horizontal(1, &sim); // action_idx = 1 (Load)
         let reloaded = menu.confirm(&mut sim);
         assert!(reloaded);
         assert!(!menu.open);
         assert_eq!(sim.gold(), 300);
+
+        let _ = std::fs::remove_dir_all(&save_dir);
+    }
+
+    #[test]
+    fn save_tab_offers_new_game_plus_only_for_cleared_slots() {
+        let (mut sim, save_dir) = sandbox_sim_and_dir("ng-plus-menu");
+        let mut menu = FieldMenuState::new(&save_dir);
+        menu.open_default();
+        menu.switch_tab(-1); // SaveLoad tab
+        assert_eq!(menu.tab, MenuTab::SaveLoad);
+
+        // Save an uncleared slot -> only Save/Load actions (2 choices), no [New Game+].
+        let mut save = sim.to_save_data();
+        save.gold = 550;
+        save.flags.insert("met_clockmaker".to_string(), true);
+        sim.restore_save(&save).unwrap();
+        menu.confirm(&mut sim); // Pick Slot 1 -> SavePickAction
+        assert_eq!(menu.save_slot_action_count(0, &sim), 2);
+        menu.confirm(&mut sim); // Save Slot 1
+
+        menu.confirm(&mut sim); // Open SavePickAction on uncleared Slot 1
+        let (_, uncleared_body, _) = render_field_menu(&menu, &sim);
+        assert!(!uncleared_body.contains("New Game+"), "{uncleared_body}");
+        assert!(!uncleared_body.contains("[CLEAR"), "{uncleared_body}");
+        menu.cancel();
+
+        // Save a cleared state (with clear_count = 1) into Slot 2 -> shows [CLEAR x1] and New Game+ action.
+        save.clear_count = 1;
+        save.unlocked_endings = vec!["ending.quiet_clockwork".to_string()];
+        menu.save_store
+            .save_data_to_slot(2, &save)
+            .expect("write cleared slot 2");
+        menu.move_vertical(1, &sim); // move to Slot 2 (slot_idx = 1)
+        menu.confirm(&mut sim); // Pick Slot 2 -> SavePickAction
+        assert_eq!(menu.save_slot_action_count(1, &sim), 3);
+        let (_, cleared_body, _) = render_field_menu(&menu, &sim);
+        assert!(
+            cleared_body.contains("[CLEAR x1, 1 ending(s)]"),
+            "{cleared_body}"
+        );
+        assert!(cleared_body.contains("New Game+"), "{cleared_body}");
+
+        menu.move_horizontal(2, &sim); // action_idx = 2 (New Game+)
+        let reloaded = menu.confirm(&mut sim);
+        assert!(reloaded);
+        assert!(!menu.open);
+        assert_eq!(sim.clear_count(), 1);
+        assert_eq!(sim.gold(), 550);
+        assert!(!sim.flag("met_clockmaker"));
 
         let _ = std::fs::remove_dir_all(&save_dir);
     }

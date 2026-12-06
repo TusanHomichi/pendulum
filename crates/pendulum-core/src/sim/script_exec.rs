@@ -204,7 +204,7 @@ impl WorldSim {
             .unwrap_or_else(|| character_id.to_string())
     }
 
-    fn resolve_dialogue_text(&self, raw: &str) -> String {
+    pub(super) fn resolve_dialogue_text(&self, raw: &str) -> String {
         if !raw.contains('{') {
             return raw.to_string();
         }
@@ -626,6 +626,12 @@ impl WorldSim {
                 }
                 ScriptOp::OpenShop { shop_id } => {
                     if self.open_shop(&shop_id).is_ok() {
+                        return;
+                    }
+                    self.queued_sfx.push("sfx.buzzer".to_string());
+                }
+                ScriptOp::TriggerEnding { ending_id } => {
+                    if self.start_ending(ending_id.as_deref()) {
                         return;
                     }
                     self.queued_sfx.push("sfx.buzzer".to_string());

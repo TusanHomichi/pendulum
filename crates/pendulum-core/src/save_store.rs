@@ -23,6 +23,10 @@ pub struct SaveSlotSummary {
     pub gold: u32,
     pub play_seconds: u32,
     pub pack_ids: Vec<String>,
+    #[serde(default)]
+    pub clear_count: u8,
+    #[serde(default)]
+    pub unlocked_endings_count: usize,
 }
 
 /// Errors returned while listing, writing, or loading disk save slots.
@@ -32,6 +36,8 @@ pub enum SaveStoreError {
     InvalidSlot(u8),
     #[error("save slot {0} is empty")]
     EmptySlot(u8),
+    #[error("save slot {0} has not cleared the campaign yet; New Game+ is locked")]
+    NotClearedForNewGamePlus(u8),
     #[error("save I/O error at {path}: {source}")]
     Io {
         path: PathBuf,
@@ -79,13 +85,17 @@ impl SaveStore {
 
     /// Atomically writes `sim.to_save_data()` into `slot` (`1..=SAVE_SLOT_COUNT`).
     pub fn save_slot(&self, slot: u8, sim: &WorldSim) -> Result<(), SaveStoreError> {
+        self.save_data_to_slot(slot, &sim.to_save_data())
+    }
+
+    /// Atomically writes `data` into `slot` (`1..=SAVE_SLOT_COUNT`).
+    pub fn save_data_to_slot(&self, slot: u8, data: &SaveData) -> Result<(), SaveStoreError> {
         let path = self.slot_path(slot)?;
         fs::create_dir_all(&self.dir).map_err(|source| SaveStoreError::Io {
             path: self.dir.clone(),
             source,
         })?;
-        let data = sim.to_save_data();
-        let json = serde_json::to_string_pretty(&data).map_err(|source| SaveStoreError::Json {
+        let json = serde_json::to_string_pretty(data).map_err(|source| SaveStoreError::Json {
             path: path.clone(),
             source,
         })?;
@@ -100,6 +110,27 @@ impl SaveStore {
 
     /// Loads `slot` from disk and restores `sim` cleanly.
     pub fn load_slot(&self, slot: u8, sim: &mut WorldSim) -> Result<(), SaveStoreError> {
+        let data = self.read_slot_data(slot)?;
+        sim.restore_save(&data)?;
+        Ok(())
+    }
+
+    /// Starts New Game+ from cleared `slot`, carrying progression while resetting campaign state.
+    pub fn load_slot_new_game_plus(
+        &self,
+        slot: u8,
+        sim: &mut WorldSim,
+    ) -> Result<(), SaveStoreError> {
+        let cleared = self.read_slot_data(slot)?;
+        if cleared.clear_count == 0 {
+            return Err(SaveStoreError::NotClearedForNewGamePlus(slot));
+        }
+        let ng_plus = sim.create_new_game_plus_save(&cleared)?;
+        sim.restore_save(&ng_plus)?;
+        Ok(())
+    }
+
+    fn read_slot_data(&self, slot: u8) -> Result<SaveData, SaveStoreError> {
         let path = self.slot_path(slot)?;
         let raw = match fs::read_to_string(&path) {
             Ok(text) => text,
@@ -108,10 +139,7 @@ impl SaveStore {
             }
             Err(source) => return Err(SaveStoreError::Io { path, source }),
         };
-        let data: SaveData =
-            serde_json::from_str(&raw).map_err(|source| SaveStoreError::Json { path, source })?;
-        sim.restore_save(&data)?;
-        Ok(())
+        serde_json::from_str(&raw).map_err(|source| SaveStoreError::Json { path, source })
     }
 
     fn read_summary(&self, slot: u8, db: &GameDatabase) -> SaveSlotSummary {
@@ -126,6 +154,8 @@ impl SaveStore {
             gold: 0,
             play_seconds: 0,
             pack_ids: Vec::new(),
+            clear_count: 0,
+            unlocked_endings_count: 0,
         };
         let Ok(path) = self.slot_path(slot) else {
             return empty;
@@ -160,6 +190,8 @@ impl SaveStore {
             gold: data.gold,
             play_seconds: (data.tick / 60) as u32,
             pack_ids: data.pack_ids,
+            clear_count: data.clear_count,
+            unlocked_endings_count: data.unlocked_endings.len(),
         }
     }
 }

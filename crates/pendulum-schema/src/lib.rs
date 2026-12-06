@@ -7,7 +7,7 @@ pub mod sprite;
 
 pub use data::{
     AoeGeometry, CharacterDef, CharacterStats, DialogueEntry, DialogueTable, Element,
-    ElementAffinity, EnemyAiAction, EnemyAiCondition, EnemyAiDef, EnemyAiRule, EnemyDef,
+    ElementAffinity, EndingDef, EnemyAiAction, EnemyAiCondition, EnemyAiDef, EnemyAiRule, EnemyDef,
     EnemyPhaseTransition, EnemyPhaseTrigger, EnemyTargetPolicy, EraDef, FlagDef, ItemDef, ItemKind,
     MinigameDef, MinigameKind, Mode7RaceConfig, MultipartRole, RecordEntry, RecordTable, ShopDef,
     StatusEffect, TechDef, TechKind, TechLearnEntry, TimedReflexConfig,
@@ -65,6 +65,10 @@ pub fn generated_schemas() -> Vec<(&'static str, String)> {
         (
             "minigames.schema.json",
             schemars::schema_for!(RecordTable<MinigameDef>),
+        ),
+        (
+            "endings.schema.json",
+            schemars::schema_for!(RecordTable<EndingDef>),
         ),
         (
             "flags.schema.json",

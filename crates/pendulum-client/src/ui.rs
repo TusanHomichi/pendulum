@@ -232,8 +232,13 @@ fn format_status_banner(sim: &WorldSim) -> String {
     } else {
         "[WASD/Arrows] Move  [Z/Enter] Act  [Tab] Menu  [Esc] Options  [F2] Launcher".to_string()
     };
+    let ng_segment = if sim.clear_count() > 0 {
+        format!("  |  [NG+ x{}]", sim.clear_count())
+    } else {
+        String::new()
+    };
     format!(
-        "{era_segment}{map_name}  |  Packs: {packs}  |  GP: {gold}  |  Keys: {keys_held}  |  {action_hint}"
+        "{era_segment}{map_name}{ng_segment}  |  Packs: {packs}  |  GP: {gold}  |  Keys: {keys_held}  |  {action_hint}"
     )
 }
 

@@ -394,6 +394,10 @@ pub struct SaveData {
     pub parked_vehicles: BTreeMap<String, (i32, i32)>,
     #[serde(default)]
     pub current_era: Option<String>,
+    #[serde(default)]
+    pub clear_count: u8,
+    #[serde(default)]
+    pub unlocked_endings: Vec<String>,
 }
 
 #[derive(Debug, Error)]
@@ -402,6 +406,8 @@ pub enum SimError {
     UnknownMap(String),
     #[error("era '{0}' does not exist in loaded database")]
     UnknownEra(String),
+    #[error("save has not cleared the campaign yet; New Game+ requires a cleared save")]
+    NotClearedForNewGamePlus,
     #[error(
         "save requires missing pack(s) [{}]; loaded packs are [{}]",
         missing.join(", "),
