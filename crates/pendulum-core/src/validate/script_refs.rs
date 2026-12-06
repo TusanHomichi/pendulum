@@ -192,23 +192,38 @@ fn check_op(ctx: &CheckCtx<'_>, op: &SpannedScriptOp, diags: &mut Vec<Diagnostic
             ScriptOp::Warp { map_id, spawn_id } => {
                 check_map_and_spawn(ctx, span_for(0), span_for(1), map_id, spawn_id, diags);
             }
-            ScriptOp::MoveActor { actor_id, .. }
-            | ScriptOp::FaceActor { actor_id, .. }
-            | ScriptOp::SetActorVisible { actor_id, .. } => {
-                if let Some(bound) = ctx.bound
-                    && !bound.actors.contains(actor_id)
-                {
-                    diags.push(ctx.warning(
-                        span_for(0),
-                        "script.unknown_actor",
-                        format!(
-                            "script '{}' references actor '{}' not present on bound map(s)",
-                            ctx.script_id, actor_id
-                        ),
-                        actor_id,
-                        bound.actors.iter().map(String::as_str),
-                    ));
-                }
+            ScriptOp::MoveActor {
+                actor_id,
+                tile_x,
+                tile_y,
+                ..
+            } => {
+                check_bound_actor(ctx, span_for(0), actor_id, diags);
+                check_bound_map_tile(
+                    ctx,
+                    span_for(1),
+                    span_for(2),
+                    *tile_x,
+                    *tile_y,
+                    Some(actor_id),
+                    &format!("move_actor(\"{actor_id}\")"),
+                    diags,
+                );
+            }
+            ScriptOp::MovePlayer { tile_x, tile_y, .. } => {
+                check_bound_map_tile(
+                    ctx,
+                    span_for(0),
+                    span_for(1),
+                    *tile_x,
+                    *tile_y,
+                    None,
+                    "move_player",
+                    diags,
+                );
+            }
+            ScriptOp::FaceActor { actor_id, .. } | ScriptOp::SetActorVisible { actor_id, .. } => {
+                check_bound_actor(ctx, span_for(0), actor_id, diags);
             }
             ScriptOp::SetEra { era_id } => {
                 check_era(ctx, span_for(0), era_id, diags);
@@ -460,6 +475,85 @@ fn check_map_and_spawn(
             spawn_id,
             map.value.spawns.iter().map(|sp| sp.id.as_str()),
         ));
+    }
+}
+
+fn check_bound_actor(
+    ctx: &CheckCtx<'_>,
+    span: ScriptSpan,
+    actor_id: &str,
+    diags: &mut Vec<Diagnostic>,
+) {
+    if let Some(bound) = ctx.bound
+        && !bound.actors.contains(actor_id)
+    {
+        diags.push(ctx.warning(
+            span,
+            "script.unknown_actor",
+            format!(
+                "script '{}' references actor '{}' not present on bound map(s)",
+                ctx.script_id, actor_id
+            ),
+            actor_id,
+            bound.actors.iter().map(String::as_str),
+        ));
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn check_bound_map_tile(
+    ctx: &CheckCtx<'_>,
+    x_span: ScriptSpan,
+    y_span: ScriptSpan,
+    tile_x: u16,
+    tile_y: u16,
+    actor_filter: Option<&str>,
+    label: &str,
+    diags: &mut Vec<Diagnostic>,
+) {
+    if !ctx.db.maps.ok {
+        return;
+    }
+    let Some(bound) = ctx.bound else {
+        return;
+    };
+    let valid_maps: Vec<(&str, &MapDef)> = bound
+        .maps
+        .iter()
+        .filter_map(|map_id| {
+            let map = &ctx.db.maps.entries.get(map_id)?.value;
+            (map.width > 0 && map.height > 0).then_some((map_id.as_str(), map))
+        })
+        .collect();
+    let scoped_maps: Vec<(&str, &MapDef)> = match actor_filter {
+        Some(actor_id) => {
+            let matching: Vec<_> = valid_maps
+                .iter()
+                .copied()
+                .filter(|(_, map)| map.actors.iter().any(|a| a.id == actor_id))
+                .collect();
+            if matching.is_empty() {
+                valid_maps
+            } else {
+                matching
+            }
+        }
+        None => valid_maps,
+    };
+    for (map_id, map) in scoped_maps {
+        if tile_x >= map.width || tile_y >= map.height {
+            let coord_span = if tile_x >= map.width { x_span } else { y_span };
+            diags.push(ctx.error(
+                coord_span,
+                "script.out_of_bounds",
+                format!(
+                    "script '{}' calls `{label}` targeting ({tile_x}, {tile_y}) outside bound map '{map_id}' bounds ({}x{})",
+                    ctx.script_id, map.width, map.height
+                ),
+                "",
+                std::iter::empty(),
+            ));
+        }
     }
 }
 

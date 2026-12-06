@@ -851,3 +851,52 @@ fn collects_multiple_invalid_rules_within_single_enemy_ai_and_configs() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn rejects_out_of_bounds_move_actor_and_move_player_destinations() {
+    let dir = temp_dir("oob-script-move");
+    scaffold_pack(
+        &dir,
+        &ScaffoldOptions {
+            id: "oob_move".to_string(),
+            name: "OOB Move".to_string(),
+            author: "Tester".to_string(),
+            total_conversion: true,
+            dependency: None,
+            schemas_rel_path: None,
+        },
+    )
+    .expect("scaffold baseline pack");
+
+    fs::write(
+        dir.join("scripts/opening_clearing.script"),
+        concat!(
+            "handler activate(\"guide\") {\n",
+            "  move_actor(\"guide\", 16, 4)\n",
+            "  move_player(3, 12)\n",
+            "}\n",
+        ),
+    )
+    .unwrap();
+
+    let report = validate_packs([&dir]);
+    assert!(!report.is_ok());
+
+    let oob_errors: Vec<_> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == DiagnosticSeverity::Error && d.code == "script.out_of_bounds")
+        .collect();
+    assert_eq!(
+        oob_errors.len(),
+        2,
+        "expected 2 script.out_of_bounds errors, got:\n{}",
+        report.format_human()
+    );
+    assert_eq!(oob_errors[0].line, Some(2));
+    assert_eq!(oob_errors[0].column, Some(23));
+    assert_eq!(oob_errors[1].line, Some(3));
+    assert_eq!(oob_errors[1].column, Some(18));
+
+    let _ = fs::remove_dir_all(&dir);
+}
