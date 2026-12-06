@@ -145,7 +145,7 @@ fn setup_ui(mut commands: Commands) {
         });
 }
 
-fn handle_settings_input(
+pub(crate) fn handle_settings_input(
     keys: Res<ButtonInput<KeyCode>>,
     launcher: Res<LauncherState>,
     mut menu: ResMut<FieldMenuState>,

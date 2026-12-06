@@ -3,6 +3,7 @@ use pendulum_core::{ActiveEnding, CREDITS_TICKS_PER_LINE, EndingPhase};
 use pendulum_schema::FontStyle;
 
 use crate::launcher::{LauncherInputSet, LauncherState};
+use crate::menu_state::FieldMenuState;
 use crate::menu_ui::MenuInputSet;
 use crate::settings_store::SettingsState;
 use crate::ui::SettingsInputSet;
@@ -157,6 +158,7 @@ fn handle_ending_input(
     keys: Res<ButtonInput<KeyCode>>,
     launcher: Res<LauncherState>,
     settings: Res<SettingsState>,
+    mut menu: ResMut<FieldMenuState>,
     mut ending_ui: ResMut<EndingUiState>,
     mut sim_res: ResMut<SimResource>,
 ) {
@@ -167,6 +169,7 @@ fn handle_ending_input(
         ending_ui.selected_action = 0;
         return;
     };
+    menu.mark_world_input_locked();
 
     let confirm = keys.just_pressed(KeyCode::KeyZ)
         || keys.just_pressed(KeyCode::Enter)
@@ -203,14 +206,23 @@ fn handle_ending_input(
                 {
                     if sim_res.sim.start_new_game_plus().is_ok() {
                         sim_res.rendered_map_id.clear();
+                        sim_res.queued_confirm = false;
+                        sim_res.queued_cancel = false;
                         ending_ui.selected_action = 0;
                     }
                 } else {
                     sim_res.sim.dismiss_ending();
+                    sim_res.queued_confirm = false;
+                    sim_res.queued_cancel = false;
                     ending_ui.selected_action = 0;
                 }
             } else if cancel {
                 sim_res.sim.dismiss_ending();
+                sim_res.queued_confirm = false;
+                sim_res.queued_cancel = false;
+                if keys.just_pressed(KeyCode::Escape) {
+                    menu.mark_escape_locked();
+                }
                 ending_ui.selected_action = 0;
             }
         }
@@ -316,5 +328,167 @@ mod tests {
         let (_, b4, _) = format_ending_overlay(&ending, 4, 2, 0);
         assert!(!b4.contains("Start New Game+"));
         assert!(b4.contains("> Return to World"));
+    }
+
+    #[test]
+    fn dismissing_ending_consumes_confirm_and_escape_before_world_and_settings_input() {
+        use std::path::Path;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        use pendulum_core::{ContentStack, InputFrame, WorldSim};
+
+        use crate::menu_state::FieldMenuState;
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock after epoch")
+            .as_nanos();
+        let temp_root = std::env::temp_dir().join(format!(
+            "pendulum-ending-ui-test-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&temp_root).expect("create temp dir");
+
+        let sandbox_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join("packs/sandbox");
+        let stack = ContentStack::mount([&sandbox_dir]).expect("mount sandbox");
+        let db = stack.load_database().expect("load sandbox");
+        let sim = WorldSim::new(db).expect("boot sandbox sim");
+
+        let mut app = App::new();
+        app.insert_resource(ButtonInput::<KeyCode>::default())
+            .insert_resource(LauncherState {
+                open: false,
+                selected_row: 0,
+                base_dir: temp_root.join("base"),
+                sandbox_dir,
+                rom_dir: temp_root.join("roms"),
+                base_ready: false,
+                candidates: Vec::new(),
+                status_message: String::new(),
+            })
+            .insert_resource(SettingsState::load_or_default(
+                temp_root.join("settings.json"),
+            ))
+            .insert_resource(FieldMenuState::new(temp_root.join("saves")))
+            .insert_resource(EndingUiState::default())
+            .insert_resource(SimResource {
+                sim,
+                stack,
+                pack_generation: 0,
+                rendered_map_id: "clockwork_square".to_string(),
+                queued_confirm: false,
+                queued_cancel: false,
+            })
+            .add_systems(
+                Update,
+                (
+                    handle_ending_input,
+                    crate::ui::handle_settings_input,
+                    crate::world::capture_discrete_input,
+                )
+                    .chain(),
+            );
+
+        let advance_to_complete = |app: &mut App, ending_id: &str| {
+            let world = app.world_mut();
+            let mut sim_res = world.resource_mut::<SimResource>();
+            assert!(sim_res.sim.start_ending(Some(ending_id)));
+            for _ in 0..8 {
+                if matches!(
+                    sim_res.sim.active_ending().map(|e| &e.phase),
+                    Some(EndingPhase::Complete)
+                ) {
+                    break;
+                }
+                sim_res.sim.tick(InputFrame {
+                    confirm_pressed: true,
+                    ..InputFrame::default()
+                });
+            }
+            assert!(matches!(
+                sim_res.sim.active_ending().map(|e| &e.phase),
+                Some(EndingPhase::Complete)
+            ));
+            sim_res.queued_confirm = false;
+            sim_res.queued_cancel = false;
+        };
+
+        let press_key = |app: &mut App, key: KeyCode| {
+            let mut keys = ButtonInput::<KeyCode>::default();
+            keys.press(key);
+            app.insert_resource(keys);
+            app.update();
+        };
+
+        // Case 1: Epilogue confirm still queues confirm so the sim advances the ending stanza.
+        {
+            let mut sim_res = app.world_mut().resource_mut::<SimResource>();
+            assert!(sim_res.sim.start_ending(Some("ending.quiet_clockwork")));
+            sim_res.queued_confirm = false;
+            sim_res.queued_cancel = false;
+        }
+        press_key(&mut app, KeyCode::KeyZ);
+        {
+            let sim_res = app.world().resource::<SimResource>();
+            assert!(sim_res.sim.active_ending().is_some());
+            assert!(sim_res.queued_confirm);
+        }
+        app.world_mut()
+            .resource_mut::<SimResource>()
+            .sim
+            .dismiss_ending();
+
+        // Case 2: Confirm "Return to World" with KeyZ must not queue world confirm.
+        advance_to_complete(&mut app, "ending.quiet_clockwork");
+        app.world_mut()
+            .resource_mut::<EndingUiState>()
+            .selected_action = 1;
+        press_key(&mut app, KeyCode::KeyZ);
+        {
+            let sim_res = app.world().resource::<SimResource>();
+            assert!(sim_res.sim.active_ending().is_none());
+            assert!(
+                !sim_res.queued_confirm,
+                "dismissing ending via Return to World must not leak confirm to world input"
+            );
+        }
+
+        // Case 3: Confirm "Start New Game+" with Enter must not queue world confirm.
+        advance_to_complete(&mut app, "ending.quiet_clockwork");
+        {
+            let mut sim_res = app.world_mut().resource_mut::<SimResource>();
+            sim_res.rendered_map_id = "clockwork_square".to_string();
+        }
+        app.world_mut()
+            .resource_mut::<EndingUiState>()
+            .selected_action = 0;
+        press_key(&mut app, KeyCode::Enter);
+        {
+            let sim_res = app.world().resource::<SimResource>();
+            assert!(sim_res.sim.active_ending().is_none());
+            assert!(sim_res.rendered_map_id.is_empty());
+            assert!(
+                !sim_res.queued_confirm,
+                "starting New Game+ from ending overlay must not leak confirm to world input"
+            );
+        }
+
+        // Case 4: Dismiss with Escape must not open Settings or queue cancel.
+        advance_to_complete(&mut app, "ending.quiet_clockwork");
+        press_key(&mut app, KeyCode::Escape);
+        {
+            let sim_res = app.world().resource::<SimResource>();
+            let settings = app.world().resource::<SettingsState>();
+            assert!(sim_res.sim.active_ending().is_none());
+            assert!(!sim_res.queued_cancel);
+            assert!(
+                !settings.menu_open,
+                "dismissing ending with Escape must not open Settings on the same frame"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&temp_root);
     }
 }

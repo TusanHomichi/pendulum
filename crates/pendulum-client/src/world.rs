@@ -119,7 +119,7 @@ fn setup_screen_fade(mut commands: Commands) {
     ));
 }
 
-fn capture_discrete_input(
+pub(crate) fn capture_discrete_input(
     keys: Res<ButtonInput<KeyCode>>,
     settings: Res<SettingsState>,
     launcher: Res<LauncherState>,
