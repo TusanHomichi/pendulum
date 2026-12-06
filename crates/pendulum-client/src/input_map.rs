@@ -139,17 +139,26 @@ fn primary_keys(bindings: &InputBindings) -> [KeyCode; 4] {
     ]
 }
 
+fn key_short_label(key: KeyCode) -> String {
+    key_code_name(key)
+        .map(key_display_label)
+        .unwrap_or_else(|| format!("{key:?}"))
+}
+
+fn is_secondary_unclaimed(candidate: KeyCode, primaries: [KeyCode; 4], owner_idx: usize) -> bool {
+    !primaries
+        .iter()
+        .enumerate()
+        .any(|(idx, &key)| idx != owner_idx && key == candidate)
+}
+
 fn secondary_unclaimed(
     keys: &ButtonInput<KeyCode>,
     candidate: KeyCode,
     primaries: [KeyCode; 4],
     owner_idx: usize,
 ) -> bool {
-    let claimed_by_other = primaries
-        .iter()
-        .enumerate()
-        .any(|(idx, &key)| idx != owner_idx && key == candidate);
-    !claimed_by_other && keys.just_pressed(candidate)
+    is_secondary_unclaimed(candidate, primaries, owner_idx) && keys.just_pressed(candidate)
 }
 
 pub fn confirm_just_pressed(keys: &ButtonInput<KeyCode>, bindings: &InputBindings) -> bool {
@@ -176,13 +185,83 @@ pub fn settings_just_pressed(keys: &ButtonInput<KeyCode>, bindings: &InputBindin
     keys.just_pressed(p[3]) || keys.just_pressed(KeyCode::F1)
 }
 
+/// Returns `true` when `Escape` is not bound as primary key for Confirm, Cancel, or Menu.
+pub fn escape_dismiss_available(bindings: &InputBindings) -> bool {
+    let p = primary_keys(bindings);
+    p[0] != KeyCode::Escape && p[1] != KeyCode::Escape && p[2] != KeyCode::Escape
+}
+
 /// Returns `true` when `Escape` is pressed and not bound as primary key for Confirm, Cancel, or Menu.
 pub fn escape_dismiss_just_pressed(keys: &ButtonInput<KeyCode>, bindings: &InputBindings) -> bool {
+    escape_dismiss_available(bindings) && keys.just_pressed(KeyCode::Escape)
+}
+
+pub fn action_primary_label(bindings: &InputBindings, action: RebindAction) -> String {
     let p = primary_keys(bindings);
-    p[0] != KeyCode::Escape
-        && p[1] != KeyCode::Escape
-        && p[2] != KeyCode::Escape
-        && keys.just_pressed(KeyCode::Escape)
+    let idx = match action {
+        RebindAction::Confirm => 0,
+        RebindAction::Cancel => 1,
+        RebindAction::Menu => 2,
+        RebindAction::Settings => 3,
+    };
+    key_short_label(p[idx])
+}
+
+pub fn confirm_hint_label(bindings: &InputBindings) -> String {
+    let p = primary_keys(bindings);
+    let mut label = key_short_label(p[0]);
+    if p[0] != KeyCode::Enter && is_secondary_unclaimed(KeyCode::Enter, p, 0) {
+        label.push_str("/Enter");
+    }
+    label
+}
+
+pub fn confirm_full_hint_label(bindings: &InputBindings) -> String {
+    let p = primary_keys(bindings);
+    let mut label = key_short_label(p[0]);
+    if p[0] != KeyCode::Enter && is_secondary_unclaimed(KeyCode::Enter, p, 0) {
+        label.push_str(" / Enter");
+    }
+    if p[0] != KeyCode::Space && is_secondary_unclaimed(KeyCode::Space, p, 0) {
+        label.push_str(" / Space");
+    }
+    label
+}
+
+pub fn cancel_hint_label(bindings: &InputBindings) -> String {
+    action_primary_label(bindings, RebindAction::Cancel)
+}
+
+pub fn cancel_or_escape_hint_label(bindings: &InputBindings) -> String {
+    let mut label = cancel_hint_label(bindings);
+    if escape_dismiss_available(bindings) {
+        label.push_str("/Esc");
+    }
+    label
+}
+
+pub fn menu_hint_label(bindings: &InputBindings) -> String {
+    let p = primary_keys(bindings);
+    let mut label = key_short_label(p[2]);
+    if p[2] != KeyCode::Tab && is_secondary_unclaimed(KeyCode::Tab, p, 2) {
+        label.push_str("/Tab");
+    }
+    label
+}
+
+pub fn menu_close_hint_label(bindings: &InputBindings) -> String {
+    let mut label = menu_hint_label(bindings);
+    if escape_dismiss_available(bindings) {
+        label.push_str("/Esc");
+    }
+    label
+}
+
+pub fn settings_close_hint_label(bindings: &InputBindings) -> String {
+    format!(
+        "{}/F1",
+        action_primary_label(bindings, RebindAction::Settings)
+    )
 }
 
 fn binding_slot_mut(bindings: &mut InputBindings, action: RebindAction) -> &mut String {
@@ -325,5 +404,52 @@ mod tests {
         assign_binding(&mut bindings, RebindAction::Menu, KeyCode::Escape).unwrap();
         assert!(!escape_dismiss_just_pressed(&esc, &bindings));
         assert!(menu_just_pressed(&esc, &bindings));
+    }
+
+    #[test]
+    fn hint_labels_reflect_rebound_keys_and_omit_claimed_secondaries() {
+        let defaults = InputBindings::default();
+        assert_eq!(confirm_hint_label(&defaults), "Z/Enter");
+        assert_eq!(confirm_full_hint_label(&defaults), "Z / Enter / Space");
+        assert_eq!(cancel_hint_label(&defaults), "X");
+        assert_eq!(cancel_or_escape_hint_label(&defaults), "X/Esc");
+        assert_eq!(menu_hint_label(&defaults), "C/Tab");
+        assert_eq!(menu_close_hint_label(&defaults), "C/Tab/Esc");
+        assert_eq!(settings_close_hint_label(&defaults), "Esc/F1");
+
+        let mut clean = InputBindings::default();
+        assign_binding(&mut clean, RebindAction::Confirm, KeyCode::KeyJ).unwrap();
+        assign_binding(&mut clean, RebindAction::Cancel, KeyCode::KeyQ).unwrap();
+        assign_binding(&mut clean, RebindAction::Menu, KeyCode::KeyK).unwrap();
+        assign_binding(&mut clean, RebindAction::Settings, KeyCode::KeyO).unwrap();
+        assert_eq!(confirm_hint_label(&clean), "J/Enter");
+        assert_eq!(confirm_full_hint_label(&clean), "J / Enter / Space");
+        assert_eq!(cancel_hint_label(&clean), "Q");
+        assert_eq!(cancel_or_escape_hint_label(&clean), "Q/Esc");
+        assert_eq!(menu_hint_label(&clean), "K/Tab");
+        assert_eq!(menu_close_hint_label(&clean), "K/Tab/Esc");
+        assert_eq!(settings_close_hint_label(&clean), "O/F1");
+
+        let mut conflict = InputBindings::default();
+        assign_binding(&mut conflict, RebindAction::Confirm, KeyCode::Escape).unwrap();
+        assert_eq!(confirm_hint_label(&conflict), "Esc/Enter");
+        assert_eq!(cancel_or_escape_hint_label(&conflict), "X");
+        assert_eq!(menu_close_hint_label(&conflict), "C/Tab");
+        assert_eq!(settings_close_hint_label(&conflict), "Z/F1");
+
+        let mut secondary_claimed = InputBindings::default();
+        assign_binding(&mut secondary_claimed, RebindAction::Cancel, KeyCode::Enter).unwrap();
+        assign_binding(&mut secondary_claimed, RebindAction::Menu, KeyCode::Tab).unwrap();
+        assign_binding(
+            &mut secondary_claimed,
+            RebindAction::Settings,
+            KeyCode::Space,
+        )
+        .unwrap();
+        assert_eq!(confirm_hint_label(&secondary_claimed), "Z");
+        assert_eq!(confirm_full_hint_label(&secondary_claimed), "Z");
+        assert_eq!(cancel_hint_label(&secondary_claimed), "Enter");
+        assert_eq!(menu_hint_label(&secondary_claimed), "Tab");
+        assert_eq!(settings_close_hint_label(&secondary_claimed), "Space/F1");
     }
 }

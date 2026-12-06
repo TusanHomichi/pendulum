@@ -1,8 +1,11 @@
 use bevy::prelude::*;
 use pendulum_core::{ActiveEnding, CREDITS_TICKS_PER_LINE, EndingPhase};
-use pendulum_schema::FontStyle;
+use pendulum_schema::{FontStyle, InputBindings};
 
-use crate::input_map::{cancel_just_pressed, confirm_just_pressed, escape_dismiss_just_pressed};
+use crate::input_map::{
+    cancel_just_pressed, cancel_or_escape_hint_label, confirm_full_hint_label, confirm_hint_label,
+    confirm_just_pressed, escape_dismiss_just_pressed,
+};
 use crate::launcher::{LauncherInputSet, LauncherState};
 use crate::menu_state::FieldMenuState;
 use crate::menu_ui::MenuInputSet;
@@ -99,19 +102,23 @@ pub(crate) fn format_ending_overlay(
     total_endings: usize,
     unlocked_count: usize,
     selected_action: usize,
+    bindings: &InputBindings,
 ) -> (String, String, String) {
     let header = if ending.subtitle.is_empty() {
         ending.title.clone()
     } else {
         format!("{}\n{}", ending.title, ending.subtitle)
     };
+    let confirm_full = confirm_full_hint_label(bindings);
+    let confirm_hint = confirm_hint_label(bindings);
+    let cancel_or_esc = cancel_or_escape_hint_label(bindings);
 
     match &ending.phase {
         EndingPhase::Epilogue { line_index } => {
             let shown_end = (*line_index + 1).min(ending.epilogue_lines.len());
             let body = ending.epilogue_lines[..shown_end].join("\n\n");
             let footer = format!(
-                "Epilogue ({shown_end}/{})  |  [Z / Enter / Space] Continue",
+                "Epilogue ({shown_end}/{})  |  [{confirm_full}] Continue",
                 ending.epilogue_lines.len()
             );
             (header, body, footer)
@@ -128,7 +135,7 @@ pub(crate) fn format_ending_overlay(
                 let start = lines_shown.saturating_sub(8);
                 ending.credits[start..lines_shown].join("\n")
             };
-            let footer = "Credits  |  [Z / Enter / Space] Skip to Finale Summary".to_string();
+            let footer = format!("Credits  |  [{confirm_full}] Skip to Finale Summary");
             (header, body, footer)
         }
         EndingPhase::Complete => {
@@ -150,7 +157,8 @@ pub(crate) fn format_ending_overlay(
                 "> Return to World".to_string()
             };
             let body = format!("{collection}\n\nFIN\n\n{choices}");
-            let footer = "[Up/Down] Choose  [Z / Enter] Confirm  [X / Esc] Return".to_string();
+            let footer =
+                format!("[Up/Down] Choose  [{confirm_hint}] Confirm  [{cancel_or_esc}] Return");
             (header, body, footer)
         }
     }
@@ -190,20 +198,7 @@ fn handle_ending_input(
         }
         EndingPhase::Complete => {
             let action_count = if ending.unlocks_new_game_plus { 2 } else { 1 };
-            if keys.just_pressed(KeyCode::ArrowUp)
-                || keys.just_pressed(KeyCode::KeyW)
-                || keys.just_pressed(KeyCode::ArrowLeft)
-                || keys.just_pressed(KeyCode::KeyA)
-            {
-                ending_ui.selected_action =
-                    (ending_ui.selected_action + action_count - 1) % action_count;
-            } else if keys.just_pressed(KeyCode::ArrowDown)
-                || keys.just_pressed(KeyCode::KeyS)
-                || keys.just_pressed(KeyCode::ArrowRight)
-                || keys.just_pressed(KeyCode::KeyD)
-            {
-                ending_ui.selected_action = (ending_ui.selected_action + 1) % action_count;
-            } else if confirm {
+            if confirm {
                 if ending.unlocks_new_game_plus
                     && ending_ui.selected_action.is_multiple_of(action_count)
                 {
@@ -227,6 +222,19 @@ fn handle_ending_input(
                     menu.mark_escape_locked();
                 }
                 ending_ui.selected_action = 0;
+            } else if keys.just_pressed(KeyCode::ArrowUp)
+                || keys.just_pressed(KeyCode::KeyW)
+                || keys.just_pressed(KeyCode::ArrowLeft)
+                || keys.just_pressed(KeyCode::KeyA)
+            {
+                ending_ui.selected_action =
+                    (ending_ui.selected_action + action_count - 1) % action_count;
+            } else if keys.just_pressed(KeyCode::ArrowDown)
+                || keys.just_pressed(KeyCode::KeyS)
+                || keys.just_pressed(KeyCode::ArrowRight)
+                || keys.just_pressed(KeyCode::KeyD)
+            {
+                ending_ui.selected_action = (ending_ui.selected_action + 1) % action_count;
             }
         }
     }
@@ -266,6 +274,7 @@ fn sync_ending_overlay(
         sim_res.sim.db().endings.len(),
         sim_res.sim.unlocked_endings().len(),
         ending_ui.selected_action,
+        &settings.settings.input,
     );
     let (h_size, b_size, f_size) = match settings.settings.graphics.font_style {
         FontStyle::ClassicPixel => (19.0, 15.0, 12.0),
@@ -309,26 +318,63 @@ mod tests {
             phase: EndingPhase::Epilogue { line_index: 0 },
         };
 
-        let (h1, b1, f1) = format_ending_overlay(&ending, 4, 1, 0);
+        let defaults = InputBindings::default();
+        let mut rebound = InputBindings::default();
+        crate::input_map::assign_binding(
+            &mut rebound,
+            crate::input_map::RebindAction::Confirm,
+            KeyCode::KeyJ,
+        )
+        .unwrap();
+        crate::input_map::assign_binding(
+            &mut rebound,
+            crate::input_map::RebindAction::Cancel,
+            KeyCode::KeyQ,
+        )
+        .unwrap();
+
+        let (h1, b1, f1) = format_ending_overlay(&ending, 4, 1, 0, &defaults);
         assert!(h1.contains("Dawn of the Synchronized Pendulum"));
         assert!(b1.contains("First epilogue stanza."));
         assert!(!b1.contains("Second epilogue stanza."));
         assert!(f1.contains("1/2"));
+        assert!(f1.contains("[Z / Enter / Space] Continue"), "{f1}");
+        let (_, _, rf1) = format_ending_overlay(&ending, 4, 1, 0, &rebound);
+        assert!(rf1.contains("[J / Enter / Space] Continue"), "{rf1}");
 
         ending.phase = EndingPhase::Credits {
             scroll_ticks: CREDITS_TICKS_PER_LINE,
         };
-        let (_, b2, f2) = format_ending_overlay(&ending, 4, 1, 0);
+        let (_, b2, f2) = format_ending_overlay(&ending, 4, 1, 0, &defaults);
         assert!(b2.contains("PENDULUM") && b2.contains("Design & Code: Community"));
         assert!(f2.contains("Credits"));
+        let (_, _, rf2) = format_ending_overlay(&ending, 4, 1, 0, &rebound);
+        assert!(
+            rf2.contains("[J / Enter / Space] Skip to Finale Summary"),
+            "{rf2}"
+        );
 
         ending.phase = EndingPhase::Complete;
-        let (_, b3, _) = format_ending_overlay(&ending, 4, 2, 0);
+        let (_, b3, f3) = format_ending_overlay(&ending, 4, 2, 0, &defaults);
         assert!(b3.contains("Endings Unlocked: 2/4  |  Clears: 1"));
         assert!(b3.contains("> Start New Game+"));
+        assert!(
+            f3.contains("[Up/Down] Choose  [Z/Enter] Confirm  [X/Esc] Return"),
+            "{f3}"
+        );
+
+        let mut esc_confirm = InputBindings::default();
+        crate::input_map::assign_binding(
+            &mut esc_confirm,
+            crate::input_map::RebindAction::Confirm,
+            KeyCode::Escape,
+        )
+        .unwrap();
+        let (_, _, f_esc) = format_ending_overlay(&ending, 4, 2, 0, &esc_confirm);
+        assert!(f_esc.contains("[Esc/Enter] Confirm  [X] Return"), "{f_esc}");
 
         ending.unlocks_new_game_plus = false;
-        let (_, b4, _) = format_ending_overlay(&ending, 4, 2, 0);
+        let (_, b4, _) = format_ending_overlay(&ending, 4, 2, 0, &defaults);
         assert!(!b4.contains("Start New Game+"));
         assert!(b4.contains("> Return to World"));
     }

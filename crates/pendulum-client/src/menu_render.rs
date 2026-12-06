@@ -1,14 +1,21 @@
 use pendulum_core::{EquipmentSlot, WorldSim, tech_participant_mp_cost};
-use pendulum_schema::{CharacterStats, TechKind};
+use pendulum_schema::{CharacterStats, InputBindings, TechKind};
 
 use crate::battle_ui::format_tech_mp_cost;
+use crate::input_map::{
+    cancel_hint_label, cancel_or_escape_hint_label, confirm_hint_label, menu_close_hint_label,
+};
 
 use crate::menu_state::{
     FieldMenuState, MenuFocus, MenuTab, PartyChoice, ShopTab, ShopUiState, clamp_idx, party_choices,
 };
 
 /// Formats the tabbed field menu header, body, and footer for display.
-pub fn render_field_menu(menu: &FieldMenuState, sim: &WorldSim) -> (String, String, String) {
+pub fn render_field_menu(
+    menu: &FieldMenuState,
+    sim: &WorldSim,
+    bindings: &InputBindings,
+) -> (String, String, String) {
     let tabs: Vec<String> = MenuTab::ALL
         .into_iter()
         .map(|t| {
@@ -35,8 +42,11 @@ pub fn render_field_menu(menu: &FieldMenuState, sim: &WorldSim) -> (String, Stri
         MenuTab::SaveLoad => render_save_tab(menu, sim),
     };
 
+    let confirm_hint = confirm_hint_label(bindings);
+    let cancel_key = cancel_hint_label(bindings);
+    let close_hint = menu_close_hint_label(bindings);
     let footer = format!(
-        "{}\n[Left/Right] Switch Tab/Option   [Up/Down] Move   [Z/Enter] Confirm   [X] Back   [Esc/Tab] Close",
+        "{}\n[Left/Right] Switch Tab/Option   [Up/Down] Move   [{confirm_hint}] Confirm   [{cancel_key}] Back   [{close_hint}] Close",
         if menu.feedback.is_empty() {
             "Select an option."
         } else {
@@ -47,7 +57,11 @@ pub fn render_field_menu(menu: &FieldMenuState, sim: &WorldSim) -> (String, Stri
 }
 
 /// Formats the active merchant shop header, body, and footer for display.
-pub fn render_shop_overlay(shop_ui: &ShopUiState, sim: &WorldSim) -> (String, String, String) {
+pub fn render_shop_overlay(
+    shop_ui: &ShopUiState,
+    sim: &WorldSim,
+    bindings: &InputBindings,
+) -> (String, String, String) {
     let Some(shop) = sim.active_shop() else {
         return (String::new(), String::new(), String::new());
     };
@@ -113,8 +127,10 @@ pub fn render_shop_overlay(shop_ui: &ShopUiState, sim: &WorldSim) -> (String, St
         }
     }
 
+    let confirm_hint = confirm_hint_label(bindings);
+    let cancel_or_esc = cancel_or_escape_hint_label(bindings);
     let footer = format!(
-        "{}\n[Left/Right] Buy/Sell   [Up/Down] Select   [Z/Enter] Confirm   [X/Esc] Leave Shop",
+        "{}\n[Left/Right] Buy/Sell   [Up/Down] Select   [{confirm_hint}] Confirm   [{cancel_or_esc}] Leave Shop",
         shop_ui.feedback
     );
     (header, lines.join("\n"), footer)
@@ -646,10 +662,46 @@ mod tests {
         menu.switch_tab(1); // Techs
         assert_eq!(menu.tab, MenuTab::Techs);
 
-        let (_, body, _) = render_field_menu(&menu, &sim);
+        let defaults = InputBindings::default();
+        let (_, body, footer) = render_field_menu(&menu, &sim, &defaults);
         assert!(body.contains("(Rowan+Mina | 6 MP)"), "body:\n{body}");
         assert!(!body.contains("6+6 MP"), "body:\n{body}");
         assert!(body.contains("(Rowan+Mina | 2+3 MP)"), "body:\n{body}");
+        assert!(
+            footer.contains("[Z/Enter] Confirm   [X] Back   [C/Tab/Esc] Close"),
+            "{footer}"
+        );
+
+        let mut rebound = InputBindings::default();
+        crate::input_map::assign_binding(
+            &mut rebound,
+            crate::input_map::RebindAction::Confirm,
+            bevy::prelude::KeyCode::Escape,
+        )
+        .unwrap();
+        crate::input_map::assign_binding(
+            &mut rebound,
+            crate::input_map::RebindAction::Cancel,
+            bevy::prelude::KeyCode::KeyQ,
+        )
+        .unwrap();
+        let (_, _, rfooter) = render_field_menu(&menu, &sim, &rebound);
+        assert!(
+            rfooter.contains("[Esc/Enter] Confirm   [Q] Back   [C/Tab] Close"),
+            "{rfooter}"
+        );
+
+        let mut shop_sim = sim.clone();
+        shop_sim
+            .open_shop("shop.clockwork_armory")
+            .expect("open shop");
+        let mut shop_ui = ShopUiState::default();
+        shop_ui.sync_with_sim(&shop_sim);
+        let (_, _, sfooter) = render_shop_overlay(&shop_ui, &shop_sim, &rebound);
+        assert!(
+            sfooter.contains("[Esc/Enter] Confirm   [Q] Leave Shop"),
+            "{sfooter}"
+        );
 
         assert_eq!(
             format_tech_mp_cost(&sim.db().techs["tech.legacy_dual"]),

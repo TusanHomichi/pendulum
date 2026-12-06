@@ -4,7 +4,10 @@ use pendulum_core::{ActiveChoice, ActiveDialogue, WorldSim};
 use pendulum_schema::{FontStyle, InputBindings};
 
 use crate::hot_reload::DevHotReloadState;
-use crate::input_map::{key_display_label, settings_just_pressed};
+use crate::input_map::{
+    RebindAction, action_primary_label, cancel_hint_label, confirm_hint_label, menu_hint_label,
+    settings_close_hint_label, settings_just_pressed,
+};
 use crate::launcher::{LauncherInputSet, LauncherState};
 use crate::menu_state::FieldMenuState;
 use crate::mod_manager::ModManagerState;
@@ -319,9 +322,11 @@ fn format_status_banner(
     let packs = sim.db().pack_ids.join(" -> ");
     let keys_held = sim.item_count("item.brass_key");
     let gold = sim.gold();
-    let confirm_key = key_display_label(&bindings.confirm);
-    let menu_key = key_display_label(&bindings.menu);
-    let settings_key = key_display_label(&bindings.settings);
+    let confirm_key = action_primary_label(bindings, RebindAction::Confirm);
+    let confirm_hint = confirm_hint_label(bindings);
+    let cancel_key = cancel_hint_label(bindings);
+    let menu_hint = menu_hint_label(bindings);
+    let settings_key = action_primary_label(bindings, RebindAction::Settings);
     let era_segment = sim
         .current_era_def()
         .map(|era| {
@@ -333,12 +338,12 @@ fn format_status_banner(
         })
         .unwrap_or_default();
     let action_hint = if sim.active_mode7_race().is_some() {
-        format!("[Left/Right] Steer  [{confirm_key}/Enter] Turbo Boost  [X] Forfeit")
+        format!("[Left/Right] Steer  [{confirm_hint}] Turbo Boost  [{cancel_key}] Forfeit")
     } else if sim.active_timed_reflex().is_some() {
-        format!("[{confirm_key}/Enter] Strike on Center  [X] Forfeit")
+        format!("[{confirm_hint}] Strike on Center  [{cancel_key}] Forfeit")
     } else if sim.is_mode7_flight_active() {
         format!(
-            "[Arrows] Steer/Fly  [{confirm_key}/X] Land  [{settings_key}] Options  [F2] Launcher  [F3] Mods"
+            "[Arrows] Steer/Fly  [{confirm_key}/{cancel_key}] Land  [{settings_key}] Options  [F2] Launcher  [F3] Mods"
         )
     } else if sim.can_board_overworld_vehicle() {
         let craft = map
@@ -347,15 +352,15 @@ fn format_status_banner(
             .and_then(|cfg| cfg.vehicle_name.as_deref())
             .unwrap_or("Craft");
         format!(
-            "[WASD/Arrows] Move  [{confirm_key}] Board {craft}  [{menu_key}/Tab] Menu  [{settings_key}] Options  [F2] Launcher  [F3] Mods  [F4] Turbo"
+            "[WASD/Arrows] Move  [{confirm_key}] Board {craft}  [{menu_hint}] Menu  [{settings_key}] Options  [F2] Launcher  [F3] Mods  [F4] Turbo"
         )
     } else if sim.wind_hazard().is_some_and(|w| !w.suppressed_by_flag) {
         format!(
-            "[WASD/Arrows] Brace in Shelter During Gusts  [{confirm_key}] Act  [{menu_key}/Tab] Menu"
+            "[WASD/Arrows] Brace in Shelter During Gusts  [{confirm_key}] Act  [{menu_hint}] Menu"
         )
     } else {
         format!(
-            "[WASD/Arrows] Move  [{confirm_key}/Enter] Act  [{menu_key}/Tab] Menu  [{settings_key}] Options  [F2] Launcher  [F3] Mods  [F4] Turbo"
+            "[WASD/Arrows] Move  [{confirm_hint}] Act  [{menu_hint}] Menu  [{settings_key}] Options  [F2] Launcher  [F3] Mods  [F4] Turbo"
         )
     };
     let ng_segment = if sim.clear_count() > 0 {
@@ -514,8 +519,9 @@ fn sync_settings_overlay(
             .as_deref()
             .map(|note| format!("{note}\n"))
             .unwrap_or_default();
+        let settings_close = settings_close_hint_label(&settings.settings.input);
         footer.0 = format!(
-            "{note_line}Active Pack Stack: {packs}\nMusic Track: {resolved_track}\nEffective Audio Gains: music={:.0}%  sfx={:.0}%  ambient={:.0}%\n[Up/Down] Select   [Left/Right/Enter] Edit/Rebind (auto-saved)   [R] Reset Keys   [Esc/F1] Close",
+            "{note_line}Active Pack Stack: {packs}\nMusic Track: {resolved_track}\nEffective Audio Gains: music={:.0}%  sfx={:.0}%  ambient={:.0}%\n[Up/Down] Select   [Left/Right/Enter] Edit/Rebind (auto-saved)   [R] Reset Keys   [{settings_close}] Close",
             gains.music * 100.0,
             gains.sfx * 100.0,
             gains.ambient * 100.0
@@ -595,5 +601,153 @@ mod tests {
         assert!(cbody.contains("  Rest at inn\n> Depart"), "{cbody}");
         assert!(cbody.contains("[Up/Down] Choose"), "{cbody}");
         assert!(cbody.contains("Xbox"), "{cbody}");
+    }
+
+    #[test]
+    fn status_banner_reflects_rebound_cancel_and_confirm_keys_in_race_reflex_and_flight() {
+        use pendulum_core::{FLIGHT_TRANSITION_TICKS, InputFrame};
+        use pendulum_schema::{
+            MapDef, MapKind, MapSpawn, MinigameDef, MinigameKind, Mode7Config, Mode7RaceConfig,
+            TimedReflexConfig,
+        };
+
+        use crate::input_map::assign_binding;
+
+        let pack = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join("packs/sandbox");
+        let mut db = ContentStack::mount([&pack])
+            .expect("mount sandbox")
+            .load_database()
+            .expect("load sandbox");
+        let track = MapDef {
+            id: "speedway".to_string(),
+            name: "Speedway".to_string(),
+            width: 16,
+            height: 32,
+            tile_size: 16,
+            kind: MapKind::Overworld,
+            era: None,
+            mode7: Some(Mode7Config {
+                cruise_altitude_px: 26.0,
+                wrap_edges: true,
+                ..Mode7Config::default()
+            }),
+            wind_hazard: None,
+            hdma: None,
+            tileset: None,
+            palette: None,
+            music: None,
+            script: None,
+            layers: Vec::new(),
+            collision: vec![false; 16 * 32],
+            spawns: vec![MapSpawn {
+                id: "default".to_string(),
+                tile_x: 8,
+                tile_y: 28,
+                facing: "up".to_string(),
+            }],
+            exits: Vec::new(),
+            actors: Vec::new(),
+        };
+        db.maps.insert("speedway".to_string(), track);
+        db.minigames.insert(
+            "mg.race".to_string(),
+            MinigameDef {
+                name: "Brass Sprint".to_string(),
+                description: String::new(),
+                music: None,
+                win_flag: None,
+                result_flag: None,
+                reward_gold: 50,
+                reward_item: None,
+                reward_item_count: 1,
+                first_win_only_item: false,
+                kind: MinigameKind::Mode7Race(Mode7RaceConfig {
+                    track_map: "speedway".to_string(),
+                    racer_name: "Brass Skimmer".to_string(),
+                    rival_name: "Iron Comet".to_string(),
+                    start_tile_x: 8,
+                    start_tile_y: 28,
+                    road_half_width_px: 48,
+                    course_length_px: 480,
+                    base_speed_subpx: 48,
+                    boost_speed_subpx: 80,
+                    steer_speed_subpx: 32,
+                    boost_charges: 3,
+                    boost_duration_ticks: 45,
+                    rival_speed_subpx: 50,
+                    rival_surge_subpx: 4,
+                    countdown_ticks: 10,
+                    time_limit_ticks: 600,
+                }),
+            },
+        );
+        db.minigames.insert(
+            "mg.bell".to_string(),
+            MinigameDef {
+                name: "Pendulum Bell".to_string(),
+                description: String::new(),
+                music: None,
+                win_flag: None,
+                result_flag: None,
+                reward_gold: 50,
+                reward_item: None,
+                reward_item_count: 1,
+                first_win_only_item: false,
+                kind: MinigameKind::TimedReflex(TimedReflexConfig::default()),
+            },
+        );
+
+        let mut rebound = InputBindings::default();
+        assign_binding(&mut rebound, RebindAction::Confirm, KeyCode::KeyJ).unwrap();
+        assign_binding(&mut rebound, RebindAction::Cancel, KeyCode::KeyQ).unwrap();
+
+        let mut enter_cancel = InputBindings::default();
+        assign_binding(&mut enter_cancel, RebindAction::Cancel, KeyCode::Enter).unwrap();
+
+        let mut sim = WorldSim::new(db.clone()).expect("boot sandbox sim");
+        assert!(sim.start_minigame("mg.race"));
+        let race_banner = format_status_banner(&sim, false, None, &rebound);
+        assert!(
+            race_banner.contains("[J/Enter] Turbo Boost  [Q] Forfeit"),
+            "{race_banner}"
+        );
+        assert!(!race_banner.contains("[X] Forfeit"), "{race_banner}");
+
+        let race_claimed = format_status_banner(&sim, false, None, &enter_cancel);
+        assert!(
+            race_claimed.contains("[Z] Turbo Boost  [Enter] Forfeit"),
+            "{race_claimed}"
+        );
+
+        let mut sim = WorldSim::new(db.clone()).expect("boot reflex sim");
+        assert!(sim.start_minigame("mg.bell"));
+        let reflex_banner = format_status_banner(&sim, false, None, &rebound);
+        assert!(
+            reflex_banner.contains("[J/Enter] Strike on Center  [Q] Forfeit"),
+            "{reflex_banner}"
+        );
+        assert!(!reflex_banner.contains("[X] Forfeit"), "{reflex_banner}");
+
+        let mut sim = WorldSim::new(db).expect("boot flight sim");
+        sim.enter_map("clockwork_overworld", Some("from_square"))
+            .expect("enter overworld");
+        for _ in 0..22 {
+            sim.tick(InputFrame {
+                move_x: 1,
+                ..InputFrame::default()
+            });
+        }
+        sim.tick(InputFrame {
+            confirm_pressed: true,
+            ..InputFrame::default()
+        });
+        for _ in 0..usize::from(FLIGHT_TRANSITION_TICKS) {
+            sim.tick(InputFrame::default());
+        }
+        let flight_banner = format_status_banner(&sim, false, None, &rebound);
+        assert!(flight_banner.contains("[J/Q] Land"), "{flight_banner}");
+        assert!(!flight_banner.contains("/X] Land"), "{flight_banner}");
     }
 }

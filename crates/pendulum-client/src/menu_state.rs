@@ -142,7 +142,7 @@ impl FieldMenuState {
         self.tab = MenuTab::Items;
         self.focus = MenuFocus::ItemsBrowse { item_idx: 0 };
         self.feedback =
-            "Use [Left/Right] to switch tabs, [Z/Enter] to select, [Esc/Tab] to close.".to_string();
+            "Use [Left/Right] to switch tabs, Confirm to select, or Close to return.".to_string();
     }
 
     pub fn close(&mut self, from_escape: bool) {
@@ -598,8 +598,7 @@ impl ShopUiState {
             self.active_shop_id = current_id.map(str::to_string);
             self.tab = ShopTab::Buy;
             self.selected = 0;
-            self.feedback =
-                "Welcome! [Left/Right] Buy/Sell  [Z/Enter] Confirm  [X/Esc] Leave".to_string();
+            self.feedback = "Welcome! Browse items to buy or switch to Sell.".to_string();
         }
     }
 
@@ -744,8 +743,9 @@ mod tests {
         save.roster = save.party.clone();
         sim.restore_save(&save).unwrap();
 
+        let defaults = pendulum_schema::InputBindings::default();
         // Items tab: BTreeMap orders "item.clockwork_saber" [0], "item.tonic" [1].
-        let (_, body, _) = render_field_menu(&menu, &sim);
+        let (_, body, _) = render_field_menu(&menu, &sim, &defaults);
         assert!(body.contains("Herbal Tonic"));
         menu.move_vertical(1, &sim); // move cursor to item.tonic
         assert!(!menu.confirm(&mut sim)); // -> ItemTarget for item.tonic
@@ -769,7 +769,7 @@ mod tests {
         assert_eq!(menu.tab, MenuTab::Equip);
         assert!(!menu.confirm(&mut sim)); // Hero 0 -> Slot 0 (Weapon)
         assert!(!menu.confirm(&mut sim)); // Slot 0 -> EquipPickItem
-        let (_, equip_body, _) = render_field_menu(&menu, &sim);
+        let (_, equip_body, _) = render_field_menu(&menu, &sim, &defaults);
         assert!(equip_body.contains("Stat Preview:"));
         assert!(equip_body.contains("Clockwork Saber"));
         menu.move_vertical(1, &sim); // select Clockwork Saber over [Unequip]
@@ -785,7 +785,7 @@ mod tests {
         assert_eq!(menu.tab, MenuTab::Techs);
         menu.move_vertical(2, &sim);
         assert!(!menu.confirm(&mut sim)); // -> TechPickSkill
-        let (_, tech_body, _) = render_field_menu(&menu, &sim);
+        let (_, tech_body, _) = render_field_menu(&menu, &sim, &defaults);
         assert!(tech_body.contains("Mend Pulse"));
         assert!(!menu.confirm(&mut sim)); // is_heal=true -> TechPickTarget
         assert!(!menu.confirm(&mut sim)); // heals Rowan +6 -> 96/96 HP
@@ -804,7 +804,7 @@ mod tests {
         // Status tab -> renders stats & gear.
         menu.switch_tab(1);
         assert_eq!(menu.tab, MenuTab::Status);
-        let (_, status_body, _) = render_field_menu(&menu, &sim);
+        let (_, status_body, _) = render_field_menu(&menu, &sim, &defaults);
         assert!(status_body.contains("PWR:"));
         assert!(status_body.contains("Weapon:"));
 
@@ -836,6 +836,7 @@ mod tests {
         menu.switch_tab(-1); // SaveLoad tab
         assert_eq!(menu.tab, MenuTab::SaveLoad);
 
+        let defaults = pendulum_schema::InputBindings::default();
         // Save an uncleared slot -> only Save/Load actions (2 choices), no [New Game+].
         let mut save = sim.to_save_data();
         save.gold = 550;
@@ -846,7 +847,7 @@ mod tests {
         menu.confirm(&mut sim); // Save Slot 1
 
         menu.confirm(&mut sim); // Open SavePickAction on uncleared Slot 1
-        let (_, uncleared_body, _) = render_field_menu(&menu, &sim);
+        let (_, uncleared_body, _) = render_field_menu(&menu, &sim, &defaults);
         assert!(!uncleared_body.contains("New Game+"), "{uncleared_body}");
         assert!(!uncleared_body.contains("[CLEAR"), "{uncleared_body}");
         menu.cancel();
@@ -860,7 +861,7 @@ mod tests {
         menu.move_vertical(1, &sim); // move to Slot 2 (slot_idx = 1)
         menu.confirm(&mut sim); // Pick Slot 2 -> SavePickAction
         assert_eq!(menu.save_slot_action_count(1, &sim), 3);
-        let (_, cleared_body, _) = render_field_menu(&menu, &sim);
+        let (_, cleared_body, _) = render_field_menu(&menu, &sim, &defaults);
         assert!(
             cleared_body.contains("[CLEAR x1, 1 ending(s)]"),
             "{cleared_body}"
@@ -887,9 +888,10 @@ mod tests {
         sim.open_shop("shop.clockwork_armory")
             .expect("open sandbox armory");
 
+        let defaults = pendulum_schema::InputBindings::default();
         let mut shop_ui = ShopUiState::default();
         shop_ui.sync_with_sim(&sim);
-        let (header, body, _) = render_shop_overlay(&shop_ui, &sim);
+        let (header, body, _) = render_shop_overlay(&shop_ui, &sim, &defaults);
         assert!(header.contains("Clockwork Armory"));
         assert!(body.contains("Herbal Tonic"));
 
@@ -898,7 +900,7 @@ mod tests {
         assert_eq!(sim.item_count("item.tonic"), 1);
 
         shop_ui.switch_tab(ShopTab::Sell);
-        let (_, sell_body, _) = render_shop_overlay(&shop_ui, &sim);
+        let (_, sell_body, _) = render_shop_overlay(&shop_ui, &sim, &defaults);
         assert!(sell_body.contains("Sell: 5 GP"));
         shop_ui.confirm(&mut sim);
         assert_eq!(sim.gold(), 95);

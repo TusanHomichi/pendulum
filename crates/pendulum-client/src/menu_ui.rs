@@ -312,7 +312,7 @@ fn sync_menu_and_shop_overlays(
     let blocked = launcher.open || settings.menu_open;
     if let Ok(mut vis) = menu_overlay_q.single_mut() {
         *vis = if !blocked && menu.open && sim_res.sim.active_shop().is_none() {
-            let (hdr, body, ftr) = render_field_menu(&menu, &sim_res.sim);
+            let (hdr, body, ftr) = render_field_menu(&menu, &sim_res.sim, &settings.settings.input);
             for (mut text, mut font, is_hdr, is_ftr) in &mut menu_text_q {
                 if is_hdr {
                     text.0 = hdr.clone();
@@ -333,7 +333,8 @@ fn sync_menu_and_shop_overlays(
 
     if let Ok(mut vis) = shop_overlay_q.single_mut() {
         *vis = if !blocked && sim_res.sim.active_shop().is_some() {
-            let (hdr, body, ftr) = render_shop_overlay(&shop_ui, &sim_res.sim);
+            let (hdr, body, ftr) =
+                render_shop_overlay(&shop_ui, &sim_res.sim, &settings.settings.input);
             for (mut text, mut font, is_hdr, is_ftr) in &mut shop_text_q {
                 if is_hdr {
                     text.0 = hdr.clone();

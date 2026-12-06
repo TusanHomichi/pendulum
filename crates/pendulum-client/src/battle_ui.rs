@@ -3,8 +3,11 @@ use pendulum_core::{
     BattleMenuFocus, BattleMode, BattlePhase, BattleState, GameDatabase, PopupKind,
     status_short_label,
 };
-use pendulum_schema::{AoeGeometry, Element, FontStyle, MultipartRole, TechDef, TechKind};
+use pendulum_schema::{
+    AoeGeometry, Element, FontStyle, InputBindings, MultipartRole, TechDef, TechKind,
+};
 
+use crate::input_map::{RebindAction, action_primary_label, cancel_hint_label, confirm_hint_label};
 use crate::settings_store::SettingsState;
 use crate::world::SimResource;
 
@@ -104,7 +107,12 @@ fn sync_battle_hud(
     };
 
     if let Ok((mut text, mut font)) = cmd_q.single_mut() {
-        text.0 = format_command_panel(battle, sim_res.sim.db(), sim_res.sim.inventory());
+        text.0 = format_command_panel(
+            battle,
+            sim_res.sim.db(),
+            sim_res.sim.inventory(),
+            &settings.settings.input,
+        );
         font.font_size = FontSize::Px(cmd_size);
     }
     if let Ok((mut text, mut font)) = status_q.single_mut() {
@@ -152,11 +160,15 @@ fn format_command_panel(
     battle: &BattleState,
     db: &GameDatabase,
     inventory: &std::collections::BTreeMap<String, u16>,
+    bindings: &InputBindings,
 ) -> String {
     let mode_tag = match battle.mode {
         BattleMode::Active => "ACTIVE",
         BattleMode::Wait => "WAIT",
     };
+    let confirm_key = action_primary_label(bindings, RebindAction::Confirm);
+    let confirm_hint = confirm_hint_label(bindings);
+    let cancel_key = cancel_hint_label(bindings);
 
     match &battle.phase {
         BattlePhase::Intro { .. } => format!("ENCOUNTER [{mode_tag}]\nPreparing stances..."),
@@ -184,10 +196,10 @@ fn format_command_panel(
             for (hero_name, tech_name) in &rewards.learned_techs {
                 lines.push(format!("{hero_name} learned {tech_name}!"));
             }
-            lines.push("[Confirm] Continue".to_string());
+            lines.push(format!("[{confirm_hint}] Continue"));
             lines.join("\n")
         }
-        BattlePhase::Defeat => "DEFEATED...\n[Confirm] Recover to camp".to_string(),
+        BattlePhase::Defeat => format!("DEFEATED...\n[{confirm_hint}] Recover to camp"),
         BattlePhase::Active => {
             let (Some(party_idx), Some(actor)) =
                 (battle.active_turn_party_idx, battle.active_actor())
@@ -243,7 +255,7 @@ fn format_command_panel(
                             lines.push(format!("{mark} {tech_id}"));
                         }
                     }
-                    lines.push("[Z Confirm / X Back]".to_string());
+                    lines.push(format!("[{confirm_key} Confirm / {cancel_key} Back]"));
                     lines.join("\n")
                 }
                 Some(BattleMenuFocus::ItemSelect { selected }) => {
@@ -253,7 +265,7 @@ fn format_command_panel(
                         let mark = if i == *selected { ">" } else { " " };
                         lines.push(format!("{mark} {} x{count}", def.name));
                     }
-                    lines.push("[Z Confirm / X Back]".to_string());
+                    lines.push(format!("[{confirm_key} Confirm / {cancel_key} Back]"));
                     lines.join("\n")
                 }
                 Some(BattleMenuFocus::TargetEnemy { selected_enemy, .. }) => {
@@ -261,14 +273,18 @@ fn format_command_panel(
                         .enemies
                         .get(*selected_enemy)
                         .map_or("Enemy", |e| e.name.as_str());
-                    format!("Target Enemy:\n> {target_name}\n[Arrows/Z Confirm / X Back]")
+                    format!(
+                        "Target Enemy:\n> {target_name}\n[Arrows/{confirm_key} Confirm / {cancel_key} Back]"
+                    )
                 }
                 Some(BattleMenuFocus::TargetAlly { selected_ally, .. }) => {
                     let target_name = battle
                         .party
                         .get(*selected_ally)
                         .map_or("Ally", |p| p.name.as_str());
-                    format!("Target Ally:\n> {target_name}\n[Arrows/Z Confirm / X Back]")
+                    format!(
+                        "Target Ally:\n> {target_name}\n[Arrows/{confirm_key} Confirm / {cancel_key} Back]"
+                    )
                 }
                 None => "Preparing...".to_string(),
             };
@@ -433,7 +449,14 @@ mod tests {
         battle.active_turn_party_idx = Some(0);
         battle.menu = Some(BattleMenuFocus::TechSelect { selected: 0 });
 
-        let cmd = format_command_panel(&battle, &db, &std::collections::BTreeMap::new());
+        let defaults = InputBindings::default();
+        let mut rebound = InputBindings::default();
+        crate::input_map::assign_binding(&mut rebound, RebindAction::Confirm, KeyCode::KeyJ)
+            .unwrap();
+        crate::input_map::assign_binding(&mut rebound, RebindAction::Cancel, KeyCode::KeyQ)
+            .unwrap();
+
+        let cmd = format_command_panel(&battle, &db, &std::collections::BTreeMap::new(), &defaults);
         let volt_wait_line = cmd
             .lines()
             .find(|l| l.contains("[DUAL] Volt Cyclone"))
@@ -442,9 +465,13 @@ mod tests {
             volt_wait_line.contains("[WAIT]"),
             "partner not ready -> [WAIT]: {cmd}"
         );
+        let rcmd = format_command_panel(&battle, &db, &std::collections::BTreeMap::new(), &rebound);
+        assert!(rcmd.contains("[J Confirm / Q Back]"), "{rcmd}");
+        assert!(!rcmd.contains("[Z Confirm / X Back]"), "{rcmd}");
 
         battle.party[1].atb = ATB_MAX;
-        let cmd_ready = format_command_panel(&battle, &db, &std::collections::BTreeMap::new());
+        let cmd_ready =
+            format_command_panel(&battle, &db, &std::collections::BTreeMap::new(), &defaults);
         let volt_ready_line = cmd_ready
             .lines()
             .find(|l| l.contains("[DUAL] Volt Cyclone"))
@@ -456,7 +483,8 @@ mod tests {
 
         battle.party[0].statuses.insert(StatusEffect::Lock, 200);
         battle.menu = Some(BattleMenuFocus::Command { selected: 0 });
-        let cmd_locked = format_command_panel(&battle, &db, &std::collections::BTreeMap::new());
+        let cmd_locked =
+            format_command_panel(&battle, &db, &std::collections::BTreeMap::new(), &defaults);
         assert!(cmd_locked.contains("Tech [LOCKED]"), "cmd: {cmd_locked}");
 
         battle.enemies[1].phase_index = 1;
@@ -474,7 +502,8 @@ mod tests {
             banner: "Phase Two Ignites!".to_string(),
             ticks_remaining: 30,
         };
-        let phase_cmd = format_command_panel(&battle, &db, &std::collections::BTreeMap::new());
+        let phase_cmd =
+            format_command_panel(&battle, &db, &std::collections::BTreeMap::new(), &defaults);
         assert_eq!(phase_cmd, "Chronos Sentinel\nPhase Two Ignites!");
 
         let _ = battle.tick_battle(
@@ -496,10 +525,12 @@ mod tests {
             },
             ticks_elapsed: 0,
         };
-        let vic = format_command_panel(&battle, &db, &std::collections::BTreeMap::new());
+        let vic = format_command_panel(&battle, &db, &std::collections::BTreeMap::new(), &defaults);
         assert!(
             vic.contains("Rowan learned Chrono Slash!"),
             "victory: {vic}"
         );
+        let rvic = format_command_panel(&battle, &db, &std::collections::BTreeMap::new(), &rebound);
+        assert!(rvic.contains("[J/Enter] Continue"), "{rvic}");
     }
 }

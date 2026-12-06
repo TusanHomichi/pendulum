@@ -8,8 +8,9 @@ use pendulum_core::{
     ActiveMode7Race, MODE7_CRAFT_SCREEN_V, Mode7Camera, RacePhase, WorldSim,
     composite_mode7_ground_rgba, mode7_project_world, palette_cycle_signature,
 };
-use pendulum_schema::{FontStyle, FramePacing, MapDef, Mode7Config};
+use pendulum_schema::{FontStyle, FramePacing, InputBindings, MapDef, Mode7Config};
 
+use crate::input_map::{RebindAction, action_primary_label, cancel_hint_label, confirm_hint_label};
 use crate::ppu_render::{PpuRenderState, PpuSyncSet, rgba_to_bevy_image};
 use crate::settings_store::SettingsState;
 use crate::world::{MainCamera, SimResource, WorldSyncSet};
@@ -124,7 +125,7 @@ pub(crate) fn build_mode7_uniform(
     }
 }
 
-pub(crate) fn format_flight_hud(sim: &WorldSim) -> Option<String> {
+pub(crate) fn format_flight_hud(sim: &WorldSim, bindings: &InputBindings) -> Option<String> {
     let flight = sim.overworld_flight().filter(|f| f.is_airborne())?;
     let map = sim.current_map();
     let cfg = map.mode7.as_ref()?;
@@ -135,23 +136,27 @@ pub(crate) fn format_flight_hud(sim: &WorldSim) -> Option<String> {
     let ty = (cy / tile_px).floor() as i32;
     let alt = flight.altitude_px().round() as i32;
     let compass = flight.compass_label();
+    let confirm_key = action_primary_label(bindings, RebindAction::Confirm);
+    let cancel_key = cancel_hint_label(bindings);
     let landing_status = if sim.can_land_overworld_vehicle() {
         "Clear"
     } else {
         "Blocked"
     };
     Some(format!(
-        "FLIGHT [Mode 7] | {craft_name} | Heading: {compass} | Alt: {alt}px | Pos: ({tx}, {ty}) | [Up/Down] Fly  [Left/Right] Steer  [Z/X] Land ({landing_status})"
+        "FLIGHT [Mode 7] | {craft_name} | Heading: {compass} | Alt: {alt}px | Pos: ({tx}, {ty}) | [Up/Down] Fly  [Left/Right] Steer  [{confirm_key}/{cancel_key}] Land ({landing_status})"
     ))
 }
 
-pub(crate) fn format_race_hud(sim: &WorldSim) -> Option<String> {
+pub(crate) fn format_race_hud(sim: &WorldSim, bindings: &InputBindings) -> Option<String> {
     let race = sim.active_mode7_race()?;
+    let confirm_hint = confirm_hint_label(bindings);
+    let cancel_key = cancel_hint_label(bindings);
     match &race.phase {
         RacePhase::Countdown { ticks_remaining } => {
             let secs = (f32::from(*ticks_remaining) / 60.0).ceil() as u16;
             Some(format!(
-                "RACE [Mode 7]: {} | {} vs {} | READY IN {secs}s | [Left/Right] Lane  [X] Forfeit",
+                "RACE [Mode 7]: {} | {} vs {} | READY IN {secs}s | [Left/Right] Lane  [{cancel_key}] Forfeit",
                 race.name, race.racer_name, race.rival_name
             ))
         }
@@ -172,7 +177,7 @@ pub(crate) fn format_race_hud(sim: &WorldSim) -> Option<String> {
                 "Ready"
             };
             Some(format!(
-                "RACE [Mode 7]: {} | {pos_label} ({gap_str}) | Dist: {pct}% | Turbo: {}/{} ({boost_note}) | Time: {rem_secs:.1}s | [Left/Right] Steer  [Z/Enter] Turbo  [X] Forfeit",
+                "RACE [Mode 7]: {} | {pos_label} ({gap_str}) | Dist: {pct}% | Turbo: {}/{} ({boost_note}) | Time: {rem_secs:.1}s | [Left/Right] Steer  [{confirm_hint}] Turbo  [{cancel_key}] Forfeit",
                 race.racer_name, race.boost_charges_remaining, race.boost_charges_max
             ))
         }
@@ -196,7 +201,7 @@ pub(crate) fn format_race_hud(sim: &WorldSim) -> Option<String> {
                 format!(" | Rewards: {}", reward_parts.join(", "))
             };
             Some(format!(
-                "RACE RESULT: {}{reward_suffix} | [Z/Enter] Continue",
+                "RACE RESULT: {}{reward_suffix} | [{confirm_hint}] Continue",
                 result.summary
             ))
         }
@@ -585,7 +590,8 @@ fn sync_mode7_flight_hud(
     let Ok(mut vis) = panel_q.single_mut() else {
         return;
     };
-    let Some(hud) = format_race_hud(&sim_res.sim).or_else(|| format_flight_hud(&sim_res.sim))
+    let Some(hud) = format_race_hud(&sim_res.sim, &settings.settings.input)
+        .or_else(|| format_flight_hud(&sim_res.sim, &settings.settings.input))
     else {
         *vis = Visibility::Hidden;
         return;
@@ -630,11 +636,12 @@ mod tests {
         let stack = ContentStack::mount([&pack]).expect("mount sandbox");
         let db = stack.load_database().expect("load sandbox db");
         let mut sim = WorldSim::new(db).expect("boot sim");
-        assert!(format_flight_hud(&sim).is_none());
+        let defaults = InputBindings::default();
+        assert!(format_flight_hud(&sim, &defaults).is_none());
 
         sim.enter_map("clockwork_overworld", Some("from_square"))
             .expect("enter overworld");
-        assert!(format_flight_hud(&sim).is_none());
+        assert!(format_flight_hud(&sim, &defaults).is_none());
 
         for _ in 0..22 {
             sim.tick(InputFrame {
@@ -650,11 +657,20 @@ mod tests {
             sim.tick(InputFrame::default());
         }
 
-        let hud_clear = format_flight_hud(&sim).expect("hud while cruising over plains");
+        let hud_clear = format_flight_hud(&sim, &defaults).expect("hud while cruising over plains");
         assert!(hud_clear.contains("Brass Glider"), "{hud_clear}");
         assert!(hud_clear.contains("Heading: E"), "{hud_clear}");
         assert!(hud_clear.contains("Alt: 44px"), "{hud_clear}");
         assert!(hud_clear.contains("Land (Clear)"), "{hud_clear}");
+
+        let mut rebound = InputBindings::default();
+        crate::input_map::assign_binding(&mut rebound, RebindAction::Confirm, KeyCode::KeyJ)
+            .unwrap();
+        crate::input_map::assign_binding(&mut rebound, RebindAction::Cancel, KeyCode::KeyQ)
+            .unwrap();
+        let rebound_hud = format_flight_hud(&sim, &rebound).expect("rebound flight hud");
+        assert!(rebound_hud.contains("[J/Q] Land"), "{rebound_hud}");
+        assert!(!rebound_hud.contains("[Z/X] Land"), "{rebound_hud}");
 
         for _ in 0..24 {
             sim.tick(InputFrame {
@@ -662,7 +678,7 @@ mod tests {
                 ..InputFrame::default()
             });
         }
-        let hud_blocked = format_flight_hud(&sim).expect("hud over sea");
+        let hud_blocked = format_flight_hud(&sim, &defaults).expect("hud over sea");
         assert!(hud_blocked.contains("Land (Blocked)"), "{hud_blocked}");
     }
 
@@ -740,10 +756,26 @@ mod tests {
                 }),
             },
         );
+        let defaults = InputBindings::default();
+        let mut rebound = InputBindings::default();
+        crate::input_map::assign_binding(&mut rebound, RebindAction::Confirm, KeyCode::KeyJ)
+            .unwrap();
+        crate::input_map::assign_binding(&mut rebound, RebindAction::Cancel, KeyCode::KeyQ)
+            .unwrap();
+
         let mut sim = WorldSim::new(db).expect("boot sim");
         assert!(sim.start_minigame("mg.race"));
-        let countdown_hud = format_race_hud(&sim).expect("countdown hud");
+        let countdown_hud = format_race_hud(&sim, &defaults).expect("countdown hud");
         assert!(countdown_hud.contains("READY IN 1s"), "{countdown_hud}");
+        let rebound_countdown = format_race_hud(&sim, &rebound).expect("rebound countdown hud");
+        assert!(
+            rebound_countdown.contains("[Q] Forfeit"),
+            "{rebound_countdown}"
+        );
+        assert!(
+            !rebound_countdown.contains("[X] Forfeit"),
+            "{rebound_countdown}"
+        );
 
         for _ in 0..10 {
             sim.tick(InputFrame::default());
@@ -756,9 +788,15 @@ mod tests {
         for _ in 0..8 {
             sim.tick(InputFrame::default());
         }
-        let race_hud = format_race_hud(&sim).expect("active race hud");
+        let race_hud = format_race_hud(&sim, &defaults).expect("active race hud");
         assert!(race_hud.contains("Brass Skimmer"), "{race_hud}");
         assert!(race_hud.contains("Turbo: 2/3 (BOOST!)"), "{race_hud}");
+        let rebound_race_hud = format_race_hud(&sim, &rebound).expect("rebound active race hud");
+        assert!(
+            rebound_race_hud.contains("[J/Enter] Turbo  [Q] Forfeit"),
+            "{rebound_race_hud}"
+        );
+        assert!(!rebound_race_hud.contains("[X]"), "{rebound_race_hud}");
 
         let race = sim.active_mode7_race().expect("active race");
         let (track_map, cam, cfg) = sim.active_mode7_view(1.0).expect("mode7 view");
