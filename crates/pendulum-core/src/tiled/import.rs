@@ -584,9 +584,22 @@ pub fn tiled_to_map_def_with_defaults(
         let role = explicit_role.as_deref().unwrap_or(layer.name.as_str());
 
         if layer.layer_type == "tilelayer" {
-            let is_collision = role == "collision";
-            let is_priority = role == "priority"
-                || (explicit_role.is_none() && layer.name.ends_with(":priority"));
+            let (is_collision, is_priority) = match explicit_role.as_deref() {
+                Some("visual") => (false, false),
+                Some("collision") => (true, false),
+                Some("priority") => (false, true),
+                Some(other) => {
+                    return Err(TiledError::InvalidProperty {
+                        context: format!("tilelayer '{}'", layer.name),
+                        property: "pendulum_role".to_string(),
+                        reason: format!("unknown tilelayer role '{other}'"),
+                    });
+                }
+                None => (
+                    layer.name == "collision",
+                    layer.name == "priority" || layer.name.ends_with(":priority"),
+                ),
+            };
             if !is_collision && !flat.visible {
                 continue;
             }
@@ -696,6 +709,9 @@ pub fn tiled_to_map_def_with_defaults(
                 tileset_idx: layer_ts,
             });
         } else if layer.layer_type == "objectgroup" {
+            if !flat.visible {
+                continue;
+            }
             import_objectgroup(
                 layer,
                 role,

@@ -282,6 +282,7 @@ pub fn map_def_to_tiled(map: &MapDef) -> Result<TiledMap, TiledError> {
         }
 
         let mut layer_props = vec![
+            prop_str("pendulum_role", "visual"),
             prop_int("z_order", i64::from(layer.z_order)),
             prop_str("blend", blend_name(layer.blend)),
         ];

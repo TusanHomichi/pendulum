@@ -396,11 +396,15 @@ pub(super) fn materialize_tileset_image(
             if layer.layer_type != "tilelayer" {
                 continue;
             }
-            let is_collision = layer.name == "collision"
-                || layer
-                    .properties
-                    .iter()
-                    .any(|p| p.name == "pendulum_role" && p.value.as_str() == Some("collision"));
+            let role = layer
+                .properties
+                .iter()
+                .find(|p| p.name == "pendulum_role")
+                .and_then(|p| p.value.as_str());
+            let is_collision = match role {
+                Some(r) => r == "collision",
+                None => layer.name == "collision",
+            };
             if is_collision {
                 continue;
             }

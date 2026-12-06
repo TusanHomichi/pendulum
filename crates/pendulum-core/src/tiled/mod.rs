@@ -2926,4 +2926,278 @@ mod tests {
 
         let _ = fs::remove_dir_all(&root);
     }
+
+    #[test]
+    fn roundtrips_visual_layers_named_collision_priority_and_priority_suffix() {
+        let map = MapDef {
+            id: "special_visual_names".to_string(),
+            name: "Special Visual Names".to_string(),
+            width: 2,
+            height: 2,
+            tile_size: 16,
+            kind: MapKind::Interior,
+            era: None,
+            mode7: None,
+            wind_hazard: None,
+            hdma: None,
+            tileset: None,
+            palette: None,
+            music: None,
+            script: None,
+            layers: vec![
+                MapLayer {
+                    name: "collision".to_string(),
+                    z_order: 0,
+                    tileset: None,
+                    blend: BlendMode::Normal,
+                    opacity: 1.0,
+                    parallax_x: 1.0,
+                    parallax_y: 1.0,
+                    tiles: vec![
+                        TileCell::default(),
+                        TileCell {
+                            tile: 3,
+                            ..TileCell::default()
+                        },
+                        TileCell::default(),
+                        TileCell::default(),
+                    ],
+                },
+                MapLayer {
+                    name: "priority".to_string(),
+                    z_order: 10,
+                    tileset: None,
+                    blend: BlendMode::Normal,
+                    opacity: 1.0,
+                    parallax_x: 1.0,
+                    parallax_y: 1.0,
+                    tiles: vec![
+                        TileCell::default(),
+                        TileCell::default(),
+                        TileCell {
+                            tile: 4,
+                            high_priority: true,
+                            ..TileCell::default()
+                        },
+                        TileCell::default(),
+                    ],
+                },
+                MapLayer {
+                    name: "bg1:priority".to_string(),
+                    z_order: 20,
+                    tileset: None,
+                    blend: BlendMode::Normal,
+                    opacity: 1.0,
+                    parallax_x: 1.0,
+                    parallax_y: 1.0,
+                    tiles: vec![
+                        TileCell::default(),
+                        TileCell::default(),
+                        TileCell::default(),
+                        TileCell {
+                            tile: 5,
+                            high_priority: true,
+                            ..TileCell::default()
+                        },
+                    ],
+                },
+            ],
+            collision: vec![true, false, false, false],
+            spawns: Vec::new(),
+            exits: Vec::new(),
+            actors: Vec::new(),
+        };
+
+        let tiled = map_def_to_tiled(&map).expect("export special visual names map");
+        let back = tiled_to_map_def(&tiled).expect("re-import special visual names map");
+        assert_eq!(back, map);
+
+        // File-based export with multi-tileset GID rebasing must also rebase visual layers named "collision".
+        let root = temp_dir("visual-collision-rebase");
+        let pack_dir = root.join("pack");
+        let out_dir = root.join("out");
+        fs::create_dir_all(pack_dir.join("maps")).unwrap();
+        fs::create_dir_all(pack_dir.join("assets/tilesets")).unwrap();
+
+        let (_, _, main_rgba) = atlas::render_palette_atlas_rgba(16, 16, 4, None).unwrap();
+        let main_png = atlas::encode_rgba_png(64, 64, &main_rgba).unwrap();
+        fs::write(pack_dir.join("assets/tilesets/main_sheet.png"), &main_png).unwrap();
+
+        let (_, _, overlay_rgba) = atlas::render_palette_atlas_rgba(16, 4, 2, None).unwrap();
+        let overlay_png = atlas::encode_rgba_png(32, 32, &overlay_rgba).unwrap();
+        fs::write(
+            pack_dir.join("assets/tilesets/overlay_sheet.png"),
+            &overlay_png,
+        )
+        .unwrap();
+
+        let file_map = MapDef {
+            id: "visual_collision_rebase".to_string(),
+            name: "Visual Collision Rebase".to_string(),
+            width: 2,
+            height: 2,
+            tile_size: 16,
+            kind: MapKind::Interior,
+            era: None,
+            mode7: None,
+            wind_hazard: None,
+            hdma: None,
+            tileset: Some("main_sheet".to_string()),
+            palette: None,
+            music: None,
+            script: None,
+            layers: vec![
+                MapLayer {
+                    name: "bg2".to_string(),
+                    z_order: 0,
+                    tileset: None,
+                    blend: BlendMode::Normal,
+                    opacity: 1.0,
+                    parallax_x: 1.0,
+                    parallax_y: 1.0,
+                    tiles: vec![
+                        TileCell {
+                            tile: 2,
+                            ..TileCell::default()
+                        },
+                        TileCell::default(),
+                        TileCell::default(),
+                        TileCell::default(),
+                    ],
+                },
+                MapLayer {
+                    name: "collision".to_string(),
+                    z_order: 5,
+                    tileset: Some("overlay_sheet".to_string()),
+                    blend: BlendMode::Normal,
+                    opacity: 1.0,
+                    parallax_x: 1.0,
+                    parallax_y: 1.0,
+                    tiles: vec![
+                        TileCell::default(),
+                        TileCell {
+                            tile: 3,
+                            ..TileCell::default()
+                        },
+                        TileCell::default(),
+                        TileCell::default(),
+                    ],
+                },
+            ],
+            collision: vec![true, false, false, false],
+            spawns: Vec::new(),
+            exits: Vec::new(),
+            actors: Vec::new(),
+        };
+        let src_path = pack_dir.join("maps/visual_collision_rebase.json");
+        let tmj_path = out_dir.join("visual_collision_rebase.tmj");
+        write_json_pretty(&src_path, &file_map).unwrap();
+        export_map_file_to_tmj(&src_path, &tmj_path)
+            .expect("export multi-tileset visual collision");
+        let exported: TiledMap = read_json_file(&tmj_path).expect("read exported tmj");
+        let reimported = tiled_to_map_def(&exported).expect("re-import multi-tileset tmj");
+        assert_eq!(reimported, file_map);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn skips_hidden_objectgroups_hidden_ancestor_groups_and_hidden_objects() {
+        let tmj = r#"{
+          "type": "map",
+          "version": "1.10",
+          "orientation": "orthogonal",
+          "infinite": false,
+          "width": 4,
+          "height": 4,
+          "tilewidth": 16,
+          "tileheight": 16,
+          "layers": [
+            {
+              "id": 1,
+              "name": "spawns",
+              "type": "objectgroup",
+              "visible": true,
+              "objects": [
+                { "id": 1, "name": "ok_spawn", "x": 16, "y": 16, "point": true, "visible": true },
+                { "id": 2, "name": "hidden_spawn", "x": 32, "y": 16, "point": true, "visible": false }
+              ]
+            },
+            {
+              "id": 2,
+              "name": "exits",
+              "type": "objectgroup",
+              "visible": false,
+              "objects": [
+                {
+                  "id": 3,
+                  "name": "hidden_layer_exit",
+                  "x": 0,
+                  "y": 0,
+                  "width": 16,
+                  "height": 16,
+                  "visible": true,
+                  "properties": [
+                    { "name": "target_map", "type": "string", "value": "other" },
+                    { "name": "target_spawn", "type": "string", "value": "start" }
+                  ]
+                }
+              ]
+            },
+            {
+              "id": 3,
+              "name": "HiddenAncestor",
+              "type": "group",
+              "visible": false,
+              "layers": [
+                {
+                  "id": 4,
+                  "name": "actors",
+                  "type": "objectgroup",
+                  "visible": true,
+                  "objects": [
+                    {
+                      "id": 4,
+                      "name": "hidden_group_actor",
+                      "x": 16,
+                      "y": 32,
+                      "width": 16,
+                      "height": 16,
+                      "visible": true,
+                      "properties": [
+                        { "name": "sprite", "type": "string", "value": "sprites/npc" }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "id": 5,
+              "name": "wind_shelters",
+              "type": "objectgroup",
+              "visible": true,
+              "objects": [
+                { "id": 5, "name": "s_vis", "x": 0, "y": 0, "width": 16, "height": 16, "visible": true },
+                { "id": 6, "name": "s_hid", "x": 16, "y": 0, "width": 16, "height": 16, "visible": false }
+              ]
+            }
+          ]
+        }"#;
+        let parsed: TiledMap = serde_json::from_str(tmj).expect("parse hidden objects tmj");
+        let map = tiled_to_map_def_with_defaults(&parsed, Some("hidden_objects"), None)
+            .expect("import map ignoring hidden object content");
+        assert_eq!(map.spawns.len(), 1);
+        assert_eq!(map.spawns[0].id, "ok_spawn");
+        assert!(map.exits.is_empty(), "hidden exit layer must be skipped");
+        assert!(
+            map.actors.is_empty(),
+            "actors inside hidden group must be skipped"
+        );
+        let shelters = &map
+            .wind_hazard
+            .expect("visible wind shelter zone should exist")
+            .shelter_zones;
+        assert_eq!(shelters.len(), 1);
+        assert_eq!(shelters[0].id, "s_vis");
+    }
 }

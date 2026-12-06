@@ -173,9 +173,10 @@ pub(super) fn import_objectgroup(
     grid: ObjectGrid,
     out: &mut ParsedObjects,
 ) -> Result<(), TiledError> {
+    let mut visible_objects = layer.objects.iter().filter(|obj| obj.visible);
     match role {
         "spawns" => {
-            for obj in &layer.objects {
+            for obj in &mut visible_objects {
                 let id = object_id(obj, &format!("objectgroup '{}'", layer.name))?;
                 let (tx, ty, _, _) = object_tile_rect(obj, &layer.name, grid, false)?;
                 let facing = get_non_empty_string_prop(&obj.properties, "facing")
@@ -189,7 +190,7 @@ pub(super) fn import_objectgroup(
             }
         }
         "exits" => {
-            for obj in &layer.objects {
+            for obj in &mut visible_objects {
                 let id = object_id(obj, &format!("objectgroup '{}'", layer.name))?;
                 let (tx, ty, tw, th) = object_tile_rect(obj, &layer.name, grid, true)?;
                 let ctx = format!("exit '{id}'");
@@ -215,7 +216,7 @@ pub(super) fn import_objectgroup(
             }
         }
         "actors" => {
-            for obj in &layer.objects {
+            for obj in &mut visible_objects {
                 let id = object_id(obj, &format!("objectgroup '{}'", layer.name))?;
                 let (tx, ty, _, _) = object_tile_rect(obj, &layer.name, grid, false)?;
                 let ctx = format!("actor '{id}'");
@@ -247,7 +248,7 @@ pub(super) fn import_objectgroup(
         }
         "landing_zones" => {
             let list = out.landing_zones.get_or_insert_with(Vec::new);
-            for obj in &layer.objects {
+            for obj in &mut visible_objects {
                 let id = object_id(obj, &format!("objectgroup '{}'", layer.name))?;
                 let (tx, ty, tw, th) = object_tile_rect(obj, &layer.name, grid, true)?;
                 list.push(LandingZone {
@@ -265,7 +266,7 @@ pub(super) fn import_objectgroup(
             } else {
                 out.wind_slips.get_or_insert_with(Vec::new)
             };
-            for obj in &layer.objects {
+            for obj in &mut visible_objects {
                 let id = object_id(obj, &format!("objectgroup '{}'", layer.name))?;
                 let (tx, ty, tw, th) = object_tile_rect(obj, &layer.name, grid, true)?;
                 target.push(TileZone {
