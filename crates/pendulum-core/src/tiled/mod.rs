@@ -87,6 +87,10 @@ pub enum TiledError {
     },
     #[error("invalid map definition: {0}")]
     InvalidMapDef(String),
+    #[error(
+        "external tileset reference '{tileset_source}' is not supported; embed the tileset in Tiled before importing"
+    )]
+    UnsupportedExternalTileset { tileset_source: String },
     #[error(transparent)]
     MapValidation(#[from] ContentError),
 }
@@ -130,6 +134,8 @@ pub struct TiledTileset {
     pub firstgid: u32,
     #[serde(default)]
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
     #[serde(default)]
     pub tilewidth: u32,
     #[serde(default)]
@@ -987,6 +993,7 @@ mod tests {
         mixed.tilesets.push(TiledTileset {
             firstgid: 10,
             name: "second".to_string(),
+            source: None,
             tilewidth: 16,
             tileheight: 16,
             tilecount: 10,
@@ -1236,8 +1243,8 @@ mod tests {
         let fake_pack = root.join("pack");
         fs::create_dir_all(fake_pack.join("maps")).unwrap();
         fs::create_dir_all(fake_pack.join("assets/tilesets")).unwrap();
-        let (_, _, sheet_rgba) = atlas::render_palette_atlas_rgba(16, 4, 2, None);
-        let sheet_png = atlas::encode_rgba_png(32, 32, &sheet_rgba);
+        let (_, _, sheet_rgba) = atlas::render_palette_atlas_rgba(16, 4, 2, None).unwrap();
+        let sheet_png = atlas::encode_rgba_png(32, 32, &sheet_rgba).unwrap();
         fs::write(
             fake_pack.join("assets/tilesets/custom_sheet.png"),
             &sheet_png,
@@ -1502,12 +1509,12 @@ mod tests {
         fs::create_dir_all(pack_dir.join("maps")).unwrap();
         fs::create_dir_all(pack_dir.join("assets/tilesets")).unwrap();
 
-        let (_, _, main_rgba) = atlas::render_palette_atlas_rgba(16, 16, 4, None);
-        let main_png = atlas::encode_rgba_png(64, 64, &main_rgba);
+        let (_, _, main_rgba) = atlas::render_palette_atlas_rgba(16, 16, 4, None).unwrap();
+        let main_png = atlas::encode_rgba_png(64, 64, &main_rgba).unwrap();
         fs::write(pack_dir.join("assets/tilesets/main_sheet.png"), &main_png).unwrap();
 
-        let (_, _, overlay_rgba) = atlas::render_palette_atlas_rgba(16, 4, 2, None);
-        let overlay_png = atlas::encode_rgba_png(32, 32, &overlay_rgba);
+        let (_, _, overlay_rgba) = atlas::render_palette_atlas_rgba(16, 4, 2, None).unwrap();
+        let overlay_png = atlas::encode_rgba_png(32, 32, &overlay_rgba).unwrap();
         fs::write(
             pack_dir.join("assets/tilesets/overlay_sheet.png"),
             &overlay_png,
@@ -1579,6 +1586,10 @@ mod tests {
         };
 
         let map_path = pack_dir.join("maps/multi_sheet_map.json");
+        assert!(matches!(
+            atlas::render_palette_atlas_rgba(32768, 1, 1, None),
+            Err(TiledError::InvalidMapDef(_))
+        ));
         write_json_pretty(&map_path, &map).unwrap();
         let tmj_path = out_dir.join("multi_sheet_map.tmj");
         export_map_file_to_tmj(&map_path, &tmj_path).expect("export multi-tileset map");
@@ -1614,6 +1625,263 @@ mod tests {
         let roundtripped = tiled_to_map_def(&exported).expect("re-import multi-tileset tmj");
         assert_eq!(roundtripped, map);
 
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rejects_external_tsx_tileset_references() {
+        let external_primary_tmj = r#"{
+          "type": "map",
+          "version": "1.10",
+          "orientation": "orthogonal",
+          "infinite": false,
+          "width": 2,
+          "height": 2,
+          "tilewidth": 16,
+          "tileheight": 16,
+          "tilesets": [
+            { "firstgid": 1, "source": "ground_tiles.tsx" }
+          ],
+          "layers": [
+            {
+              "id": 1,
+              "name": "bg2",
+              "type": "tilelayer",
+              "width": 2,
+              "height": 2,
+              "data": [1, 2, 0, 0]
+            }
+          ]
+        }"#;
+        let parsed_primary: TiledMap =
+            serde_json::from_str(external_primary_tmj).expect("parse external primary tmj");
+        let err_primary = tiled_to_map_def_with_defaults(&parsed_primary, Some("ext_room"), None)
+            .expect_err("external primary TSX tileset must be rejected");
+        assert!(
+            matches!(
+                err_primary,
+                TiledError::UnsupportedExternalTileset { ref tileset_source }
+                    if tileset_source == "ground_tiles.tsx"
+            ),
+            "unexpected error for external primary TSX: {err_primary:?}"
+        );
+
+        let external_secondary_tmj = r#"{
+          "type": "map",
+          "version": "1.10",
+          "orientation": "orthogonal",
+          "infinite": false,
+          "width": 2,
+          "height": 2,
+          "tilewidth": 16,
+          "tileheight": 16,
+          "tilesets": [
+            { "firstgid": 1, "name": "inline_tiles", "tilewidth": 16, "tileheight": 16, "tilecount": 16, "columns": 4 },
+            { "firstgid": 17, "source": "overlay.tsj" }
+          ],
+          "layers": [
+            {
+              "id": 1,
+              "name": "bg2",
+              "type": "tilelayer",
+              "width": 2,
+              "height": 2,
+              "data": [1, 0, 0, 0]
+            }
+          ]
+        }"#;
+        let parsed_secondary: TiledMap =
+            serde_json::from_str(external_secondary_tmj).expect("parse external secondary tmj");
+        let err_secondary =
+            tiled_to_map_def_with_defaults(&parsed_secondary, Some("ext_sec_room"), None)
+                .expect_err("external secondary TSJ tileset must be rejected");
+        assert!(
+            matches!(
+                err_secondary,
+                TiledError::UnsupportedExternalTileset { ref tileset_source }
+                    if tileset_source == "overlay.tsj"
+            ),
+            "unexpected error for external secondary TSJ: {err_secondary:?}"
+        );
+    }
+
+    #[test]
+    fn skips_hidden_visual_layers_and_hidden_groups_while_keeping_collision() {
+        let tmj = r#"{
+          "type": "map",
+          "version": "1.10",
+          "orientation": "orthogonal",
+          "infinite": false,
+          "width": 2,
+          "height": 2,
+          "tilewidth": 16,
+          "tileheight": 16,
+          "tilesets": [
+            { "firstgid": 1, "name": "test_tiles", "tilewidth": 16, "tileheight": 16, "tilecount": 16, "columns": 4 }
+          ],
+          "layers": [
+            {
+              "id": 1,
+              "name": "bg2",
+              "type": "tilelayer",
+              "visible": true,
+              "width": 2,
+              "height": 2,
+              "data": [1, 0, 0, 0]
+            },
+            {
+              "id": 2,
+              "name": "draft_bg",
+              "type": "tilelayer",
+              "visible": false,
+              "width": 2,
+              "height": 2,
+              "data": [2, 2, 2, 2]
+            },
+            {
+              "id": 3,
+              "name": "HiddenGroup",
+              "type": "group",
+              "visible": false,
+              "layers": [
+                {
+                  "id": 4,
+                  "name": "group_child",
+                  "type": "tilelayer",
+                  "visible": true,
+                  "width": 2,
+                  "height": 2,
+                  "data": [3, 3, 3, 3]
+                },
+                {
+                  "id": 5,
+                  "name": "group_child:priority",
+                  "type": "tilelayer",
+                  "visible": true,
+                  "width": 2,
+                  "height": 2,
+                  "data": [4, 0, 0, 0]
+                }
+              ]
+            },
+            {
+              "id": 6,
+              "name": "bg2:priority",
+              "type": "tilelayer",
+              "visible": false,
+              "width": 2,
+              "height": 2,
+              "data": [5, 0, 0, 0]
+            },
+            {
+              "id": 7,
+              "name": "collision",
+              "type": "tilelayer",
+              "visible": false,
+              "width": 2,
+              "height": 2,
+              "data": [1, 0, 0, 0]
+            }
+          ]
+        }"#;
+        let parsed: TiledMap = serde_json::from_str(tmj).expect("parse hidden layers tmj");
+        let map = tiled_to_map_def_with_defaults(&parsed, Some("hidden_room"), None)
+            .expect("import map with hidden visual layers");
+        assert_eq!(map.layers.len(), 1);
+        assert_eq!(map.layers[0].name, "bg2");
+        assert_eq!(map.layers[0].tiles[0].tile, 1);
+        assert!(!map.layers[0].tiles[0].high_priority);
+        assert_eq!(map.collision, vec![true, false, false, false]);
+
+        let orphan_tmj = r#"{
+          "type": "map",
+          "version": "1.10",
+          "orientation": "orthogonal",
+          "infinite": false,
+          "width": 2,
+          "height": 2,
+          "tilewidth": 16,
+          "tileheight": 16,
+          "tilesets": [
+            { "firstgid": 1, "name": "test_tiles", "tilewidth": 16, "tileheight": 16, "tilecount": 16, "columns": 4 }
+          ],
+          "layers": [
+            {
+              "id": 1,
+              "name": "bg1",
+              "type": "tilelayer",
+              "visible": false,
+              "width": 2,
+              "height": 2,
+              "data": [1, 0, 0, 0]
+            },
+            {
+              "id": 2,
+              "name": "bg1:priority",
+              "type": "tilelayer",
+              "visible": true,
+              "width": 2,
+              "height": 2,
+              "data": [2, 0, 0, 0]
+            }
+          ]
+        }"#;
+        let parsed_orphan: TiledMap = serde_json::from_str(orphan_tmj).expect("parse orphan tmj");
+        assert!(matches!(
+            tiled_to_map_def_with_defaults(&parsed_orphan, Some("orphan_prio_room"), None),
+            Err(TiledError::MissingPriorityTargetLayer { .. })
+        ));
+    }
+
+    #[test]
+    fn rejects_oversized_procedural_atlas_without_panicking_or_overflowing() {
+        let root = temp_dir("oversized-atlas");
+        let map_path = root.join("huge.json");
+        let tmj_path = root.join("huge.tmj");
+        let map = MapDef {
+            id: "huge".to_string(),
+            name: "Huge".to_string(),
+            width: 1,
+            height: 1,
+            tile_size: 32768,
+            kind: MapKind::Interior,
+            era: None,
+            mode7: None,
+            wind_hazard: None,
+            hdma: None,
+            tileset: None,
+            palette: None,
+            music: None,
+            script: None,
+            layers: vec![MapLayer {
+                name: "bg2".to_string(),
+                z_order: 0,
+                tileset: None,
+                blend: BlendMode::Normal,
+                opacity: 1.0,
+                parallax_x: 1.0,
+                parallax_y: 1.0,
+                tiles: vec![TileCell {
+                    tile: 1,
+                    ..TileCell::default()
+                }],
+            }],
+            collision: vec![false],
+            spawns: Vec::new(),
+            exits: Vec::new(),
+            actors: Vec::new(),
+        };
+        assert!(matches!(
+            atlas::render_palette_atlas_rgba(32768, 1, 1, None),
+            Err(TiledError::InvalidMapDef(_))
+        ));
+        write_json_pretty(&map_path, &map).unwrap();
+        let res = export_map_file_to_tmj(&map_path, &tmj_path);
+        assert!(
+            matches!(res, Err(TiledError::InvalidMapDef(_))),
+            "expected InvalidMapDef for oversized atlas, got {res:?}"
+        );
+        assert!(!tmj_path.exists());
         let _ = fs::remove_dir_all(&root);
     }
 }

@@ -189,6 +189,24 @@ pub fn map_def_to_tiled(map: &MapDef) -> Result<TiledMap, TiledError> {
         let tilecount = u32::from((*max_tile).max(1));
         let columns = tilecount.clamp(1, 16);
         let rows = tilecount.div_ceil(columns);
+        let imagewidth = columns.checked_mul(tile_size).ok_or_else(|| {
+            TiledError::InvalidMapDef(format!(
+                "tileset '{name}' width overflows u32 ({columns} * {tile_size})"
+            ))
+        })?;
+        let imageheight = rows.checked_mul(tile_size).ok_or_else(|| {
+            TiledError::InvalidMapDef(format!(
+                "tileset '{name}' height overflows u32 ({rows} * {tile_size})"
+            ))
+        })?;
+        let next_gid = next_firstgid.checked_add(tilecount).ok_or_else(|| {
+            TiledError::InvalidMapDef("tileset GID range overflows u32".to_string())
+        })?;
+        if next_gid > super::TILED_FLIP_D {
+            return Err(TiledError::InvalidMapDef(
+                "tileset GID range collides with Tiled flip flag bits".to_string(),
+            ));
+        }
         let ts_props = if idx == 0 && map.tileset.is_none() {
             vec![prop_bool("pendulum_procedural", true)]
         } else {
@@ -197,16 +215,17 @@ pub fn map_def_to_tiled(map: &MapDef) -> Result<TiledMap, TiledError> {
         tilesets.push(TiledTileset {
             firstgid: next_firstgid,
             name,
+            source: None,
             tilewidth: tile_size,
             tileheight: tile_size,
             tilecount,
             columns,
             image: Some(default_tileset_image_path(ts_opt.as_deref(), &map.id, idx)),
-            imagewidth: Some(columns * tile_size),
-            imageheight: Some(rows * tile_size),
+            imagewidth: Some(imagewidth),
+            imageheight: Some(imageheight),
             properties: ts_props,
         });
-        next_firstgid += tilecount;
+        next_firstgid = next_gid;
     }
 
     let mut layers = Vec::new();

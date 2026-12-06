@@ -100,6 +100,17 @@ struct FlattenedLayer<'a> {
     layer: &'a TiledLayer,
     offset_x: f64,
     offset_y: f64,
+    visible: bool,
+    opacity: f32,
+    parallax_x: f32,
+    parallax_y: f32,
+}
+
+#[derive(Clone, Copy)]
+struct LayerContext {
+    offset_x: f64,
+    offset_y: f64,
+    visible: bool,
     opacity: f32,
     parallax_x: f32,
     parallax_y: f32,
@@ -107,11 +118,7 @@ struct FlattenedLayer<'a> {
 
 fn flatten_layers<'a>(
     layers: &'a [TiledLayer],
-    parent_x: f64,
-    parent_y: f64,
-    parent_opacity: f32,
-    parent_px: f32,
-    parent_py: f32,
+    parent: LayerContext,
     out: &mut Vec<FlattenedLayer<'a>>,
 ) -> Result<(), TiledError> {
     for layer in layers {
@@ -145,29 +152,25 @@ fn flatten_layers<'a>(
                 reason: "parallax values must be finite".to_string(),
             });
         }
-        let cum_x = parent_x + layer.offsetx;
-        let cum_y = parent_y + layer.offsety;
-        let cum_opacity = parent_opacity * layer.opacity;
-        let cum_px = parent_px * px;
-        let cum_py = parent_py * py;
+        let child_ctx = LayerContext {
+            offset_x: parent.offset_x + layer.offsetx,
+            offset_y: parent.offset_y + layer.offsety,
+            visible: parent.visible && layer.visible,
+            opacity: parent.opacity * layer.opacity,
+            parallax_x: parent.parallax_x * px,
+            parallax_y: parent.parallax_y * py,
+        };
         if layer.layer_type == "group" {
-            flatten_layers(
-                &layer.layers,
-                cum_x,
-                cum_y,
-                cum_opacity,
-                cum_px,
-                cum_py,
-                out,
-            )?;
+            flatten_layers(&layer.layers, child_ctx, out)?;
         } else {
             out.push(FlattenedLayer {
                 layer,
-                offset_x: cum_x,
-                offset_y: cum_y,
-                opacity: cum_opacity,
-                parallax_x: cum_px,
-                parallax_y: cum_py,
+                offset_x: child_ctx.offset_x,
+                offset_y: child_ctx.offset_y,
+                visible: child_ctx.visible,
+                opacity: child_ctx.opacity,
+                parallax_x: child_ctx.parallax_x,
+                parallax_y: child_ctx.parallax_y,
             });
         }
     }
@@ -179,6 +182,11 @@ fn validate_tilesets(tilesets: &[TiledTileset]) -> Result<Vec<TiledTileset>, Til
     sorted.sort_by_key(|ts| ts.firstgid);
     let mut prev_firstgid = 0u32;
     for ts in &sorted {
+        if let Some(tileset_source) = &ts.source {
+            return Err(TiledError::UnsupportedExternalTileset {
+                tileset_source: tileset_source.clone(),
+            });
+        }
         if ts.firstgid == 0 {
             return Err(TiledError::InvalidMapHeader(format!(
                 "tileset '{}' has invalid firstgid 0 (must be >= 1)",
@@ -520,7 +528,18 @@ pub fn tiled_to_map_def_with_defaults(
     };
 
     let mut flat_layers = Vec::new();
-    flatten_layers(&tiled.layers, 0.0, 0.0, 1.0, 1.0, 1.0, &mut flat_layers)?;
+    flatten_layers(
+        &tiled.layers,
+        LayerContext {
+            offset_x: 0.0,
+            offset_y: 0.0,
+            visible: true,
+            opacity: 1.0,
+            parallax_x: 1.0,
+            parallax_y: 1.0,
+        },
+        &mut flat_layers,
+    )?;
 
     struct ParsedVisualLayer {
         layer: MapLayer,
@@ -549,6 +568,12 @@ pub fn tiled_to_map_def_with_defaults(
         let role = explicit_role.as_deref().unwrap_or(layer.name.as_str());
 
         if layer.layer_type == "tilelayer" {
+            let is_collision = role == "collision";
+            let is_priority = role == "priority"
+                || (explicit_role.is_none() && layer.name.ends_with(":priority"));
+            if !is_collision && !flat.visible {
+                continue;
+            }
             if flat.offset_x.abs() > 1e-6 || flat.offset_y.abs() > 1e-6 {
                 return Err(TiledError::UnsupportedLayerOffset {
                     layer: layer.name.clone(),
@@ -557,7 +582,7 @@ pub fn tiled_to_map_def_with_defaults(
                 });
             }
             let data = check_tilelayer_data(layer, tiled.width, tiled.height)?;
-            if role == "collision" {
+            if is_collision {
                 collision = Some(
                     data.iter()
                         .map(|&raw| (raw & !TILED_FLIP_ALL) != 0)
@@ -565,8 +590,7 @@ pub fn tiled_to_map_def_with_defaults(
                 );
                 continue;
             }
-            if role == "priority" || (explicit_role.is_none() && layer.name.ends_with(":priority"))
-            {
+            if is_priority {
                 let target = get_non_empty_string_prop(&layer.properties, "target_layer")
                     .or_else(|| layer.name.strip_suffix(":priority").map(str::to_string))
                     .ok_or_else(|| TiledError::MissingPriorityTargetLayer {

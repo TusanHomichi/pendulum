@@ -5,6 +5,8 @@ use pendulum_schema::{MapDef, PaletteDef, Rgba8};
 
 use super::{TILED_FLIP_ALL, TiledError, TiledLayerData, TiledMap, validate_map_id};
 
+const MAX_ATLAS_BYTES: usize = 64 * 1024 * 1024;
+
 /// Extracts `(width, height)` from a PNG header if `bytes` begins with a valid `IHDR` chunk.
 pub(super) fn read_png_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
     const SIG: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
@@ -17,20 +19,42 @@ pub(super) fn read_png_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
 }
 
 /// Encodes raw row-major `RGBA8` pixels as a standards-compliant 8-bit RGBA PNG.
-pub(super) fn encode_rgba_png(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
-    let w = width as usize;
-    let h = height as usize;
-    assert_eq!(
-        rgba.len(),
-        w * h * 4,
-        "RGBA buffer must match width * height * 4"
-    );
+pub(super) fn encode_rgba_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, TiledError> {
+    if width == 0 || height == 0 {
+        return Err(TiledError::InvalidMapDef(
+            "PNG dimensions must both be > 0".to_string(),
+        ));
+    }
+    let w = usize::try_from(width).map_err(|_| {
+        TiledError::InvalidMapDef("PNG width exceeds platform address space".to_string())
+    })?;
+    let h = usize::try_from(height).map_err(|_| {
+        TiledError::InvalidMapDef("PNG height exceeds platform address space".to_string())
+    })?;
+    let row_bytes = w.checked_mul(4).ok_or_else(|| {
+        TiledError::InvalidMapDef("PNG row byte size overflows usize".to_string())
+    })?;
+    let expected_rgba = row_bytes.checked_mul(h).ok_or_else(|| {
+        TiledError::InvalidMapDef("PNG pixel buffer size overflows usize".to_string())
+    })?;
+    if rgba.len() != expected_rgba {
+        return Err(TiledError::InvalidMapDef(format!(
+            "RGBA buffer length {} does not match {width}x{height} ({expected_rgba} bytes)",
+            rgba.len()
+        )));
+    }
+    let raw_row_len = row_bytes.checked_add(1).ok_or_else(|| {
+        TiledError::InvalidMapDef("PNG filtered scanline size overflows usize".to_string())
+    })?;
+    let raw_len = raw_row_len.checked_mul(h).ok_or_else(|| {
+        TiledError::InvalidMapDef("PNG uncompressed image buffer overflows usize".to_string())
+    })?;
 
-    let mut raw = Vec::with_capacity(h * (1 + w * 4));
+    let mut raw = Vec::with_capacity(raw_len);
     for row in 0..h {
         raw.push(0); // Filter type 0 (None)
-        let start = row * w * 4;
-        raw.extend_from_slice(&rgba[start..start + w * 4]);
+        let start = row * row_bytes;
+        raw.extend_from_slice(&rgba[start..start + row_bytes]);
     }
 
     let mut zlib = Vec::with_capacity(raw.len() + 64);
@@ -53,6 +77,11 @@ pub(super) fn encode_rgba_png(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
         }
     }
     zlib.extend_from_slice(&adler32(&raw).to_be_bytes());
+    if u32::try_from(zlib.len()).is_err() {
+        return Err(TiledError::InvalidMapDef(
+            "PNG IDAT payload exceeds u32 chunk length limit".to_string(),
+        ));
+    }
 
     let mut out = Vec::with_capacity(zlib.len() + 64);
     out.extend_from_slice(b"\x89PNG\r\n\x1a\n");
@@ -64,7 +93,7 @@ pub(super) fn encode_rgba_png(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
     write_png_chunk(&mut out, *b"IHDR", &ihdr);
     write_png_chunk(&mut out, *b"IDAT", &zlib);
     write_png_chunk(&mut out, *b"IEND", &[]);
-    out
+    Ok(out)
 }
 
 fn write_png_chunk(out: &mut Vec<u8>, chunk_type: [u8; 4], data: &[u8]) {
@@ -121,13 +150,47 @@ pub(super) fn render_palette_atlas_rgba(
     tilecount: u32,
     columns: u32,
     palette: Option<&PaletteDef>,
-) -> (u32, u32, Vec<u8>) {
+) -> Result<(u32, u32, Vec<u8>), TiledError> {
+    if tile_size == 0 {
+        return Err(TiledError::InvalidMapDef(
+            "cannot render tileset atlas with tile_size 0".to_string(),
+        ));
+    }
     let count = tilecount.max(1);
     let cols = columns.max(1);
     let rows = count.div_ceil(cols);
-    let width = cols * tile_size;
-    let height = rows * tile_size;
-    let mut rgba = vec![0u8; (width * height * 4) as usize];
+    let width = cols.checked_mul(tile_size).ok_or_else(|| {
+        TiledError::InvalidMapDef(format!(
+            "tileset atlas width overflows u32 ({cols} * {tile_size})"
+        ))
+    })?;
+    let height = rows.checked_mul(tile_size).ok_or_else(|| {
+        TiledError::InvalidMapDef(format!(
+            "tileset atlas height overflows u32 ({rows} * {tile_size})"
+        ))
+    })?;
+    let w_usize = usize::try_from(width).map_err(|_| {
+        TiledError::InvalidMapDef("tileset atlas width exceeds platform address space".to_string())
+    })?;
+    let h_usize = usize::try_from(height).map_err(|_| {
+        TiledError::InvalidMapDef("tileset atlas height exceeds platform address space".to_string())
+    })?;
+    let byte_len = w_usize
+        .checked_mul(h_usize)
+        .and_then(|px| px.checked_mul(4))
+        .ok_or_else(|| {
+            TiledError::InvalidMapDef(format!(
+                "tileset atlas size overflows usize for {width}x{height} RGBA"
+            ))
+        })?;
+    if byte_len > MAX_ATLAS_BYTES {
+        return Err(TiledError::InvalidMapDef(format!(
+            "tileset atlas {width}x{height} ({byte_len} bytes) exceeds maximum allowed size of {MAX_ATLAS_BYTES} bytes"
+        )));
+    }
+
+    let tile_px = tile_size as usize;
+    let mut rgba = vec![0u8; byte_len];
 
     for slot in 0..count {
         let tile_id = slot + 1;
@@ -138,20 +201,20 @@ pub(super) fn render_palette_atlas_rgba(
             base[2].saturating_sub(24),
             base[3],
         ];
-        let tile_x = (slot % cols) * tile_size;
-        let tile_y = (slot / cols) * tile_size;
+        let tile_x = ((slot % cols) as usize) * tile_px;
+        let tile_y = ((slot / cols) as usize) * tile_px;
 
-        for ly in 0..tile_size {
-            for lx in 0..tile_size {
-                let is_bevel = tile_size >= 4 && (lx + 1 == tile_size || ly + 1 == tile_size);
+        for ly in 0..tile_px {
+            for lx in 0..tile_px {
+                let is_bevel = tile_px >= 4 && (lx + 1 == tile_px || ly + 1 == tile_px);
                 let color = if is_bevel { edge } else { base };
-                let idx = (((tile_y + ly) * width + (tile_x + lx)) * 4) as usize;
+                let idx = ((tile_y + ly) * w_usize + (tile_x + lx)) * 4;
                 rgba[idx..idx + 4].copy_from_slice(&color);
             }
         }
     }
 
-    (width, height, rgba)
+    Ok((width, height, rgba))
 }
 
 fn infer_pack_root(input_map_path: &Path) -> Option<PathBuf> {
@@ -224,6 +287,12 @@ pub(super) fn materialize_tileset_image(
 
     let pack_root = infer_pack_root(input_map_path);
     let tile_size = u32::from(map.tile_size);
+    if tile_size == 0 {
+        return Err(TiledError::InvalidMapDef(format!(
+            "map '{}' tile_size must be > 0",
+            map.id
+        )));
+    }
     let primary_palette = pack_root
         .as_deref()
         .zip(map.palette.as_deref())
@@ -241,7 +310,9 @@ pub(super) fn materialize_tileset_image(
     for (idx, ts) in tiled.tilesets.iter_mut().enumerate() {
         let old_start = ts.firstgid;
         let min_tiles = ts.tilecount.max(1);
-        let old_end = old_start + min_tiles;
+        let old_end = old_start.checked_add(min_tiles).ok_or_else(|| {
+            TiledError::InvalidMapDef("tileset GID range overflows u32".to_string())
+        })?;
         let new_start = next_firstgid;
         ts.firstgid = new_start;
 
@@ -292,8 +363,8 @@ pub(super) fn materialize_tileset_image(
             } else {
                 None
             };
-            let (w, h, rgba) = render_palette_atlas_rgba(tile_size, min_tiles, columns, pal);
-            let png_bytes = encode_rgba_png(w, h, &rgba);
+            let (w, h, rgba) = render_palette_atlas_rgba(tile_size, min_tiles, columns, pal)?;
+            let png_bytes = encode_rgba_png(w, h, &rgba)?;
             fs::write(&atlas_path, png_bytes).map_err(|source| TiledError::Io {
                 path: atlas_path.clone(),
                 source,
@@ -305,7 +376,14 @@ pub(super) fn materialize_tileset_image(
         }
         ts.image = Some(file_name);
 
-        next_firstgid = new_start + ts.tilecount.max(1);
+        next_firstgid = new_start.checked_add(ts.tilecount.max(1)).ok_or_else(|| {
+            TiledError::InvalidMapDef("rebased tileset GID range overflows u32".to_string())
+        })?;
+        if next_firstgid > super::TILED_FLIP_D {
+            return Err(TiledError::InvalidMapDef(
+                "rebased tileset GID range collides with Tiled flip flag bits".to_string(),
+            ));
+        }
         ranges.push(GidRange {
             old_start,
             old_end,
