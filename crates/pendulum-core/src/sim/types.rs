@@ -70,6 +70,16 @@ pub struct ActiveDialogue {
     pub lines: Vec<String>,
 }
 
+/// Active branching choice prompt awaiting player selection and confirmation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActiveChoice {
+    pub dialogue_id: String,
+    pub speaker: Option<String>,
+    pub lines: Vec<String>,
+    pub options: Vec<String>,
+    pub selected: usize,
+}
+
 /// Runtime actor instance on the active map.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActorState {
@@ -138,10 +148,16 @@ pub struct CameraOverride {
     pub y_px: f32,
 }
 
-/// Active screen fade and portal effect state driven by scripted events.
+/// Active screen fade, camera shake, and portal effect state driven by scripted events.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct ScreenEffectState {
     pub fade_alpha: f32,
+    pub fade_color: [u8; 3],
+    pub shake_intensity_px: u8,
+    pub shake_ticks_remaining: u16,
+    pub shake_total_ticks: u16,
+    pub shake_offset_x_px: f32,
+    pub shake_offset_y_px: f32,
     pub portal_ticks_remaining: u16,
     pub portal_total_ticks: u16,
 }
@@ -376,12 +392,16 @@ pub struct SaveData {
     pub equipment: BTreeMap<String, EquipmentLoadout>,
     #[serde(default)]
     pub parked_vehicles: BTreeMap<String, (i32, i32)>,
+    #[serde(default)]
+    pub current_era: Option<String>,
 }
 
 #[derive(Debug, Error)]
 pub enum SimError {
     #[error("map '{0}' does not exist in loaded database")]
     UnknownMap(String),
+    #[error("era '{0}' does not exist in loaded database")]
+    UnknownEra(String),
     #[error(
         "save requires missing pack(s) [{}]; loaded packs are [{}]",
         missing.join(", "),

@@ -5,21 +5,19 @@ pub mod types;
 
 use std::collections::{BTreeMap, VecDeque};
 
-use pendulum_schema::MapDef;
+use pendulum_schema::{EraDef, MapDef};
 
-use crate::battle::{
-    BattleMode, BattleRewards, BattleState, BattleTickOutcome, compute_party_vitals,
-    exp_for_next_level,
-};
+use crate::battle::{BattleMode, BattleState, BattleTickOutcome, compute_party_vitals};
 use crate::mode7::OverworldFlightState;
 use crate::script::{ScriptHandlerKind, ScriptOp};
 use crate::vfs::GameDatabase;
 
 pub(crate) use rpg::can_character_equip;
+pub(crate) use rpg::validate_save_for_db;
 pub use types::{
-    ActiveDialogue, ActiveShop, ActorState, CameraOverride, CharacterStatusView, Direction,
-    EquipmentLoadout, EquipmentSlot, InputFrame, PartyFollower, PartyVitals, RpgActionError,
-    SUBPIXELS_PER_PIXEL, SaveData, ScreenEffectState, SimError, WALK_SPEED_SUBPX,
+    ActiveChoice, ActiveDialogue, ActiveShop, ActorState, CameraOverride, CharacterStatusView,
+    Direction, EquipmentLoadout, EquipmentSlot, InputFrame, PartyFollower, PartyVitals,
+    RpgActionError, SUBPIXELS_PER_PIXEL, SaveData, ScreenEffectState, SimError, WALK_SPEED_SUBPX,
 };
 use types::{
     ActiveMove, CameraPanState, FadeTween, interpolate_subpx, subpx_to_px, tile_center_subpx,
@@ -38,6 +36,7 @@ pub struct WorldSim {
     pub(super) db: GameDatabase,
     pub(super) tick: u64,
     pub(super) map_id: String,
+    pub(super) current_era: Option<String>,
     pub(super) player_x_subpx: i32,
     pub(super) player_y_subpx: i32,
     pub(super) prev_player_x_subpx: i32,
@@ -56,6 +55,8 @@ pub struct WorldSim {
     pub(super) active_music: Option<String>,
     pub(super) pre_battle_music: Option<String>,
     pub(super) active_dialogue: Option<ActiveDialogue>,
+    pub(super) active_choice: Option<ActiveChoice>,
+    pub(super) active_choice_branches: Vec<Vec<ScriptOp>>,
     pub(super) active_shop: Option<ActiveShop>,
     pub(super) active_battle: Option<BattleState>,
     pub(super) battle_mode: BattleMode,
@@ -95,6 +96,7 @@ impl WorldSim {
             db,
             tick: 0,
             map_id: String::new(),
+            current_era: None,
             player_x_subpx: 0,
             player_y_subpx: 0,
             prev_player_x_subpx: 0,
@@ -113,6 +115,8 @@ impl WorldSim {
             active_music: None,
             pre_battle_music: None,
             active_dialogue: None,
+            active_choice: None,
+            active_choice_branches: Vec::new(),
             active_shop: None,
             active_battle: None,
             battle_mode: BattleMode::Active,
@@ -214,6 +218,41 @@ impl WorldSim {
         self.active_dialogue.as_ref()
     }
 
+    pub fn active_choice(&self) -> Option<&ActiveChoice> {
+        self.active_choice.as_ref()
+    }
+
+    pub fn current_era(&self) -> Option<&str> {
+        self.current_era.as_deref()
+    }
+
+    pub fn current_era_def(&self) -> Option<&EraDef> {
+        self.current_era
+            .as_deref()
+            .and_then(|id| self.db.eras.get(id))
+    }
+
+    pub fn unlocked_eras(&self) -> Vec<(&str, &EraDef)> {
+        let mut unlocked: Vec<(&str, &EraDef)> = self
+            .db
+            .eras
+            .iter()
+            .filter(|(_, era)| {
+                era.unlock_flag
+                    .as_deref()
+                    .is_none_or(|flag| self.flag(flag))
+            })
+            .map(|(id, era)| (id.as_str(), era))
+            .collect();
+        unlocked.sort_by(|(id_a, era_a), (id_b, era_b)| {
+            era_a
+                .sort_order
+                .cmp(&era_b.sort_order)
+                .then_with(|| id_a.cmp(id_b))
+        });
+        unlocked
+    }
+
     pub fn camera_override(&self) -> Option<CameraOverride> {
         self.camera_override
     }
@@ -232,6 +271,7 @@ impl WorldSim {
 
     pub fn is_script_busy(&self) -> bool {
         self.active_battle.is_some()
+            || self.active_choice.is_some()
             || self.active_dialogue.is_some()
             || self.active_shop.is_some()
             || self.active_move.is_some()
@@ -270,96 +310,6 @@ impl WorldSim {
         )
     }
 
-    pub fn to_save_data(&self) -> SaveData {
-        let (player_x_subpx, player_y_subpx) = if self.is_mode7_flight_active() {
-            self.parked_vehicles
-                .get(&self.map_id)
-                .copied()
-                .unwrap_or((self.player_x_subpx, self.player_y_subpx))
-        } else {
-            (self.player_x_subpx, self.player_y_subpx)
-        };
-        SaveData {
-            pack_ids: self.db.pack_ids.clone(),
-            tick: self.tick,
-            map_id: self.map_id.clone(),
-            player_x_subpx,
-            player_y_subpx,
-            facing: self.facing,
-            flags: self.flags.clone(),
-            inventory: self.inventory.clone(),
-            party: self.party.clone(),
-            roster: self.roster.clone(),
-            gold: self.gold,
-            party_vitals: self.party_vitals.clone(),
-            equipment: self.equipment.clone(),
-            parked_vehicles: self.parked_vehicles.clone(),
-        }
-    }
-
-    pub fn restore_save(&mut self, save: &SaveData) -> Result<(), SimError> {
-        validate_save_for_db(save, &self.db)?;
-        self.flags = save.flags.clone();
-        self.parked_vehicles = save.parked_vehicles.clone();
-        self.enter_map(&save.map_id, None)?;
-        self.parked_vehicles = save.parked_vehicles.clone();
-        self.sync_overworld_flight_for_current_map();
-        self.tick = save.tick;
-        self.player_x_subpx = save.player_x_subpx;
-        self.player_y_subpx = save.player_y_subpx;
-        self.prev_player_x_subpx = save.player_x_subpx;
-        self.prev_player_y_subpx = save.player_y_subpx;
-        self.facing = save.facing;
-        self.flags = save.flags.clone();
-        let mut party = Vec::new();
-        for id in &save.party {
-            if !party.contains(id) && party.len() < MAX_PARTY_SIZE {
-                party.push(id.clone());
-            }
-        }
-        if party.is_empty() {
-            party = initial_party(&self.db);
-        }
-        self.party = party;
-        let mut roster = Vec::new();
-        for id in save.roster.iter().chain(self.party.iter()) {
-            if !roster.contains(id) {
-                roster.push(id.clone());
-            }
-        }
-        self.roster = roster;
-        self.inventory = save
-            .inventory
-            .iter()
-            .filter(|&(_, &count)| count > 0)
-            .map(|(id, &count)| (id.clone(), count))
-            .collect();
-        self.gold = save.gold;
-        self.party_vitals = save.party_vitals.clone();
-        self.equipment = save.equipment.clone();
-        for id in &self.roster.clone() {
-            self.ensure_party_vitals(id);
-            self.ensure_character_equipment(id);
-        }
-        self.rebuild_followers_snapped();
-        self.active_dialogue = None;
-        self.active_shop = None;
-        self.active_battle = None;
-        self.pre_battle_music = None;
-        self.pending_ops.clear();
-        self.wait_ticks = 0;
-        self.active_move = None;
-        self.camera_override = None;
-        self.camera_pan = None;
-        self.screen_effect = ScreenEffectState::default();
-        self.fade_tween = None;
-        self.queued_sfx.clear();
-        self.last_touched_actor = None;
-        self.prev_move_x = 0;
-        self.prev_move_y = 0;
-        Ok(())
-    }
-
     /// Advances the deterministic world simulation by one 60Hz tick.
     pub fn tick(&mut self, input: InputFrame) {
         let prev_x = self.prev_move_x;
@@ -396,6 +346,12 @@ impl WorldSim {
         }
 
         if self.active_shop.is_some() {
+            return;
+        }
+
+        self.step_screen_shake();
+
+        if self.tick_active_choice(input, prev_y) {
             return;
         }
 
@@ -466,6 +422,15 @@ impl WorldSim {
     }
 
     pub fn enter_map(&mut self, map_id: &str, spawn_id: Option<&str>) -> Result<(), SimError> {
+        self.enter_map_with_era(map_id, spawn_id, None)
+    }
+
+    pub(super) fn enter_map_with_era(
+        &mut self,
+        map_id: &str,
+        spawn_id: Option<&str>,
+        era_override: Option<String>,
+    ) -> Result<(), SimError> {
         let map = self
             .db
             .maps
@@ -489,6 +454,8 @@ impl WorldSim {
 
         self.pending_ops.clear();
         self.active_dialogue = None;
+        self.active_choice = None;
+        self.active_choice_branches.clear();
         self.active_shop = None;
         self.active_battle = None;
         self.pre_battle_music = None;
@@ -501,6 +468,9 @@ impl WorldSim {
         self.last_touched_actor = None;
 
         self.map_id = map.id.clone();
+        if let Some(era_id) = era_override.or_else(|| map.era.clone()) {
+            self.current_era = Some(era_id);
+        }
         self.player_x_subpx = tile_center_subpx(tile_x, tile_px);
         self.player_y_subpx = tile_center_subpx(tile_y, tile_px);
         self.prev_player_x_subpx = self.player_x_subpx;
@@ -797,6 +767,29 @@ impl WorldSim {
             .collect();
     }
 
+    pub(super) fn sync_followers_after_party_change(&mut self) {
+        let prev_followers = std::mem::take(&mut self.followers);
+        self.followers = self
+            .party
+            .iter()
+            .skip(1)
+            .map(|id| {
+                prev_followers
+                    .iter()
+                    .find(|f| f.character_id == *id)
+                    .cloned()
+                    .unwrap_or_else(|| {
+                        self.make_follower(
+                            id,
+                            self.player_x_subpx,
+                            self.player_y_subpx,
+                            self.facing,
+                        )
+                    })
+            })
+            .collect();
+    }
+
     pub(super) fn make_follower(
         &self,
         character_id: &str,
@@ -829,114 +822,9 @@ impl WorldSim {
             self.party_vitals.insert(character_id.to_string(), computed);
         }
     }
-
-    fn apply_battle_victory(&mut self, battle: &BattleState, rewards: &BattleRewards) {
-        self.gold = self.gold.saturating_add(rewards.gold);
-        for item_id in &rewards.items {
-            let entry = self.inventory.entry(item_id.clone()).or_insert(0);
-            *entry = entry.saturating_add(1).min(99);
-        }
-
-        for member in &battle.party {
-            let mut level = member.level.max(1);
-            let mut exp = member.exp.saturating_add(rewards.exp);
-            while exp >= exp_for_next_level(level) && level < u8::MAX {
-                exp -= exp_for_next_level(level);
-                level += 1;
-            }
-            let base_vitals = PartyVitals {
-                level,
-                hp: member.hp.max(1),
-                max_hp: member.max_hp,
-                mp: member.mp,
-                max_mp: member.max_mp,
-                exp,
-                tech_points: member.tech_points.saturating_add(rewards.tech_points),
-            };
-            if let Some(def) = self.db.characters.get(&member.def_id) {
-                let mut updated = compute_party_vitals(def, Some(&base_vitals));
-                if level > member.level {
-                    updated.hp = updated.max_hp;
-                    updated.mp = updated.max_mp;
-                }
-                self.party_vitals.insert(member.def_id.clone(), updated);
-            }
-        }
-    }
-
-    fn apply_battle_defeat(&mut self, battle: &BattleState) {
-        self.active_shop = None;
-        for member in &battle.party {
-            if let Some(def) = self.db.characters.get(&member.def_id) {
-                let mut vitals = compute_party_vitals(def, self.party_vitals.get(&member.def_id));
-                vitals.hp = (vitals.max_hp / 2).max(1);
-                vitals.mp = vitals.mp.max(vitals.max_mp / 2);
-                self.party_vitals.insert(member.def_id.clone(), vitals);
-            }
-        }
-        let map_id = self.map_id.clone();
-        let fallback_music = self.pre_battle_music.take();
-        if self.enter_map(&map_id, None).is_err() || self.active_music.is_none() {
-            self.active_music = fallback_music;
-        }
-    }
 }
 
-pub(crate) fn validate_save_for_db(save: &SaveData, db: &GameDatabase) -> Result<(), SimError> {
-    let missing: Vec<String> = save
-        .pack_ids
-        .iter()
-        .filter(|pack_id| !db.pack_ids.contains(pack_id))
-        .cloned()
-        .collect();
-    if !missing.is_empty() {
-        return Err(SimError::IncompatiblePacks {
-            missing,
-            loaded: db.pack_ids.clone(),
-        });
-    }
-    if !db.maps.contains_key(&save.map_id) {
-        return Err(SimError::UnknownMap(save.map_id.clone()));
-    }
-    for char_id in save
-        .party
-        .iter()
-        .chain(save.roster.iter())
-        .chain(save.party_vitals.keys())
-        .chain(save.equipment.keys())
-    {
-        if !db.characters.contains_key(char_id) {
-            return Err(SimError::UnknownCharacter(char_id.clone()));
-        }
-    }
-    for item_id in save.inventory.keys() {
-        if !db.items.contains_key(item_id) {
-            return Err(SimError::UnknownItem(item_id.clone()));
-        }
-    }
-    for (char_id, loadout) in &save.equipment {
-        for slot in EquipmentSlot::ALL {
-            if let Some(item_id) = loadout.get(slot) {
-                let Some(item) = db.items.get(item_id) else {
-                    return Err(SimError::UnknownItem(item_id.to_string()));
-                };
-                if EquipmentSlot::from_item_kind(item.kind) != Some(slot)
-                    || !can_character_equip(item, char_id)
-                {
-                    return Err(SimError::InvalidEquipment {
-                        character: char_id.clone(),
-                        item: item_id.to_string(),
-                        slot: slot.label(),
-                    });
-                }
-            }
-        }
-    }
-    overworld::validate_saved_parked_vehicles(save, db)?;
-    Ok(())
-}
-
-fn initial_party(db: &GameDatabase) -> Vec<String> {
+pub(super) fn initial_party(db: &GameDatabase) -> Vec<String> {
     if db.characters.contains_key("pc_0") {
         vec!["pc_0".to_string()]
     } else if db.characters.contains_key("hero.traveler") {
@@ -1239,6 +1127,7 @@ mod tests {
             height: 6,
             tile_size: 16,
             kind: MapKind::Interior,
+            era: None,
             mode7: None,
             tileset: None,
             palette: None,
@@ -1298,6 +1187,7 @@ mod tests {
             techs: BTreeMap::new(),
             items: BTreeMap::new(),
             shops: BTreeMap::new(),
+            eras: BTreeMap::new(),
             flags: BTreeMap::new(),
             dialogue,
             maps,
@@ -1854,5 +1744,388 @@ mod tests {
                 .expect("sentinel actor after save restore")
                 .visible
         );
+    }
+
+    #[test]
+    fn sandbox_chronokeeper_choices_era_travel_tokens_shake_and_save_roundtrip() {
+        let sandbox_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join("packs/sandbox");
+        let stack = ContentStack::mount([&sandbox_dir]).expect("mount sandbox pack");
+        let db = stack.load_database().expect("load sandbox db");
+
+        let mut sim = WorldSim::new(db.clone()).expect("boot sandbox sim");
+        assert_eq!(sim.current_era(), Some("era.clockwork_present"));
+        assert_eq!(
+            sim.unlocked_eras()
+                .iter()
+                .map(|(id, _)| *id)
+                .collect::<Vec<_>>(),
+            vec!["era.clockwork_present"]
+        );
+
+        // Walk right to tile 18 center (296 px), then up toward Chronokeeper at (18, 4).
+        for _ in 0..80 {
+            if sim.player_pos_px().0 >= 295.0 {
+                break;
+            }
+            sim.tick(InputFrame {
+                move_x: 1,
+                ..InputFrame::default()
+            });
+        }
+        for _ in 0..80 {
+            if sim.player_pos_px().1 <= 89.0 {
+                break;
+            }
+            sim.tick(InputFrame {
+                move_y: -1,
+                ..InputFrame::default()
+            });
+        }
+        sim.tick(InputFrame {
+            confirm_pressed: true,
+            ..InputFrame::default()
+        });
+
+        let menu = sim.active_choice().expect("chronokeeper choice opens");
+        assert_eq!(menu.speaker.as_deref(), Some("Chronokeeper"));
+        assert!(
+            menu.lines[0].contains("Rowan")
+                && menu.lines[0].contains("1000 C.E. — Clockwork Present"),
+            "expected leader/era tokens resolved: {:?}",
+            menu.lines
+        );
+        assert!(menu.lines[1].contains("0 GP"), "{:?}", menu.lines);
+        assert_eq!(menu.options[2], "Stay in 1000 C.E. — Clockwork Present");
+        assert!(sim.is_script_busy());
+
+        // Select option 0 ("Rest at inn") with 0 GP -> shows broke message.
+        sim.tick(InputFrame {
+            confirm_pressed: true,
+            ..InputFrame::default()
+        });
+        assert_eq!(
+            sim.active_dialogue().expect("broke dialogue").dialogue_id,
+            "chronokeeper.broke"
+        );
+        sim.tick(InputFrame {
+            confirm_pressed: true,
+            ..InputFrame::default()
+        });
+        assert!(!sim.is_script_busy());
+
+        // Locked portal option ("Time-step to 2300 C.E.") reports rift locked.
+        sim.tick(InputFrame {
+            confirm_pressed: true,
+            ..InputFrame::default()
+        });
+        sim.tick(InputFrame {
+            move_y: 1,
+            ..InputFrame::default()
+        });
+        assert_eq!(sim.active_choice().expect("choice").selected, 1);
+        sim.tick(InputFrame {
+            confirm_pressed: true,
+            ..InputFrame::default()
+        });
+        assert_eq!(
+            sim.active_dialogue().expect("locked dialogue").dialogue_id,
+            "chronokeeper.rift_locked"
+        );
+        sim.tick(InputFrame {
+            confirm_pressed: true,
+            ..InputFrame::default()
+        });
+
+        // Grant gold, lower party HP/MP, unlock portal_activated via save restore, and re-test both paths.
+        let mut save = sim.to_save_data();
+        save.gold = 25;
+        save.flags.insert("portal_activated".to_string(), true);
+        if let Some(vitals) = save.party_vitals.get_mut("hero.traveler") {
+            vitals.hp = 12;
+            vitals.mp = 2;
+        }
+        sim.restore_save(&save).expect("restore prepared save");
+        assert_eq!(
+            sim.unlocked_eras()
+                .iter()
+                .map(|(id, _)| *id)
+                .collect::<Vec<_>>(),
+            vec!["era.clockwork_present", "era.aether_horizon"]
+        );
+
+        // Talk to chronokeeper and pick inn rest (option 0): deducts 10 GP, applies warm fade tint, heals full.
+        sim.tick(InputFrame {
+            confirm_pressed: true,
+            ..InputFrame::default()
+        });
+        sim.tick(InputFrame {
+            confirm_pressed: true,
+            ..InputFrame::default()
+        });
+        assert_eq!(sim.gold(), 15);
+        assert_eq!(sim.screen_effect().fade_color, [255, 250, 220]);
+        for _ in 0..32 {
+            sim.tick(InputFrame::default());
+        }
+        let rested = sim.active_dialogue().expect("rested dialogue");
+        assert_eq!(rested.dialogue_id, "chronokeeper.rested");
+        let traveler_vitals = sim.party_vitals("hero.traveler").expect("traveler vitals");
+        assert_eq!(traveler_vitals.hp, traveler_vitals.max_hp);
+        assert_eq!(traveler_vitals.mp, traveler_vitals.max_mp);
+        sim.tick(InputFrame {
+            confirm_pressed: true,
+            ..InputFrame::default()
+        });
+
+        // Now test wrap Up -> option 2, Cancel stays at last option, Down wraps to 0, release + Down -> option 1 ("Time-step").
+        sim.tick(InputFrame {
+            confirm_pressed: true,
+            ..InputFrame::default()
+        });
+        sim.tick(InputFrame {
+            cancel_pressed: true,
+            ..InputFrame::default()
+        });
+        assert_eq!(
+            sim.active_choice().expect("cancel selects last").selected,
+            2
+        );
+        sim.tick(InputFrame::default());
+        sim.tick(InputFrame {
+            move_y: 1,
+            ..InputFrame::default()
+        });
+        assert_eq!(sim.active_choice().expect("wrapped to first").selected, 0);
+        sim.tick(InputFrame {
+            move_y: -1,
+            ..InputFrame::default()
+        });
+        assert_eq!(sim.active_choice().expect("wrapped up").selected, 2);
+        sim.tick(InputFrame {
+            move_y: 1,
+            ..InputFrame::default()
+        });
+        assert_eq!(sim.active_choice().expect("reversal to first").selected, 0);
+        sim.tick(InputFrame::default());
+        sim.tick(InputFrame {
+            move_y: 1,
+            ..InputFrame::default()
+        });
+        assert_eq!(sim.active_choice().expect("option 1").selected, 1);
+        sim.tick(InputFrame {
+            confirm_pressed: true,
+            ..InputFrame::default()
+        });
+        assert_eq!(
+            sim.active_dialogue()
+                .expect("rift jump dialogue")
+                .dialogue_id,
+            "chronokeeper.rift_jump"
+        );
+        sim.tick(InputFrame {
+            confirm_pressed: true,
+            ..InputFrame::default()
+        });
+        assert!(
+            sim.screen_effect().shake_offset_x_px.abs() > 0.1,
+            "expected non-zero shake offset when resonance starts"
+        );
+        for _ in 0..40 {
+            sim.tick(InputFrame::default());
+            if sim.current_map().id == "clockwork_overworld" {
+                break;
+            }
+        }
+        assert_eq!(sim.current_map().id, "clockwork_overworld");
+        assert_eq!(sim.current_era(), Some("era.aether_horizon"));
+        assert!((sim.player_pos_px().0 - 392.0).abs() < 1.0);
+        assert!((sim.player_pos_px().1 - 248.0).abs() < 1.0);
+
+        // Save/restore round-trip preserves active era override even when overworld map defaults to present era.
+        let horizon_save = sim.to_save_data();
+        assert_eq!(
+            horizon_save.current_era.as_deref(),
+            Some("era.aether_horizon")
+        );
+        let mut reloaded = WorldSim::new(db).expect("boot reload");
+        reloaded
+            .restore_save(&horizon_save)
+            .expect("restore horizon save");
+        assert_eq!(reloaded.current_era(), Some("era.aether_horizon"));
+
+        let mut bad_save = horizon_save;
+        bad_save.current_era = Some("era.missing".to_string());
+        assert!(matches!(
+            reloaded.restore_save(&bad_save),
+            Err(SimError::UnknownEra(era)) if era == "era.missing"
+        ));
+    }
+
+    #[test]
+    fn script_economy_leader_swap_stop_music_and_shake_decay_behave_deterministically() {
+        use pendulum_schema::{
+            ActorSpawn, CharacterDef, CharacterStats, DialogueEntry, ItemDef, ItemKind, MapKind,
+            MapSpawn,
+        };
+
+        use crate::script::ScriptProgram;
+
+        let make_hero = |name: &str| CharacterDef {
+            name: name.to_string(),
+            sprite: name.to_lowercase(),
+            level: 1,
+            base_stats: CharacterStats {
+                hp: 80,
+                mp: 12,
+                power: 10,
+                speed: 10,
+                magic: 8,
+                defense: 8,
+                magic_defense: 8,
+            },
+            starting_techs: Vec::new(),
+            learnable_techs: Vec::new(),
+            starting_equipment: Vec::new(),
+        };
+
+        let mut characters = BTreeMap::new();
+        characters.insert("pc_0".to_string(), make_hero("Alpha"));
+        characters.insert("pc_1".to_string(), make_hero("Beta"));
+        characters.insert("pc_2".to_string(), make_hero("Gamma"));
+        characters.insert("pc_3".to_string(), make_hero("Delta"));
+
+        let mut items = BTreeMap::new();
+        items.insert(
+            "item.token".to_string(),
+            ItemDef {
+                name: "Token".to_string(),
+                kind: ItemKind::KeyItem,
+                ..ItemDef::default()
+            },
+        );
+
+        let mut dialogue = BTreeMap::new();
+        dialogue.insert(
+            "roster.summary".to_string(),
+            DialogueEntry {
+                speaker: None,
+                portrait: None,
+                lines: vec![
+                    "{leader}/{member1}/{member2}/{pc3}".to_string(),
+                    "Vehicle={vehicle}".to_string(),
+                ],
+            },
+        );
+
+        let map = MapDef {
+            id: "stage".to_string(),
+            name: "Stage".to_string(),
+            width: 8,
+            height: 6,
+            tile_size: 16,
+            kind: MapKind::Interior,
+            era: None,
+            mode7: None,
+            tileset: None,
+            palette: None,
+            music: Some("stage_bgm".to_string()),
+            script: Some("stage".to_string()),
+            layers: Vec::new(),
+            collision: vec![false; 8 * 6],
+            spawns: vec![MapSpawn {
+                id: "default".to_string(),
+                tile_x: 2,
+                tile_y: 2,
+                facing: "right".to_string(),
+            }],
+            exits: Vec::new(),
+            actors: vec![ActorSpawn {
+                id: "console".to_string(),
+                name: "Console".to_string(),
+                sprite: "console".to_string(),
+                tile_x: 3,
+                tile_y: 2,
+                solid: true,
+                tint: [200, 200, 200, 255],
+            }],
+        };
+        let mut maps = BTreeMap::new();
+        maps.insert("stage".to_string(), map);
+
+        let script = ScriptProgram::parse(
+            r#"
+            handler activate("console") {
+                add_party("pc_1")
+                add_party("pc_2")
+                add_party("pc_3")
+                set_party_leader("pc_3")
+                give_item("item.token", 3)
+                take_item("item.token", 2)
+                take_item("item.token", 5)
+                give_gold(100)
+                take_gold(35)
+                stop_music()
+                screen_shake(6, 5)
+                say("roster.summary")
+            }
+            "#,
+        )
+        .expect("parse stage script");
+        let mut scripts = BTreeMap::new();
+        scripts.insert("stage".to_string(), script);
+
+        let db = GameDatabase {
+            pack_ids: vec!["test".to_string()],
+            entry_map: "stage".to_string(),
+            entry_spawn: Some("default".to_string()),
+            characters,
+            enemies: BTreeMap::new(),
+            enemy_ai: BTreeMap::new(),
+            techs: BTreeMap::new(),
+            items,
+            shops: BTreeMap::new(),
+            eras: BTreeMap::new(),
+            flags: BTreeMap::new(),
+            dialogue,
+            maps,
+            scripts,
+            palettes: BTreeMap::new(),
+            sprite_anims: BTreeMap::new(),
+        };
+
+        let mut sim = WorldSim::new(db).expect("boot stage sim");
+        assert_eq!(sim.active_music(), Some("stage_bgm"));
+
+        sim.tick(InputFrame {
+            confirm_pressed: true,
+            ..InputFrame::default()
+        });
+
+        assert_eq!(sim.party(), &["pc_3", "pc_0", "pc_1"]);
+        assert_eq!(sim.roster(), &["pc_0", "pc_1", "pc_2", "pc_3"]);
+        assert_eq!(sim.followers().len(), 2);
+        assert_eq!(sim.followers()[0].character_id, "pc_0");
+        assert_eq!(sim.followers()[1].character_id, "pc_1");
+        assert_eq!(sim.item_count("item.token"), 0);
+        assert!(!sim.inventory().contains_key("item.token"));
+        assert_eq!(sim.gold(), 65);
+        assert_eq!(sim.active_music(), None);
+        assert_eq!(sim.screen_effect().shake_ticks_remaining, 5);
+        assert!(sim.screen_effect().shake_offset_x_px.abs() > 5.0);
+
+        let dlg = sim.active_dialogue().expect("summary dialogue");
+        assert_eq!(dlg.lines[0], "Delta/Alpha/Beta/Delta");
+        assert_eq!(dlg.lines[1], "Vehicle=Craft");
+
+        // Advance 5 ticks so screen shake decays back to zero while dialogue stays open.
+        for _ in 0..5 {
+            sim.tick(InputFrame::default());
+        }
+        assert_eq!(sim.screen_effect().shake_ticks_remaining, 0);
+        assert_eq!(sim.screen_effect().shake_offset_x_px, 0.0);
+        assert_eq!(sim.screen_effect().shake_offset_y_px, 0.0);
+        assert!(sim.active_dialogue().is_some());
     }
 }

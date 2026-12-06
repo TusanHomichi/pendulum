@@ -531,6 +531,7 @@ mod tests {
             height: 2,
             tile_size: 4,
             kind: MapKind::Overworld,
+            era: None,
             mode7: Some(Mode7Config::default()),
             tileset: None,
             palette: Some("ow".to_string()),

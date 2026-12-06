@@ -24,11 +24,13 @@ pub use ppu::{
     render_portal_distortion_rgba, resolve_sprite_frame,
 };
 pub use save_store::{SAVE_SLOT_COUNT, SaveSlotSummary, SaveStore, SaveStoreError};
-pub use script::{ScriptError, ScriptHandlerKind, ScriptOp, ScriptProgram};
+pub use script::{
+    ScriptChoiceOption, ScriptCondition, ScriptError, ScriptHandlerKind, ScriptOp, ScriptProgram,
+};
 pub use sim::{
-    ActiveDialogue, ActiveShop, ActorState, CameraOverride, CharacterStatusView, Direction,
-    EquipmentLoadout, EquipmentSlot, InputFrame, PartyFollower, PartyVitals, RpgActionError,
-    SaveData, ScreenEffectState, SimError, WorldSim,
+    ActiveChoice, ActiveDialogue, ActiveShop, ActorState, CameraOverride, CharacterStatusView,
+    Direction, EquipmentLoadout, EquipmentSlot, InputFrame, PartyFollower, PartyVitals,
+    RpgActionError, SaveData, ScreenEffectState, SimError, WorldSim,
 };
 pub use vfs::{ContentError, ContentStack, GameDatabase, MountedPack};
 pub use viewport::{ViewportMetrics, ViewportRect, clamp_camera, compute_viewport};

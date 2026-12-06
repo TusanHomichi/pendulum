@@ -41,3 +41,33 @@ handler activate("warden") {
     set_actor_visible("warden", false)
   }
 }
+
+handler activate("chronokeeper") {
+  choice("chronokeeper.menu") {
+    option("Rest at inn (10 GP)") {
+      if has_gold(10) {
+        take_gold(10)
+        fade_screen(85, 8, 255, 250, 220)
+        heal_party()
+        fade_screen(0, 8, 0, 0, 0)
+        say("chronokeeper.rested")
+      } else {
+        say("chronokeeper.broke")
+      }
+    }
+    option("Time-step to 2300 C.E.") {
+      if flag("portal_activated") {
+        say("chronokeeper.rift_jump")
+        screen_shake(4, 24)
+        portal_effect(20)
+        fade_screen(100, 10, 240, 248, 255)
+        travel_era("era.aether_horizon", "skyward_isle")
+      } else {
+        say("chronokeeper.rift_locked")
+      }
+    }
+    option("Stay in {era}") {
+      say("chronokeeper.farewell")
+    }
+  }
+}

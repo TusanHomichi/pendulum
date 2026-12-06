@@ -13,11 +13,32 @@ pub enum ScriptHandlerKind {
     Custom(String),
 }
 
+/// Conditional predicate evaluated by `.script` `if` statements.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ScriptCondition {
+    Flag(String),
+    HasItem { item_id: String, min_count: u16 },
+    InParty(String),
+    HasGold(u32),
+    Era(String),
+}
+
+/// One selectable branch inside a `choice("dialogue_id") { ... }` block.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScriptChoiceOption {
+    pub label: String,
+    pub ops: Vec<ScriptOp>,
+}
+
 /// Deterministic VM instruction compiled from a human-readable `.script` file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ScriptOp {
     Say {
         dialogue_id: String,
+    },
+    Choice {
+        dialogue_id: String,
+        options: Vec<ScriptChoiceOption>,
     },
     SetFlag {
         flag: String,
@@ -27,6 +48,16 @@ pub enum ScriptOp {
         item_id: String,
         count: u16,
     },
+    TakeItem {
+        item_id: String,
+        count: u16,
+    },
+    GiveGold {
+        amount: u32,
+    },
+    TakeGold {
+        amount: u32,
+    },
     Warp {
         map_id: String,
         spawn_id: String,
@@ -34,6 +65,7 @@ pub enum ScriptOp {
     PlayMusic {
         track_id: String,
     },
+    StopMusic,
     PlaySfx {
         sfx_id: String,
     },
@@ -73,6 +105,11 @@ pub enum ScriptOp {
     FadeScreen {
         alpha_pct: u8,
         ticks: u16,
+        color: [u8; 3],
+    },
+    ScreenShake {
+        intensity_px: u8,
+        ticks: u16,
     },
     PortalEffect {
         ticks: u16,
@@ -83,6 +120,17 @@ pub enum ScriptOp {
     RemoveParty {
         character_id: String,
     },
+    SetPartyLeader {
+        character_id: String,
+    },
+    HealParty,
+    SetEra {
+        era_id: String,
+    },
+    TravelEra {
+        era_id: String,
+        spawn_id: Option<String>,
+    },
     StartBattle {
         encounter_id: String,
         enemies: Vec<String>,
@@ -91,8 +139,8 @@ pub enum ScriptOp {
         shop_id: String,
     },
     BoardVehicle,
-    IfFlag {
-        flag: String,
+    If {
+        condition: ScriptCondition,
         negated: bool,
         then_ops: Vec<ScriptOp>,
         else_ops: Vec<ScriptOp>,
@@ -215,15 +263,7 @@ fn parse_block(
                 Some(after) if after.starts_with(char::is_whitespace) => (true, after.trim()),
                 _ => (false, cond_trim),
             };
-            let (fn_name, args) = parse_call(line_no, call_expr)?;
-            if fn_name != "flag" || args.len() != 1 {
-                return Err(ScriptError::Syntax {
-                    line: line_no,
-                    message: "only `if flag(\"name\") {` and `if not flag(\"name\") {` conditions are supported"
-                        .to_string(),
-                });
-            }
-            let flag = unquote(line_no, args[0])?;
+            let condition = parse_condition(line_no, call_expr)?;
             *cursor += 1;
             let (then_ops, has_else) = parse_block(lines, cursor, true)?;
             let else_ops = if has_else {
@@ -238,11 +278,35 @@ fn parse_block(
             } else {
                 Vec::new()
             };
-            ops.push(ScriptOp::IfFlag {
-                flag,
+            ops.push(ScriptOp::If {
+                condition,
                 negated,
                 then_ops,
                 else_ops,
+            });
+            continue;
+        }
+
+        if let Some(choice_rest) = line.strip_prefix("choice")
+            && choice_rest.trim_start().starts_with('(')
+        {
+            let header = line.strip_suffix('{').ok_or_else(|| ScriptError::Syntax {
+                line: line_no,
+                message: "`choice` block header must end with `{`".to_string(),
+            })?;
+            let (fn_name, args) = parse_call(line_no, header.trim())?;
+            if fn_name != "choice" || args.len() != 1 {
+                return Err(ScriptError::Syntax {
+                    line: line_no,
+                    message: "`choice` expects exactly 1 dialogue_id string argument".to_string(),
+                });
+            }
+            let dialogue_id = unquote(line_no, args[0])?;
+            *cursor += 1;
+            let options = parse_choice_block(lines, cursor, line_no)?;
+            ops.push(ScriptOp::Choice {
+                dialogue_id,
+                options,
             });
             continue;
         }
@@ -255,6 +319,118 @@ fn parse_block(
     Err(ScriptError::Syntax {
         line: lines.last().map_or(1, |(n, _)| *n),
         message: "unclosed block: expected `}`".to_string(),
+    })
+}
+
+fn parse_condition(line_no: usize, call_expr: &str) -> Result<ScriptCondition, ScriptError> {
+    let (fn_name, args) = parse_call(line_no, call_expr)?;
+    match fn_name {
+        "flag" => {
+            expect_argc(line_no, fn_name, &args, 1)?;
+            Ok(ScriptCondition::Flag(unquote(line_no, args[0])?))
+        }
+        "has_item" => {
+            expect_argc_range(line_no, fn_name, &args, 1, 2)?;
+            let item_id = unquote(line_no, args[0])?;
+            let min_count = match args.get(1) {
+                Some(&tok) => {
+                    let count = parse_u16(line_no, "min_count", tok)?;
+                    if count == 0 {
+                        return Err(ScriptError::Syntax {
+                            line: line_no,
+                            message: "`has_item` min_count must be >= 1".to_string(),
+                        });
+                    }
+                    count
+                }
+                None => 1,
+            };
+            Ok(ScriptCondition::HasItem { item_id, min_count })
+        }
+        "in_party" => {
+            expect_argc(line_no, fn_name, &args, 1)?;
+            Ok(ScriptCondition::InParty(unquote(line_no, args[0])?))
+        }
+        "has_gold" => {
+            expect_argc(line_no, fn_name, &args, 1)?;
+            Ok(ScriptCondition::HasGold(parse_u32(
+                line_no,
+                "gold amount",
+                args[0],
+            )?))
+        }
+        "era" => {
+            expect_argc(line_no, fn_name, &args, 1)?;
+            Ok(ScriptCondition::Era(unquote(line_no, args[0])?))
+        }
+        _ => Err(ScriptError::Syntax {
+            line: line_no,
+            message: format!(
+                "unsupported `if` condition `{fn_name}`; expected `flag`, `has_item`, `in_party`, `has_gold`, or `era`"
+            ),
+        }),
+    }
+}
+
+fn parse_choice_block(
+    lines: &[(usize, &str)],
+    cursor: &mut usize,
+    choice_line_no: usize,
+) -> Result<Vec<ScriptChoiceOption>, ScriptError> {
+    let mut options = Vec::new();
+    while *cursor < lines.len() {
+        let (line_no, line) = lines[*cursor];
+        if line == "}" {
+            *cursor += 1;
+            if !(2..=8).contains(&options.len()) {
+                return Err(ScriptError::Syntax {
+                    line: choice_line_no,
+                    message: format!(
+                        "`choice` block requires 2..=8 `option(...)` branches, got {}",
+                        options.len()
+                    ),
+                });
+            }
+            return Ok(options);
+        }
+        if line == "} else {" {
+            return Err(ScriptError::Syntax {
+                line: line_no,
+                message: "unexpected `} else {` inside `choice` block".to_string(),
+            });
+        }
+        let header = line.strip_suffix('{').ok_or_else(|| ScriptError::Syntax {
+            line: line_no,
+            message: format!("expected `option(\"label\") {{` inside `choice` block, got `{line}`"),
+        })?;
+        let (fn_name, args) = parse_call(line_no, header.trim())?;
+        if fn_name != "option" || args.len() != 1 {
+            return Err(ScriptError::Syntax {
+                line: line_no,
+                message: "expected `option(\"label\") {` inside `choice` block".to_string(),
+            });
+        }
+        let label = unquote(line_no, args[0])?;
+        if label.trim().is_empty() {
+            return Err(ScriptError::Syntax {
+                line: line_no,
+                message: "`option` label must not be empty".to_string(),
+            });
+        }
+        *cursor += 1;
+        let (ops, closed_with_else) = parse_block(lines, cursor, false)?;
+        if closed_with_else {
+            return Err(ScriptError::Syntax {
+                line: lines[*cursor - 1].0,
+                message: "unexpected `else` at `option` block boundary".to_string(),
+            });
+        }
+        options.push(ScriptChoiceOption { label, ops });
+    }
+
+    Err(ScriptError::Syntax {
+        line: lines.last().map_or(choice_line_no, |(n, _)| *n),
+        message: "unclosed `choice` block: expected `}`".to_string(),
     })
 }
 
@@ -281,6 +457,25 @@ fn parse_statement(line_no: usize, line: &str) -> Result<ScriptOp, ScriptError> 
                 count: parse_u16(line_no, "item count", args[1])?,
             })
         }
+        "take_item" => {
+            expect_argc(line_no, name, &args, 2)?;
+            Ok(ScriptOp::TakeItem {
+                item_id: unquote(line_no, args[0])?,
+                count: parse_u16(line_no, "item count", args[1])?,
+            })
+        }
+        "give_gold" => {
+            expect_argc(line_no, name, &args, 1)?;
+            Ok(ScriptOp::GiveGold {
+                amount: parse_u32(line_no, "gold amount", args[0])?,
+            })
+        }
+        "take_gold" => {
+            expect_argc(line_no, name, &args, 1)?;
+            Ok(ScriptOp::TakeGold {
+                amount: parse_u32(line_no, "gold amount", args[0])?,
+            })
+        }
         "warp" => {
             expect_argc(line_no, name, &args, 2)?;
             Ok(ScriptOp::Warp {
@@ -293,6 +488,10 @@ fn parse_statement(line_no: usize, line: &str) -> Result<ScriptOp, ScriptError> 
             Ok(ScriptOp::PlayMusic {
                 track_id: unquote(line_no, args[0])?,
             })
+        }
+        "stop_music" => {
+            expect_argc(line_no, name, &args, 0)?;
+            Ok(ScriptOp::StopMusic)
         }
         "play_sfx" => {
             expect_argc(line_no, name, &args, 1)?;
@@ -358,19 +557,42 @@ fn parse_statement(line_no: usize, line: &str) -> Result<ScriptOp, ScriptError> 
             })
         }
         "fade_screen" => {
-            expect_argc(line_no, name, &args, 2)?;
-            let alpha_pct = args[0].parse::<u8>().map_err(|_| ScriptError::Syntax {
-                line: line_no,
-                message: format!("invalid alpha percentage `{}`", args[0]),
-            })?;
+            if args.len() != 2 && args.len() != 5 {
+                return Err(ScriptError::Syntax {
+                    line: line_no,
+                    message: format!(
+                        "`fade_screen` expects 2 or 5 argument(s), got {}",
+                        args.len()
+                    ),
+                });
+            }
+            let alpha_pct = parse_u8(line_no, "fade alpha percentage", args[0])?;
             if alpha_pct > 100 {
                 return Err(ScriptError::Syntax {
                     line: line_no,
                     message: format!("fade alpha percentage `{alpha_pct}` exceeds 100"),
                 });
             }
+            let ticks = parse_u16(line_no, "ticks", args[1])?;
+            let color = if args.len() == 5 {
+                [
+                    parse_u8(line_no, "fade red channel", args[2])?,
+                    parse_u8(line_no, "fade green channel", args[3])?,
+                    parse_u8(line_no, "fade blue channel", args[4])?,
+                ]
+            } else {
+                [0, 0, 0]
+            };
             Ok(ScriptOp::FadeScreen {
                 alpha_pct,
+                ticks,
+                color,
+            })
+        }
+        "screen_shake" => {
+            expect_argc(line_no, name, &args, 2)?;
+            Ok(ScriptOp::ScreenShake {
+                intensity_px: parse_u8(line_no, "shake intensity_px", args[0])?,
                 ticks: parse_u16(line_no, "ticks", args[1])?,
             })
         }
@@ -391,6 +613,31 @@ fn parse_statement(line_no: usize, line: &str) -> Result<ScriptOp, ScriptError> 
             Ok(ScriptOp::RemoveParty {
                 character_id: unquote(line_no, args[0])?,
             })
+        }
+        "set_party_leader" => {
+            expect_argc(line_no, name, &args, 1)?;
+            Ok(ScriptOp::SetPartyLeader {
+                character_id: unquote(line_no, args[0])?,
+            })
+        }
+        "heal_party" => {
+            expect_argc(line_no, name, &args, 0)?;
+            Ok(ScriptOp::HealParty)
+        }
+        "set_era" => {
+            expect_argc(line_no, name, &args, 1)?;
+            Ok(ScriptOp::SetEra {
+                era_id: unquote(line_no, args[0])?,
+            })
+        }
+        "travel_era" => {
+            expect_argc_range(line_no, name, &args, 1, 2)?;
+            let era_id = unquote(line_no, args[0])?;
+            let spawn_id = match args.get(1) {
+                Some(&tok) => Some(unquote(line_no, tok)?),
+                None => None,
+            };
+            Ok(ScriptOp::TravelEra { era_id, spawn_id })
         }
         "start_battle" => {
             expect_argc_range(line_no, name, &args, 2, 5)?;
@@ -458,8 +705,22 @@ fn expect_argc_range(
     Ok(())
 }
 
+fn parse_u8(line_no: usize, label: &str, token: &str) -> Result<u8, ScriptError> {
+    token.parse::<u8>().map_err(|_| ScriptError::Syntax {
+        line: line_no,
+        message: format!("invalid {label} `{token}`"),
+    })
+}
+
 fn parse_u16(line_no: usize, label: &str, token: &str) -> Result<u16, ScriptError> {
     token.parse::<u16>().map_err(|_| ScriptError::Syntax {
+        line: line_no,
+        message: format!("invalid {label} `{token}`"),
+    })
+}
+
+fn parse_u32(line_no: usize, label: &str, token: &str) -> Result<u32, ScriptError> {
+    token.parse::<u32>().map_err(|_| ScriptError::Syntax {
         line: line_no,
         message: format!("invalid {label} `{token}`"),
     })
@@ -587,7 +848,14 @@ mod tests {
             .handler(&ScriptHandlerKind::Activate, "clockmaker")
             .expect("activate handler");
         assert_eq!(ops.len(), 1);
-        assert!(matches!(ops[0], ScriptOp::IfFlag { negated: false, .. }));
+        assert!(matches!(
+            ops[0],
+            ScriptOp::If {
+                condition: ScriptCondition::Flag(_),
+                negated: false,
+                ..
+            }
+        ));
     }
 
     #[test]
@@ -627,7 +895,14 @@ mod tests {
         let touch = program
             .handler(&ScriptHandlerKind::Touch, "welcome_mat")
             .expect("touch handler");
-        assert!(matches!(touch[0], ScriptOp::IfFlag { negated: true, .. }));
+        assert!(matches!(
+            touch[0],
+            ScriptOp::If {
+                condition: ScriptCondition::Flag(_),
+                negated: true,
+                ..
+            }
+        ));
 
         let act = program
             .handler(&ScriptHandlerKind::Activate, "tinkerer")
@@ -680,7 +955,8 @@ mod tests {
                 ScriptOp::PortalEffect { ticks: 45 },
                 ScriptOp::FadeScreen {
                     alpha_pct: 100,
-                    ticks: 15
+                    ticks: 15,
+                    color: [0, 0, 0],
                 },
                 ScriptOp::Wait { ticks: 10 },
                 ScriptOp::StartBattle {
@@ -746,5 +1022,206 @@ mod tests {
                 say("hello")
         "#;
         assert!(ScriptProgram::parse(unclosed).is_err());
+
+        let one_option = r#"
+            handler activate("npc") {
+                choice("prompt") {
+                    option("Only one") {
+                        say("a")
+                    }
+                }
+            }
+        "#;
+        let one_err = ScriptProgram::parse(one_option).expect_err("1 option must fail");
+        assert!(one_err.to_string().contains("requires 2..=8"), "{one_err}");
+
+        let nine_body: String = (1..=9)
+            .map(|i| format!("option(\"{i}\") {{\n say(\"a\")\n}}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let nine_options =
+            format!("handler activate(\"npc\") {{\n choice(\"prompt\") {{\n{nine_body}\n}}\n}}");
+        let nine_err = ScriptProgram::parse(&nine_options).expect_err("9 options must fail");
+        assert!(
+            nine_err.to_string().contains("requires 2..=8"),
+            "{nine_err}"
+        );
+
+        let empty_option_label = r#"
+            handler activate("npc") {
+                choice("prompt") {
+                    option("   ") {
+                        say("a")
+                    }
+                    option("No") {
+                        say("b")
+                    }
+                }
+            }
+        "#;
+        let empty_err =
+            ScriptProgram::parse(empty_option_label).expect_err("empty label must fail");
+        assert!(
+            empty_err.to_string().contains("must not be empty"),
+            "{empty_err}"
+        );
+
+        let bad_fade_argc = r#"
+            handler activate("npc") {
+                fade_screen(100, 10, 255)
+            }
+        "#;
+        let fade_err = ScriptProgram::parse(bad_fade_argc).expect_err("bad fade argc must fail");
+        assert!(
+            fade_err.to_string().contains("expects 2 or 5"),
+            "{fade_err}"
+        );
+
+        let zero_has_item = r#"
+            handler activate("npc") {
+                if has_item("item.tonic", 0) {
+                    say("a")
+                }
+            }
+        "#;
+        let item_err = ScriptProgram::parse(zero_has_item).expect_err("zero has_item must fail");
+        assert!(
+            item_err.to_string().contains("min_count must be >= 1"),
+            "{item_err}"
+        );
+
+        let unknown_cond = r#"
+            handler activate("npc") {
+                if unknown_pred("x") {
+                    say("a")
+                }
+            }
+        "#;
+        let cond_err = ScriptProgram::parse(unknown_cond).expect_err("unknown condition must fail");
+        assert!(
+            cond_err.to_string().contains("unsupported `if` condition"),
+            "{cond_err}"
+        );
+    }
+
+    #[test]
+    fn parses_campaign_choices_conditions_economy_shake_and_era_commands() {
+        let src = r#"
+            handler activate("chronokeeper") {
+                if era("era.clockwork_present") {
+                    stop_music()
+                    fade_screen(80, 12, 240, 248, 255)
+                    screen_shake(4, 24)
+                    choice("keeper.menu") {
+                        option("Rest at inn (10 GP)") {
+                            if has_gold(10) {
+                                take_gold(10)
+                                heal_party()
+                            } else {
+                                say("keeper.broke")
+                            }
+                        }
+                        option("Pass brass key") {
+                            if has_item("item.brass_key", 1) {
+                                take_item("item.brass_key", 1)
+                                give_gold(50)
+                            }
+                        }
+                        option("Send Kael ahead") {
+                            if not in_party("hero.warden") {
+                                add_party("hero.warden")
+                            }
+                            set_party_leader("hero.warden")
+                            set_era("era.aether_horizon")
+                            travel_era("era.aether_horizon", "skyward_isle")
+                        }
+                    }
+                }
+            }
+        "#;
+
+        let program = ScriptProgram::parse(src).expect("valid campaign script");
+        let ops = program
+            .handler(&ScriptHandlerKind::Activate, "chronokeeper")
+            .expect("chronokeeper handler");
+        assert_eq!(ops.len(), 1);
+        let ScriptOp::If {
+            condition: ScriptCondition::Era(era_id),
+            negated: false,
+            then_ops,
+            else_ops,
+        } = &ops[0]
+        else {
+            panic!("expected outer era if");
+        };
+        assert_eq!(era_id, "era.clockwork_present");
+        assert!(else_ops.is_empty());
+        assert_eq!(then_ops[0], ScriptOp::StopMusic);
+        assert_eq!(
+            then_ops[1],
+            ScriptOp::FadeScreen {
+                alpha_pct: 80,
+                ticks: 12,
+                color: [240, 248, 255],
+            }
+        );
+        assert_eq!(
+            then_ops[2],
+            ScriptOp::ScreenShake {
+                intensity_px: 4,
+                ticks: 24,
+            }
+        );
+        let ScriptOp::Choice {
+            dialogue_id,
+            options,
+        } = &then_ops[3]
+        else {
+            panic!("expected choice op");
+        };
+        assert_eq!(dialogue_id, "keeper.menu");
+        assert_eq!(options.len(), 3);
+        assert_eq!(options[0].label, "Rest at inn (10 GP)");
+        assert_eq!(options[1].label, "Pass brass key");
+        assert_eq!(options[2].label, "Send Kael ahead");
+        assert!(matches!(
+            &options[0].ops[0],
+            ScriptOp::If {
+                condition: ScriptCondition::HasGold(10),
+                then_ops,
+                ..
+            } if then_ops == &[ScriptOp::TakeGold { amount: 10 }, ScriptOp::HealParty]
+        ));
+        assert!(matches!(
+            &options[1].ops[0],
+            ScriptOp::If {
+                condition: ScriptCondition::HasItem { item_id, min_count: 1 },
+                then_ops,
+                ..
+            } if item_id == "item.brass_key"
+                && then_ops == &[
+                    ScriptOp::TakeItem { item_id: "item.brass_key".to_string(), count: 1 },
+                    ScriptOp::GiveGold { amount: 50 },
+                ]
+        ));
+        assert_eq!(
+            options[2].ops[1],
+            ScriptOp::SetPartyLeader {
+                character_id: "hero.warden".to_string()
+            }
+        );
+        assert_eq!(
+            options[2].ops[2],
+            ScriptOp::SetEra {
+                era_id: "era.aether_horizon".to_string()
+            }
+        );
+        assert_eq!(
+            options[2].ops[3],
+            ScriptOp::TravelEra {
+                era_id: "era.aether_horizon".to_string(),
+                spawn_id: Some("skyward_isle".to_string()),
+            }
+        );
     }
 }

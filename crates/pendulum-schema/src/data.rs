@@ -399,3 +399,19 @@ pub struct ShopDef {
     #[serde(default)]
     pub items: Vec<String>,
 }
+
+/// Time-era / campaign-chapter definition (`data/eras.json`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct EraDef {
+    pub name: String,
+    #[serde(default)]
+    pub year_label: String,
+    pub overworld_map: String,
+    #[serde(default)]
+    pub default_spawn: Option<String>,
+    /// Optional flag that must be true before the player can time-jump directly to this era.
+    #[serde(default)]
+    pub unlock_flag: Option<String>,
+    #[serde(default)]
+    pub sort_order: i32,
+}

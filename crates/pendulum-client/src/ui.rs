@@ -1,5 +1,6 @@
 use bevy::prelude::*;
 use pendulum_audio::AudioRouter;
+use pendulum_core::{ActiveChoice, ActiveDialogue, WorldSim};
 use pendulum_schema::FontStyle;
 
 use crate::launcher::{LauncherInputSet, LauncherState};
@@ -190,14 +191,32 @@ fn sync_status_banner(
     let Ok((mut text, mut font)) = banner_q.single_mut() else {
         return;
     };
-    let map = sim_res.sim.current_map();
+    text.0 = format_status_banner(&sim_res.sim);
+    font.font_size = match settings.settings.graphics.font_style {
+        FontStyle::ClassicPixel => FontSize::Px(13.0),
+        FontStyle::ModernHd => FontSize::Px(15.0),
+    };
+}
+
+fn format_status_banner(sim: &WorldSim) -> String {
+    let map = sim.current_map();
     let map_name = &map.name;
-    let packs = sim_res.sim.db().pack_ids.join(" -> ");
-    let keys_held = sim_res.sim.item_count("item.brass_key");
-    let gold = sim_res.sim.gold();
-    let action_hint = if sim_res.sim.is_mode7_flight_active() {
+    let packs = sim.db().pack_ids.join(" -> ");
+    let keys_held = sim.item_count("item.brass_key");
+    let gold = sim.gold();
+    let era_segment = sim
+        .current_era_def()
+        .map(|era| {
+            if era.year_label.is_empty() {
+                format!("{}  |  ", era.name)
+            } else {
+                format!("{} ({})  |  ", era.name, era.year_label)
+            }
+        })
+        .unwrap_or_default();
+    let action_hint = if sim.is_mode7_flight_active() {
         "[Arrows] Steer/Fly  [Z/X] Land  [Esc] Options  [F2] Launcher".to_string()
-    } else if sim_res.sim.can_board_overworld_vehicle() {
+    } else if sim.can_board_overworld_vehicle() {
         let craft = map
             .mode7
             .as_ref()
@@ -207,13 +226,35 @@ fn sync_status_banner(
     } else {
         "[WASD/Arrows] Move  [Z/Enter] Act  [Tab] Menu  [Esc] Options  [F2] Launcher".to_string()
     };
-    text.0 = format!(
-        "{map_name}  |  Packs: {packs}  |  GP: {gold}  |  Keys: {keys_held}  |  {action_hint}"
-    );
-    font.font_size = match settings.settings.graphics.font_style {
-        FontStyle::ClassicPixel => FontSize::Px(13.0),
-        FontStyle::ModernHd => FontSize::Px(15.0),
-    };
+    format!(
+        "{era_segment}{map_name}  |  Packs: {packs}  |  GP: {gold}  |  Keys: {keys_held}  |  {action_hint}"
+    )
+}
+
+fn format_dialogue_text(dialogue: &ActiveDialogue, confirm_label: &str) -> (String, String) {
+    (
+        dialogue.speaker.clone().unwrap_or_default(),
+        format!(
+            "{}\n\n[Confirm / {confirm_label} to continue]",
+            dialogue.lines.join("\n")
+        ),
+    )
+}
+
+fn format_choice_text(choice: &ActiveChoice, confirm_label: &str) -> (String, String) {
+    let mut lines = choice.lines.clone();
+    if !lines.is_empty() {
+        lines.push(String::new());
+    }
+    for (idx, option) in choice.options.iter().enumerate() {
+        let marker = if idx == choice.selected { ">" } else { " " };
+        lines.push(format!("{marker} {option}"));
+    }
+    lines.push(String::new());
+    lines.push(format!(
+        "[Up/Down] Choose   [Confirm / {confirm_label}] Select"
+    ));
+    (choice.speaker.clone().unwrap_or_default(), lines.join("\n"))
 }
 
 type DialogueSpeakerQuery<'w, 's> = Query<
@@ -239,7 +280,12 @@ fn sync_dialogue_panel(
     let Ok(mut vis) = panel_q.single_mut() else {
         return;
     };
-    let Some(dialogue) = sim_res.sim.active_dialogue() else {
+    let confirm_label = settings.settings.input.glyphs.label();
+    let (speaker, body) = if let Some(choice) = sim_res.sim.active_choice() {
+        format_choice_text(choice, confirm_label)
+    } else if let Some(dialogue) = sim_res.sim.active_dialogue() {
+        format_dialogue_text(dialogue, confirm_label)
+    } else {
         *vis = Visibility::Hidden;
         return;
     };
@@ -251,15 +297,11 @@ fn sync_dialogue_panel(
     };
 
     if let Ok((mut text, mut font)) = speaker_q.single_mut() {
-        text.0 = dialogue.speaker.clone().unwrap_or_default();
+        text.0 = speaker;
         font.font_size = FontSize::Px(speaker_size);
     }
     if let Ok((mut text, mut font)) = body_q.single_mut() {
-        text.0 = format!(
-            "{}\n\n[Confirm / {} to continue]",
-            dialogue.lines.join("\n"),
-            settings.settings.input.glyphs.label()
-        );
+        text.0 = body;
         font.font_size = FontSize::Px(body_size);
     }
 }
@@ -307,5 +349,53 @@ fn sync_settings_overlay(
             gains.sfx * 100.0,
             gains.ambient * 100.0
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use pendulum_core::ContentStack;
+
+    use super::*;
+
+    #[test]
+    fn formats_choice_dialogue_and_era_status_banner() {
+        let pack = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join("packs/sandbox");
+        let db = ContentStack::mount([&pack])
+            .expect("mount sandbox")
+            .load_database()
+            .expect("load sandbox");
+        let sim = WorldSim::new(db).expect("boot sandbox sim");
+
+        let banner = format_status_banner(&sim);
+        assert!(banner.contains("Clockwork Present (1000 C.E.)"), "{banner}");
+        assert!(banner.contains("Clockwork Square"), "{banner}");
+
+        let dialogue = ActiveDialogue {
+            dialogue_id: "dlg.test".to_string(),
+            speaker: Some("Guide".to_string()),
+            lines: vec!["Line one".to_string(), "Line two".to_string()],
+        };
+        let (spk, body) = format_dialogue_text(&dialogue, "Nintendo");
+        assert_eq!(spk, "Guide");
+        assert!(body.contains("Line one\nLine two"));
+        assert!(body.contains("Nintendo"));
+
+        let choice = ActiveChoice {
+            dialogue_id: "choice.test".to_string(),
+            speaker: Some("Chronokeeper".to_string()),
+            lines: vec!["Choose a path:".to_string()],
+            options: vec!["Rest at inn".to_string(), "Depart".to_string()],
+            selected: 1,
+        };
+        let (cspk, cbody) = format_choice_text(&choice, "Xbox");
+        assert_eq!(cspk, "Chronokeeper");
+        assert!(cbody.contains("  Rest at inn\n> Depart"), "{cbody}");
+        assert!(cbody.contains("[Up/Down] Choose"), "{cbody}");
+        assert!(cbody.contains("Xbox"), "{cbody}");
     }
 }

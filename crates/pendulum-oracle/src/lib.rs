@@ -490,6 +490,7 @@ mod tests {
                 height: 6,
                 tile_size: 16,
                 kind: pendulum_schema::MapKind::Interior,
+                era: None,
                 mode7: None,
                 tileset: None,
                 palette: None,

@@ -18,6 +18,13 @@
         "type": "boolean"
       }
     },
+    "era": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "default": null
+    },
     "exits": {
       "type": "array",
       "default": [],

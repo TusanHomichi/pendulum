@@ -1,0 +1,17 @@
+{
+  "era.clockwork_present": {
+    "name": "Clockwork Present",
+    "year_label": "1000 C.E.",
+    "overworld_map": "clockwork_overworld",
+    "default_spawn": "from_square",
+    "sort_order": 1
+  },
+  "era.aether_horizon": {
+    "name": "Aether Horizon",
+    "year_label": "2300 C.E.",
+    "overworld_map": "clockwork_overworld",
+    "default_spawn": "skyward_isle",
+    "unlock_flag": "portal_activated",
+    "sort_order": 2
+  }
+}
