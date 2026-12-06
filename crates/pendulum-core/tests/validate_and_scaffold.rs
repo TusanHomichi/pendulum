@@ -2,12 +2,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use pendulum_schema::MapDef;
-
-use crate::{
-    ContentStack, DiagnosticSeverity, InputFrame, ScaffoldError, ScaffoldOptions, WorldSim,
-    map_def_to_tiled, scaffold_pack, tiled_to_map_def, validate_packs, vscode_settings_json,
+use pendulum_core::{
+    ContentStack, DiagnosticSeverity, InputFrame, ScaffoldError, ScaffoldOptions, ScriptProgram,
+    WorldSim, map_def_to_tiled, scaffold_pack, tiled_to_map_def, validate_packs,
+    vscode_settings_json,
 };
+use pendulum_schema::MapDef;
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -506,4 +506,30 @@ fn validate_packs_shadows_overridden_files_and_flags_duplicate_ids_and_table_typ
 
     let _ = fs::remove_dir_all(&base_dir);
     let _ = fs::remove_dir_all(&overlay_dir);
+}
+
+#[test]
+fn script_parse_with_diagnostics_reports_multiple_errors_and_suggestions() {
+    let source = concat!(
+        "handler activate(\"guide\") {\n",
+        "  sayy(\"étoile\")\n",
+        "  move_actor(\"héro\", bad_x, 2)\n",
+        "}\n",
+    );
+
+    let (program, diags) =
+        ScriptProgram::parse_with_diagnostics(source, Some(Path::new("demo.script")));
+    assert!(program.is_none());
+    assert_eq!(diags.len(), 2, "expected 2 errors, got: {diags:#?}");
+
+    assert_eq!(diags[0].code, "script.unknown_command");
+    assert_eq!(diags[0].line, Some(2));
+    assert_eq!(diags[0].column, Some(3));
+    assert_eq!(diags[0].suggestion.as_deref(), Some("did you mean `say`?"));
+    assert!(diags[0].format_human().contains("demo.script:2:3"));
+
+    assert_eq!(diags[1].line, Some(3));
+    assert_eq!(diags[1].column, Some(22));
+    assert_eq!(diags[1].span_len, 5);
+    assert!(diags[1].format_human().contains("demo.script:3:22"));
 }

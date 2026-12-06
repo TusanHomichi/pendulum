@@ -1,8 +1,6 @@
 mod maps;
 mod script_refs;
 mod tables;
-#[cfg(test)]
-mod tests;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
