@@ -47,7 +47,7 @@ impl BattleState {
             EnemyPhaseTrigger::OnDefeat => !enemy.is_alive(),
             EnemyPhaseTrigger::HpAtOrBelowPct { pct } => {
                 enemy.is_alive()
-                    && enemy.hp.saturating_mul(100) <= enemy.max_hp.saturating_mul(u32::from(*pct))
+                    && u64::from(enemy.hp) * 100 <= u64::from(enemy.max_hp) * u64::from(*pct)
             }
             EnemyPhaseTrigger::AfterTurns { turns } => {
                 enemy.is_alive() && enemy.ai_turns_taken >= *turns
@@ -684,5 +684,43 @@ mod tests {
             sim.active_dialogue().expect("victory dialogue").dialogue_id,
             "sovereign.victory"
         );
+    }
+
+    #[test]
+    fn hp_threshold_does_not_overflow_for_large_u32_hp() {
+        let mut db = sandbox_db();
+        let mut giant = base_enemy("GiantBoss", 100_000_000, 10, 10, 1);
+        giant.phase_transitions.push(EnemyPhaseTransition {
+            trigger: EnemyPhaseTrigger::HpAtOrBelowPct { pct: 50 },
+            next_enemy_id: "enemy.shifted".to_string(),
+            banner: "Overdrive!".to_string(),
+            spawn_enemies: Vec::new(),
+            music: None,
+            hdma_effect: None,
+            heal_to_full: false,
+            clear_statuses: true,
+            shake_intensity_px: 0,
+        });
+        let shifted = base_enemy("GiantShifted", 100_000_000, 10, 10, 1);
+        db.enemies.insert("enemy.giant".to_string(), giant);
+        db.enemies.insert("enemy.shifted".to_string(), shifted);
+
+        let mut battle = start_custom_battle(&db, &["enemy.giant"]);
+        let mut sfx = Vec::new();
+        assert!(
+            !battle.evaluate_boss_phase_transitions(&db, &mut sfx),
+            "full 100,000,000 HP must not trigger a 50% threshold"
+        );
+        battle.enemies[0].hp = 60_000_000;
+        assert!(
+            !battle.evaluate_boss_phase_transitions(&db, &mut sfx),
+            "60,000,000 / 100,000,000 HP (60%) must not trigger a 50% threshold"
+        );
+        battle.enemies[0].hp = 50_000_000;
+        assert!(
+            battle.evaluate_boss_phase_transitions(&db, &mut sfx),
+            "exact 50,000,000 / 100,000,000 HP (50%) must trigger transition"
+        );
+        assert_eq!(battle.enemies[0].def_id, "enemy.shifted");
     }
 }
