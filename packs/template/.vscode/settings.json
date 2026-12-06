@@ -1,0 +1,94 @@
+{
+  "json.schemas": [
+    {
+      "fileMatch": [
+        "/pack.json"
+      ],
+      "url": "../../schemas/pack.schema.json"
+    },
+    {
+      "fileMatch": [
+        "/maps/*.json"
+      ],
+      "url": "../../schemas/map.schema.json"
+    },
+    {
+      "fileMatch": [
+        "/assets/palettes/*.json"
+      ],
+      "url": "../../schemas/palette.schema.json"
+    },
+    {
+      "fileMatch": [
+        "/assets/sprites/*.anim.json"
+      ],
+      "url": "../../schemas/sprite_anim.schema.json"
+    },
+    {
+      "fileMatch": [
+        "/data/characters.json"
+      ],
+      "url": "../../schemas/characters.schema.json"
+    },
+    {
+      "fileMatch": [
+        "/data/enemies.json"
+      ],
+      "url": "../../schemas/enemies.schema.json"
+    },
+    {
+      "fileMatch": [
+        "/data/enemy_ai.json"
+      ],
+      "url": "../../schemas/enemy_ai.schema.json"
+    },
+    {
+      "fileMatch": [
+        "/data/techs.json"
+      ],
+      "url": "../../schemas/techs.schema.json"
+    },
+    {
+      "fileMatch": [
+        "/data/items.json"
+      ],
+      "url": "../../schemas/items.schema.json"
+    },
+    {
+      "fileMatch": [
+        "/data/shops.json"
+      ],
+      "url": "../../schemas/shops.schema.json"
+    },
+    {
+      "fileMatch": [
+        "/data/eras.json"
+      ],
+      "url": "../../schemas/eras.schema.json"
+    },
+    {
+      "fileMatch": [
+        "/data/minigames.json"
+      ],
+      "url": "../../schemas/minigames.schema.json"
+    },
+    {
+      "fileMatch": [
+        "/data/endings.json"
+      ],
+      "url": "../../schemas/endings.schema.json"
+    },
+    {
+      "fileMatch": [
+        "/data/flags.json"
+      ],
+      "url": "../../schemas/flags.schema.json"
+    },
+    {
+      "fileMatch": [
+        "/data/dialogue/*.json"
+      ],
+      "url": "../../schemas/dialogue.schema.json"
+    }
+  ]
+}

@@ -25,6 +25,8 @@ settings.json
 # Editor files.
 .idea/
 .vscode/
+!/packs/template/.vscode/
+!/packs/template/.vscode/settings.json
 *.swp
 *~
 .DS_Store

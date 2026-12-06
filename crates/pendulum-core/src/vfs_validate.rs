@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use pendulum_schema::{
     CharacterDef, EndingDef, EnemyAiAction, EnemyAiCondition, EnemyAiDef, EnemyDef,
@@ -9,6 +9,13 @@ use pendulum_schema::{
 use crate::script::{ScriptCondition, ScriptOp};
 use crate::sim::can_character_equip;
 use crate::vfs::ContentError;
+
+fn first_error(errors: Vec<ContentError>) -> Result<(), ContentError> {
+    match errors.into_iter().next() {
+        Some(err) => Err(err),
+        None => Ok(()),
+    }
+}
 
 pub(crate) fn validate_eras_and_maps(
     eras: &BTreeMap<String, EraDef>,
@@ -266,33 +273,7 @@ pub(crate) fn validate_database_tables(
     }
     validate_enemy_phases(enemies)?;
     for (ai_id, ai_def) in enemy_ai {
-        for rule in ai_def.turn_rules.iter().chain(ai_def.counter_rules.iter()) {
-            match rule.condition {
-                EnemyAiCondition::TurnModulo { every: 0, .. } => {
-                    return Err(ContentError::InvalidEnemyAi {
-                        ai_script: ai_id.clone(),
-                        reason: "turn_modulo.every must be >= 1".to_string(),
-                    });
-                }
-                EnemyAiCondition::HpBelowPct { pct } | EnemyAiCondition::HpAtOrAbovePct { pct }
-                    if pct > 100 =>
-                {
-                    return Err(ContentError::InvalidEnemyAi {
-                        ai_script: ai_id.clone(),
-                        reason: format!("HP percentage {pct} exceeds 100"),
-                    });
-                }
-                _ => {}
-            }
-            if let EnemyAiAction::ReviveMultipartPart { hp_pct, .. } = rule.action
-                && (hp_pct == 0 || hp_pct > 100)
-            {
-                return Err(ContentError::InvalidEnemyAi {
-                    ai_script: ai_id.clone(),
-                    reason: format!("revive_multipart_part hp_pct {hp_pct} must be in 1..=100"),
-                });
-            }
-        }
+        validate_single_enemy_ai(ai_id, ai_def)?;
     }
     for (shop_id, shop) in shops {
         for item_id in &shop.items {
@@ -307,49 +288,106 @@ pub(crate) fn validate_database_tables(
     Ok(())
 }
 
-fn validate_enemy_phases(enemies: &BTreeMap<String, EnemyDef>) -> Result<(), ContentError> {
-    for (enemy_id, enemy) in enemies {
-        let err = |reason: String| ContentError::InvalidEnemyPhase {
-            enemy: enemy_id.clone(),
-            reason,
-        };
-        for tr in &enemy.phase_transitions {
-            if tr.banner.trim().is_empty() {
-                return Err(err("phase transition banner must not be empty".to_string()));
+pub(crate) fn collect_enemy_ai_errors(ai_id: &str, ai_def: &EnemyAiDef) -> Vec<ContentError> {
+    let mut errors = Vec::new();
+    for rule in ai_def.turn_rules.iter().chain(ai_def.counter_rules.iter()) {
+        match rule.condition {
+            EnemyAiCondition::TurnModulo { every: 0, .. } => {
+                errors.push(ContentError::InvalidEnemyAi {
+                    ai_script: ai_id.to_string(),
+                    reason: "turn_modulo.every must be >= 1".to_string(),
+                });
             }
-            if tr.next_enemy_id == *enemy_id {
-                return Err(err(format!(
-                    "phase transition next_enemy_id '{enemy_id}' cannot self-loop"
-                )));
+            EnemyAiCondition::HpBelowPct { pct } | EnemyAiCondition::HpAtOrAbovePct { pct }
+                if pct > 100 =>
+            {
+                errors.push(ContentError::InvalidEnemyAi {
+                    ai_script: ai_id.to_string(),
+                    reason: format!("HP percentage {pct} exceeds 100"),
+                });
             }
-            if !enemies.contains_key(&tr.next_enemy_id) {
-                return Err(err(format!(
-                    "phase transition references missing next_enemy_id '{}'",
-                    tr.next_enemy_id
-                )));
-            }
-            for spawn_id in &tr.spawn_enemies {
-                if !enemies.contains_key(spawn_id) {
-                    return Err(err(format!(
-                        "phase transition references missing spawn enemy '{spawn_id}'"
-                    )));
-                }
-            }
-            match tr.trigger {
-                EnemyPhaseTrigger::HpAtOrBelowPct { pct } if !(1..=99).contains(&pct) => {
-                    return Err(err(format!("hp_at_or_below_pct {pct} must be in 1..=99")));
-                }
-                EnemyPhaseTrigger::AfterTurns { turns: 0 } => {
-                    return Err(err("after_turns must be >= 1".to_string()));
-                }
-                _ => {}
-            }
-            if let Some(hdma) = &tr.hdma_effect {
-                validate_hdma_config(&format!("enemy:{enemy_id}"), hdma)?;
-            }
+            _ => {}
+        }
+        if let EnemyAiAction::ReviveMultipartPart { hp_pct, .. } = rule.action
+            && (hp_pct == 0 || hp_pct > 100)
+        {
+            errors.push(ContentError::InvalidEnemyAi {
+                ai_script: ai_id.to_string(),
+                reason: format!("revive_multipart_part hp_pct {hp_pct} must be in 1..=100"),
+            });
         }
     }
+    errors
+}
 
+pub(crate) fn validate_single_enemy_ai(
+    ai_id: &str,
+    ai_def: &EnemyAiDef,
+) -> Result<(), ContentError> {
+    first_error(collect_enemy_ai_errors(ai_id, ai_def))
+}
+
+pub(crate) fn validate_phase_trigger(
+    enemy_id: &str,
+    trigger: &EnemyPhaseTrigger,
+) -> Result<(), ContentError> {
+    let err = |reason: String| ContentError::InvalidEnemyPhase {
+        enemy: enemy_id.to_string(),
+        reason,
+    };
+    match trigger {
+        EnemyPhaseTrigger::HpAtOrBelowPct { pct } if !(1..=99).contains(pct) => {
+            Err(err(format!("hp_at_or_below_pct {pct} must be in 1..=99")))
+        }
+        EnemyPhaseTrigger::AfterTurns { turns: 0 } => {
+            Err(err("after_turns must be >= 1".to_string()))
+        }
+        _ => Ok(()),
+    }
+}
+
+pub(crate) fn validate_single_enemy_phase_transitions(
+    enemy_id: &str,
+    enemy: &EnemyDef,
+    enemies: &BTreeMap<String, EnemyDef>,
+) -> Result<(), ContentError> {
+    let err = |reason: String| ContentError::InvalidEnemyPhase {
+        enemy: enemy_id.to_string(),
+        reason,
+    };
+    for tr in &enemy.phase_transitions {
+        if tr.banner.trim().is_empty() {
+            return Err(err("phase transition banner must not be empty".to_string()));
+        }
+        if tr.next_enemy_id == enemy_id {
+            return Err(err(format!(
+                "phase transition next_enemy_id '{enemy_id}' cannot self-loop"
+            )));
+        }
+        if !enemies.contains_key(&tr.next_enemy_id) {
+            return Err(err(format!(
+                "phase transition references missing next_enemy_id '{}'",
+                tr.next_enemy_id
+            )));
+        }
+        for spawn_id in &tr.spawn_enemies {
+            if !enemies.contains_key(spawn_id) {
+                return Err(err(format!(
+                    "phase transition references missing spawn enemy '{spawn_id}'"
+                )));
+            }
+        }
+        validate_phase_trigger(enemy_id, &tr.trigger)?;
+        if let Some(hdma) = &tr.hdma_effect {
+            validate_hdma_config(&format!("enemy:{enemy_id}"), hdma)?;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn collect_enemy_phase_cycle_errors(
+    enemies: &BTreeMap<String, EnemyDef>,
+) -> Vec<(String, ContentError)> {
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum Visit {
         Visiting,
@@ -359,116 +397,164 @@ fn validate_enemy_phases(enemies: &BTreeMap<String, EnemyDef>) -> Result<(), Con
         id: &str,
         enemies: &BTreeMap<String, EnemyDef>,
         state: &mut BTreeMap<String, Visit>,
-    ) -> Result<(), ContentError> {
+        reported: &mut BTreeSet<String>,
+        errors: &mut Vec<(String, ContentError)>,
+    ) {
         match state.get(id).copied() {
             Some(Visit::Visiting) => {
-                return Err(ContentError::InvalidEnemyPhase {
-                    enemy: id.to_string(),
-                    reason: format!("phase_transitions graph contains a cycle involving '{id}'"),
-                });
+                if reported.insert(id.to_string()) {
+                    errors.push((
+                        id.to_string(),
+                        ContentError::InvalidEnemyPhase {
+                            enemy: id.to_string(),
+                            reason: format!(
+                                "phase_transitions graph contains a cycle involving '{id}'"
+                            ),
+                        },
+                    ));
+                }
+                return;
             }
-            Some(Visit::Visited) => return Ok(()),
+            Some(Visit::Visited) => return,
             None => {}
         }
         state.insert(id.to_string(), Visit::Visiting);
         if let Some(enemy) = enemies.get(id) {
             for tr in &enemy.phase_transitions {
-                dfs_cycle(&tr.next_enemy_id, enemies, state)?;
+                dfs_cycle(&tr.next_enemy_id, enemies, state, reported, errors);
             }
         }
         state.insert(id.to_string(), Visit::Visited);
-        Ok(())
     }
 
     let mut visit_state = BTreeMap::new();
+    let mut reported = BTreeSet::new();
+    let mut errors = Vec::new();
     for enemy_id in enemies.keys() {
-        dfs_cycle(enemy_id, enemies, &mut visit_state)?;
+        dfs_cycle(
+            enemy_id,
+            enemies,
+            &mut visit_state,
+            &mut reported,
+            &mut errors,
+        );
     }
-    Ok(())
+    errors
+}
+
+pub(crate) fn validate_enemy_phase_cycles(
+    enemies: &BTreeMap<String, EnemyDef>,
+) -> Result<(), ContentError> {
+    first_error(
+        collect_enemy_phase_cycle_errors(enemies)
+            .into_iter()
+            .map(|(_, err)| err)
+            .collect(),
+    )
+}
+
+fn validate_enemy_phases(enemies: &BTreeMap<String, EnemyDef>) -> Result<(), ContentError> {
+    for (enemy_id, enemy) in enemies {
+        validate_single_enemy_phase_transitions(enemy_id, enemy, enemies)?;
+    }
+    validate_enemy_phase_cycles(enemies)
+}
+
+pub(crate) fn collect_hdma_config_errors(
+    target: &str,
+    cfg: &HdmaEffectConfig,
+) -> Vec<ContentError> {
+    let err = |reason: String| ContentError::InvalidHdmaConfig {
+        target: target.to_string(),
+        reason,
+    };
+    let mut errors = Vec::new();
+    if !cfg.wave_amplitude_px.is_finite() || !(0.0..=16.0).contains(&cfg.wave_amplitude_px) {
+        errors.push(err(format!(
+            "wave_amplitude_px {} must be in 0.0..=16.0",
+            cfg.wave_amplitude_px
+        )));
+    }
+    if !cfg.wave_frequency.is_finite() || !(0.5..=24.0).contains(&cfg.wave_frequency) {
+        errors.push(err(format!(
+            "wave_frequency {} must be in 0.5..=24.0",
+            cfg.wave_frequency
+        )));
+    }
+    if !cfg.wave_speed.is_finite() || !(0.0..=20.0).contains(&cfg.wave_speed) {
+        errors.push(err(format!(
+            "wave_speed {} must be in 0.0..=20.0",
+            cfg.wave_speed
+        )));
+    }
+    if !cfg.tint_strength.is_finite() || !(0.0..=1.0).contains(&cfg.tint_strength) {
+        errors.push(err(format!(
+            "tint_strength {} must be in 0.0..=1.0",
+            cfg.tint_strength
+        )));
+    }
+    if !cfg.window_radius.is_finite() || !(0.05..=1.0).contains(&cfg.window_radius) {
+        errors.push(err(format!(
+            "window_radius {} must be in 0.05..=1.0",
+            cfg.window_radius
+        )));
+    }
+    if !cfg.window_softness.is_finite() || !(0.01..=0.5).contains(&cfg.window_softness) {
+        errors.push(err(format!(
+            "window_softness {} must be in 0.01..=0.5",
+            cfg.window_softness
+        )));
+    }
+    errors
 }
 
 pub(crate) fn validate_hdma_config(
     target: &str,
     cfg: &HdmaEffectConfig,
 ) -> Result<(), ContentError> {
-    let err = |reason: String| ContentError::InvalidHdmaConfig {
-        target: target.to_string(),
-        reason,
-    };
-    if !cfg.wave_amplitude_px.is_finite() || !(0.0..=16.0).contains(&cfg.wave_amplitude_px) {
-        return Err(err(format!(
-            "wave_amplitude_px {} must be in 0.0..=16.0",
-            cfg.wave_amplitude_px
-        )));
+    first_error(collect_hdma_config_errors(target, cfg))
+}
+
+pub(crate) fn collect_map_hdma_errors(map: &MapDef) -> Vec<ContentError> {
+    match &map.hdma {
+        Some(cfg) => collect_hdma_config_errors(&format!("map:{}", map.id), cfg),
+        None => Vec::new(),
     }
-    if !cfg.wave_frequency.is_finite() || !(0.5..=24.0).contains(&cfg.wave_frequency) {
-        return Err(err(format!(
-            "wave_frequency {} must be in 0.5..=24.0",
-            cfg.wave_frequency
-        )));
-    }
-    if !cfg.wave_speed.is_finite() || !(0.0..=20.0).contains(&cfg.wave_speed) {
-        return Err(err(format!(
-            "wave_speed {} must be in 0.0..=20.0",
-            cfg.wave_speed
-        )));
-    }
-    if !cfg.tint_strength.is_finite() || !(0.0..=1.0).contains(&cfg.tint_strength) {
-        return Err(err(format!(
-            "tint_strength {} must be in 0.0..=1.0",
-            cfg.tint_strength
-        )));
-    }
-    if !cfg.window_radius.is_finite() || !(0.05..=1.0).contains(&cfg.window_radius) {
-        return Err(err(format!(
-            "window_radius {} must be in 0.05..=1.0",
-            cfg.window_radius
-        )));
-    }
-    if !cfg.window_softness.is_finite() || !(0.01..=0.5).contains(&cfg.window_softness) {
-        return Err(err(format!(
-            "window_softness {} must be in 0.01..=0.5",
-            cfg.window_softness
-        )));
-    }
-    Ok(())
 }
 
 pub(crate) fn validate_map_hdma(map: &MapDef) -> Result<(), ContentError> {
-    if let Some(cfg) = &map.hdma {
-        validate_hdma_config(&format!("map:{}", map.id), cfg)?;
-    }
-    Ok(())
+    first_error(collect_map_hdma_errors(map))
 }
 
-pub(crate) fn validate_map_mode7(map: &MapDef) -> Result<(), ContentError> {
+pub(crate) fn collect_map_mode7_errors(map: &MapDef) -> Vec<ContentError> {
     let Some(cfg) = &map.mode7 else {
-        return Ok(());
+        return Vec::new();
     };
     let err = |reason: String| ContentError::InvalidMode7Config {
         map: map.id.clone(),
         reason,
     };
+    let mut errors = Vec::new();
     if !cfg.horizon_fraction.is_finite() || !(0.05..=0.75).contains(&cfg.horizon_fraction) {
-        return Err(err(format!(
+        errors.push(err(format!(
             "horizon_fraction {} must be in 0.05..=0.75",
             cfg.horizon_fraction
         )));
     }
     if !cfg.focal_length.is_finite() || cfg.focal_length <= 0.0 {
-        return Err(err(format!(
+        errors.push(err(format!(
             "focal_length {} must be positive and finite",
             cfg.focal_length
         )));
     }
     if !cfg.cruise_altitude_px.is_finite() || cfg.cruise_altitude_px <= 0.0 {
-        return Err(err(format!(
+        errors.push(err(format!(
             "cruise_altitude_px {} must be positive and finite",
             cfg.cruise_altitude_px
         )));
     }
     if !cfg.fog_strength.is_finite() || !(0.0..=1.0).contains(&cfg.fog_strength) {
-        return Err(err(format!(
+        errors.push(err(format!(
             "fog_strength {} must be in 0.0..=1.0",
             cfg.fog_strength
         )));
@@ -476,7 +562,7 @@ pub(crate) fn validate_map_mode7(map: &MapDef) -> Result<(), ContentError> {
     if let Some([vx, vy]) = cfg.vehicle_spawn
         && (vx >= map.width || vy >= map.height)
     {
-        return Err(err(format!(
+        errors.push(err(format!(
             "vehicle_spawn [{vx}, {vy}] exceeds map bounds {}x{}",
             map.width, map.height
         )));
@@ -487,28 +573,33 @@ pub(crate) fn validate_map_mode7(map: &MapDef) -> Result<(), ContentError> {
             || u32::from(zone.tile_x) + u32::from(zone.width) > u32::from(map.width)
             || u32::from(zone.tile_y) + u32::from(zone.height) > u32::from(map.height)
         {
-            return Err(err(format!(
+            errors.push(err(format!(
                 "landing zone '{}' at ({}, {}) {}x{} exceeds map bounds {}x{}",
                 zone.id, zone.tile_x, zone.tile_y, zone.width, zone.height, map.width, map.height
             )));
         }
     }
-    Ok(())
+    errors
 }
 
-pub(crate) fn validate_map_wind_hazard(map: &MapDef) -> Result<(), ContentError> {
+pub(crate) fn validate_map_mode7(map: &MapDef) -> Result<(), ContentError> {
+    first_error(collect_map_mode7_errors(map))
+}
+
+pub(crate) fn collect_map_wind_hazard_errors(map: &MapDef) -> Vec<ContentError> {
     let Some(cfg) = &map.wind_hazard else {
-        return Ok(());
+        return Vec::new();
     };
     let err = |reason: String| ContentError::InvalidWindHazardConfig {
         map: map.id.clone(),
         reason,
     };
+    let mut errors = Vec::new();
     if cfg.gust_ticks == 0 {
-        return Err(err("gust_ticks must be >= 1".to_string()));
+        errors.push(err("gust_ticks must be >= 1".to_string()));
     }
     if cfg.push_x_subpx == 0 && cfg.push_y_subpx == 0 {
-        return Err(err(
+        errors.push(err(
             "push_x_subpx and push_y_subpx cannot both be zero".to_string()
         ));
     }
@@ -523,16 +614,50 @@ pub(crate) fn validate_map_wind_hazard(map: &MapDef) -> Result<(), ContentError>
             || u32::from(zone.tile_x) + u32::from(zone.width) > u32::from(map.width)
             || u32::from(zone.tile_y) + u32::from(zone.height) > u32::from(map.height)
         {
-            return Err(err(format!(
+            errors.push(err(format!(
                 "{label} '{}' at ({}, {}) {}x{} exceeds map bounds {}x{}",
                 zone.id, zone.tile_x, zone.tile_y, zone.width, zone.height, map.width, map.height
             )));
         }
     }
     if !cfg.slip_zones.is_empty() && cfg.slip_reset_spawn.is_none() {
-        return Err(err(
+        errors.push(err(
             "slip_zones requires slip_reset_spawn to be specified".to_string()
         ));
+    }
+    errors
+}
+
+pub(crate) fn validate_map_wind_hazard(map: &MapDef) -> Result<(), ContentError> {
+    first_error(collect_map_wind_hazard_errors(map))
+}
+
+pub(crate) fn validate_single_map_wind_hazard_target(
+    map: &MapDef,
+    maps: &BTreeMap<String, MapDef>,
+) -> Result<(), ContentError> {
+    let Some(cfg) = &map.wind_hazard else {
+        return Ok(());
+    };
+    let err = |reason: String| ContentError::InvalidWindHazardConfig {
+        map: map.id.clone(),
+        reason,
+    };
+    let target_map = match &cfg.slip_reset_map {
+        Some(target_id) => maps.get(target_id).ok_or_else(|| {
+            err(format!(
+                "slip_reset_map '{target_id}' does not exist in loaded maps"
+            ))
+        })?,
+        None => map,
+    };
+    if let Some(spawn_id) = &cfg.slip_reset_spawn
+        && !target_map.spawns.iter().any(|sp| sp.id == *spawn_id)
+    {
+        return Err(err(format!(
+            "slip_reset_spawn '{spawn_id}' not found on map '{}'",
+            target_map.id
+        )));
     }
     Ok(())
 }
@@ -541,70 +666,41 @@ pub(crate) fn validate_map_wind_hazard_targets(
     maps: &BTreeMap<String, MapDef>,
 ) -> Result<(), ContentError> {
     for map in maps.values() {
-        let Some(cfg) = &map.wind_hazard else {
-            continue;
-        };
-        let err = |reason: String| ContentError::InvalidWindHazardConfig {
-            map: map.id.clone(),
-            reason,
-        };
-        let target_map = match &cfg.slip_reset_map {
-            Some(target_id) => maps.get(target_id).ok_or_else(|| {
-                err(format!(
-                    "slip_reset_map '{target_id}' does not exist in loaded maps"
-                ))
-            })?,
-            None => map,
-        };
-        if let Some(spawn_id) = &cfg.slip_reset_spawn
-            && !target_map.spawns.iter().any(|sp| sp.id == *spawn_id)
-        {
-            return Err(err(format!(
-                "slip_reset_spawn '{spawn_id}' not found on map '{}'",
-                target_map.id
-            )));
-        }
+        validate_single_map_wind_hazard_target(map, maps)?;
     }
     Ok(())
 }
 
-pub(crate) fn validate_minigames(
-    minigames: &BTreeMap<String, MinigameDef>,
-    items: &BTreeMap<String, ItemDef>,
-    maps: &BTreeMap<String, MapDef>,
-) -> Result<(), ContentError> {
-    for (id, mg) in minigames {
-        let err = |reason: String| ContentError::InvalidMinigame {
-            minigame: id.clone(),
-            reason,
-        };
-        if let Some(item_id) = &mg.reward_item {
-            if !items.contains_key(item_id) {
-                return Err(err(format!("reward_item '{item_id}' does not exist")));
-            }
-            if mg.reward_item_count == 0 {
-                return Err(err("reward_item_count must be >= 1".to_string()));
-            }
-        }
-        if mg.first_win_only_item && mg.win_flag.is_none() {
-            return Err(err(
-                "first_win_only_item requires win_flag to be set".to_string()
-            ));
-        }
+pub(crate) fn collect_minigame_rule_errors(
+    id: &str,
+    mg: &MinigameDef,
+    track: Option<&MapDef>,
+) -> Vec<ContentError> {
+    let err = |reason: String| ContentError::InvalidMinigame {
+        minigame: id.to_string(),
+        reason,
+    };
+    let mut errors = Vec::new();
+    if mg.reward_item.is_some() && mg.reward_item_count == 0 {
+        errors.push(err("reward_item_count must be >= 1".to_string()));
+    }
+    if mg.first_win_only_item && mg.win_flag.is_none() {
+        errors.push(err(
+            "first_win_only_item requires win_flag to be set".to_string()
+        ));
+    }
 
-        match &mg.kind {
-            MinigameKind::Mode7Race(cfg) => {
-                let Some(track) = maps.get(&cfg.track_map) else {
-                    return Err(err(format!("track_map '{}' does not exist", cfg.track_map)));
-                };
+    match &mg.kind {
+        MinigameKind::Mode7Race(cfg) => {
+            if let Some(track) = track {
                 if track.mode7.is_none() {
-                    return Err(err(format!(
+                    errors.push(err(format!(
                         "track_map '{}' must define mode7 settings",
                         cfg.track_map
                     )));
                 }
                 if cfg.start_tile_x >= track.width || cfg.start_tile_y >= track.height {
-                    return Err(err(format!(
+                    errors.push(err(format!(
                         "start_tile ({}, {}) exceeds track_map '{}' bounds {}x{}",
                         cfg.start_tile_x,
                         cfg.start_tile_y,
@@ -613,59 +709,166 @@ pub(crate) fn validate_minigames(
                         track.height
                     )));
                 }
-                if cfg.road_half_width_px < 16 {
-                    return Err(err("road_half_width_px must be >= 16".to_string()));
-                }
-                if cfg.course_length_px < 64 {
-                    return Err(err("course_length_px must be >= 64".to_string()));
-                }
-                if cfg.base_speed_subpx == 0
-                    || cfg.boost_speed_subpx < cfg.base_speed_subpx
-                    || cfg.steer_speed_subpx == 0
-                    || cfg.rival_speed_subpx == 0
-                {
-                    return Err(err(
-                        "race speeds and steer_speed_subpx must be positive (and boost >= base)"
-                            .to_string(),
-                    ));
-                }
-                if cfg.time_limit_ticks < 60 {
-                    return Err(err("time_limit_ticks must be >= 60".to_string()));
-                }
-                if cfg.boost_charges > 0 && cfg.boost_duration_ticks == 0 {
-                    return Err(err(
-                        "boost_duration_ticks must be >= 1 when boost_charges > 0".to_string(),
-                    ));
-                }
             }
-            MinigameKind::TimedReflex(cfg) => {
-                if cfg.rounds == 0 {
-                    return Err(err("rounds must be >= 1".to_string()));
-                }
-                if cfg.cursor_speed == 0 || cfg.cursor_speed > 500 {
-                    return Err(err("cursor_speed must be in 1..=500".to_string()));
-                }
-                if cfg.perfect_half_width > cfg.good_half_width || cfg.good_half_width > 500 {
-                    return Err(err(
-                        "sweet spot widths must satisfy perfect <= good <= 500".to_string()
-                    ));
-                }
-                if cfg.round_time_ticks < 30 {
-                    return Err(err("round_time_ticks must be >= 30".to_string()));
-                }
-                if cfg.good_points == 0 || cfg.perfect_points < cfg.good_points {
-                    return Err(err(
-                        "good_points must be > 0 and perfect_points >= good_points".to_string(),
-                    ));
-                }
-                let max_score = u32::from(cfg.rounds).saturating_mul(cfg.perfect_points);
-                if cfg.target_score == 0 || cfg.target_score > max_score {
-                    return Err(err(format!(
-                        "target_score {} must be in 1..={max_score}",
-                        cfg.target_score
-                    )));
-                }
+            if cfg.road_half_width_px < 16 {
+                errors.push(err("road_half_width_px must be >= 16".to_string()));
             }
+            if cfg.course_length_px < 64 {
+                errors.push(err("course_length_px must be >= 64".to_string()));
+            }
+            if cfg.base_speed_subpx == 0
+                || cfg.boost_speed_subpx < cfg.base_speed_subpx
+                || cfg.steer_speed_subpx == 0
+                || cfg.rival_speed_subpx == 0
+            {
+                errors.push(err(
+                    "race speeds and steer_speed_subpx must be positive (and boost >= base)"
+                        .to_string(),
+                ));
+            }
+            if cfg.time_limit_ticks < 60 {
+                errors.push(err("time_limit_ticks must be >= 60".to_string()));
+            }
+            if cfg.boost_charges > 0 && cfg.boost_duration_ticks == 0 {
+                errors.push(err(
+                    "boost_duration_ticks must be >= 1 when boost_charges > 0".to_string(),
+                ));
+            }
+        }
+        MinigameKind::TimedReflex(cfg) => {
+            if cfg.rounds == 0 {
+                errors.push(err("rounds must be >= 1".to_string()));
+            }
+            if cfg.cursor_speed == 0 || cfg.cursor_speed > 500 {
+                errors.push(err("cursor_speed must be in 1..=500".to_string()));
+            }
+            if cfg.perfect_half_width > cfg.good_half_width || cfg.good_half_width > 500 {
+                errors.push(err(
+                    "sweet spot widths must satisfy perfect <= good <= 500".to_string()
+                ));
+            }
+            if cfg.round_time_ticks < 30 {
+                errors.push(err("round_time_ticks must be >= 30".to_string()));
+            }
+            if cfg.good_points == 0 || cfg.perfect_points < cfg.good_points {
+                errors.push(err(
+                    "good_points must be > 0 and perfect_points >= good_points".to_string(),
+                ));
+            }
+            let max_score = u32::from(cfg.rounds).saturating_mul(cfg.perfect_points);
+            if cfg.target_score == 0 || cfg.target_score > max_score {
+                errors.push(err(format!(
+                    "target_score {} must be in 1..={max_score}",
+                    cfg.target_score
+                )));
+            }
+        }
+    }
+    errors
+}
+
+pub(crate) fn validate_minigame_rules(
+    id: &str,
+    mg: &MinigameDef,
+    track: Option<&MapDef>,
+) -> Result<(), ContentError> {
+    first_error(collect_minigame_rule_errors(id, mg, track))
+}
+
+pub(crate) fn validate_single_minigame(
+    id: &str,
+    mg: &MinigameDef,
+    items: &BTreeMap<String, ItemDef>,
+    maps: &BTreeMap<String, MapDef>,
+) -> Result<(), ContentError> {
+    let err = |reason: String| ContentError::InvalidMinigame {
+        minigame: id.to_string(),
+        reason,
+    };
+    if let Some(item_id) = &mg.reward_item
+        && !items.contains_key(item_id)
+    {
+        return Err(err(format!("reward_item '{item_id}' does not exist")));
+    }
+    let track = match &mg.kind {
+        MinigameKind::Mode7Race(cfg) => Some(
+            maps.get(&cfg.track_map)
+                .ok_or_else(|| err(format!("track_map '{}' does not exist", cfg.track_map)))?,
+        ),
+        MinigameKind::TimedReflex(_) => None,
+    };
+    validate_minigame_rules(id, mg, track)
+}
+
+pub(crate) fn validate_minigames(
+    minigames: &BTreeMap<String, MinigameDef>,
+    items: &BTreeMap<String, ItemDef>,
+    maps: &BTreeMap<String, MapDef>,
+) -> Result<(), ContentError> {
+    for (id, mg) in minigames {
+        validate_single_minigame(id, mg, items, maps)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn collect_ending_rule_errors(id: &str, ending: &EndingDef) -> Vec<ContentError> {
+    let err = |reason: String| ContentError::InvalidEnding {
+        ending: id.to_string(),
+        reason,
+    };
+    let mut errors = Vec::new();
+    if ending.title.trim().is_empty() {
+        errors.push(err("ending title must not be empty".to_string()));
+    }
+    if ending.epilogue_lines.is_empty() {
+        errors.push(err(
+            "ending epilogue_lines must contain at least one line".to_string()
+        ));
+    }
+    for flag in &ending.required_flags {
+        if ending.forbidden_flags.contains(flag) {
+            errors.push(err(format!(
+                "flag '{flag}' appears in both required_flags and forbidden_flags"
+            )));
+        }
+    }
+    errors
+}
+
+pub(crate) fn validate_ending_rules(id: &str, ending: &EndingDef) -> Result<(), ContentError> {
+    first_error(collect_ending_rule_errors(id, ending))
+}
+
+pub(crate) fn validate_single_ending(
+    id: &str,
+    ending: &EndingDef,
+    characters: &BTreeMap<String, CharacterDef>,
+    flags: &BTreeMap<String, FlagDef>,
+) -> Result<(), ContentError> {
+    let err = |reason: String| ContentError::InvalidEnding {
+        ending: id.to_string(),
+        reason,
+    };
+    validate_ending_rules(id, ending)?;
+    for char_id in &ending.required_party {
+        if !characters.contains_key(char_id) {
+            return Err(err(format!(
+                "required_party references missing character '{char_id}'"
+            )));
+        }
+    }
+    for flag in &ending.required_flags {
+        if !flags.contains_key(flag) {
+            return Err(err(format!(
+                "required_flags references undeclared flag '{flag}'"
+            )));
+        }
+    }
+    for flag in &ending.forbidden_flags {
+        if !flags.contains_key(flag) {
+            return Err(err(format!(
+                "forbidden_flags references undeclared flag '{flag}'"
+            )));
         }
     }
     Ok(())
@@ -677,44 +880,7 @@ pub(crate) fn validate_endings(
     flags: &BTreeMap<String, FlagDef>,
 ) -> Result<(), ContentError> {
     for (id, ending) in endings {
-        let err = |reason: String| ContentError::InvalidEnding {
-            ending: id.clone(),
-            reason,
-        };
-        if ending.title.trim().is_empty() {
-            return Err(err("ending title must not be empty".to_string()));
-        }
-        if ending.epilogue_lines.is_empty() {
-            return Err(err(
-                "ending epilogue_lines must contain at least one line".to_string()
-            ));
-        }
-        for char_id in &ending.required_party {
-            if !characters.contains_key(char_id) {
-                return Err(err(format!(
-                    "required_party references missing character '{char_id}'"
-                )));
-            }
-        }
-        for flag in &ending.required_flags {
-            if !flags.contains_key(flag) {
-                return Err(err(format!(
-                    "required_flags references undeclared flag '{flag}'"
-                )));
-            }
-            if ending.forbidden_flags.contains(flag) {
-                return Err(err(format!(
-                    "flag '{flag}' appears in both required_flags and forbidden_flags"
-                )));
-            }
-        }
-        for flag in &ending.forbidden_flags {
-            if !flags.contains_key(flag) {
-                return Err(err(format!(
-                    "forbidden_flags references undeclared flag '{flag}'"
-                )));
-            }
-        }
+        validate_single_ending(id, ending, characters, flags)?;
     }
     Ok(())
 }

@@ -13,7 +13,7 @@ An independent, MIT-licensed, 100% Rust + Bevy clean-room engine reimplementatio
 
 ## Architecture & Roadmap
 
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the crate layout, pack schema, rendering pipeline, and milestone roadmap.
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the crate layout, pack schema, rendering pipeline, and milestone roadmap, and [docs/MODDING.md](docs/MODDING.md) for creating mods, Total Conversions (`packs/template`), `.script` authoring, and validation.
 
 ## Quick Start
 
@@ -30,6 +30,14 @@ To verify and extract a locally supplied US SNES v1.0 ROM into a gitignored `bas
 ```sh
 cargo run -p pendulum-importer --bin pendulum-import -- verify <path/to/rom.sfc>
 cargo run -p pendulum-importer --bin pendulum-import -- import <path/to/rom.sfc> --out packs/base
+```
+
+To scaffold, validate, or boot a new story mod or Total Conversion pack:
+
+```sh
+cargo run -p pendulum-client -- new-pack packs/my_story --id my_story --name "My Story" --total-conversion
+cargo run -p pendulum-client -- validate packs/my_story --strict
+cargo run -p pendulum-client -- --pack packs/my_story
 ```
 
 To author or edit pack maps visually in Tiled (`.tmj`):

@@ -1,0 +1,14 @@
+{
+  "tech.star_arc": {
+    "name": "Star Arc",
+    "kind": "single",
+    "mp_cost": 2,
+    "power": 20,
+    "aoe": {
+      "shape": "single"
+    },
+    "participants": ["hero.wayfarer"],
+    "element": "fire",
+    "description": "Bright lantern arc striking one foe."
+  }
+}

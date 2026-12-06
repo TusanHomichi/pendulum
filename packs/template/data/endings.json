@@ -1,0 +1,20 @@
+{
+  "ending.first_dawn": {
+    "title": "First Light Beyond the Pines",
+    "subtitle": "Template Starter Ending",
+    "priority": 10,
+    "required_flags": ["lit_beacon"],
+    "forbidden_flags": [],
+    "required_party": [],
+    "min_clear_count": 0,
+    "epilogue_lines": [
+      "{leader} kindles the Starlight Waystone, waking warm gold light across the clearing.",
+      "Replace maps/, data/, and scripts/ to grow this standalone pack into a full campaign."
+    ],
+    "credits": [
+      "PENDULUM TOTAL CONVERSION TEMPLATE",
+      "Built with pure-Rust packs, schemas, and .script events"
+    ],
+    "unlocks_new_game_plus": true
+  }
+}

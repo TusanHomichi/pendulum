@@ -1,0 +1,19 @@
+{
+  "hero.wayfarer": {
+    "name": "Lyra",
+    "sprite": "sprites/wayfarer",
+    "level": 1,
+    "base_stats": {
+      "hp": 92,
+      "mp": 18,
+      "power": 11,
+      "speed": 12,
+      "magic": 11,
+      "defense": 9,
+      "magic_defense": 10
+    },
+    "starting_techs": ["tech.star_arc"],
+    "learnable_techs": [],
+    "starting_equipment": ["item.ash_staff", "item.linen_cloak"]
+  }
+}

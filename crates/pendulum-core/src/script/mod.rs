@@ -1,0 +1,250 @@
+mod parser;
+mod stmt;
+#[cfg(test)]
+mod tests;
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use thiserror::Error;
+
+use crate::diagnostics::Diagnostic;
+
+pub(crate) use parser::parse_spanned_with_diagnostics;
+pub use parser::parse_with_diagnostics;
+
+/// Event trigger category matching Pendulum's cooperative actor script model.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ScriptHandlerKind {
+    Init,
+    Activate,
+    Touch,
+    Custom(String),
+}
+
+/// Conditional predicate evaluated by `.script` `if` statements.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ScriptCondition {
+    Flag(String),
+    HasItem { item_id: String, min_count: u16 },
+    InParty(String),
+    HasGold(u32),
+    Era(String),
+}
+
+/// One selectable branch inside a `choice("dialogue_id") { ... }` block.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScriptChoiceOption {
+    pub label: String,
+    pub ops: Vec<ScriptOp>,
+}
+
+/// Deterministic VM instruction compiled from a human-readable `.script` file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ScriptOp {
+    Say {
+        dialogue_id: String,
+    },
+    Choice {
+        dialogue_id: String,
+        options: Vec<ScriptChoiceOption>,
+    },
+    SetFlag {
+        flag: String,
+        value: bool,
+    },
+    GiveItem {
+        item_id: String,
+        count: u16,
+    },
+    TakeItem {
+        item_id: String,
+        count: u16,
+    },
+    GiveGold {
+        amount: u32,
+    },
+    TakeGold {
+        amount: u32,
+    },
+    Warp {
+        map_id: String,
+        spawn_id: String,
+    },
+    PlayMusic {
+        track_id: String,
+    },
+    StopMusic,
+    PlaySfx {
+        sfx_id: String,
+    },
+    Wait {
+        ticks: u16,
+    },
+    MoveActor {
+        actor_id: String,
+        tile_x: u16,
+        tile_y: u16,
+        speed_subpx: u16,
+    },
+    MovePlayer {
+        tile_x: u16,
+        tile_y: u16,
+        speed_subpx: u16,
+    },
+    FaceActor {
+        actor_id: String,
+        facing: String,
+    },
+    FacePlayer {
+        facing: String,
+    },
+    SetActorVisible {
+        actor_id: String,
+        visible: bool,
+    },
+    CameraPan {
+        tile_x: u16,
+        tile_y: u16,
+        ticks: u16,
+    },
+    CameraReset {
+        ticks: u16,
+    },
+    FadeScreen {
+        alpha_pct: u8,
+        ticks: u16,
+        color: [u8; 3],
+    },
+    ScreenShake {
+        intensity_px: u8,
+        ticks: u16,
+    },
+    PortalEffect {
+        ticks: u16,
+    },
+    AddParty {
+        character_id: String,
+    },
+    RemoveParty {
+        character_id: String,
+    },
+    SetPartyLeader {
+        character_id: String,
+    },
+    HealParty,
+    SetEra {
+        era_id: String,
+    },
+    TravelEra {
+        era_id: String,
+        spawn_id: Option<String>,
+    },
+    StartBattle {
+        encounter_id: String,
+        enemies: Vec<String>,
+    },
+    StartMinigame {
+        minigame_id: String,
+    },
+    OpenShop {
+        shop_id: String,
+    },
+    TriggerEnding {
+        ending_id: Option<String>,
+    },
+    BoardVehicle,
+    If {
+        condition: ScriptCondition,
+        negated: bool,
+        then_ops: Vec<ScriptOp>,
+        else_ops: Vec<ScriptOp>,
+    },
+}
+
+/// 1-based UTF-8 character span inside a `.script` source file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScriptSpan {
+    pub line: usize,
+    pub column: usize,
+    pub len: usize,
+}
+
+/// Parsed `.script` AST operation retaining source spans for statement and arguments.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SpannedOpKind {
+    Leaf(ScriptOp),
+    Choice {
+        dialogue_id: String,
+        options: Vec<(String, Vec<SpannedScriptOp>)>,
+    },
+    If {
+        condition: ScriptCondition,
+        negated: bool,
+        then_ops: Vec<SpannedScriptOp>,
+        else_ops: Vec<SpannedScriptOp>,
+    },
+}
+
+/// Spanned operation produced alongside [`ScriptProgram`] for cross-reference diagnostics.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SpannedScriptOp {
+    pub(crate) kind: SpannedOpKind,
+    pub(crate) span: ScriptSpan,
+    pub(crate) arg_spans: Vec<ScriptSpan>,
+}
+
+/// Parsed handler declaration target and source span for cross-reference validation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SpannedHandlerTarget {
+    pub(crate) kind: ScriptHandlerKind,
+    pub(crate) target: String,
+    pub(crate) span: ScriptSpan,
+}
+
+/// Compiled event script containing handlers keyed by `(kind, target_id)`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ScriptProgram {
+    handlers: BTreeMap<(ScriptHandlerKind, String), Vec<ScriptOp>>,
+}
+
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum ScriptError {
+    #[error("line {line}: {message}")]
+    Syntax { line: usize, message: String },
+}
+
+impl ScriptProgram {
+    pub fn handler(&self, kind: &ScriptHandlerKind, target: &str) -> Option<&[ScriptOp]> {
+        self.handlers
+            .get(&(kind.clone(), target.to_string()))
+            .map(Vec::as_slice)
+    }
+
+    pub fn handlers(&self) -> &BTreeMap<(ScriptHandlerKind, String), Vec<ScriptOp>> {
+        &self.handlers
+    }
+
+    /// Parses a `.script` source string, returning the first syntax error if invalid.
+    pub fn parse(source: &str) -> Result<Self, ScriptError> {
+        let (program, diagnostics) = parse_with_diagnostics(source, None);
+        if let Some(first_err) = diagnostics
+            .into_iter()
+            .find(|d| d.severity == crate::diagnostics::DiagnosticSeverity::Error)
+        {
+            return Err(ScriptError::Syntax {
+                line: first_err.line.unwrap_or(1),
+                message: first_err.message,
+            });
+        }
+        Ok(program.unwrap_or_default())
+    }
+
+    /// Parses a `.script` file with multi-error recovery, returning all diagnostics with source spans.
+    pub fn parse_with_diagnostics(
+        source: &str,
+        file: Option<&Path>,
+    ) -> (Option<Self>, Vec<Diagnostic>) {
+        parse_with_diagnostics(source, file)
+    }
+}
