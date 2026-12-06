@@ -439,15 +439,48 @@ impl ModManagerState {
             return Err(msg);
         }
 
-        let (stack, sim) = match mount_sim(&pack_dirs) {
-            Ok(mounted) => mounted,
-            Err(err) => {
-                let msg = format!("Failed to mount load order: {err}");
-                self.last_error = Some(msg.clone());
-                self.status_message = format!("{msg} Active game was kept unchanged.");
-                return Err(msg);
-            }
+        let fail_mount = |state: &mut Self, err: String| -> String {
+            let msg = format!("Failed to mount load order: {err}");
+            state.last_error = Some(msg.clone());
+            state.status_message = format!("{msg} Active game was kept unchanged.");
+            msg
         };
+
+        let stack =
+            ContentStack::mount(&pack_dirs).map_err(|err| fail_mount(self, err.to_string()))?;
+
+        let effective_dirs: Vec<PathBuf> = stack
+            .packs()
+            .iter()
+            .map(|pack| canonical_or_owned(&pack.root))
+            .collect();
+        let current_dirs: Vec<PathBuf> = sim_res
+            .mounted_pack_dirs()
+            .iter()
+            .map(|dir| canonical_or_owned(dir))
+            .collect();
+
+        if effective_dirs == current_dirs {
+            let mounted_ids = sim_res.mounted_pack_ids();
+            let mounted_dirs = sim_res.mounted_pack_dirs();
+            if settings.settings.pack_order != mounted_ids {
+                settings.settings.pack_order = mounted_ids.clone();
+                settings.dirty = true;
+                settings.save_if_dirty();
+            }
+            self.sync_from_mounted(&mounted_dirs);
+            self.open = false;
+            self.status_message = format!(
+                "Load order unchanged [{}]; kept active session.",
+                mounted_ids.join(" -> ")
+            );
+            return Ok(());
+        }
+
+        let db = stack
+            .load_database()
+            .map_err(|err| fail_mount(self, err.to_string()))?;
+        let sim = WorldSim::new(db).map_err(|err| fail_mount(self, err.to_string()))?;
 
         sim_res.apply_pack_swap(stack, sim);
         let mounted_ids = sim_res.mounted_pack_ids();
@@ -711,6 +744,74 @@ mod tests {
                 .expect("recovery notice")
                 .contains("addon_a")
         );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn apply_skips_swap_when_effective_load_order_is_unchanged() {
+        let root = temp_dir("unchanged");
+        let packs_dir = root.join("packs");
+        let base_dir = root.join("base");
+        let sandbox_dir = packs_dir.join("sandbox");
+        let tc_dir = packs_dir.join("tc_pack");
+        let settings_path = root.join("settings.json");
+
+        write_pack(&sandbox_dir, "sandbox", false, vec![], true);
+        write_pack(&tc_dir, "tc_pack", true, vec![], true);
+
+        let (stack, mut sim) = mount_sim(std::slice::from_ref(&tc_dir)).unwrap();
+        let mut save = sim.to_save_data();
+        save.gold = 555;
+        save.flags.insert("flag.kept".to_string(), true);
+        sim.restore_save(&save).unwrap();
+
+        let mut sim_res = SimResource {
+            sim,
+            stack,
+            pack_generation: 0,
+            rendered_map_id: "room".to_string(),
+            queued_confirm: false,
+            queued_cancel: false,
+        };
+        let mut settings = SettingsState::load_or_default(&settings_path);
+        settings.settings.pack_order = vec!["tc_pack".to_string()];
+
+        let mut mgr = ModManagerState::new(
+            packs_dir.clone(),
+            base_dir,
+            sandbox_dir,
+            std::slice::from_ref(&tc_dir),
+        );
+        mgr.open = true;
+
+        // Pressing Apply without changing the load order preserves the live session.
+        mgr.apply_to_sim(&mut sim_res, &mut settings)
+            .expect("unchanged apply succeeds");
+        assert_eq!(sim_res.pack_generation, 0);
+        assert_eq!(sim_res.sim.gold(), 555);
+        assert!(sim_res.sim.flag("flag.kept"));
+        assert!(!mgr.open);
+        assert!(mgr.status_message.contains("unchanged"));
+        assert!(!settings_path.exists());
+
+        // Enabling a pack before a replaces_base pack resolves to the exact same stack and also skips swap.
+        mgr.open = true;
+        let sandbox_idx = mgr
+            .entries
+            .iter()
+            .position(|e| e.pack.id == "sandbox")
+            .unwrap();
+        mgr.selected_row = sandbox_idx;
+        mgr.toggle_selected();
+        mgr.move_selected_order(-1);
+        mgr.apply_to_sim(&mut sim_res, &mut settings)
+            .expect("shadowed unchanged apply succeeds");
+        assert_eq!(sim_res.pack_generation, 0);
+        assert_eq!(sim_res.sim.gold(), 555);
+        assert!(sim_res.sim.flag("flag.kept"));
+        assert_eq!(mgr.enabled_ids(), vec!["tc_pack"]);
+        assert!(mgr.status_message.contains("unchanged"));
 
         let _ = fs::remove_dir_all(&root);
     }
