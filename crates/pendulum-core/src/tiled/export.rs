@@ -1,8 +1,8 @@
 use pendulum_schema::{MapDef, TileCell, TileZone};
 
 use super::{
-    TILED_FLIP_H, TILED_FLIP_V, TiledError, TiledLayer, TiledMap, TiledObject, TiledTileset,
-    blend_name, default_compressionlevel, default_map_type, default_orientation,
+    TILED_FLIP_H, TILED_FLIP_V, TiledError, TiledLayer, TiledLayerData, TiledMap, TiledObject,
+    TiledTileset, blend_name, default_compressionlevel, default_map_type, default_orientation,
     default_renderorder, default_tiledversion, default_version, map_kind_name, prop_bool,
     prop_color, prop_int, prop_str,
 };
@@ -195,7 +195,7 @@ pub fn map_def_to_tiled(map: &MapDef) -> Result<TiledMap, TiledError> {
             parallaxy: Some(layer.parallax_y),
             encoding: None,
             compression: None,
-            data: Some(base_data),
+            data: Some(TiledLayerData::Array(base_data)),
             objects: Vec::new(),
             layers: Vec::new(),
             properties: layer_props,
@@ -217,7 +217,7 @@ pub fn map_def_to_tiled(map: &MapDef) -> Result<TiledMap, TiledError> {
                 parallaxy: Some(layer.parallax_y),
                 encoding: None,
                 compression: None,
-                data: Some(prio_data),
+                data: Some(TiledLayerData::Array(prio_data)),
                 objects: Vec::new(),
                 layers: Vec::new(),
                 properties: vec![
@@ -248,7 +248,7 @@ pub fn map_def_to_tiled(map: &MapDef) -> Result<TiledMap, TiledError> {
         parallaxy: None,
         encoding: None,
         compression: None,
-        data: Some(collision_data),
+        data: Some(TiledLayerData::Array(collision_data)),
         objects: Vec::new(),
         layers: Vec::new(),
         properties: vec![prop_str("pendulum_role", "collision")],
@@ -405,6 +405,13 @@ pub fn map_def_to_tiled(map: &MapDef) -> Result<TiledMap, TiledError> {
         .clone()
         .unwrap_or_else(|| format!("{}_tileset", map.id));
     let tilecount = u32::from(max_tile_id);
+    let columns = tilecount.clamp(1, 16);
+    let rows = tilecount.div_ceil(columns);
+    let tileset_image = match &map.tileset {
+        Some(ts) if ts.ends_with(".png") => ts.clone(),
+        Some(ts) => format!("assets/tilesets/{ts}.png"),
+        None => format!("{}_tileset.png", map.id),
+    };
 
     Ok(TiledMap {
         map_type: default_map_type(),
@@ -426,8 +433,10 @@ pub fn map_def_to_tiled(map: &MapDef) -> Result<TiledMap, TiledError> {
             tilewidth: tile_size,
             tileheight: tile_size,
             tilecount,
-            columns: tilecount.clamp(1, 16),
-            image: None,
+            columns,
+            image: Some(tileset_image),
+            imagewidth: Some(columns * tile_size),
+            imageheight: Some(rows * tile_size),
         }],
         layers,
         properties,

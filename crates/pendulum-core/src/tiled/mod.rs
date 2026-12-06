@@ -1,3 +1,4 @@
+mod atlas;
 mod export;
 mod import;
 
@@ -133,6 +134,18 @@ pub struct TiledTileset {
     pub columns: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub imagewidth: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub imageheight: Option<u32>,
+}
+
+/// Tile layer GID payload as either a JSON integer array or an encoded string (such as CSV).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum TiledLayerData {
+    Array(Vec<u32>),
+    Encoded(String),
 }
 
 /// Layer entry (`tilelayer`, `objectgroup`, or nested `group`) in a Tiled `.tmj` document.
@@ -164,7 +177,7 @@ pub struct TiledLayer {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compression: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub data: Option<Vec<u32>>,
+    pub data: Option<TiledLayerData>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub objects: Vec<TiledObject>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -357,7 +370,8 @@ fn write_json_pretty<T: Serialize>(path: &Path, value: &T) -> Result<(), TiledEr
 /// Exports one `maps/<id>.json` [`MapDef`] file into a Tiled `.tmj` file, returning the map ID.
 pub fn export_map_file_to_tmj(input: &Path, output: &Path) -> Result<String, TiledError> {
     let map: MapDef = read_json_file(input)?;
-    let tiled = map_def_to_tiled(&map)?;
+    let mut tiled = map_def_to_tiled(&map)?;
+    atlas::materialize_tileset_image(&map, input, output, &mut tiled)?;
     write_json_pretty(output, &tiled)?;
     Ok(map.id)
 }
@@ -404,7 +418,7 @@ pub fn import_tmj_file_to_map(
     Ok(map)
 }
 
-fn sorted_files_with_ext(dir: &Path, ext: &str) -> Result<Vec<PathBuf>, TiledError> {
+pub(super) fn sorted_files_with_ext(dir: &Path, ext: &str) -> Result<Vec<PathBuf>, TiledError> {
     let mut files: Vec<PathBuf> = fs::read_dir(dir)
         .map_err(|source| TiledError::Io {
             path: dir.to_path_buf(),
@@ -889,7 +903,7 @@ mod tests {
         ));
 
         let mut diag = valid_tmj.clone();
-        diag.layers[0].data = Some(vec![TILED_FLIP_D | 1, 0, 0, 0]);
+        diag.layers[0].data = Some(TiledLayerData::Array(vec![TILED_FLIP_D | 1, 0, 0, 0]));
         assert!(matches!(
             tiled_to_map_def(&diag),
             Err(TiledError::UnsupportedDiagonalFlip { .. })
@@ -904,8 +918,10 @@ mod tests {
             tilecount: 10,
             columns: 5,
             image: None,
+            imagewidth: None,
+            imageheight: None,
         });
-        mixed.layers[0].data = Some(vec![1, 10, 0, 0]);
+        mixed.layers[0].data = Some(TiledLayerData::Array(vec![1, 10, 0, 0]));
         assert!(matches!(
             tiled_to_map_def(&mixed),
             Err(TiledError::MixedTilesetsInLayer { .. })
@@ -926,7 +942,7 @@ mod tests {
             parallaxy: None,
             encoding: None,
             compression: None,
-            data: Some(vec![0, 0, 0, 0]),
+            data: Some(TiledLayerData::Array(vec![0, 0, 0, 0])),
             objects: Vec::new(),
             layers: Vec::new(),
             properties: Vec::new(),
@@ -1024,6 +1040,154 @@ mod tests {
                 read_json_file(&reimported_dir.join(format!("{}.json", orig.id))).unwrap();
             assert_eq!(round, orig);
         }
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn imports_csv_encoded_string_tile_layers_and_rejects_base64_string_data() {
+        let csv_tmj = r#"{
+          "type": "map",
+          "version": "1.10",
+          "orientation": "orthogonal",
+          "infinite": false,
+          "width": 2,
+          "height": 2,
+          "tilewidth": 16,
+          "tileheight": 16,
+          "tilesets": [
+            { "firstgid": 1, "name": "test_tiles", "tilewidth": 16, "tileheight": 16, "tilecount": 16, "columns": 4 }
+          ],
+          "layers": [
+            {
+              "id": 1,
+              "name": "bg2",
+              "type": "tilelayer",
+              "width": 2,
+              "height": 2,
+              "encoding": "csv",
+              "data": "1, 2,\n3, 0"
+            },
+            {
+              "id": 2,
+              "name": "bg2:priority",
+              "type": "tilelayer",
+              "width": 2,
+              "height": 2,
+              "encoding": "csv",
+              "data": "0, 0,\n0, 4"
+            },
+            {
+              "id": 3,
+              "name": "collision",
+              "type": "tilelayer",
+              "width": 2,
+              "height": 2,
+              "encoding": "csv",
+              "data": "1, 0,\n0, 1"
+            }
+          ]
+        }"#;
+
+        let parsed: TiledMap = serde_json::from_str(csv_tmj).expect("parse csv tmj");
+        let map = tiled_to_map_def_with_defaults(&parsed, Some("csv_room"), None)
+            .expect("import csv-encoded tile layers");
+        assert_eq!(map.layers[0].tiles[0].tile, 1);
+        assert_eq!(map.layers[0].tiles[1].tile, 2);
+        assert_eq!(map.layers[0].tiles[2].tile, 3);
+        assert_eq!(map.layers[0].tiles[3].tile, 4);
+        assert!(map.layers[0].tiles[3].high_priority);
+        assert_eq!(map.collision, vec![true, false, false, true]);
+
+        let b64_tmj = r#"{
+          "type": "map",
+          "version": "1.10",
+          "orientation": "orthogonal",
+          "infinite": false,
+          "width": 2,
+          "height": 2,
+          "tilewidth": 16,
+          "tileheight": 16,
+          "layers": [
+            {
+              "id": 1,
+              "name": "bg2",
+              "type": "tilelayer",
+              "width": 2,
+              "height": 2,
+              "encoding": "base64",
+              "data": "AQAAAAAAAAA="
+            }
+          ]
+        }"#;
+        let b64_parsed: TiledMap = serde_json::from_str(b64_tmj).expect("parse base64 tmj wrapper");
+        assert!(matches!(
+            tiled_to_map_def_with_defaults(&b64_parsed, Some("b64_room"), None),
+            Err(TiledError::UnsupportedEncoding { .. })
+        ));
+    }
+
+    #[test]
+    fn exported_tmj_populates_renderable_tileset_image_and_writes_valid_png_atlas() {
+        let root = temp_dir("renderable-atlas");
+        let tmj_path = root.join("clockwork_square.tmj");
+        let src = sandbox_maps_dir().join("clockwork_square.json");
+        export_map_file_to_tmj(&src, &tmj_path).expect("export clockwork_square");
+
+        let exported: TiledMap = read_json_file(&tmj_path).expect("read exported tmj");
+        let ts = &exported.tilesets[0];
+        let rel_img = ts
+            .image
+            .as_deref()
+            .expect("exported tileset must reference a renderable image");
+        assert!(!rel_img.is_empty());
+
+        let png_path = tmj_path.parent().expect("tmj parent").join(rel_img);
+        let bytes = fs::read(&png_path).expect("atlas PNG file must exist next to exported .tmj");
+        assert!(
+            bytes.len() > 33 && &bytes[..8] == b"\x89PNG\r\n\x1a\n" && &bytes[12..16] == b"IHDR"
+        );
+        let w = u32::from_be_bytes(bytes[16..20].try_into().unwrap());
+        let h = u32::from_be_bytes(bytes[20..24].try_into().unwrap());
+        let expected_rows = ts.tilecount.div_ceil(ts.columns.max(1));
+        assert_eq!(w, ts.columns * ts.tilewidth);
+        assert_eq!(h, expected_rows * ts.tileheight);
+        assert_eq!(ts.imagewidth, Some(w));
+        assert_eq!(ts.imageheight, Some(h));
+
+        // Pack with an explicit tileset PNG copies that real sheet cleanly and matches its dimensions.
+        let fake_pack = root.join("pack");
+        fs::create_dir_all(fake_pack.join("maps")).unwrap();
+        fs::create_dir_all(fake_pack.join("assets/tilesets")).unwrap();
+        let (_, _, sheet_rgba) = atlas::render_palette_atlas_rgba(16, 4, 2, None);
+        let sheet_png = atlas::encode_rgba_png(32, 32, &sheet_rgba);
+        fs::write(
+            fake_pack.join("assets/tilesets/custom_sheet.png"),
+            &sheet_png,
+        )
+        .unwrap();
+
+        let mut custom_map: MapDef = read_json_file(&src).unwrap();
+        custom_map.id = "custom_sheet_map".to_string();
+        custom_map.tileset = Some("custom_sheet".to_string());
+        for cell in &mut custom_map.layers[0].tiles {
+            if cell.tile > 4 {
+                cell.tile = 4;
+            }
+        }
+        custom_map.layers.truncate(1);
+        let custom_src = fake_pack.join("maps/custom_sheet_map.json");
+        write_json_pretty(&custom_src, &custom_map).unwrap();
+        let custom_tmj_path = root.join("custom_sheet_map.tmj");
+        export_map_file_to_tmj(&custom_src, &custom_tmj_path).expect("export map with custom png");
+        let custom_exported: TiledMap = read_json_file(&custom_tmj_path).unwrap();
+        assert_eq!(custom_exported.tilesets[0].imagewidth, Some(32));
+        assert_eq!(custom_exported.tilesets[0].imageheight, Some(32));
+        assert_eq!(custom_exported.tilesets[0].columns, 2);
+        assert_eq!(custom_exported.tilesets[0].tilecount, 4);
+        let copied =
+            fs::read(root.join(custom_exported.tilesets[0].image.as_deref().unwrap())).unwrap();
+        assert_eq!(copied, sheet_png);
 
         let _ = fs::remove_dir_all(&root);
     }

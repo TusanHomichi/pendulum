@@ -310,6 +310,24 @@ mod tests {
         .expect("export clockwork_square");
         assert!(export_msg.contains("clockwork_square"));
 
+        // Verify the materialized tileset atlas PNG decodes cleanly through the `png` crate
+        // and carries the expected sandbox_courtyard palette color at tile ID 1 (slot 0).
+        let tmj_val: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&tmj_out).unwrap()).unwrap();
+        let atlas_rel = tmj_val["tilesets"][0]["image"].as_str().unwrap();
+        let atlas_file = fs::File::open(root.join(atlas_rel)).expect("open exported atlas PNG");
+        let decoder = png::Decoder::new(std::io::BufReader::new(atlas_file));
+        let mut reader = decoder.read_info().expect("decode atlas PNG header");
+        let mut buf = vec![0u8; reader.output_buffer_size().unwrap()];
+        let info = reader.next_frame(&mut buf).expect("decode atlas PNG frame");
+        assert_eq!(info.color_type, png::ColorType::Rgba);
+        assert_eq!(
+            info.width,
+            tmj_val["tilesets"][0]["imagewidth"].as_u64().unwrap() as u32
+        );
+        // Slot 0 represents GID 1 (`sandbox_courtyard` palette index 1 = [58, 116, 78, 255]).
+        assert_eq!(&buf[..4], &[58, 116, 78, 255]);
+
         let import_msg = run_tmj_command(TmjCommand::Import {
             input: tmj_out,
             out: json_out.clone(),

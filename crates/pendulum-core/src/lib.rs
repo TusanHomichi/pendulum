@@ -39,8 +39,8 @@ pub use sim::{
     ScreenEffectState, SimError, WindHazardState, WindPhase, WorldSim,
 };
 pub use tiled::{
-    TILED_FLIP_D, TILED_FLIP_H, TILED_FLIP_V, TiledError, TiledLayer, TiledMap, TiledObject,
-    TiledProperty, TiledTileset, export_map_file_to_tmj, export_maps_dir_to_tmj,
+    TILED_FLIP_D, TILED_FLIP_H, TILED_FLIP_V, TiledError, TiledLayer, TiledLayerData, TiledMap,
+    TiledObject, TiledProperty, TiledTileset, export_map_file_to_tmj, export_maps_dir_to_tmj,
     import_tmj_dir_to_maps, import_tmj_file_to_map, map_def_to_tiled, tiled_to_map_def,
     tiled_to_map_def_with_defaults,
 };

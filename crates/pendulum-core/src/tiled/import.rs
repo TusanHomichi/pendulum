@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use pendulum_schema::{
@@ -8,8 +9,9 @@ use pendulum_schema::{
 use crate::vfs_validate::{validate_map_hdma, validate_map_mode7, validate_map_wind_hazard};
 
 use super::{
-    TILED_FLIP_ALL, TILED_FLIP_D, TILED_FLIP_H, TILED_FLIP_V, TiledError, TiledLayer, TiledMap,
-    TiledObject, TiledProperty, TiledTileset, parse_blend, parse_map_kind,
+    TILED_FLIP_ALL, TILED_FLIP_D, TILED_FLIP_H, TILED_FLIP_V, TiledError, TiledLayer,
+    TiledLayerData, TiledMap, TiledObject, TiledProperty, TiledTileset, parse_blend,
+    parse_map_kind,
 };
 
 fn find_prop<'a>(props: &'a [TiledProperty], name: &str) -> Option<&'a TiledProperty> {
@@ -170,13 +172,17 @@ fn decode_gid(
     ))
 }
 
-fn check_tilelayer_data(layer: &TiledLayer, map_w: u32, map_h: u32) -> Result<&[u32], TiledError> {
+fn check_tilelayer_data(
+    layer: &TiledLayer,
+    map_w: u32,
+    map_h: u32,
+) -> Result<Cow<'_, [u32]>, TiledError> {
     if let Some(enc) = layer.encoding.as_deref()
         && enc != "csv"
     {
         return Err(TiledError::UnsupportedEncoding {
             layer: layer.name.clone(),
-            detail: format!("encoding '{enc}' is not supported; export uncompressed JSON array"),
+            detail: format!("encoding '{enc}' is not supported; use array or 'csv' data"),
         });
     }
     if let Some(comp) = layer.compression.as_deref()
@@ -205,23 +211,50 @@ fn check_tilelayer_data(layer: &TiledLayer, map_w: u32, map_h: u32) -> Result<&[
             actual: h as usize,
         });
     }
-    let data = layer
+    let expected = (map_w as usize) * (map_h as usize);
+    let payload = layer
         .data
-        .as_deref()
+        .as_ref()
         .ok_or_else(|| TiledError::DimensionMismatch {
             layer: layer.name.clone(),
-            expected: (map_w * map_h) as usize,
+            expected,
             actual: 0,
         })?;
-    let expected = (map_w as usize) * (map_h as usize);
-    if data.len() != expected {
+    let gids = match payload {
+        TiledLayerData::Array(arr) => Cow::Borrowed(arr.as_slice()),
+        TiledLayerData::Encoded(raw) => {
+            if layer.encoding.as_deref().is_some_and(|e| e != "csv") {
+                return Err(TiledError::UnsupportedEncoding {
+                    layer: layer.name.clone(),
+                    detail: "encoded tile data must use 'csv' encoding".to_string(),
+                });
+            }
+            let trimmed = raw.trim();
+            let mut parsed = Vec::with_capacity(expected);
+            if !trimmed.is_empty() {
+                for token in trimmed.split(',') {
+                    let g: u32 =
+                        token
+                            .trim()
+                            .parse()
+                            .map_err(|_| TiledError::UnsupportedEncoding {
+                                layer: layer.name.clone(),
+                                detail: format!("invalid CSV tile GID '{}'", token.trim()),
+                            })?;
+                    parsed.push(g);
+                }
+            }
+            Cow::Owned(parsed)
+        }
+    };
+    if gids.len() != expected {
         return Err(TiledError::DimensionMismatch {
             layer: layer.name.clone(),
             expected,
-            actual: data.len(),
+            actual: gids.len(),
         });
     }
-    Ok(data)
+    Ok(gids)
 }
 
 fn default_z_order(name: &str, visual_idx: usize) -> i16 {
@@ -426,7 +459,7 @@ pub fn tiled_to_map_def_with_defaults(
     let expected_cells = usize::from(map_w) * usize::from(map_h);
     let mut visual_layers: Vec<ParsedVisualLayer> = Vec::new();
     let mut visual_index_by_name: BTreeMap<String, usize> = BTreeMap::new();
-    let mut priority_layers: Vec<(&TiledLayer, String)> = Vec::new();
+    let mut priority_layers: Vec<(&TiledLayer, String, Cow<'_, [u32]>)> = Vec::new();
     let mut collision: Option<Vec<bool>> = None;
 
     let mut spawns = Vec::new();
@@ -459,7 +492,7 @@ pub fn tiled_to_map_def_with_defaults(
                         layer: layer.name.clone(),
                         target: "<unspecified>".to_string(),
                     })?;
-                priority_layers.push((layer, target));
+                priority_layers.push((layer, target, data));
                 continue;
             }
 
@@ -499,7 +532,7 @@ pub fn tiled_to_map_def_with_defaults(
 
             let mut cells = Vec::with_capacity(expected_cells);
             let mut layer_ts: Option<usize> = None;
-            for &raw_gid in data {
+            for &raw_gid in data.iter() {
                 let (cell, ts_idx) =
                     decode_gid(raw_gid, &layer.name, &tilesets, high_priority_all)?;
                 if let Some(idx) = ts_idx {
@@ -650,7 +683,7 @@ pub fn tiled_to_map_def_with_defaults(
         }
     }
 
-    for (prio_layer, target_name) in priority_layers {
+    for (prio_layer, target_name, data) in priority_layers {
         let Some(&target_idx) = visual_index_by_name.get(&target_name) else {
             return Err(TiledError::MissingPriorityTargetLayer {
                 layer: prio_layer.name.clone(),
@@ -658,7 +691,6 @@ pub fn tiled_to_map_def_with_defaults(
             });
         };
         let target = &mut visual_layers[target_idx];
-        let data = prio_layer.data.as_deref().unwrap_or(&[]);
         for (i, &raw_gid) in data.iter().enumerate() {
             let (cell, ts_idx) = decode_gid(raw_gid, &prio_layer.name, &tilesets, true)?;
             if cell.tile > 0 {
