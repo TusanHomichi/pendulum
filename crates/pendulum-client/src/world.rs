@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use bevy::camera::{ScalingMode, Viewport};
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
@@ -9,6 +11,7 @@ use pendulum_schema::FramePacing;
 
 use crate::launcher::{LauncherInputSet, LauncherState};
 use crate::menu_state::FieldMenuState;
+use crate::mod_manager::ModManagerState;
 use crate::settings_store::SettingsState;
 
 /// Ordering set for world/camera/combatant transform sync before PPU parallax & sprite animation updates.
@@ -24,6 +27,41 @@ pub struct SimResource {
     pub rendered_map_id: String,
     pub queued_confirm: bool,
     pub queued_cancel: bool,
+}
+
+impl SimResource {
+    pub fn mounted_pack_dirs(&self) -> Vec<PathBuf> {
+        self.stack
+            .packs()
+            .iter()
+            .map(|pack| pack.root.clone())
+            .collect()
+    }
+
+    pub fn mounted_pack_ids(&self) -> Vec<String> {
+        self.stack
+            .packs()
+            .iter()
+            .map(|pack| pack.manifest.id.clone())
+            .collect()
+    }
+
+    pub fn apply_pack_swap(&mut self, stack: ContentStack, sim: WorldSim) {
+        self.sim = sim;
+        self.stack = stack;
+        self.pack_generation = self.pack_generation.wrapping_add(1);
+        self.rendered_map_id.clear();
+        self.queued_confirm = false;
+        self.queued_cancel = false;
+    }
+}
+
+/// Mounts `pack_dirs` into a [`ContentStack`], loads its merged database, and initializes a [`WorldSim`].
+pub fn mount_sim(pack_dirs: &[PathBuf]) -> Result<(ContentStack, WorldSim), String> {
+    let stack = ContentStack::mount(pack_dirs).map_err(|err| err.to_string())?;
+    let db = stack.load_database().map_err(|err| err.to_string())?;
+    let sim = WorldSim::new(db).map_err(|err| err.to_string())?;
+    Ok((stack, sim))
 }
 
 #[derive(Component)]
@@ -123,10 +161,12 @@ pub(crate) fn capture_discrete_input(
     keys: Res<ButtonInput<KeyCode>>,
     settings: Res<SettingsState>,
     launcher: Res<LauncherState>,
+    mod_manager: Option<Res<ModManagerState>>,
     mut menu: ResMut<FieldMenuState>,
     mut sim_res: ResMut<SimResource>,
 ) {
     if menu.consume_world_input_lock()
+        || mod_manager.as_ref().is_some_and(|m| m.blocks_other_input())
         || settings.menu_open
         || launcher.open
         || menu.open
@@ -150,10 +190,16 @@ fn step_simulation(
     keys: Res<ButtonInput<KeyCode>>,
     settings: Res<SettingsState>,
     launcher: Res<LauncherState>,
+    mod_manager: Option<Res<ModManagerState>>,
     menu: Res<FieldMenuState>,
     mut sim_res: ResMut<SimResource>,
 ) {
-    if settings.menu_open || launcher.open || menu.open || sim_res.sim.active_shop().is_some() {
+    if settings.menu_open
+        || launcher.open
+        || mod_manager.as_ref().is_some_and(|m| m.open)
+        || menu.open
+        || sim_res.sim.active_shop().is_some()
+    {
         sim_res.queued_confirm = false;
         sim_res.queued_cancel = false;
         return;

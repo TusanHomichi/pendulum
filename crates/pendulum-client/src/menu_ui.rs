@@ -4,6 +4,7 @@ use pendulum_schema::FontStyle;
 use crate::launcher::{LauncherInputSet, LauncherState};
 use crate::menu_render::{render_field_menu, render_shop_overlay};
 use crate::menu_state::{FieldMenuState, ShopTab, ShopUiState};
+use crate::mod_manager::ModManagerState;
 use crate::settings_store::SettingsState;
 use crate::ui::SettingsInputSet;
 use crate::world::SimResource;
@@ -138,11 +139,13 @@ fn handle_menu_and_shop_input(
     keys: Res<ButtonInput<KeyCode>>,
     launcher: Res<LauncherState>,
     settings: Res<SettingsState>,
+    mod_manager: Option<Res<ModManagerState>>,
     mut menu: ResMut<FieldMenuState>,
     mut shop_ui: ResMut<ShopUiState>,
     mut sim_res: ResMut<SimResource>,
 ) {
     if launcher.open
+        || mod_manager.as_ref().is_some_and(|m| m.blocks_other_input())
         || settings.menu_open
         || sim_res.sim.active_ending().is_some()
         || sim_res.sim.is_mode7_active()

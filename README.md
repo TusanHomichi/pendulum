@@ -32,13 +32,15 @@ cargo run -p pendulum-importer --bin pendulum-import -- verify <path/to/rom.sfc>
 cargo run -p pendulum-importer --bin pendulum-import -- import <path/to/rom.sfc> --out packs/base
 ```
 
-To scaffold, validate, or boot a new story mod or Total Conversion pack:
+To scaffold, validate, live-reload, or manage a new story mod or Total Conversion pack:
 
 ```sh
 cargo run -p pendulum-client -- new-pack packs/my_story --id my_story --name "My Story" --total-conversion
 cargo run -p pendulum-client -- validate packs/my_story --strict
-cargo run -p pendulum-client -- --pack packs/my_story
+cargo run -p pendulum-client -- --dev --pack packs/my_story
 ```
+
+Inside the running client, press `F3` to open the in-game Mod & Load-Order Manager (`--packs-dir` defaults to `packs/`), or use `--dev` (`F5` force reload, `F6` toggle auto-reload) for event-driven hot-reload while editing JSON, scripts, maps, or audio.
 
 To author or edit pack maps visually in Tiled (`.tmj`):
 

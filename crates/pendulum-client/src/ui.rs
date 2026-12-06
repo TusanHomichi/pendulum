@@ -3,8 +3,10 @@ use pendulum_audio::AudioRouter;
 use pendulum_core::{ActiveChoice, ActiveDialogue, WorldSim};
 use pendulum_schema::FontStyle;
 
+use crate::hot_reload::DevHotReloadState;
 use crate::launcher::{LauncherInputSet, LauncherState};
 use crate::menu_state::FieldMenuState;
+use crate::mod_manager::ModManagerState;
 use crate::settings_store::SettingsState;
 use crate::world::SimResource;
 
@@ -148,10 +150,14 @@ fn setup_ui(mut commands: Commands) {
 pub(crate) fn handle_settings_input(
     keys: Res<ButtonInput<KeyCode>>,
     launcher: Res<LauncherState>,
+    mod_manager: Option<Res<ModManagerState>>,
     mut menu: ResMut<FieldMenuState>,
     mut settings: ResMut<SettingsState>,
 ) {
-    if menu.consume_escape_lock() || launcher.open {
+    if menu.consume_escape_lock()
+        || launcher.open
+        || mod_manager.as_ref().is_some_and(|m| m.blocks_other_input())
+    {
         return;
     }
     if keys.just_pressed(KeyCode::Escape) || keys.just_pressed(KeyCode::F1) {
@@ -186,19 +192,20 @@ pub(crate) fn handle_settings_input(
 fn sync_status_banner(
     sim_res: Res<SimResource>,
     settings: Res<SettingsState>,
+    hot_reload: Option<Res<DevHotReloadState>>,
     mut banner_q: Query<(&mut Text, &mut TextFont), With<StatusBanner>>,
 ) {
     let Ok((mut text, mut font)) = banner_q.single_mut() else {
         return;
     };
-    text.0 = format_status_banner(&sim_res.sim);
+    text.0 = format_status_banner(&sim_res.sim, hot_reload.as_ref().is_some_and(|h| h.enabled));
     font.font_size = match settings.settings.graphics.font_style {
         FontStyle::ClassicPixel => FontSize::Px(13.0),
         FontStyle::ModernHd => FontSize::Px(15.0),
     };
 }
 
-fn format_status_banner(sim: &WorldSim) -> String {
+fn format_status_banner(sim: &WorldSim, dev_mode: bool) -> String {
     let map = sim.current_map();
     let map_name = &map.name;
     let packs = sim.db().pack_ids.join(" -> ");
@@ -219,26 +226,34 @@ fn format_status_banner(sim: &WorldSim) -> String {
     } else if sim.active_timed_reflex().is_some() {
         "[Z/Enter] Strike on Center  [X] Forfeit".to_string()
     } else if sim.is_mode7_flight_active() {
-        "[Arrows] Steer/Fly  [Z/X] Land  [Esc] Options  [F2] Launcher".to_string()
+        "[Arrows] Steer/Fly  [Z/X] Land  [Esc] Options  [F2] Launcher  [F3] Mods".to_string()
     } else if sim.can_board_overworld_vehicle() {
         let craft = map
             .mode7
             .as_ref()
             .and_then(|cfg| cfg.vehicle_name.as_deref())
             .unwrap_or("Craft");
-        format!("[WASD/Arrows] Move  [Z] Board {craft}  [Tab] Menu  [Esc] Options  [F2] Launcher")
+        format!(
+            "[WASD/Arrows] Move  [Z] Board {craft}  [Tab] Menu  [Esc] Options  [F2] Launcher  [F3] Mods"
+        )
     } else if sim.wind_hazard().is_some_and(|w| !w.suppressed_by_flag) {
         "[WASD/Arrows] Brace in Shelter During Gusts  [Z] Act  [Tab] Menu".to_string()
     } else {
-        "[WASD/Arrows] Move  [Z/Enter] Act  [Tab] Menu  [Esc] Options  [F2] Launcher".to_string()
+        "[WASD/Arrows] Move  [Z/Enter] Act  [Tab] Menu  [Esc] Options  [F2] Launcher  [F3] Mods"
+            .to_string()
     };
     let ng_segment = if sim.clear_count() > 0 {
         format!("  |  [NG+ x{}]", sim.clear_count())
     } else {
         String::new()
     };
+    let dev_segment = if dev_mode {
+        "  |  [DEV: F5 Reload]"
+    } else {
+        ""
+    };
     format!(
-        "{era_segment}{map_name}{ng_segment}  |  Packs: {packs}  |  GP: {gold}  |  Keys: {keys_held}  |  {action_hint}"
+        "{era_segment}{map_name}{ng_segment}  |  Packs: {packs}  |  GP: {gold}  |  Keys: {keys_held}  |  {action_hint}{dev_segment}"
     )
 }
 
@@ -382,9 +397,14 @@ mod tests {
             .expect("load sandbox");
         let sim = WorldSim::new(db).expect("boot sandbox sim");
 
-        let banner = format_status_banner(&sim);
+        let banner = format_status_banner(&sim, false);
         assert!(banner.contains("Clockwork Present (1000 C.E.)"), "{banner}");
         assert!(banner.contains("Clockwork Square"), "{banner}");
+        assert!(banner.contains("[F3] Mods"), "{banner}");
+        assert!(!banner.contains("[DEV: F5 Reload]"), "{banner}");
+
+        let dev_banner = format_status_banner(&sim, true);
+        assert!(dev_banner.contains("[DEV: F5 Reload]"), "{dev_banner}");
 
         let dialogue = ActiveDialogue {
             dialogue_id: "dlg.test".to_string(),

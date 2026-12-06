@@ -26,6 +26,7 @@ pendulum-audio = { path = "crates/pendulum-audio" }
 bevy = { version = "0.20.1", default-features = false, features = ["2d", "ui", "vorbis", "flac", "wav"] }
 rodio = { version = "0.22", default-features = false, features = ["claxon", "hound", "lewton"] }
 clap = { version = "4", features = ["derive"] }
+notify = "9"
 png = "0.18"
 schemars = "1.2"
 serde = { version = "1", features = ["derive"] }

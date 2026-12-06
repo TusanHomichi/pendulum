@@ -3,11 +3,14 @@ mod battle_ui;
 mod crt_overlay;
 mod ending_ui;
 mod hdma_render;
+mod hot_reload;
 mod launcher;
 mod menu_render;
 mod menu_state;
 mod menu_ui;
 mod minigame_ui;
+mod mod_manager;
+mod mod_manager_ui;
 mod mode7_render;
 mod ppu_render;
 mod settings_store;
@@ -20,8 +23,10 @@ use std::process::ExitCode;
 use bevy::prelude::*;
 use bevy::window::PresentMode;
 use clap::{Parser, Subcommand};
+use hot_reload::DevHotReloadState;
 use launcher::LauncherState;
 use menu_state::{FieldMenuState, ShopUiState};
+use mod_manager::ModManagerState;
 use pendulum_core::{
     ScaffoldOptions, export_map_file_to_tmj, export_maps_dir_to_tmj, import_tmj_dir_to_maps,
     import_tmj_file_to_map, scaffold_pack, validate_packs,
@@ -59,9 +64,17 @@ struct Cli {
     #[arg(long, default_value = "roms")]
     rom_dir: PathBuf,
 
+    /// Directory scanned by the in-game Mod Manager (`F3`) for content packs.
+    #[arg(long, default_value = "packs")]
+    packs_dir: PathBuf,
+
     /// Directory storing manual JRPG save slots.
     #[arg(long, default_value = "saves")]
     save_dir: PathBuf,
+
+    /// Enable event-driven live hot-reload (`F5` manual reload, `F6` toggle auto-reload).
+    #[arg(long)]
+    dev: bool,
 }
 
 #[derive(Debug, Subcommand)]
@@ -316,14 +329,42 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         None => {}
     }
 
-    let (stack, sim, open_launcher, recovery_notice) =
-        launcher::boot_startup_sim(&cli.packs, &cli.base_dir, &cli.sandbox_dir)?;
-    let settings = SettingsState::load_or_default(&cli.settings);
-    let mut launcher_state =
-        LauncherState::new(open_launcher, cli.base_dir, cli.sandbox_dir, cli.rom_dir);
-    if let Some(notice) = recovery_notice {
-        launcher_state.apply_recovery_notice(notice);
+    let has_saved_settings = cli.settings.is_file();
+    let mut settings = SettingsState::load_or_default(&cli.settings);
+    let boot = mod_manager::boot_with_settings_or_fallback(
+        &cli.packs,
+        &cli.packs_dir,
+        &cli.base_dir,
+        &cli.sandbox_dir,
+        &settings.settings.pack_order,
+        has_saved_settings,
+    )?;
+    if cli.packs.is_empty() && !has_saved_settings {
+        settings.settings.pack_order = boot
+            .stack
+            .packs()
+            .iter()
+            .map(|p| p.manifest.id.clone())
+            .collect();
     }
+
+    let active_dirs: Vec<PathBuf> = boot.stack.packs().iter().map(|p| p.root.clone()).collect();
+    let mut launcher_state = LauncherState::new(
+        boot.open_launcher,
+        cli.base_dir.clone(),
+        cli.sandbox_dir.clone(),
+        cli.rom_dir,
+    );
+    if let Some(notice) = boot.notice {
+        if boot.base_corrupt {
+            launcher_state.apply_recovery_notice(notice);
+        } else {
+            launcher_state.status_message = notice;
+        }
+    }
+    let mod_manager_state =
+        ModManagerState::new(cli.packs_dir, cli.base_dir, cli.sandbox_dir, &active_dirs);
+    let hot_reload_state = DevHotReloadState::new(cli.dev);
 
     let present_mode = if settings.settings.graphics.vsync {
         PresentMode::AutoVsync
@@ -344,11 +385,13 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     .insert_resource(ClearColor(Color::BLACK))
     .insert_resource(settings)
     .insert_resource(launcher_state)
+    .insert_resource(mod_manager_state)
+    .insert_resource(hot_reload_state)
     .insert_resource(FieldMenuState::new(cli.save_dir))
     .insert_resource(ShopUiState::default())
     .insert_resource(SimResource {
-        sim,
-        stack,
+        sim: boot.sim,
+        stack: boot.stack,
         pack_generation: 0,
         rendered_map_id: String::new(),
         queued_confirm: false,
@@ -367,6 +410,8 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         ending_ui::plugin,
         battle_ui::plugin,
         launcher::plugin,
+        mod_manager_ui::plugin,
+        hot_reload::plugin,
     ));
 
     app.run();
@@ -751,5 +796,17 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn dev_and_packs_dir_cli_flags_parse() {
+        let default_cli = Cli::try_parse_from(["pendulum"]).expect("default cli");
+        assert!(!default_cli.dev);
+        assert_eq!(default_cli.packs_dir, PathBuf::from("packs"));
+
+        let dev_cli = Cli::try_parse_from(["pendulum", "--dev", "--packs-dir", "custom_packs"])
+            .expect("dev cli");
+        assert!(dev_cli.dev);
+        assert_eq!(dev_cli.packs_dir, PathBuf::from("custom_packs"));
     }
 }

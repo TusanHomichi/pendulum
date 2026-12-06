@@ -5,6 +5,7 @@ use pendulum_schema::FontStyle;
 use crate::launcher::{LauncherInputSet, LauncherState};
 use crate::menu_state::FieldMenuState;
 use crate::menu_ui::MenuInputSet;
+use crate::mod_manager::ModManagerState;
 use crate::settings_store::SettingsState;
 use crate::ui::SettingsInputSet;
 use crate::world::SimResource;
@@ -158,11 +159,15 @@ fn handle_ending_input(
     keys: Res<ButtonInput<KeyCode>>,
     launcher: Res<LauncherState>,
     settings: Res<SettingsState>,
+    mod_manager: Option<Res<ModManagerState>>,
     mut menu: ResMut<FieldMenuState>,
     mut ending_ui: ResMut<EndingUiState>,
     mut sim_res: ResMut<SimResource>,
 ) {
-    if launcher.open || settings.menu_open {
+    if launcher.open
+        || settings.menu_open
+        || mod_manager.as_ref().is_some_and(|m| m.blocks_other_input())
+    {
         return;
     }
     let Some(ending) = sim_res.sim.active_ending().cloned() else {
