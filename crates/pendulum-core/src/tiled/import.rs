@@ -193,7 +193,10 @@ fn flatten_layers<'a>(
     Ok(())
 }
 
-fn validate_tilesets(tilesets: &[TiledTileset]) -> Result<Vec<TiledTileset>, TiledError> {
+fn validate_tilesets(
+    tilesets: &[TiledTileset],
+    map_tile_size: u32,
+) -> Result<Vec<TiledTileset>, TiledError> {
     let mut sorted = tilesets.to_vec();
     sorted.sort_by_key(|ts| ts.firstgid);
     let mut prev_firstgid = 0u32;
@@ -202,6 +205,28 @@ fn validate_tilesets(tilesets: &[TiledTileset]) -> Result<Vec<TiledTileset>, Til
             return Err(TiledError::UnsupportedExternalTileset {
                 tileset_source: tileset_source.clone(),
             });
+        }
+        if let Some(off) = ts.tileoffset
+            && (off.x != 0 || off.y != 0)
+        {
+            return Err(TiledError::InvalidMapHeader(format!(
+                "tileset '{}' has unsupported non-zero tileoffset ({}, {})",
+                ts.name, off.x, off.y
+            )));
+        }
+        if ts.margin != 0 || ts.spacing != 0 {
+            return Err(TiledError::InvalidMapHeader(format!(
+                "tileset '{}' has unsupported margin/spacing ({}, {})",
+                ts.name, ts.margin, ts.spacing
+            )));
+        }
+        if (ts.tilewidth != 0 && ts.tilewidth != map_tile_size)
+            || (ts.tileheight != 0 && ts.tileheight != map_tile_size)
+        {
+            return Err(TiledError::InvalidMapHeader(format!(
+                "tileset '{}' tile size {}x{} does not match map tile size {map_tile_size}px",
+                ts.name, ts.tilewidth, ts.tileheight
+            )));
         }
         if ts.firstgid == 0 {
             return Err(TiledError::InvalidMapHeader(format!(
@@ -480,7 +505,18 @@ pub fn tiled_to_map_def_with_defaults(
     let tile_size = u16::try_from(tiled.tilewidth)
         .map_err(|_| TiledError::InvalidMapHeader("tile_size exceeds u16::MAX".to_string()))?;
 
-    let tilesets = validate_tilesets(&tiled.tilesets)?;
+    if !tiled.parallaxoriginx.is_finite()
+        || !tiled.parallaxoriginy.is_finite()
+        || tiled.parallaxoriginx.abs() > 1e-6
+        || tiled.parallaxoriginy.abs() > 1e-6
+    {
+        return Err(TiledError::InvalidMapHeader(format!(
+            "unsupported non-zero map parallaxorigin ({}, {})",
+            tiled.parallaxoriginx, tiled.parallaxoriginy
+        )));
+    }
+
+    let tilesets = validate_tilesets(&tiled.tilesets, tiled.tilewidth)?;
     let map_id = get_non_empty_string_prop(&tiled.properties, "id")
         .or_else(|| default_id.map(str::to_string))
         .filter(|s| !s.trim().is_empty())

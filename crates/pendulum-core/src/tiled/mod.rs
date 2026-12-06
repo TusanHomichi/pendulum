@@ -147,12 +147,25 @@ pub struct TiledMap {
     pub nextlayerid: u32,
     #[serde(default = "default_next_id")]
     pub nextobjectid: u32,
+    #[serde(default, skip_serializing_if = "is_zero_f64")]
+    pub parallaxoriginx: f64,
+    #[serde(default, skip_serializing_if = "is_zero_f64")]
+    pub parallaxoriginy: f64,
     #[serde(default)]
     pub tilesets: Vec<TiledTileset>,
     #[serde(default)]
     pub layers: Vec<TiledLayer>,
     #[serde(default)]
     pub properties: Vec<TiledProperty>,
+}
+
+/// Drawing offset in pixels attached to an inline Tiled tileset.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TiledTileOffset {
+    #[serde(default)]
+    pub x: i32,
+    #[serde(default)]
+    pub y: i32,
 }
 
 /// Tileset reference entry in a Tiled `.tmj` document.
@@ -167,6 +180,12 @@ pub struct TiledTileset {
     pub tilewidth: u32,
     #[serde(default)]
     pub tileheight: u32,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub margin: u32,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub spacing: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tileoffset: Option<TiledTileOffset>,
     #[serde(default)]
     pub tilecount: u32,
     #[serde(default)]
@@ -323,6 +342,10 @@ fn is_zero_f64(value: &f64) -> bool {
 
 fn is_false(value: &bool) -> bool {
     !*value
+}
+
+fn is_zero_u32(value: &u32) -> bool {
+    *value == 0
 }
 
 fn default_string_prop_type() -> String {
@@ -539,24 +562,39 @@ pub fn import_tmj_file_to_map(
     Ok(map)
 }
 
-pub(super) fn sorted_files_with_ext(dir: &Path, ext: &str) -> Result<Vec<PathBuf>, TiledError> {
-    let mut files: Vec<PathBuf> = fs::read_dir(dir)
-        .map_err(|source| TiledError::Io {
+fn collect_sorted_files_with_ext<I>(
+    dir: &Path,
+    entries: I,
+    ext: &str,
+) -> Result<Vec<PathBuf>, TiledError>
+where
+    I: IntoIterator<Item = std::io::Result<PathBuf>>,
+{
+    let mut files = Vec::new();
+    for entry in entries {
+        let path = entry.map_err(|source| TiledError::Io {
             path: dir.to_path_buf(),
             source,
-        })?
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| {
-            path.is_file()
-                && path
-                    .extension()
-                    .and_then(|s| s.to_str())
-                    .is_some_and(|s| s.eq_ignore_ascii_case(ext))
-        })
-        .collect();
+        })?;
+        if path.is_file()
+            && path
+                .extension()
+                .and_then(|s| s.to_str())
+                .is_some_and(|s| s.eq_ignore_ascii_case(ext))
+        {
+            files.push(path);
+        }
+    }
     files.sort();
     Ok(files)
+}
+
+pub(super) fn sorted_files_with_ext(dir: &Path, ext: &str) -> Result<Vec<PathBuf>, TiledError> {
+    let read_dir = fs::read_dir(dir).map_err(|source| TiledError::Io {
+        path: dir.to_path_buf(),
+        source,
+    })?;
+    collect_sorted_files_with_ext(dir, read_dir.map(|res| res.map(|entry| entry.path())), ext)
 }
 
 /// Batch-exports all `.json` maps in `input_dir` to `<stem>.tmj` files inside `output_dir`.
@@ -1074,6 +1112,9 @@ mod tests {
             source: None,
             tilewidth: 16,
             tileheight: 16,
+            margin: 0,
+            spacing: 0,
+            tileoffset: None,
             tilecount: 10,
             columns: 5,
             image: None,
@@ -2731,5 +2772,158 @@ mod tests {
                 "unsupported object feature '{label}' must be rejected"
             );
         }
+    }
+
+    #[test]
+    fn rejects_nonzero_tileset_tileoffset_margin_spacing_and_tile_size_mismatch() {
+        for (label, ts_json) in [
+            (
+                "tileoffset",
+                r#"{ "firstgid": 1, "name": "offset_tiles", "tilewidth": 16, "tileheight": 16, "tilecount": 4, "columns": 2, "tileoffset": { "x": 4, "y": -2 } }"#,
+            ),
+            (
+                "margin",
+                r#"{ "firstgid": 1, "name": "margin_tiles", "tilewidth": 16, "tileheight": 16, "tilecount": 4, "columns": 2, "margin": 2 }"#,
+            ),
+            (
+                "spacing",
+                r#"{ "firstgid": 1, "name": "spacing_tiles", "tilewidth": 16, "tileheight": 16, "tilecount": 4, "columns": 2, "spacing": 1 }"#,
+            ),
+            (
+                "tile_size_mismatch",
+                r#"{ "firstgid": 1, "name": "big_tiles", "tilewidth": 32, "tileheight": 32, "tilecount": 4, "columns": 2 }"#,
+            ),
+        ] {
+            let tmj = format!(
+                r#"{{
+                  "type": "map",
+                  "version": "1.10",
+                  "orientation": "orthogonal",
+                  "infinite": false,
+                  "width": 2,
+                  "height": 2,
+                  "tilewidth": 16,
+                  "tileheight": 16,
+                  "tilesets": [{ts_json}],
+                  "layers": [
+                    {{ "id": 1, "name": "bg2", "type": "tilelayer", "width": 2, "height": 2, "data": [1, 0, 0, 0] }}
+                  ]
+                }}"#
+            );
+            let parsed: TiledMap = serde_json::from_str(&tmj).expect("parse tileset variant tmj");
+            assert!(
+                matches!(
+                    tiled_to_map_def_with_defaults(&parsed, Some("ts_off"), None),
+                    Err(TiledError::InvalidMapHeader(_))
+                ),
+                "unsupported inline tileset '{label}' must return InvalidMapHeader"
+            );
+        }
+
+        let zero_offset_tmj = r#"{
+          "type": "map",
+          "version": "1.10",
+          "orientation": "orthogonal",
+          "infinite": false,
+          "width": 2,
+          "height": 2,
+          "tilewidth": 16,
+          "tileheight": 16,
+          "tilesets": [
+            { "firstgid": 1, "name": "ok_tiles", "tilewidth": 16, "tileheight": 16, "tilecount": 4, "columns": 2, "tileoffset": { "x": 0, "y": 0 }, "margin": 0, "spacing": 0 }
+          ],
+          "layers": [
+            { "id": 1, "name": "bg2", "type": "tilelayer", "width": 2, "height": 2, "data": [1, 0, 0, 0] }
+          ]
+        }"#;
+        let parsed_zero: TiledMap =
+            serde_json::from_str(zero_offset_tmj).expect("parse zero-offset tileset tmj");
+        tiled_to_map_def_with_defaults(&parsed_zero, Some("ts_ok"), None)
+            .expect("zero tileoffset/margin/spacing must succeed");
+    }
+
+    #[test]
+    fn rejects_nonzero_map_parallax_origin() {
+        let nonzero_tmj = r#"{
+          "type": "map",
+          "version": "1.10",
+          "orientation": "orthogonal",
+          "infinite": false,
+          "width": 2,
+          "height": 2,
+          "tilewidth": 16,
+          "tileheight": 16,
+          "parallaxoriginx": 64.0,
+          "parallaxoriginy": 0.0,
+          "tilesets": [
+            { "firstgid": 1, "name": "ok_tiles", "tilewidth": 16, "tileheight": 16, "tilecount": 4, "columns": 2 }
+          ],
+          "layers": [
+            { "id": 1, "name": "bg2", "type": "tilelayer", "parallaxx": 0.5, "width": 2, "height": 2, "data": [1, 0, 0, 0] }
+          ]
+        }"#;
+        let parsed_nonzero: TiledMap =
+            serde_json::from_str(nonzero_tmj).expect("parse nonzero parallaxorigin tmj");
+        assert!(
+            matches!(
+                tiled_to_map_def_with_defaults(&parsed_nonzero, Some("p_orig"), None),
+                Err(TiledError::InvalidMapHeader(_))
+            ),
+            "nonzero map parallaxorigin must return InvalidMapHeader"
+        );
+
+        let zero_tmj = r#"{
+          "type": "map",
+          "version": "1.10",
+          "orientation": "orthogonal",
+          "infinite": false,
+          "width": 2,
+          "height": 2,
+          "tilewidth": 16,
+          "tileheight": 16,
+          "parallaxoriginx": 0.0,
+          "parallaxoriginy": 0.0,
+          "tilesets": [
+            { "firstgid": 1, "name": "ok_tiles", "tilewidth": 16, "tileheight": 16, "tilecount": 4, "columns": 2 }
+          ],
+          "layers": [
+            { "id": 1, "name": "bg2", "type": "tilelayer", "parallaxx": 0.5, "width": 2, "height": 2, "data": [1, 0, 0, 0] }
+          ]
+        }"#;
+        let parsed_zero: TiledMap =
+            serde_json::from_str(zero_tmj).expect("parse zero parallaxorigin tmj");
+        tiled_to_map_def_with_defaults(&parsed_zero, Some("p_orig_ok"), None)
+            .expect("zero parallaxorigin must succeed");
+    }
+
+    #[test]
+    fn propagates_directory_enumeration_entry_errors() {
+        let root = temp_dir("dir-enum-err");
+        let existing_json = root.join("ok.json");
+        fs::write(&existing_json, "{}").unwrap();
+
+        let err = collect_sorted_files_with_ext(
+            &root,
+            [
+                Ok(existing_json),
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "simulated read_dir entry failure",
+                )),
+            ],
+            "json",
+        )
+        .expect_err("directory entry IO error must propagate");
+        assert!(matches!(
+            err,
+            TiledError::Io { ref path, ref source }
+                if path == &root && source.kind() == std::io::ErrorKind::PermissionDenied
+        ));
+
+        let missing_err = sorted_files_with_ext(&root.join("missing"), "json")
+            .expect_err("missing directory must fail with Io error");
+        assert!(matches!(missing_err, TiledError::Io { .. }));
+
+        let _ = fs::remove_dir_all(&root);
     }
 }
