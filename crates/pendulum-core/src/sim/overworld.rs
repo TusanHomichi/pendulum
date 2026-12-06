@@ -85,18 +85,10 @@ impl WorldSim {
         })
     }
 
-    /// Returns the interpolated Mode 7 camera and configuration while flying on an overworld map.
+    /// Returns the interpolated Mode 7 camera and configuration while flying or racing.
     pub fn active_mode7_camera(&self, alpha: f32) -> Option<(Mode7Camera, &Mode7Config)> {
-        let map = self.current_map();
-        let cfg = map.mode7.as_ref()?;
-        let flight = self.overworld_flight.as_ref().filter(|f| f.is_airborne())?;
-        let tile_px = f32::from(map.tile_size);
-        let map_w_px = f32::from(map.width) * tile_px;
-        let map_h_px = f32::from(map.height) * tile_px;
-        let (cx, cy) = flight.craft_pos_interpolated_px(alpha, map_w_px, map_h_px, cfg.wrap_edges);
-        let yaw_rad = flight.yaw_interpolated_rad(alpha);
-        let alt_px = flight.altitude_interpolated_px(alpha);
-        Some((Mode7Camera::from_craft(cx, cy, yaw_rad, alt_px, cfg), cfg))
+        self.active_mode7_view(alpha)
+            .map(|(_, cam, cfg)| (cam, cfg))
     }
 
     pub(super) fn sync_overworld_flight_for_current_map(&mut self) {
@@ -390,6 +382,7 @@ mod tests {
                 kind: MapKind::Overworld,
                 era: None,
                 mode7: Some(mode7),
+                wind_hazard: None,
                 tileset: None,
                 palette: None,
                 music: None,

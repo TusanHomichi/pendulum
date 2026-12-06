@@ -199,6 +199,76 @@ const fn default_fog_strength() -> f32 {
     0.65
 }
 
+/// Rectangular zone in tile coordinates used by wind shelter and cliff slip triggers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TileZone {
+    pub id: String,
+    pub tile_x: u16,
+    pub tile_y: u16,
+    #[serde(default = "default_one")]
+    pub width: u16,
+    #[serde(default = "default_one")]
+    pub height: u16,
+}
+
+/// Periodic wind-gust and cliff-slip hazard configuration for mountain/ridge maps.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct WindHazardConfig {
+    #[serde(default = "default_wind_calm_ticks")]
+    pub calm_ticks: u16,
+    #[serde(default = "default_wind_warning_ticks")]
+    pub warning_ticks: u16,
+    #[serde(default = "default_wind_gust_ticks")]
+    pub gust_ticks: u16,
+    #[serde(default)]
+    pub push_x_subpx: i16,
+    #[serde(default = "default_wind_push_y_subpx")]
+    pub push_y_subpx: i16,
+    #[serde(default)]
+    pub calm_flag: Option<String>,
+    #[serde(default)]
+    pub shelter_zones: Vec<TileZone>,
+    #[serde(default)]
+    pub slip_zones: Vec<TileZone>,
+    #[serde(default)]
+    pub slip_reset_spawn: Option<String>,
+    #[serde(default)]
+    pub slip_reset_map: Option<String>,
+}
+
+impl Default for WindHazardConfig {
+    fn default() -> Self {
+        Self {
+            calm_ticks: default_wind_calm_ticks(),
+            warning_ticks: default_wind_warning_ticks(),
+            gust_ticks: default_wind_gust_ticks(),
+            push_x_subpx: 0,
+            push_y_subpx: default_wind_push_y_subpx(),
+            calm_flag: None,
+            shelter_zones: Vec::new(),
+            slip_zones: Vec::new(),
+            slip_reset_spawn: None,
+            slip_reset_map: None,
+        }
+    }
+}
+
+const fn default_wind_calm_ticks() -> u16 {
+    120
+}
+
+const fn default_wind_warning_ticks() -> u16 {
+    45
+}
+
+const fn default_wind_gust_ticks() -> u16 {
+    90
+}
+
+const fn default_wind_push_y_subpx() -> i16 {
+    32
+}
+
 /// Complete map definition (`maps/<map_id>.json`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct MapDef {
@@ -214,6 +284,8 @@ pub struct MapDef {
     pub era: Option<String>,
     #[serde(default)]
     pub mode7: Option<Mode7Config>,
+    #[serde(default)]
+    pub wind_hazard: Option<WindHazardConfig>,
     #[serde(default)]
     pub tileset: Option<String>,
     #[serde(default)]

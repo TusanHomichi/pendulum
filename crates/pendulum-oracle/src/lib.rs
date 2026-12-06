@@ -492,6 +492,7 @@ mod tests {
                 kind: pendulum_schema::MapKind::Interior,
                 era: None,
                 mode7: None,
+                wind_hazard: None,
                 tileset: None,
                 palette: None,
                 music: None,

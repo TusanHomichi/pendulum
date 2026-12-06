@@ -415,3 +415,194 @@ pub struct EraDef {
     #[serde(default)]
     pub sort_order: i32,
 }
+
+/// Interactive campaign or fairground minigame definition (`data/minigames.json`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct MinigameDef {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub music: Option<String>,
+    /// Story flag persistently set to `true` when the minigame is won (never cleared on loss).
+    #[serde(default)]
+    pub win_flag: Option<String>,
+    /// Flag always updated with the latest outcome (`true` on win, `false` on loss/forfeit).
+    #[serde(default)]
+    pub result_flag: Option<String>,
+    #[serde(default)]
+    pub reward_gold: u32,
+    #[serde(default)]
+    pub reward_item: Option<String>,
+    #[serde(default = "default_reward_item_count")]
+    pub reward_item_count: u16,
+    #[serde(default)]
+    pub first_win_only_item: bool,
+    pub kind: MinigameKind,
+}
+
+/// Minigame gameplay ruleset (`mode7_race` or `timed_reflex`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum MinigameKind {
+    Mode7Race(Mode7RaceConfig),
+    TimedReflex(TimedReflexConfig),
+}
+
+/// Configuration for a Mode 7 projected straight/looping speedway race.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Mode7RaceConfig {
+    pub track_map: String,
+    #[serde(default = "default_racer_name")]
+    pub racer_name: String,
+    #[serde(default = "default_rival_name")]
+    pub rival_name: String,
+    pub start_tile_x: u16,
+    pub start_tile_y: u16,
+    #[serde(default = "default_road_half_width_px")]
+    pub road_half_width_px: u16,
+    #[serde(default = "default_course_length_px")]
+    pub course_length_px: u32,
+    #[serde(default = "default_race_base_speed")]
+    pub base_speed_subpx: u16,
+    #[serde(default = "default_race_boost_speed")]
+    pub boost_speed_subpx: u16,
+    #[serde(default = "default_race_steer_speed")]
+    pub steer_speed_subpx: u16,
+    #[serde(default = "default_race_boost_charges")]
+    pub boost_charges: u8,
+    #[serde(default = "default_race_boost_ticks")]
+    pub boost_duration_ticks: u16,
+    #[serde(default = "default_rival_speed")]
+    pub rival_speed_subpx: u16,
+    #[serde(default = "default_rival_surge_speed")]
+    pub rival_surge_subpx: u16,
+    #[serde(default = "default_race_countdown_ticks")]
+    pub countdown_ticks: u16,
+    #[serde(default = "default_race_time_limit_ticks")]
+    pub time_limit_ticks: u16,
+}
+
+/// Configuration for a timed pendulum/bell reflex minigame (`0..=1000` meter centered at `500`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TimedReflexConfig {
+    #[serde(default = "default_reflex_rounds")]
+    pub rounds: u8,
+    #[serde(default = "default_reflex_target_score")]
+    pub target_score: u32,
+    #[serde(default = "default_reflex_speed")]
+    pub cursor_speed: u16,
+    #[serde(default = "default_reflex_good_half_width")]
+    pub good_half_width: u16,
+    #[serde(default = "default_reflex_perfect_half_width")]
+    pub perfect_half_width: u16,
+    #[serde(default = "default_reflex_good_points")]
+    pub good_points: u32,
+    #[serde(default = "default_reflex_perfect_points")]
+    pub perfect_points: u32,
+    #[serde(default = "default_reflex_round_ticks")]
+    pub round_time_ticks: u16,
+}
+
+impl Default for TimedReflexConfig {
+    fn default() -> Self {
+        Self {
+            rounds: default_reflex_rounds(),
+            target_score: default_reflex_target_score(),
+            cursor_speed: default_reflex_speed(),
+            good_half_width: default_reflex_good_half_width(),
+            perfect_half_width: default_reflex_perfect_half_width(),
+            good_points: default_reflex_good_points(),
+            perfect_points: default_reflex_perfect_points(),
+            round_time_ticks: default_reflex_round_ticks(),
+        }
+    }
+}
+
+const fn default_reward_item_count() -> u16 {
+    1
+}
+
+fn default_racer_name() -> String {
+    "Brass Skimmer".to_string()
+}
+
+fn default_rival_name() -> String {
+    "Rival".to_string()
+}
+
+const fn default_road_half_width_px() -> u16 {
+    48
+}
+
+const fn default_course_length_px() -> u32 {
+    960
+}
+
+const fn default_race_base_speed() -> u16 {
+    48
+}
+
+const fn default_race_boost_speed() -> u16 {
+    80
+}
+
+const fn default_race_steer_speed() -> u16 {
+    32
+}
+
+const fn default_race_boost_charges() -> u8 {
+    3
+}
+
+const fn default_race_boost_ticks() -> u16 {
+    45
+}
+
+const fn default_rival_speed() -> u16 {
+    50
+}
+
+const fn default_rival_surge_speed() -> u16 {
+    4
+}
+
+const fn default_race_countdown_ticks() -> u16 {
+    60
+}
+
+const fn default_race_time_limit_ticks() -> u16 {
+    900
+}
+
+const fn default_reflex_rounds() -> u8 {
+    3
+}
+
+const fn default_reflex_target_score() -> u32 {
+    200
+}
+
+const fn default_reflex_speed() -> u16 {
+    20
+}
+
+const fn default_reflex_good_half_width() -> u16 {
+    140
+}
+
+const fn default_reflex_perfect_half_width() -> u16 {
+    55
+}
+
+const fn default_reflex_good_points() -> u32 {
+    60
+}
+
+const fn default_reflex_perfect_points() -> u32 {
+    100
+}
+
+const fn default_reflex_round_ticks() -> u16 {
+    240
+}

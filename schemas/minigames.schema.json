@@ -1,0 +1,297 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "RecordTable",
+  "description": "A table of string-keyed records supporting record-level mod merging and\ntombstone deletion (`\"_delete\": true`).",
+  "type": "object",
+  "additionalProperties": {
+    "$ref": "#/$defs/RecordEntry"
+  },
+  "$defs": {
+    "MinigameDef": {
+      "description": "Interactive campaign or fairground minigame definition (`data/minigames.json`).",
+      "type": "object",
+      "properties": {
+        "description": {
+          "type": "string",
+          "default": ""
+        },
+        "first_win_only_item": {
+          "type": "boolean",
+          "default": false
+        },
+        "kind": {
+          "$ref": "#/$defs/MinigameKind"
+        },
+        "music": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "name": {
+          "type": "string"
+        },
+        "result_flag": {
+          "description": "Flag always updated with the latest outcome (`true` on win, `false` on loss/forfeit).",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "reward_gold": {
+          "type": "integer",
+          "format": "uint32",
+          "default": 0,
+          "minimum": 0
+        },
+        "reward_item": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "reward_item_count": {
+          "type": "integer",
+          "format": "uint16",
+          "default": 1,
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "win_flag": {
+          "description": "Story flag persistently set to `true` when the minigame is won (never cleared on loss).",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "name",
+        "kind"
+      ]
+    },
+    "MinigameKind": {
+      "description": "Minigame gameplay ruleset (`mode7_race` or `timed_reflex`).",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "mode7_race"
+            }
+          },
+          "$ref": "#/$defs/Mode7RaceConfig",
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "timed_reflex"
+            }
+          },
+          "$ref": "#/$defs/TimedReflexConfig",
+          "required": [
+            "type"
+          ]
+        }
+      ]
+    },
+    "Mode7RaceConfig": {
+      "description": "Configuration for a Mode 7 projected straight/looping speedway race.",
+      "type": "object",
+      "properties": {
+        "base_speed_subpx": {
+          "type": "integer",
+          "format": "uint16",
+          "default": 48,
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "boost_charges": {
+          "type": "integer",
+          "format": "uint8",
+          "default": 3,
+          "maximum": 255,
+          "minimum": 0
+        },
+        "boost_duration_ticks": {
+          "type": "integer",
+          "format": "uint16",
+          "default": 45,
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "boost_speed_subpx": {
+          "type": "integer",
+          "format": "uint16",
+          "default": 80,
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "countdown_ticks": {
+          "type": "integer",
+          "format": "uint16",
+          "default": 60,
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "course_length_px": {
+          "type": "integer",
+          "format": "uint32",
+          "default": 960,
+          "minimum": 0
+        },
+        "racer_name": {
+          "type": "string",
+          "default": "Brass Skimmer"
+        },
+        "rival_name": {
+          "type": "string",
+          "default": "Rival"
+        },
+        "rival_speed_subpx": {
+          "type": "integer",
+          "format": "uint16",
+          "default": 50,
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "rival_surge_subpx": {
+          "type": "integer",
+          "format": "uint16",
+          "default": 4,
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "road_half_width_px": {
+          "type": "integer",
+          "format": "uint16",
+          "default": 48,
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "start_tile_x": {
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "start_tile_y": {
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "steer_speed_subpx": {
+          "type": "integer",
+          "format": "uint16",
+          "default": 32,
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "time_limit_ticks": {
+          "type": "integer",
+          "format": "uint16",
+          "default": 900,
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "track_map": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "track_map",
+        "start_tile_x",
+        "start_tile_y"
+      ]
+    },
+    "RecordEntry": {
+      "description": "Either a full record definition or a tombstone removing a record from earlier packs.",
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "_delete": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "_delete"
+          ]
+        },
+        {
+          "$ref": "#/$defs/MinigameDef"
+        }
+      ]
+    },
+    "TimedReflexConfig": {
+      "description": "Configuration for a timed pendulum/bell reflex minigame (`0..=1000` meter centered at `500`).",
+      "type": "object",
+      "properties": {
+        "cursor_speed": {
+          "type": "integer",
+          "format": "uint16",
+          "default": 20,
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "good_half_width": {
+          "type": "integer",
+          "format": "uint16",
+          "default": 140,
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "good_points": {
+          "type": "integer",
+          "format": "uint32",
+          "default": 60,
+          "minimum": 0
+        },
+        "perfect_half_width": {
+          "type": "integer",
+          "format": "uint16",
+          "default": 55,
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "perfect_points": {
+          "type": "integer",
+          "format": "uint32",
+          "default": 100,
+          "minimum": 0
+        },
+        "round_time_ticks": {
+          "type": "integer",
+          "format": "uint16",
+          "default": 240,
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "rounds": {
+          "type": "integer",
+          "format": "uint8",
+          "default": 3,
+          "maximum": 255,
+          "minimum": 0
+        },
+        "target_score": {
+          "type": "integer",
+          "format": "uint32",
+          "default": 200,
+          "minimum": 0
+        }
+      }
+    }
+  }
+}

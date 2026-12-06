@@ -635,6 +635,8 @@ impl WorldSim {
         self.active_shop = None;
         self.active_battle = None;
         self.pre_battle_music = None;
+        self.active_minigame = None;
+        self.pre_minigame_music = None;
         self.pending_ops.clear();
         self.wait_ticks = 0;
         self.active_move = None;
@@ -646,6 +648,7 @@ impl WorldSim {
         self.last_touched_actor = None;
         self.prev_move_x = 0;
         self.prev_move_y = 0;
+        self.init_wind_hazard_for_current_map();
         Ok(())
     }
 
@@ -989,6 +992,7 @@ mod tests {
                 kind: MapKind::Interior,
                 era: None,
                 mode7: None,
+                wind_hazard: None,
                 tileset: None,
                 palette: None,
                 music: None,
@@ -1066,6 +1070,7 @@ mod tests {
             items,
             shops,
             eras: BTreeMap::new(),
+            minigames: BTreeMap::new(),
             flags: BTreeMap::new(),
             dialogue,
             maps,

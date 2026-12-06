@@ -226,6 +226,7 @@ pub fn extract_maps(
             kind: MapKind::Interior,
             era: None,
             mode7: None,
+            wind_hazard: None,
             tileset: (usize::from(ts12) < L12_TILESET_COUNT).then(|| format!("ts_l12_{ts12:03}")),
             palette: (usize::from(pal) < crate::graphics::LOCATION_PALETTE_COUNT)
                 .then(|| format!("loc_{pal:03}")),

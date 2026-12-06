@@ -363,7 +363,7 @@ fn sync_parallax_planes(
     camera_q: CameraPosQuery,
     mut planes_q: ParallaxPlaneQuery,
 ) {
-    let hide_for_mode7 = sim_res.sim.is_mode7_flight_active();
+    let hide_for_mode7 = sim_res.sim.is_mode7_active();
     let cam_tf = camera_q.single().ok();
     for (plane, mut tf, mut vis) in &mut planes_q {
         *vis = if hide_for_mode7 {

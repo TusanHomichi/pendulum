@@ -112,6 +112,17 @@
       "format": "uint16",
       "maximum": 65535,
       "minimum": 0
+    },
+    "wind_hazard": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/WindHazardConfig"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     }
   },
   "required": [
@@ -498,6 +509,122 @@
       "required": [
         "tile"
       ]
+    },
+    "TileZone": {
+      "description": "Rectangular zone in tile coordinates used by wind shelter and cliff slip triggers.",
+      "type": "object",
+      "properties": {
+        "height": {
+          "type": "integer",
+          "format": "uint16",
+          "default": 1,
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "id": {
+          "type": "string"
+        },
+        "tile_x": {
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "tile_y": {
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "width": {
+          "type": "integer",
+          "format": "uint16",
+          "default": 1,
+          "maximum": 65535,
+          "minimum": 0
+        }
+      },
+      "required": [
+        "id",
+        "tile_x",
+        "tile_y"
+      ]
+    },
+    "WindHazardConfig": {
+      "description": "Periodic wind-gust and cliff-slip hazard configuration for mountain/ridge maps.",
+      "type": "object",
+      "properties": {
+        "calm_flag": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "calm_ticks": {
+          "type": "integer",
+          "format": "uint16",
+          "default": 120,
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "gust_ticks": {
+          "type": "integer",
+          "format": "uint16",
+          "default": 90,
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "push_x_subpx": {
+          "type": "integer",
+          "format": "int16",
+          "default": 0,
+          "maximum": 32767,
+          "minimum": -32768
+        },
+        "push_y_subpx": {
+          "type": "integer",
+          "format": "int16",
+          "default": 32,
+          "maximum": 32767,
+          "minimum": -32768
+        },
+        "shelter_zones": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/TileZone"
+          }
+        },
+        "slip_reset_map": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "slip_reset_spawn": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "slip_zones": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/TileZone"
+          }
+        },
+        "warning_ticks": {
+          "type": "integer",
+          "format": "uint16",
+          "default": 45,
+          "maximum": 65535,
+          "minimum": 0
+        }
+      }
     }
   }
 }

@@ -5,10 +5,10 @@ use bevy::render::render_resource::{AsBindGroup, ShaderType};
 use bevy::shader::ShaderRef;
 use bevy::sprite_render::{AlphaMode2d, Material2d, Material2dPlugin};
 use pendulum_core::{
-    MODE7_CRAFT_SCREEN_V, Mode7Camera, WorldSim, composite_mode7_ground_rgba,
-    palette_cycle_signature,
+    ActiveMode7Race, MODE7_CRAFT_SCREEN_V, Mode7Camera, RacePhase, WorldSim,
+    composite_mode7_ground_rgba, mode7_project_world, palette_cycle_signature,
 };
-use pendulum_schema::{FontStyle, FramePacing, Mode7Config};
+use pendulum_schema::{FontStyle, FramePacing, MapDef, Mode7Config};
 
 use crate::ppu_render::{PpuRenderState, PpuSyncSet, rgba_to_bevy_image};
 use crate::settings_store::SettingsState;
@@ -57,6 +57,9 @@ struct FlightCraftSprite;
 
 #[derive(Component)]
 struct FlightShadowSprite;
+
+#[derive(Component)]
+struct RivalRacerSprite;
 
 #[derive(Component)]
 struct ParkedVehicleSprite;
@@ -142,6 +145,93 @@ pub(crate) fn format_flight_hud(sim: &WorldSim) -> Option<String> {
     ))
 }
 
+pub(crate) fn format_race_hud(sim: &WorldSim) -> Option<String> {
+    let race = sim.active_mode7_race()?;
+    match &race.phase {
+        RacePhase::Countdown { ticks_remaining } => {
+            let secs = (f32::from(*ticks_remaining) / 60.0).ceil() as u16;
+            Some(format!(
+                "RACE [Mode 7]: {} | {} vs {} | READY IN {secs}s | [Left/Right] Lane  [X] Forfeit",
+                race.name, race.racer_name, race.rival_name
+            ))
+        }
+        RacePhase::Racing => {
+            let pct = race.progress_pct();
+            let pos_label = if race.is_leading() { "1st" } else { "2nd" };
+            let gap = race.gap_px();
+            let gap_str = if gap >= 0 {
+                format!("+{gap}px")
+            } else {
+                format!("{gap}px")
+            };
+            let rem_ticks = race.time_limit_ticks.saturating_sub(race.elapsed_ticks);
+            let rem_secs = f32::from(rem_ticks) / 60.0;
+            let boost_note = if race.boost_ticks_remaining > 0 {
+                "BOOST!"
+            } else {
+                "Ready"
+            };
+            Some(format!(
+                "RACE [Mode 7]: {} | {pos_label} ({gap_str}) | Dist: {pct}% | Turbo: {}/{} ({boost_note}) | Time: {rem_secs:.1}s | [Left/Right] Steer  [Z/Enter] Turbo  [X] Forfeit",
+                race.racer_name, race.boost_charges_remaining, race.boost_charges_max
+            ))
+        }
+        RacePhase::Finished(result) => {
+            let mut reward_parts = Vec::new();
+            if result.gold_awarded > 0 {
+                reward_parts.push(format!("+{} GP", result.gold_awarded));
+            }
+            if let Some((item_id, count)) = &result.item_awarded {
+                let item_name = sim
+                    .db()
+                    .items
+                    .get(item_id)
+                    .map(|d| d.name.as_str())
+                    .unwrap_or(item_id.as_str());
+                reward_parts.push(format!("+{count}x {item_name}"));
+            }
+            let reward_suffix = if reward_parts.is_empty() {
+                String::new()
+            } else {
+                format!(" | Rewards: {}", reward_parts.join(", "))
+            };
+            Some(format!(
+                "RACE RESULT: {}{reward_suffix} | [Z/Enter] Continue",
+                result.summary
+            ))
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn project_rival_sprite(
+    race: &ActiveMode7Race,
+    map: &MapDef,
+    cam: &Mode7Camera,
+    cfg: &Mode7Config,
+    alpha: f32,
+    logical_w: f32,
+    logical_h: f32,
+    cam_center: Vec2,
+) -> Option<(Vec2, f32)> {
+    let tile_px = f32::from(map.tile_size.max(1));
+    let map_w_px = f32::from(map.width) * tile_px;
+    let map_h_px = f32::from(map.height) * tile_px;
+    let aspect = logical_w / logical_h.max(1.0);
+    let (rx, ry) = race.rival_world_pos_px(alpha, map_h_px, cfg.wrap_edges);
+    let (u, v, _) = mode7_project_world(rx, ry, aspect, cam, cfg, map_w_px, map_h_px)?;
+    if v <= cfg.horizon_fraction || !(-0.2..=1.2).contains(&u) || !(0.0..=1.08).contains(&v) {
+        return None;
+    }
+    let dy_craft = (MODE7_CRAFT_SCREEN_V - cfg.horizon_fraction).max(0.08);
+    let scale = ((v - cfg.horizon_fraction) / dy_craft).clamp(0.22, 1.8);
+    let pos = Vec2::new(
+        cam_center.x + (u - 0.5) * logical_w,
+        cam_center.y + (0.5 - v) * logical_h,
+    );
+    Some((pos, scale))
+}
+
 fn setup_mode7_visuals(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -191,6 +281,13 @@ fn setup_mode7_visuals(
     ));
 
     commands.spawn((
+        RivalRacerSprite,
+        Sprite::from_color(Color::srgb(0.32, 0.72, 0.96), Vec2::new(18.0, 14.0)),
+        Transform::from_xyz(0.0, 0.0, FLIGHT_CRAFT_Z - 0.1),
+        Visibility::Hidden,
+    ));
+
+    commands.spawn((
         ParkedVehicleSprite,
         Sprite::from_color(Color::srgb(0.92, 0.78, 0.34), Vec2::new(16.0, 12.0)),
         Transform::from_xyz(0.0, 0.0, PARKED_CRAFT_Z),
@@ -228,10 +325,9 @@ fn sync_mode7_ground_texture(
     mut materials: ResMut<Assets<Mode7Material>>,
     mut state: ResMut<Mode7RenderState>,
 ) {
-    let map = sim_res.sim.current_map();
-    if map.mode7.is_none() {
+    let Some(map) = sim_res.sim.active_mode7_map() else {
         return;
-    }
+    };
 
     let palette = map
         .palette
@@ -285,6 +381,7 @@ type Mode7CameraQuery<'w, 's> = Query<
         Without<FlightCraftSprite>,
         Without<FlightShadowSprite>,
         Without<ParkedVehicleSprite>,
+        Without<RivalRacerSprite>,
     ),
 >;
 type PlaneQuery<'w, 's> = Query<
@@ -297,6 +394,7 @@ type PlaneQuery<'w, 's> = Query<
         Without<FlightCraftSprite>,
         Without<FlightShadowSprite>,
         Without<ParkedVehicleSprite>,
+        Without<RivalRacerSprite>,
     ),
 >;
 type CraftQuery<'w, 's> = Query<
@@ -309,6 +407,7 @@ type CraftQuery<'w, 's> = Query<
         Without<Mode7PlaneEntity>,
         Without<FlightShadowSprite>,
         Without<ParkedVehicleSprite>,
+        Without<RivalRacerSprite>,
     ),
 >;
 type ShadowQuery<'w, 's> = Query<
@@ -321,6 +420,7 @@ type ShadowQuery<'w, 's> = Query<
         Without<Mode7PlaneEntity>,
         Without<FlightCraftSprite>,
         Without<ParkedVehicleSprite>,
+        Without<RivalRacerSprite>,
     ),
 >;
 type ParkedQuery<'w, 's> = Query<
@@ -333,6 +433,20 @@ type ParkedQuery<'w, 's> = Query<
         Without<Mode7PlaneEntity>,
         Without<FlightCraftSprite>,
         Without<FlightShadowSprite>,
+        Without<RivalRacerSprite>,
+    ),
+>;
+type RivalQuery<'w, 's> = Query<
+    'w,
+    's,
+    (&'static mut Transform, &'static mut Visibility),
+    (
+        With<RivalRacerSprite>,
+        Without<MainCamera>,
+        Without<Mode7PlaneEntity>,
+        Without<FlightCraftSprite>,
+        Without<FlightShadowSprite>,
+        Without<ParkedVehicleSprite>,
     ),
 >;
 
@@ -348,12 +462,8 @@ fn sync_mode7_flight_scene(
     mut craft_q: CraftQuery,
     mut shadow_q: ShadowQuery,
     mut parked_q: ParkedQuery,
+    mut rival_q: RivalQuery,
 ) {
-    let map = sim_res.sim.current_map();
-    let tile_px = f32::from(map.tile_size);
-    let map_w_px = f32::from(map.width) * tile_px;
-    let map_h_px = f32::from(map.height) * tile_px;
-
     let alpha = match settings.settings.graphics.frame_pacing {
         FramePacing::Snapped60Hz => 1.0,
         FramePacing::Interpolated => fixed_time.overstep_fraction(),
@@ -371,11 +481,15 @@ fn sync_mode7_flight_scene(
     };
     let aspect = logical_w / logical_h;
 
-    if let Some((cam, cfg)) = sim_res.sim.active_mode7_camera(alpha) {
+    if let Some((mode7_map, cam, cfg)) = sim_res.sim.active_mode7_view(alpha) {
+        let m7_tile_px = f32::from(mode7_map.tile_size);
+        let m7_w_px = f32::from(mode7_map.width) * m7_tile_px;
+        let m7_h_px = f32::from(mode7_map.height) * m7_tile_px;
+
         if let Some(mat_handle) = &state.material
             && let Some(mut mat) = materials.get_mut(mat_handle)
         {
-            mat.params = build_mode7_uniform(&cam, cfg, aspect, map_w_px, map_h_px);
+            mat.params = build_mode7_uniform(&cam, cfg, aspect, m7_w_px, m7_h_px);
         }
 
         if let Ok((mut tf, mut vis)) = plane_q.single_mut() {
@@ -394,13 +508,38 @@ fn sync_mode7_flight_scene(
         if let Ok((mut tf, mut vis)) = craft_q.single_mut() {
             let alt_frac = (cam.altitude_px / cfg.cruise_altitude_px.max(1.0)).clamp(0.0, 1.0);
             let lift_px = 4.0 + 18.0 * alt_frac;
-            let turn = sim_res
-                .sim
-                .overworld_flight()
-                .map_or(0.0, |f| f32::from(f.turn_input));
+            let turn = if let Some(race) = sim_res.sim.active_mode7_race() {
+                f32::from(race.steer_input)
+            } else {
+                sim_res
+                    .sim
+                    .overworld_flight()
+                    .map_or(0.0, |f| f32::from(f.turn_input))
+            };
             tf.translation = Vec3::new(shadow_x, shadow_y + lift_px, FLIGHT_CRAFT_Z);
             tf.rotation = Quat::from_rotation_z(-turn * 0.18 * alt_frac);
             *vis = Visibility::Inherited;
+        }
+
+        if let Ok((mut tf, mut vis)) = rival_q.single_mut() {
+            if let Some(race) = sim_res.sim.active_mode7_race()
+                && let Some((pos, scale)) = project_rival_sprite(
+                    race,
+                    mode7_map,
+                    &cam,
+                    cfg,
+                    alpha,
+                    logical_w,
+                    logical_h,
+                    cam_tf.translation.truncate(),
+                )
+            {
+                tf.translation = Vec3::new(pos.x, pos.y + 8.0 * scale, FLIGHT_CRAFT_Z - 0.1);
+                tf.scale = Vec3::splat(scale);
+                *vis = Visibility::Inherited;
+            } else {
+                *vis = Visibility::Hidden;
+            }
         }
 
         if let Ok((_, mut vis)) = parked_q.single_mut() {
@@ -418,7 +557,12 @@ fn sync_mode7_flight_scene(
     if let Ok((_, mut vis)) = craft_q.single_mut() {
         *vis = Visibility::Hidden;
     }
+    if let Ok((_, mut vis)) = rival_q.single_mut() {
+        *vis = Visibility::Hidden;
+    }
 
+    let map = sim_res.sim.current_map();
+    let map_h_px = f32::from(map.height) * f32::from(map.tile_size);
     if let Ok((mut tf, mut vis)) = parked_q.single_mut() {
         if map.mode7.is_some()
             && let Some(flight) = sim_res.sim.overworld_flight()
@@ -441,7 +585,8 @@ fn sync_mode7_flight_hud(
     let Ok(mut vis) = panel_q.single_mut() else {
         return;
     };
-    let Some(hud) = format_flight_hud(&sim_res.sim) else {
+    let Some(hud) = format_race_hud(&sim_res.sim).or_else(|| format_flight_hud(&sim_res.sim))
+    else {
         *vis = Visibility::Hidden;
         return;
     };
@@ -519,5 +664,107 @@ mod tests {
         }
         let hud_blocked = format_flight_hud(&sim).expect("hud over sea");
         assert!(hud_blocked.contains("Land (Blocked)"), "{hud_blocked}");
+    }
+
+    #[test]
+    fn race_hud_and_rival_projection_format_and_project_accurately() {
+        use pendulum_schema::{MapKind, MapSpawn, MinigameDef, MinigameKind, Mode7RaceConfig};
+
+        let pack = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join("packs/sandbox");
+        let mut db = ContentStack::mount([&pack])
+            .expect("mount sandbox")
+            .load_database()
+            .expect("load sandbox db");
+        let track = MapDef {
+            id: "speedway".to_string(),
+            name: "Speedway".to_string(),
+            width: 16,
+            height: 32,
+            tile_size: 16,
+            kind: MapKind::Overworld,
+            era: None,
+            mode7: Some(Mode7Config {
+                cruise_altitude_px: 26.0,
+                wrap_edges: true,
+                ..Mode7Config::default()
+            }),
+            wind_hazard: None,
+            tileset: None,
+            palette: None,
+            music: None,
+            script: None,
+            layers: Vec::new(),
+            collision: vec![false; 16 * 32],
+            spawns: vec![MapSpawn {
+                id: "default".to_string(),
+                tile_x: 8,
+                tile_y: 28,
+                facing: "up".to_string(),
+            }],
+            exits: Vec::new(),
+            actors: Vec::new(),
+        };
+        db.maps.insert("speedway".to_string(), track);
+        db.minigames.insert(
+            "mg.race".to_string(),
+            MinigameDef {
+                name: "Brass Sprint".to_string(),
+                description: String::new(),
+                music: None,
+                win_flag: None,
+                result_flag: None,
+                reward_gold: 50,
+                reward_item: None,
+                reward_item_count: 1,
+                first_win_only_item: false,
+                kind: MinigameKind::Mode7Race(Mode7RaceConfig {
+                    track_map: "speedway".to_string(),
+                    racer_name: "Brass Skimmer".to_string(),
+                    rival_name: "Iron Comet".to_string(),
+                    start_tile_x: 8,
+                    start_tile_y: 28,
+                    road_half_width_px: 48,
+                    course_length_px: 480,
+                    base_speed_subpx: 48,
+                    boost_speed_subpx: 80,
+                    steer_speed_subpx: 32,
+                    boost_charges: 3,
+                    boost_duration_ticks: 45,
+                    rival_speed_subpx: 50,
+                    rival_surge_subpx: 4,
+                    countdown_ticks: 10,
+                    time_limit_ticks: 600,
+                }),
+            },
+        );
+        let mut sim = WorldSim::new(db).expect("boot sim");
+        assert!(sim.start_minigame("mg.race"));
+        let countdown_hud = format_race_hud(&sim).expect("countdown hud");
+        assert!(countdown_hud.contains("READY IN 1s"), "{countdown_hud}");
+
+        for _ in 0..10 {
+            sim.tick(InputFrame::default());
+        }
+        // Trigger boost and race ahead slightly to check projection and HUD.
+        sim.tick(InputFrame {
+            confirm_pressed: true,
+            ..InputFrame::default()
+        });
+        for _ in 0..8 {
+            sim.tick(InputFrame::default());
+        }
+        let race_hud = format_race_hud(&sim).expect("active race hud");
+        assert!(race_hud.contains("Brass Skimmer"), "{race_hud}");
+        assert!(race_hud.contains("Turbo: 2/3 (BOOST!)"), "{race_hud}");
+
+        let race = sim.active_mode7_race().expect("active race");
+        let (track_map, cam, cfg) = sim.active_mode7_view(1.0).expect("mode7 view");
+        let (rival_pos, scale) =
+            project_rival_sprite(race, track_map, &cam, cfg, 1.0, 256.0, 224.0, Vec2::ZERO)
+                .expect("rival projected ahead of camera");
+        assert!(rival_pos.x.abs() < 128.0);
+        assert!(scale > 0.2 && scale <= 1.8);
     }
 }

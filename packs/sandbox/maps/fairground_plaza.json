@@ -3509,8 +3509,8 @@
     true,
     true,
     true,
-    true,
-    true,
+    false,
+    false,
     true,
     true,
     true,
@@ -3895,6 +3895,12 @@
       "tile_x": 2,
       "tile_y": 7,
       "facing": "right"
+    },
+    {
+      "id": "from_ridge",
+      "tile_x": 11,
+      "tile_y": 2,
+      "facing": "down"
     }
   ],
   "exits": [
@@ -3905,6 +3911,15 @@
       "width": 1,
       "height": 2,
       "target_map": "clockwork_square",
+      "target_spawn": "from_fairground"
+    },
+    {
+      "id": "to_gale_ridge",
+      "tile_x": 11,
+      "tile_y": 0,
+      "width": 2,
+      "height": 1,
+      "target_map": "gale_ridge",
       "target_spawn": "from_fairground"
     }
   ],
@@ -3976,6 +3991,34 @@
         245,
         175,
         65,
+        255
+      ]
+    },
+    {
+      "id": "bell_host",
+      "name": "Bellmaster",
+      "sprite": "sprites/npc_villager",
+      "tile_x": 7,
+      "tile_y": 3,
+      "solid": true,
+      "tint": [
+        245,
+        210,
+        90,
+        255
+      ]
+    },
+    {
+      "id": "race_marshal",
+      "name": "Track Marshal",
+      "sprite": "sprites/npc_villager",
+      "tile_x": 14,
+      "tile_y": 3,
+      "solid": true,
+      "tint": [
+        105,
+        195,
+        250,
         255
       ]
     }

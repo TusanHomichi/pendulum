@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 
 use pendulum_schema::{
     CharacterDef, DialogueEntry, EnemyAiAction, EnemyAiCondition, EnemyAiDef, EnemyDef, EraDef,
-    FlagDef, ItemDef, MapDef, PackManifest, PaletteDef, RecordEntry, RecordTable, ShopDef,
-    SpriteAnimDef, TechDef, TechKind,
+    FlagDef, ItemDef, MapDef, MinigameDef, MinigameKind, PackManifest, PaletteDef, RecordEntry,
+    RecordTable, ShopDef, SpriteAnimDef, TechDef, TechKind,
 };
 use serde::de::DeserializeOwned;
 use thiserror::Error;
@@ -85,6 +85,12 @@ pub enum ContentError {
     MissingEra { script: String, era: String },
     #[error("map '{map}' has invalid Mode 7 configuration: {reason}")]
     InvalidMode7Config { map: String, reason: String },
+    #[error("map '{map}' has invalid wind hazard configuration: {reason}")]
+    InvalidWindHazardConfig { map: String, reason: String },
+    #[error("minigame '{minigame}' is invalid: {reason}")]
+    InvalidMinigame { minigame: String, reason: String },
+    #[error("script '{script}' references missing minigame '{minigame}'")]
+    MissingMinigame { script: String, minigame: String },
 }
 
 /// One mounted pack directory with its validated manifest.
@@ -116,6 +122,7 @@ pub struct GameDatabase {
     pub items: BTreeMap<String, ItemDef>,
     pub shops: BTreeMap<String, ShopDef>,
     pub eras: BTreeMap<String, EraDef>,
+    pub minigames: BTreeMap<String, MinigameDef>,
     pub flags: BTreeMap<String, FlagDef>,
     pub dialogue: BTreeMap<String, DialogueEntry>,
     pub maps: BTreeMap<String, MapDef>,
@@ -219,6 +226,7 @@ impl ContentStack {
         let items: BTreeMap<String, ItemDef> = self.merge_table("data/items.json")?;
         let shops: BTreeMap<String, ShopDef> = self.merge_table("data/shops.json")?;
         let eras: BTreeMap<String, EraDef> = self.merge_table("data/eras.json")?;
+        let minigames: BTreeMap<String, MinigameDef> = self.merge_table("data/minigames.json")?;
         let flags = self.merge_table("data/flags.json")?;
         let dialogue = self.merge_dialogue_dir("data/dialogue")?;
 
@@ -228,9 +236,12 @@ impl ContentStack {
         for (_stem, path) in self.collect_dir_files("maps", "json")? {
             let map: MapDef = read_json(&path)?;
             validate_map_mode7(&map)?;
+            validate_map_wind_hazard(&map)?;
             maps.insert(map.id.clone(), map);
         }
         validate_eras_and_maps(&eras, &maps)?;
+        validate_map_wind_hazard_targets(&maps)?;
+        validate_minigames(&minigames, &items, &maps)?;
 
         let mut scripts = BTreeMap::new();
         for (stem, path) in self.collect_dir_files("scripts", "script")? {
@@ -244,7 +255,9 @@ impl ContentStack {
         }
         for (script_id, program) in &scripts {
             for ops in program.handlers().values() {
-                validate_script_references(script_id, ops, &enemies, &shops, &eras, &maps)?;
+                validate_script_references(
+                    script_id, ops, &enemies, &shops, &eras, &minigames, &maps,
+                )?;
             }
         }
 
@@ -292,6 +305,7 @@ impl ContentStack {
             items,
             shops,
             eras,
+            minigames,
             flags,
             dialogue,
             maps,
@@ -400,6 +414,7 @@ fn validate_script_references(
     enemies: &BTreeMap<String, EnemyDef>,
     shops: &BTreeMap<String, ShopDef>,
     eras: &BTreeMap<String, EraDef>,
+    minigames: &BTreeMap<String, MinigameDef>,
     maps: &BTreeMap<String, MapDef>,
 ) -> Result<(), ContentError> {
     for op in ops {
@@ -416,6 +431,14 @@ fn validate_script_references(
                             enemy: enemy_id.clone(),
                         });
                     }
+                }
+            }
+            ScriptOp::StartMinigame { minigame_id } => {
+                if !minigames.contains_key(minigame_id) {
+                    return Err(ContentError::MissingMinigame {
+                        script: script_id.to_string(),
+                        minigame: minigame_id.clone(),
+                    });
                 }
             }
             ScriptOp::OpenShop { shop_id } => {
@@ -466,12 +489,24 @@ fn validate_script_references(
                         era: era_id.clone(),
                     });
                 }
-                validate_script_references(script_id, then_ops, enemies, shops, eras, maps)?;
-                validate_script_references(script_id, else_ops, enemies, shops, eras, maps)?;
+                validate_script_references(
+                    script_id, then_ops, enemies, shops, eras, minigames, maps,
+                )?;
+                validate_script_references(
+                    script_id, else_ops, enemies, shops, eras, minigames, maps,
+                )?;
             }
             ScriptOp::Choice { options, .. } => {
                 for option in options {
-                    validate_script_references(script_id, &option.ops, enemies, shops, eras, maps)?;
+                    validate_script_references(
+                        script_id,
+                        &option.ops,
+                        enemies,
+                        shops,
+                        eras,
+                        minigames,
+                        maps,
+                    )?;
                 }
             }
             _ => {}
@@ -672,6 +707,179 @@ fn validate_map_mode7(map: &MapDef) -> Result<(), ContentError> {
                 "landing zone '{}' at ({}, {}) {}x{} exceeds map bounds {}x{}",
                 zone.id, zone.tile_x, zone.tile_y, zone.width, zone.height, map.width, map.height
             )));
+        }
+    }
+    Ok(())
+}
+
+fn validate_map_wind_hazard(map: &MapDef) -> Result<(), ContentError> {
+    let Some(cfg) = &map.wind_hazard else {
+        return Ok(());
+    };
+    let err = |reason: String| ContentError::InvalidWindHazardConfig {
+        map: map.id.clone(),
+        reason,
+    };
+    if cfg.gust_ticks == 0 {
+        return Err(err("gust_ticks must be >= 1".to_string()));
+    }
+    if cfg.push_x_subpx == 0 && cfg.push_y_subpx == 0 {
+        return Err(err(
+            "push_x_subpx and push_y_subpx cannot both be zero".to_string()
+        ));
+    }
+    for (label, zone) in cfg
+        .shelter_zones
+        .iter()
+        .map(|z| ("shelter_zone", z))
+        .chain(cfg.slip_zones.iter().map(|z| ("slip_zone", z)))
+    {
+        if zone.width == 0
+            || zone.height == 0
+            || u32::from(zone.tile_x) + u32::from(zone.width) > u32::from(map.width)
+            || u32::from(zone.tile_y) + u32::from(zone.height) > u32::from(map.height)
+        {
+            return Err(err(format!(
+                "{label} '{}' at ({}, {}) {}x{} exceeds map bounds {}x{}",
+                zone.id, zone.tile_x, zone.tile_y, zone.width, zone.height, map.width, map.height
+            )));
+        }
+    }
+    if !cfg.slip_zones.is_empty() && cfg.slip_reset_spawn.is_none() {
+        return Err(err(
+            "slip_zones requires slip_reset_spawn to be specified".to_string()
+        ));
+    }
+    Ok(())
+}
+
+fn validate_map_wind_hazard_targets(maps: &BTreeMap<String, MapDef>) -> Result<(), ContentError> {
+    for map in maps.values() {
+        let Some(cfg) = &map.wind_hazard else {
+            continue;
+        };
+        let err = |reason: String| ContentError::InvalidWindHazardConfig {
+            map: map.id.clone(),
+            reason,
+        };
+        let target_map = match &cfg.slip_reset_map {
+            Some(target_id) => maps.get(target_id).ok_or_else(|| {
+                err(format!(
+                    "slip_reset_map '{target_id}' does not exist in loaded maps"
+                ))
+            })?,
+            None => map,
+        };
+        if let Some(spawn_id) = &cfg.slip_reset_spawn
+            && !target_map.spawns.iter().any(|sp| sp.id == *spawn_id)
+        {
+            return Err(err(format!(
+                "slip_reset_spawn '{spawn_id}' not found on map '{}'",
+                target_map.id
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn validate_minigames(
+    minigames: &BTreeMap<String, MinigameDef>,
+    items: &BTreeMap<String, ItemDef>,
+    maps: &BTreeMap<String, MapDef>,
+) -> Result<(), ContentError> {
+    for (id, mg) in minigames {
+        let err = |reason: String| ContentError::InvalidMinigame {
+            minigame: id.clone(),
+            reason,
+        };
+        if let Some(item_id) = &mg.reward_item {
+            if !items.contains_key(item_id) {
+                return Err(err(format!("reward_item '{item_id}' does not exist")));
+            }
+            if mg.reward_item_count == 0 {
+                return Err(err("reward_item_count must be >= 1".to_string()));
+            }
+        }
+        if mg.first_win_only_item && mg.win_flag.is_none() {
+            return Err(err(
+                "first_win_only_item requires win_flag to be set".to_string()
+            ));
+        }
+
+        match &mg.kind {
+            MinigameKind::Mode7Race(cfg) => {
+                let Some(track) = maps.get(&cfg.track_map) else {
+                    return Err(err(format!("track_map '{}' does not exist", cfg.track_map)));
+                };
+                if track.mode7.is_none() {
+                    return Err(err(format!(
+                        "track_map '{}' must define mode7 settings",
+                        cfg.track_map
+                    )));
+                }
+                if cfg.start_tile_x >= track.width || cfg.start_tile_y >= track.height {
+                    return Err(err(format!(
+                        "start_tile ({}, {}) exceeds track_map '{}' bounds {}x{}",
+                        cfg.start_tile_x,
+                        cfg.start_tile_y,
+                        cfg.track_map,
+                        track.width,
+                        track.height
+                    )));
+                }
+                if cfg.road_half_width_px < 16 {
+                    return Err(err("road_half_width_px must be >= 16".to_string()));
+                }
+                if cfg.course_length_px < 64 {
+                    return Err(err("course_length_px must be >= 64".to_string()));
+                }
+                if cfg.base_speed_subpx == 0
+                    || cfg.boost_speed_subpx < cfg.base_speed_subpx
+                    || cfg.steer_speed_subpx == 0
+                    || cfg.rival_speed_subpx == 0
+                {
+                    return Err(err(
+                        "race speeds and steer_speed_subpx must be positive (and boost >= base)"
+                            .to_string(),
+                    ));
+                }
+                if cfg.time_limit_ticks < 60 {
+                    return Err(err("time_limit_ticks must be >= 60".to_string()));
+                }
+                if cfg.boost_charges > 0 && cfg.boost_duration_ticks == 0 {
+                    return Err(err(
+                        "boost_duration_ticks must be >= 1 when boost_charges > 0".to_string(),
+                    ));
+                }
+            }
+            MinigameKind::TimedReflex(cfg) => {
+                if cfg.rounds == 0 {
+                    return Err(err("rounds must be >= 1".to_string()));
+                }
+                if cfg.cursor_speed == 0 || cfg.cursor_speed > 500 {
+                    return Err(err("cursor_speed must be in 1..=500".to_string()));
+                }
+                if cfg.perfect_half_width > cfg.good_half_width || cfg.good_half_width > 500 {
+                    return Err(err(
+                        "sweet spot widths must satisfy perfect <= good <= 500".to_string()
+                    ));
+                }
+                if cfg.round_time_ticks < 30 {
+                    return Err(err("round_time_ticks must be >= 30".to_string()));
+                }
+                if cfg.good_points == 0 || cfg.perfect_points < cfg.good_points {
+                    return Err(err(
+                        "good_points must be > 0 and perfect_points >= good_points".to_string(),
+                    ));
+                }
+                let max_score = u32::from(cfg.rounds).saturating_mul(cfg.perfect_points);
+                if cfg.target_score == 0 || cfg.target_score > max_score {
+                    return Err(err(format!(
+                        "target_score {} must be in 1..={max_score}",
+                        cfg.target_score
+                    )));
+                }
+            }
         }
     }
     Ok(())
@@ -1612,5 +1820,172 @@ mod tests {
             nested_enemy_err,
             ContentError::MissingEnemy { ref script, ref enemy, .. } if script == "clockwork_square" && enemy == "enemy.missing"
         ));
+    }
+
+    #[test]
+    fn validates_wind_hazards_minigames_and_script_references() {
+        let base_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join("packs/sandbox");
+
+        let run_mod = |label: &str, files: &[(&str, &str)]| -> Result<GameDatabase, ContentError> {
+            let dir = temp_dir(label);
+            fs::write(
+                dir.join("pack.json"),
+                r#"{"id":"test_mod","name":"Test Mod","version":"0.1.0","author":"Test"}"#,
+            )
+            .unwrap();
+            for (rel, body) in files {
+                let path = dir.join(rel);
+                if let Some(parent) = path.parent() {
+                    fs::create_dir_all(parent).unwrap();
+                }
+                fs::write(path, body).unwrap();
+            }
+            let stack = ContentStack::mount([&base_dir, &dir]).expect("mount mod");
+            let res = stack.load_database();
+            let _ = fs::remove_dir_all(&dir);
+            res
+        };
+
+        let bad_wind = run_mod(
+            "bad-wind-gust",
+            &[(
+                "maps/bad_wind.json",
+                r#"{
+                    "id":"bad_wind",
+                    "name":"Bad Wind",
+                    "width":4,
+                    "height":4,
+                    "layers":[],
+                    "collision":[false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false],
+                    "wind_hazard":{"gust_ticks":0,"push_y_subpx":20}
+                }"#,
+            )],
+        )
+        .expect_err("reject zero gust_ticks");
+        assert!(matches!(
+            bad_wind,
+            ContentError::InvalidWindHazardConfig { ref map, .. } if map == "bad_wind"
+        ));
+
+        let missing_slip_spawn = run_mod(
+            "bad-wind-slip",
+            &[(
+                "maps/bad_slip.json",
+                r#"{
+                    "id":"bad_slip",
+                    "name":"Bad Slip",
+                    "width":4,
+                    "height":4,
+                    "layers":[],
+                    "collision":[false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false],
+                    "spawns":[{"id":"entry","tile_x":1,"tile_y":1}],
+                    "wind_hazard":{
+                        "slip_zones":[{"id":"drop","tile_x":0,"tile_y":3,"width":4,"height":1}],
+                        "slip_reset_spawn":"missing_spawn"
+                    }
+                }"#,
+            )],
+        )
+        .expect_err("reject missing slip_reset_spawn");
+        assert!(matches!(
+            missing_slip_spawn,
+            ContentError::InvalidWindHazardConfig { ref map, .. } if map == "bad_slip"
+        ));
+
+        let bad_mg = run_mod(
+            "bad-mg-track",
+            &[(
+                "data/minigames.json",
+                r#"{
+                    "minigame.bad_race": {
+                        "name": "Bad Race",
+                        "kind": {
+                            "type": "mode7_race",
+                            "track_map": "clockwork_square",
+                            "start_tile_x": 1,
+                            "start_tile_y": 1
+                        }
+                    }
+                }"#,
+            )],
+        )
+        .expect_err("reject non-mode7 track map");
+        assert!(matches!(
+            bad_mg,
+            ContentError::InvalidMinigame { ref minigame, .. } if minigame == "minigame.bad_race"
+        ));
+
+        let unreachable_target = run_mod(
+            "bad-mg-target",
+            &[(
+                "data/minigames.json",
+                r#"{
+                    "minigame.bad_bell": {
+                        "name": "Unreachable Bell",
+                        "kind": {
+                            "type": "timed_reflex",
+                            "rounds": 2,
+                            "target_score": 500,
+                            "perfect_points": 100
+                        }
+                    }
+                }"#,
+            )],
+        )
+        .expect_err("reject unreachable target_score");
+        assert!(matches!(
+            unreachable_target,
+            ContentError::InvalidMinigame { ref minigame, .. } if minigame == "minigame.bad_bell"
+        ));
+
+        let missing_script_mg = run_mod(
+            "missing-script-mg",
+            &[(
+                "scripts/clockwork_square.script",
+                r#"
+                  handler activate("clockmaker") {
+                    choice("clockmaker.again") {
+                      option("Race") {
+                        start_minigame("minigame.does_not_exist")
+                      }
+                      option("Bye") {
+                        say("clockmaker.again")
+                      }
+                    }
+                  }
+                "#,
+            )],
+        )
+        .expect_err("reject unknown start_minigame reference inside choice");
+        assert!(matches!(
+            missing_script_mg,
+            ContentError::MissingMinigame { ref script, ref minigame }
+                if script == "clockwork_square" && minigame == "minigame.does_not_exist"
+        ));
+
+        let good_db = run_mod(
+            "good-mg-merge",
+            &[(
+                "data/minigames.json",
+                r#"{
+                    "minigame.mod_bell": {
+                        "name": "Modded Chime",
+                        "win_flag": "met_clockmaker",
+                        "reward_gold": 25,
+                        "reward_item": "item.tonic",
+                        "first_win_only_item": true,
+                        "kind": {
+                            "type": "timed_reflex",
+                            "rounds": 2,
+                            "target_score": 120
+                        }
+                    }
+                }"#,
+            )],
+        )
+        .expect("load valid minigame table override");
+        assert!(good_db.minigames.contains_key("minigame.mod_bell"));
     }
 }
