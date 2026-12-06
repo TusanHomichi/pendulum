@@ -71,6 +71,40 @@ fn object_tile_rect(
     } else {
         obj.name.clone()
     };
+    let unsupported = |detail: String| TiledError::UnsupportedObjectGeometry {
+        layer: layer_name.to_string(),
+        object: label.clone(),
+        detail,
+    };
+    if let Some(template) = &obj.template {
+        return Err(unsupported(format!(
+            "external object template '{template}' is not supported"
+        )));
+    }
+    if obj.ellipse {
+        return Err(unsupported(
+            "ellipse objects are not supported; use axis-aligned rectangles or points".to_string(),
+        ));
+    }
+    if obj.polygon.is_some() {
+        return Err(unsupported(
+            "polygon objects are not supported; use axis-aligned rectangles".to_string(),
+        ));
+    }
+    if obj.polyline.is_some() {
+        return Err(unsupported(
+            "polyline objects are not supported; use axis-aligned rectangles".to_string(),
+        ));
+    }
+    if obj.text.is_some() {
+        return Err(unsupported("text objects are not supported".to_string()));
+    }
+    if !obj.rotation.is_finite() || obj.rotation.abs() > 1e-6 {
+        return Err(unsupported(format!(
+            "rotated objects (rotation={}) are not supported",
+            obj.rotation
+        )));
+    }
     let oob = || TiledError::ObjectOutOfBounds {
         layer: layer_name.to_string(),
         object: label.clone(),
@@ -243,7 +277,12 @@ pub(super) fn import_objectgroup(
                 });
             }
         }
-        _ => {}
+        _ => {
+            return Err(TiledError::UnsupportedObjectGroupRole {
+                layer: layer.name.clone(),
+                role: role.to_string(),
+            });
+        }
     }
     Ok(())
 }

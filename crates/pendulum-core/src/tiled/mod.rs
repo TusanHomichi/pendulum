@@ -104,6 +104,14 @@ pub enum TiledError {
     UnsupportedLayerType { layer: String, layer_type: String },
     #[error("layer '{layer}' has unsupported non-default tintcolor '{tintcolor}'")]
     UnsupportedLayerTint { layer: String, tintcolor: String },
+    #[error("unsupported object group role '{role}' on layer '{layer}'")]
+    UnsupportedObjectGroupRole { layer: String, role: String },
+    #[error("object '{object}' in layer '{layer}' uses unsupported geometry: {detail}")]
+    UnsupportedObjectGeometry {
+        layer: String,
+        object: String,
+        detail: String,
+    },
     #[error("invalid map definition: {0}")]
     InvalidMapDef(String),
     #[error(
@@ -234,16 +242,30 @@ pub struct TiledObject {
     pub name: String,
     #[serde(rename = "type", alias = "class", default)]
     pub object_type: String,
+    #[serde(default)]
     pub x: f64,
+    #[serde(default)]
     pub y: f64,
     #[serde(default)]
     pub width: f64,
     #[serde(default)]
     pub height: f64,
+    #[serde(default, skip_serializing_if = "is_zero_f64")]
+    pub rotation: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gid: Option<u32>,
     #[serde(default)]
     pub point: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub ellipse: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub polygon: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub polyline: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template: Option<String>,
     #[serde(default = "default_true")]
     pub visible: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -297,6 +319,10 @@ const fn default_one_f32() -> f32 {
 
 fn is_zero_f64(value: &f64) -> bool {
     *value == 0.0
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 fn default_string_prop_type() -> String {
@@ -1100,6 +1126,12 @@ mod tests {
             height: 16.0,
             gid: None,
             point: false,
+            rotation: 0.0,
+            ellipse: false,
+            polygon: None,
+            polyline: None,
+            text: None,
+            template: None,
             visible: true,
             properties: Vec::new(),
         });
@@ -1119,6 +1151,12 @@ mod tests {
             height: 16.0,
             gid: None,
             point: false,
+            rotation: 0.0,
+            ellipse: false,
+            polygon: None,
+            polyline: None,
+            text: None,
+            template: None,
             visible: true,
             properties: vec![
                 prop_str("sprite", "sprites/npc"),
@@ -2568,5 +2606,130 @@ mod tests {
             tiled_to_map_def_with_defaults(&huge_actor, Some("huge_actor"), None),
             Err(TiledError::ObjectOutOfBounds { .. })
         ));
+    }
+
+    #[test]
+    fn rejects_unknown_objectgroup_roles() {
+        let unknown_by_name_tmj = r#"{
+          "type": "map",
+          "version": "1.10",
+          "orientation": "orthogonal",
+          "infinite": false,
+          "width": 4,
+          "height": 4,
+          "tilewidth": 16,
+          "tileheight": 16,
+          "layers": [
+            {
+              "id": 1,
+              "name": "triggers",
+              "type": "objectgroup",
+              "objects": [
+                { "id": 1, "name": "trap", "x": 16, "y": 16, "width": 16, "height": 16 }
+              ]
+            }
+          ]
+        }"#;
+        let parsed_name: TiledMap =
+            serde_json::from_str(unknown_by_name_tmj).expect("parse unknown objectgroup tmj");
+        assert!(
+            matches!(
+                tiled_to_map_def_with_defaults(&parsed_name, Some("unknown_og"), None),
+                Err(TiledError::UnsupportedObjectGroupRole { ref role, .. }) if role == "triggers"
+            ),
+            "unknown objectgroup role 'triggers' must be rejected instead of silently dropped"
+        );
+
+        let unknown_by_prop_tmj = r#"{
+          "type": "map",
+          "version": "1.10",
+          "orientation": "orthogonal",
+          "infinite": false,
+          "width": 4,
+          "height": 4,
+          "tilewidth": 16,
+          "tileheight": 16,
+          "layers": [
+            {
+              "id": 1,
+              "name": "spawns",
+              "type": "objectgroup",
+              "properties": [
+                { "name": "pendulum_role", "type": "string", "value": "custom_zones" }
+              ],
+              "objects": []
+            }
+          ]
+        }"#;
+        let parsed_prop: TiledMap =
+            serde_json::from_str(unknown_by_prop_tmj).expect("parse custom role objectgroup tmj");
+        assert!(
+            matches!(
+                tiled_to_map_def_with_defaults(&parsed_prop, Some("unknown_og_prop"), None),
+                Err(TiledError::UnsupportedObjectGroupRole { ref role, .. }) if role == "custom_zones"
+            ),
+            "unknown pendulum_role 'custom_zones' must be rejected"
+        );
+    }
+
+    #[test]
+    fn rejects_unsupported_object_shapes_and_rotation() {
+        for (label, extra_field) in [
+            ("ellipse", r#""ellipse": true"#),
+            (
+                "polygon",
+                r#""polygon": [{"x": 0, "y": 0}, {"x": 16, "y": 0}, {"x": 16, "y": 16}]"#,
+            ),
+            (
+                "polyline",
+                r#""polyline": [{"x": 0, "y": 0}, {"x": 16, "y": 16}]"#,
+            ),
+            ("rotation", r#""rotation": 45.0"#),
+            ("text", r#""text": {"text": "Door"}"#),
+            ("template", r#""template": "door.tx""#),
+        ] {
+            let tmj = format!(
+                r#"{{
+                  "type": "map",
+                  "version": "1.10",
+                  "orientation": "orthogonal",
+                  "infinite": false,
+                  "width": 4,
+                  "height": 4,
+                  "tilewidth": 16,
+                  "tileheight": 16,
+                  "layers": [
+                    {{
+                      "id": 1,
+                      "name": "exits",
+                      "type": "objectgroup",
+                      "objects": [
+                        {{
+                          "id": 1,
+                          "name": "door",
+                          "x": 0,
+                          "y": 0,
+                          "width": 16,
+                          "height": 16,
+                          {extra_field},
+                          "properties": [
+                            {{ "name": "target_map", "type": "string", "value": "other" }},
+                            {{ "name": "target_spawn", "type": "string", "value": "start" }}
+                          ]
+                        }}
+                      ]
+                    }}
+                  ]
+                }}"#
+            );
+            let parsed: TiledMap = serde_json::from_str(&tmj).expect("parse unsupported shape tmj");
+            assert!(
+                matches!(
+                    tiled_to_map_def_with_defaults(&parsed, Some("bad_shape"), None),
+                    Err(TiledError::UnsupportedObjectGeometry { .. })
+                ),
+                "unsupported object feature '{label}' must be rejected"
+            );
+        }
     }
 }
