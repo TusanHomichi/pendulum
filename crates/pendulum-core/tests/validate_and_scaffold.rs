@@ -326,6 +326,7 @@ fn scaffold_pack_generates_valid_tc_and_addon_packs_and_refuses_invalid_targets(
             .iter()
             .any(|p| p.ends_with(".vscode/settings.json"))
     );
+    assert!(tc_out.dependencies.is_empty());
 
     let tc_report = validate_packs([&tc_dir]);
     assert_eq!(
@@ -394,7 +395,7 @@ fn scaffold_pack_generates_valid_tc_and_addon_packs_and_refuses_invalid_targets(
     );
 
     // Scaffolds valid addon layered atop sandbox
-    scaffold_pack(
+    let addon_out = scaffold_pack(
         &addon_dir,
         &ScaffoldOptions {
             id: "clockwork_plus".to_string(),
@@ -406,6 +407,7 @@ fn scaffold_pack_generates_valid_tc_and_addon_packs_and_refuses_invalid_targets(
         },
     )
     .expect("scaffold addon pack");
+    assert_eq!(addon_out.dependencies, vec!["sandbox"]);
 
     let addon_report = validate_packs([&sandbox, &addon_dir]);
     assert_eq!(

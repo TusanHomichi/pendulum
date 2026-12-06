@@ -205,13 +205,35 @@ fn run_new_pack_command(
     } else {
         "addon mod"
     };
-    Ok(format!(
-        "Created {kind} pack '{id}' in '{}' ({} files).\nNext steps:\n  pendulum validate {}\n  pendulum --pack {}",
-        outcome.root.display(),
-        outcome.files.len(),
-        outcome.root.display(),
-        outcome.root.display(),
-    ))
+    if outcome.dependencies.is_empty() {
+        Ok(format!(
+            "Created {kind} pack '{id}' in '{}' ({} files).\nNext steps:\n  pendulum validate {}\n  pendulum --pack {}",
+            outcome.root.display(),
+            outcome.files.len(),
+            outcome.root.display(),
+            outcome.root.display(),
+        ))
+    } else {
+        let validate_deps = outcome
+            .dependencies
+            .iter()
+            .map(|dep| format!("packs/{dep}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let pack_deps = outcome
+            .dependencies
+            .iter()
+            .map(|dep| format!("--pack packs/{dep}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        Ok(format!(
+            "Created {kind} pack '{id}' in '{}' ({} files).\nNext steps (mount dependencies first in load order):\n  pendulum validate {validate_deps} {}\n  pendulum {pack_deps} --pack {}",
+            outcome.root.display(),
+            outcome.files.len(),
+            outcome.root.display(),
+            outcome.root.display(),
+        ))
+    }
 }
 
 fn main() -> ExitCode {
@@ -496,6 +518,7 @@ mod tests {
         ));
         let tc_dir = root.join("tc_story");
         let addon_dir = root.join("addon_mod");
+        let default_addon_dir = root.join("default_addon");
         fs::create_dir_all(&root).unwrap();
 
         let tc_cli = Cli::try_parse_from([
@@ -525,6 +548,8 @@ mod tests {
         let msg = run_new_pack_command(dir, id, name, author, total_conversion, dependency)
             .expect("scaffold TC pack");
         assert!(msg.contains("total conversion pack 'star_story'"));
+        assert!(msg.contains(&format!("  pendulum validate {}", tc_dir.display())));
+        assert!(msg.contains(&format!("  pendulum --pack {}", tc_dir.display())));
         run_validate_command(std::slice::from_ref(&tc_dir), true)
             .expect("scaffolded TC validates cleanly under --strict");
 
@@ -538,8 +563,35 @@ mod tests {
         )
         .expect("scaffold addon pack");
         assert!(addon_msg.contains("addon mod pack 'star_addon'"));
+        assert!(addon_msg.contains("dependencies first in load order"));
+        assert!(addon_msg.contains(&format!(
+            "  pendulum validate packs/sandbox {}",
+            addon_dir.display()
+        )));
+        assert!(addon_msg.contains(&format!(
+            "  pendulum --pack packs/sandbox --pack {}",
+            addon_dir.display()
+        )));
         run_validate_command(&[sandbox.clone(), addon_dir], true)
             .expect("scaffolded addon validates cleanly under --strict");
+
+        let default_addon_msg = run_new_pack_command(
+            default_addon_dir.clone(),
+            "base_addon".to_string(),
+            "Base Addon".to_string(),
+            "Creator".to_string(),
+            false,
+            None,
+        )
+        .expect("scaffold default-dependency addon pack");
+        assert!(default_addon_msg.contains(&format!(
+            "  pendulum validate packs/base {}",
+            default_addon_dir.display()
+        )));
+        assert!(default_addon_msg.contains(&format!(
+            "  pendulum --pack packs/base --pack {}",
+            default_addon_dir.display()
+        )));
 
         // Break a flag check (warning only) and confirm --strict rejects while non-strict passes.
         let warn_script = tc_dir.join("scripts/opening_clearing.script");

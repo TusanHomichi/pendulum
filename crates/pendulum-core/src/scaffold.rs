@@ -25,6 +25,7 @@ pub struct ScaffoldOptions {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScaffoldOutcome {
     pub root: PathBuf,
+    pub dependencies: Vec<String>,
     pub files: Vec<PathBuf>,
 }
 
@@ -124,6 +125,7 @@ pub fn scaffold_pack(dir: &Path, opts: &ScaffoldOptions) -> Result<ScaffoldOutco
 
     Ok(ScaffoldOutcome {
         root: dir.to_path_buf(),
+        dependencies: dep.into_iter().collect(),
         files: written,
     })
 }
