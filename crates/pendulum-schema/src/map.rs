@@ -269,6 +269,89 @@ const fn default_wind_push_y_subpx() -> i16 {
     32
 }
 
+/// Stage-1 HDMA per-scanline visual effect preset for overworld/interior maps and battles.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum HdmaPreset {
+    #[default]
+    None,
+    WaterShimmer,
+    HeatWave,
+    VerticalGradient,
+    SpotlightWindow,
+}
+
+/// Per-scanline HDMA scroll, vertical gradient tint, and spotlight window settings.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct HdmaEffectConfig {
+    #[serde(default)]
+    pub preset: HdmaPreset,
+    #[serde(default = "default_hdma_wave_amp")]
+    pub wave_amplitude_px: f32,
+    #[serde(default = "default_hdma_wave_freq")]
+    pub wave_frequency: f32,
+    #[serde(default = "default_hdma_wave_speed")]
+    pub wave_speed: f32,
+    #[serde(default = "default_hdma_top_tint")]
+    pub top_tint: [u8; 4],
+    #[serde(default = "default_hdma_bottom_tint")]
+    pub bottom_tint: [u8; 4],
+    #[serde(default = "default_hdma_tint_strength")]
+    pub tint_strength: f32,
+    #[serde(default = "default_hdma_window_radius")]
+    pub window_radius: f32,
+    #[serde(default = "default_hdma_window_softness")]
+    pub window_softness: f32,
+}
+
+impl Default for HdmaEffectConfig {
+    fn default() -> Self {
+        Self {
+            preset: HdmaPreset::None,
+            wave_amplitude_px: default_hdma_wave_amp(),
+            wave_frequency: default_hdma_wave_freq(),
+            wave_speed: default_hdma_wave_speed(),
+            top_tint: default_hdma_top_tint(),
+            bottom_tint: default_hdma_bottom_tint(),
+            tint_strength: default_hdma_tint_strength(),
+            window_radius: default_hdma_window_radius(),
+            window_softness: default_hdma_window_softness(),
+        }
+    }
+}
+
+const fn default_hdma_wave_amp() -> f32 {
+    2.0
+}
+
+const fn default_hdma_wave_freq() -> f32 {
+    4.0
+}
+
+const fn default_hdma_wave_speed() -> f32 {
+    2.5
+}
+
+const fn default_hdma_top_tint() -> [u8; 4] {
+    [40, 110, 210, 255]
+}
+
+const fn default_hdma_bottom_tint() -> [u8; 4] {
+    [16, 40, 112, 255]
+}
+
+const fn default_hdma_tint_strength() -> f32 {
+    0.18
+}
+
+const fn default_hdma_window_radius() -> f32 {
+    0.42
+}
+
+const fn default_hdma_window_softness() -> f32 {
+    0.16
+}
+
 /// Complete map definition (`maps/<map_id>.json`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct MapDef {
@@ -286,6 +369,8 @@ pub struct MapDef {
     pub mode7: Option<Mode7Config>,
     #[serde(default)]
     pub wind_hazard: Option<WindHazardConfig>,
+    #[serde(default)]
+    pub hdma: Option<HdmaEffectConfig>,
     #[serde(default)]
     pub tileset: Option<String>,
     #[serde(default)]

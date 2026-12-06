@@ -52,6 +52,7 @@ struct BattleEntity;
 pub(crate) struct BattleCombatantSprite {
     pub(crate) side: CombatantSide,
     pub(crate) index: usize,
+    pub(crate) def_id: String,
 }
 
 #[derive(Component)]
@@ -296,7 +297,15 @@ fn sync_battle_sprites(
     let overstep = fixed_time.overstep_fraction();
 
     let expected_sprites = battle.party.len() + battle.enemies.len();
-    if combatant_q.iter().count() != expected_sprites {
+    let needs_rebuild = combatant_q.iter().count() != expected_sprites
+        || combatant_q.iter().any(|(sprite, _, _)| {
+            let expected = match sprite.side {
+                CombatantSide::Party => battle.party.get(sprite.index),
+                CombatantSide::Enemy => battle.enemies.get(sprite.index),
+            };
+            expected.is_none_or(|c| c.def_id != sprite.def_id)
+        });
+    if needs_rebuild {
         for entity in &existing_q {
             commands.entity(entity).despawn();
         }
@@ -389,7 +398,11 @@ fn spawn_battle_combatant(
     };
     commands.spawn((
         BattleEntity,
-        BattleCombatantSprite { side, index },
+        BattleCombatantSprite {
+            side,
+            index,
+            def_id: combatant.def_id.clone(),
+        },
         Sprite::from_color(Color::srgba_u8(r, g, b, a), size),
         Transform::from_xyz(cx, map_h_px - cy, z),
         visibility_for(combatant.is_alive()),

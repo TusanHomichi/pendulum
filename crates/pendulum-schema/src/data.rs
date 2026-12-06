@@ -3,6 +3,8 @@ use std::collections::BTreeMap;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::map::HdmaEffectConfig;
+
 /// A table of string-keyed records supporting record-level mod merging and
 /// tombstone deletion (`"_delete": true`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -108,8 +110,46 @@ pub enum MultipartRole {
     Part,
 }
 
-/// Enemy definition (`data/enemies.json`).
+/// Condition that triggers a boss enemy's mid-battle form transition.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum EnemyPhaseTrigger {
+    OnDefeat,
+    HpAtOrBelowPct { pct: u8 },
+    AfterTurns { turns: u16 },
+    MultipartPartsDead,
+}
+
+/// Mid-battle boss form swap, add spawn, battlefield HDMA, and music shift rule.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct EnemyPhaseTransition {
+    pub trigger: EnemyPhaseTrigger,
+    pub next_enemy_id: String,
+    pub banner: String,
+    #[serde(default)]
+    pub spawn_enemies: Vec<String>,
+    #[serde(default)]
+    pub music: Option<String>,
+    #[serde(default)]
+    pub hdma_effect: Option<HdmaEffectConfig>,
+    #[serde(default = "default_true_bool")]
+    pub heal_to_full: bool,
+    #[serde(default = "default_true_bool")]
+    pub clear_statuses: bool,
+    #[serde(default = "default_phase_shake_px")]
+    pub shake_intensity_px: u8,
+}
+
+const fn default_true_bool() -> bool {
+    true
+}
+
+const fn default_phase_shake_px() -> u8 {
+    4
+}
+
+/// Enemy definition (`data/enemies.json`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct EnemyDef {
     pub name: String,
     pub sprite: String,
@@ -136,6 +176,8 @@ pub struct EnemyDef {
     pub multipart_role: MultipartRole,
     #[serde(default)]
     pub protected_while_parts_alive: bool,
+    #[serde(default)]
+    pub phase_transitions: Vec<EnemyPhaseTransition>,
 }
 
 /// Area-of-effect shape evaluated on live 2D battle coordinates.

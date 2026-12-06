@@ -681,6 +681,7 @@ mod tests {
                 ..Mode7Config::default()
             }),
             wind_hazard: None,
+            hdma: None,
             tileset: None,
             palette: Some("sandbox_overworld".to_string()),
             music: None,

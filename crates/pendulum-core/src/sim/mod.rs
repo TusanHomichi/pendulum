@@ -212,6 +212,15 @@ impl WorldSim {
         self.active_battle.as_ref()
     }
 
+    pub fn active_hdma(&self) -> Option<&pendulum_schema::HdmaEffectConfig> {
+        let candidate = self
+            .active_battle
+            .as_ref()
+            .and_then(|battle| battle.hdma_override.as_ref())
+            .or_else(|| self.current_map().hdma.as_ref());
+        candidate.filter(|cfg| cfg.preset != pendulum_schema::HdmaPreset::None)
+    }
+
     pub fn battle_mode(&self) -> BattleMode {
         self.battle_mode
     }
@@ -337,6 +346,7 @@ impl WorldSim {
 
         self.tick += 1;
         self.snapshot_prev_positions();
+        self.step_screen_shake();
 
         if let Some(mut battle) = self.active_battle.take() {
             match battle.tick_battle(
@@ -348,6 +358,12 @@ impl WorldSim {
                 &mut self.queued_sfx,
             ) {
                 BattleTickOutcome::Ongoing => {
+                    if let Some(track) = battle.phase_music_override.take() {
+                        self.active_music = Some(track);
+                    }
+                    if let Some((intensity, ticks)) = battle.phase_shake_request.take() {
+                        self.trigger_screen_shake(intensity, ticks);
+                    }
                     self.active_battle = Some(battle);
                 }
                 BattleTickOutcome::FinishedVictory(rewards) => {
@@ -366,8 +382,6 @@ impl WorldSim {
         if self.active_shop.is_some() {
             return;
         }
-
-        self.step_screen_shake();
 
         if self.tick_active_minigame(input) {
             return;
@@ -1158,6 +1172,7 @@ mod tests {
             era: None,
             mode7: None,
             wind_hazard: None,
+            hdma: None,
             tileset: None,
             palette: None,
             music: None,
@@ -2059,6 +2074,7 @@ mod tests {
             era: None,
             mode7: None,
             wind_hazard: None,
+            hdma: None,
             tileset: None,
             palette: None,
             music: Some("stage_bgm".to_string()),

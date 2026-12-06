@@ -691,6 +691,7 @@ mod tests {
                 ..Mode7Config::default()
             }),
             wind_hazard: None,
+            hdma: None,
             tileset: None,
             palette: None,
             music: None,

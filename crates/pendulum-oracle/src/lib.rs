@@ -1,4 +1,5 @@
 pub mod bus;
+pub mod campaign_parity;
 pub mod cpu;
 pub mod memory_map;
 pub mod parity;
@@ -7,6 +8,11 @@ pub mod synth;
 pub use bus::{
     JOY_A, JOY_B, JOY_DOWN, JOY_L, JOY_LEFT, JOY_R, JOY_RIGHT, JOY_SELECT, JOY_START, JOY_UP,
     JOY_X, JOY_Y, SRAM_SIZE, STORY_FLAGS_BASE, SnesBus, WRAM_SIZE,
+};
+pub use campaign_parity::{
+    BossPhaseCase, CampaignParitySummary, build_boss_phase_parity_test_rom,
+    default_boss_phase_cases, extended_battle_math_cases, run_boss_phase_parity,
+    run_campaign_parity_self_test,
 };
 pub use cpu::{Cpu65816, CpuError};
 pub use memory_map::{
@@ -493,6 +499,7 @@ mod tests {
                 era: None,
                 mode7: None,
                 wind_hazard: None,
+                hdma: None,
                 tileset: None,
                 palette: None,
                 music: None,
@@ -548,5 +555,43 @@ mod tests {
         .expect("run wide parity");
         assert!(report.is_clean(), "{}", report.format_summary());
         assert_eq!(report.checks_passed, 1);
+    }
+
+    #[test]
+    fn campaign_parity_self_test_passes_cleanly() {
+        let summary = run_campaign_parity_self_test().expect("campaign parity self-test");
+        assert!(
+            summary.extended_battle_report.is_clean(),
+            "{}",
+            summary.extended_battle_report.format_summary()
+        );
+        assert_eq!(summary.extended_battle_report.frames_checked, 8);
+        assert_eq!(summary.extended_battle_report.checks_passed, 8);
+        assert!(
+            summary.boss_phase_report.is_clean(),
+            "{}",
+            summary.boss_phase_report.format_summary()
+        );
+        assert_eq!(summary.boss_phase_report.frames_checked, 10);
+        assert_eq!(summary.boss_phase_report.checks_passed, 10);
+    }
+
+    #[test]
+    fn boss_phase_parity_detects_forced_divergence() {
+        // World ROM does not write BOSS_LAYOUT.out_should_transition_addr (stays 0),
+        // so an OnDefeat zero-HP case (core=true vs oracle=false) must surface as a mismatch.
+        let mut broken = SnesOracle::from_hirom_bytes(build_world_parity_test_rom());
+        broken.boot(DEFAULT_BOOT_MAX_STEPS).expect("boot");
+        let cases = vec![default_boss_phase_cases()[0].clone()];
+        let report = run_boss_phase_parity(&mut broken, &cases).expect("run parity");
+        assert!(!report.is_clean());
+        assert!(matches!(
+            report.mismatches.as_slice(),
+            [ParityMismatch::BattleOutcome {
+                case_label,
+                oracle_kind: 0,
+                core_kind: 1
+            }] if case_label == "on_defeat_at_zero_hp"
+        ));
     }
 }

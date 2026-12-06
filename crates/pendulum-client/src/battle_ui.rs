@@ -165,6 +165,11 @@ fn format_command_panel(
         } => {
             format!("ACTION [{mode_tag}]\n{actor_name}: {label}!")
         }
+        BattlePhase::PhaseTransition {
+            actor_name, banner, ..
+        } => {
+            format!("{actor_name}\n{banner}")
+        }
         BattlePhase::Victory { rewards, .. } => {
             let mut lines = vec![
                 "VICTORY!".to_string(),
@@ -299,11 +304,19 @@ fn format_status_panel(battle: &BattleState) -> String {
                 MultipartRole::Core => " [CORE]",
                 MultipartRole::Part => " [PART]",
             };
+            let phase_tag = if e.phase_index > 0 {
+                format!(" [P{}]", e.phase_index + 1)
+            } else {
+                String::new()
+            };
             let status_str = format_status_badges(&e.statuses);
             if e.is_alive() {
-                format!("{}{role_tag}: {}/{}{status_str}", e.name, e.hp, e.max_hp)
+                format!(
+                    "{}{role_tag}{phase_tag}: {}/{}{status_str}",
+                    e.name, e.hp, e.max_hp
+                )
             } else {
-                format!("{}{role_tag}: KO", e.name)
+                format!("{}{role_tag}{phase_tag}: KO", e.name)
             }
         })
         .collect::<Vec<_>>()
@@ -446,14 +459,23 @@ mod tests {
         let cmd_locked = format_command_panel(&battle, &db, &std::collections::BTreeMap::new());
         assert!(cmd_locked.contains("Tech [LOCKED]"), "cmd: {cmd_locked}");
 
+        battle.enemies[1].phase_index = 1;
         let status = format_status_panel(&battle);
         assert!(status.contains("[HST LCK]"), "status: {status}");
         assert!(status.contains("Shield Rotor [PART]"), "status: {status}");
         assert!(
-            status.contains("Chronos Sentinel [CORE]"),
+            status.contains("Chronos Sentinel [CORE] [P2]"),
             "status: {status}"
         );
         assert!(status.contains("[PSN]"), "enemy poison badge: {status}");
+
+        battle.phase = BattlePhase::PhaseTransition {
+            actor_name: "Chronos Sentinel".to_string(),
+            banner: "Phase Two Ignites!".to_string(),
+            ticks_remaining: 30,
+        };
+        let phase_cmd = format_command_panel(&battle, &db, &std::collections::BTreeMap::new());
+        assert_eq!(phase_cmd, "Chronos Sentinel\nPhase Two Ignites!");
 
         let _ = battle.tick_battle(
             InputFrame::default(),

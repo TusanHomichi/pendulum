@@ -32,6 +32,17 @@
         "$ref": "#/$defs/MapExit"
       }
     },
+    "hdma": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/HdmaEffectConfig"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
     "height": {
       "type": "integer",
       "format": "uint16",
@@ -198,6 +209,91 @@
         "additive",
         "subtractive",
         "alpha_half"
+      ]
+    },
+    "HdmaEffectConfig": {
+      "description": "Per-scanline HDMA scroll, vertical gradient tint, and spotlight window settings.",
+      "type": "object",
+      "properties": {
+        "bottom_tint": {
+          "type": "array",
+          "default": [
+            16,
+            40,
+            112,
+            255
+          ],
+          "items": {
+            "type": "integer",
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0
+          },
+          "maxItems": 4,
+          "minItems": 4
+        },
+        "preset": {
+          "$ref": "#/$defs/HdmaPreset",
+          "default": "none"
+        },
+        "tint_strength": {
+          "type": "number",
+          "format": "float",
+          "default": 0.18000000715255737
+        },
+        "top_tint": {
+          "type": "array",
+          "default": [
+            40,
+            110,
+            210,
+            255
+          ],
+          "items": {
+            "type": "integer",
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0
+          },
+          "maxItems": 4,
+          "minItems": 4
+        },
+        "wave_amplitude_px": {
+          "type": "number",
+          "format": "float",
+          "default": 2.0
+        },
+        "wave_frequency": {
+          "type": "number",
+          "format": "float",
+          "default": 4.0
+        },
+        "wave_speed": {
+          "type": "number",
+          "format": "float",
+          "default": 2.5
+        },
+        "window_radius": {
+          "type": "number",
+          "format": "float",
+          "default": 0.41999998688697815
+        },
+        "window_softness": {
+          "type": "number",
+          "format": "float",
+          "default": 0.1599999964237213
+        }
+      }
+    },
+    "HdmaPreset": {
+      "description": "Stage-1 HDMA per-scanline visual effect preset for overworld/interior maps and battles.",
+      "type": "string",
+      "enum": [
+        "none",
+        "water_shimmer",
+        "heat_wave",
+        "vertical_gradient",
+        "spotlight_window"
       ]
     },
     "LandingZone": {

@@ -383,6 +383,7 @@ mod tests {
                 era: None,
                 mode7: Some(mode7),
                 wind_hazard: None,
+                hdma: None,
                 tileset: None,
                 palette: None,
                 music: None,

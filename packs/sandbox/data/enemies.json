@@ -67,5 +67,97 @@
     "ai_script": "ai.sentinel_node",
     "multipart_group": "sentinel_boss",
     "multipart_role": "part"
+  },
+  "enemy.aether_sovereign_shell": {
+    "name": "Aether Sovereign",
+    "sprite": "sprites/sentinel_core",
+    "level": 4,
+    "stats": {
+      "hp": 180,
+      "mp": 0,
+      "power": 15,
+      "speed": 10,
+      "magic": 14,
+      "defense": 10,
+      "magic_defense": 11
+    },
+    "exp": 60,
+    "gold": 120,
+    "tech_points": 4,
+    "drop_item": "item.revive_tonic",
+    "elemental_affinities": {
+      "water": "weak"
+    },
+    "ai_script": "ai.aether_sovereign_p1",
+    "phase_transitions": [
+      {
+        "trigger": { "kind": "on_defeat" },
+        "next_enemy_id": "enemy.aether_sovereign_core",
+        "banner": "The Aether Shell shatters—Radiant Core unleashed!",
+        "spawn_enemies": ["enemy.aether_prism", "enemy.aether_prism"],
+        "music": "battle_theme",
+        "hdma_effect": {
+          "preset": "heat_wave",
+          "wave_amplitude_px": 3.0,
+          "wave_frequency": 5.0,
+          "wave_speed": 2.8,
+          "top_tint": [255, 110, 60, 255],
+          "bottom_tint": [120, 24, 36, 255],
+          "tint_strength": 0.22
+        },
+        "heal_to_full": true,
+        "clear_statuses": true,
+        "shake_intensity_px": 4
+      }
+    ]
+  },
+  "enemy.aether_sovereign_core": {
+    "name": "Aether Sovereign Core",
+    "sprite": "sprites/sentinel_core",
+    "level": 5,
+    "stats": {
+      "hp": 220,
+      "mp": 0,
+      "power": 18,
+      "speed": 12,
+      "magic": 18,
+      "defense": 11,
+      "magic_defense": 12
+    },
+    "exp": 110,
+    "gold": 240,
+    "tech_points": 8,
+    "drop_item": "item.panacea",
+    "elemental_affinities": {
+      "lightning": "weak",
+      "fire": "resist"
+    },
+    "status_immunities": ["stop", "sleep"],
+    "ai_script": "ai.aether_sovereign_p2",
+    "multipart_group": "aether_sovereign",
+    "multipart_role": "core",
+    "protected_while_parts_alive": true
+  },
+  "enemy.aether_prism": {
+    "name": "Aether Prism",
+    "sprite": "sprites/sentinel_node",
+    "level": 3,
+    "stats": {
+      "hp": 55,
+      "mp": 0,
+      "power": 10,
+      "speed": 11,
+      "magic": 12,
+      "defense": 7,
+      "magic_defense": 8
+    },
+    "exp": 20,
+    "gold": 35,
+    "tech_points": 2,
+    "elemental_affinities": {
+      "lightning": "weak"
+    },
+    "multipart_group": "aether_sovereign",
+    "multipart_role": "part"
   }
 }

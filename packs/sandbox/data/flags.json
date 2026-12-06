@@ -42,5 +42,9 @@
   "gale_ridge_calmed": {
     "description": "Player locked the Gale Ridge summit wind vane to calm the mountain gusts.",
     "default_value": false
+  },
+  "sovereign_defeated": {
+    "description": "Player defeated the multi-phase Aether Sovereign atop Gale Ridge.",
+    "default_value": false
   }
 }

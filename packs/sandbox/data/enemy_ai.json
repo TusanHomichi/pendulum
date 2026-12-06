@@ -80,5 +80,57 @@
         }
       }
     ]
+  },
+  "ai.aether_sovereign_p1": {
+    "turn_rules": [
+      {
+        "condition": { "kind": "turn_modulo", "every": 3, "offset": 2 },
+        "action": {
+          "kind": "skill",
+          "label": "Harmonic Pulse",
+          "power": 18,
+          "element": "water",
+          "aoe": { "shape": "all_screen" },
+          "target": "all_party"
+        },
+        "cooldown_turns": 2
+      },
+      {
+        "condition": { "kind": "always" },
+        "action": {
+          "kind": "attack",
+          "label": "Aether Cleave",
+          "power_pct": 110,
+          "element": "physical",
+          "target": "rotating"
+        }
+      }
+    ]
+  },
+  "ai.aether_sovereign_p2": {
+    "turn_rules": [
+      {
+        "condition": { "kind": "hp_below_pct", "pct": 50 },
+        "action": {
+          "kind": "skill",
+          "label": "Solar Flare",
+          "power": 24,
+          "element": "fire",
+          "aoe": { "shape": "all_screen" },
+          "target": "all_party"
+        },
+        "cooldown_turns": 2
+      },
+      {
+        "condition": { "kind": "always" },
+        "action": {
+          "kind": "attack",
+          "label": "Radiant Lance",
+          "power_pct": 115,
+          "element": "fire",
+          "target": "lowest_hp"
+        }
+      }
+    ]
   }
 }

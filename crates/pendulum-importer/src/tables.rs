@@ -300,6 +300,7 @@ pub fn extract_enemies(rom: &RomImage) -> Result<RecordTable<EnemyDef>, ImportEr
                 multipart_group: None,
                 multipart_role: MultipartRole::Standard,
                 protected_while_parts_alive: false,
+                phase_transitions: Vec::new(),
             }),
         );
     }

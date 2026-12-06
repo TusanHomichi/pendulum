@@ -999,6 +999,7 @@ mod tests {
                 era: None,
                 mode7: None,
                 wind_hazard: None,
+                hdma: None,
                 tileset: None,
                 palette: None,
                 music: None,
@@ -1062,6 +1063,7 @@ mod tests {
                 multipart_group: None,
                 multipart_role: MultipartRole::Standard,
                 protected_while_parts_alive: false,
+                phase_transitions: Vec::new(),
             },
         );
 

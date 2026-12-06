@@ -709,10 +709,10 @@ impl BattleState {
     }
 
     pub(super) fn compute_rewards(&self, db: &GameDatabase) -> BattleRewards {
-        let mut exp = 0u32;
-        let mut gold = 0u32;
-        let mut tech_points = 0u16;
-        let mut items = Vec::new();
+        let mut exp = self.banked_exp;
+        let mut gold = self.banked_gold;
+        let mut tech_points = self.banked_tp;
+        let mut items = self.banked_drops.clone();
         for enemy in &self.enemies {
             exp = exp.saturating_add(enemy.exp_reward);
             gold = gold.saturating_add(enemy.gold_reward);

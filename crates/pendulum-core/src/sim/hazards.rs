@@ -303,6 +303,7 @@ mod tests {
             era: None,
             mode7: None,
             wind_hazard: Some(cfg),
+            hdma: None,
             tileset: None,
             palette: None,
             music: None,

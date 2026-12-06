@@ -534,6 +534,7 @@ mod tests {
             era: None,
             mode7: Some(Mode7Config::default()),
             wind_hazard: None,
+            hdma: None,
             tileset: None,
             palette: Some("ow".to_string()),
             music: None,
