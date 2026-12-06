@@ -564,6 +564,10 @@ impl WorldSim {
                     }
                 }
                 ScriptOp::TravelEra { era_id, spawn_id } => {
+                    if !self.is_era_unlocked(&era_id) {
+                        self.queued_sfx.push("sfx.buzzer".to_string());
+                        continue;
+                    }
                     if let Some(era) = self.db.eras.get(&era_id).cloned() {
                         let target_spawn = spawn_id.or(era.default_spawn);
                         let _ = self.enter_map_with_era(

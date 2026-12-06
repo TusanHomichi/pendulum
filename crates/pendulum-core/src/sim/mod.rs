@@ -232,16 +232,20 @@ impl WorldSim {
             .and_then(|id| self.db.eras.get(id))
     }
 
+    pub fn is_era_unlocked(&self, era_id: &str) -> bool {
+        self.db.eras.get(era_id).is_some_and(|era| {
+            era.unlock_flag
+                .as_deref()
+                .is_none_or(|flag| self.flag(flag))
+        })
+    }
+
     pub fn unlocked_eras(&self) -> Vec<(&str, &EraDef)> {
         let mut unlocked: Vec<(&str, &EraDef)> = self
             .db
             .eras
             .iter()
-            .filter(|(_, era)| {
-                era.unlock_flag
-                    .as_deref()
-                    .is_none_or(|flag| self.flag(flag))
-            })
+            .filter(|(id, _)| self.is_era_unlocked(id))
             .map(|(id, era)| (id.as_str(), era))
             .collect();
         unlocked.sort_by(|(id_a, era_a), (id_b, era_b)| {
@@ -2127,5 +2131,54 @@ mod tests {
         assert_eq!(sim.screen_effect().shake_offset_x_px, 0.0);
         assert_eq!(sim.screen_effect().shake_offset_y_px, 0.0);
         assert!(sim.active_dialogue().is_some());
+    }
+
+    #[test]
+    fn scripted_travel_era_enforces_era_unlock_flag() {
+        use crate::script::ScriptProgram;
+
+        let sandbox_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join("packs/sandbox");
+        let stack = ContentStack::mount([&sandbox_dir]).expect("mount sandbox pack");
+        let mut db = stack.load_database().expect("load sandbox db");
+        db.scripts.insert(
+            "clockwork_square".to_string(),
+            ScriptProgram::parse(
+                r#"
+                handler activate("clockmaker") {
+                    travel_era("era.aether_horizon")
+                }
+                "#,
+            )
+            .expect("parse direct travel_era script"),
+        );
+
+        let mut sim = WorldSim::new(db).expect("boot sim");
+        assert!(!sim.flag("portal_activated"));
+        assert!(!sim.is_era_unlocked("era.aether_horizon"));
+        assert_eq!(sim.current_era(), Some("era.clockwork_present"));
+
+        // Confirm directly facing clockmaker at (12, 8) from default spawn (12, 10).
+        sim.tick(InputFrame {
+            confirm_pressed: true,
+            ..InputFrame::default()
+        });
+        assert_eq!(sim.current_map().id, "clockwork_square");
+        assert_eq!(sim.current_era(), Some("era.clockwork_present"));
+        assert!(sim.take_queued_sfx().iter().any(|s| s == "sfx.buzzer"));
+
+        // Unlock portal_activated and retry: travel_era now succeeds.
+        let mut save = sim.to_save_data();
+        save.flags.insert("portal_activated".to_string(), true);
+        sim.restore_save(&save).expect("restore unlocked save");
+        assert!(sim.is_era_unlocked("era.aether_horizon"));
+
+        sim.tick(InputFrame {
+            confirm_pressed: true,
+            ..InputFrame::default()
+        });
+        assert_eq!(sim.current_map().id, "clockwork_overworld");
+        assert_eq!(sim.current_era(), Some("era.aether_horizon"));
     }
 }
