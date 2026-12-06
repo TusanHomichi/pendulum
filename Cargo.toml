@@ -16,6 +16,9 @@ license = "MIT"
 repository = "https://github.com/TusanHomichi/pendulum"
 publish = false
 
+[workspace.metadata.crane]
+name = "pendulum"
+
 [workspace.dependencies]
 pendulum-schema = { path = "crates/pendulum-schema" }
 pendulum-core = { path = "crates/pendulum-core" }

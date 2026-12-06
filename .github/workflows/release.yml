@@ -1,0 +1,226 @@
+# Cross-platform native release binaries and portable MIT bundles.
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Bundle version label (defaults to dev-<short-sha>)
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: build (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-24.04
+            archive: tar.gz
+            bin_ext: ""
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-24.04-arm
+            archive: tar.gz
+            bin_ext: ""
+          - target: aarch64-apple-darwin
+            os: macos-15
+            archive: tar.gz
+            bin_ext: ""
+          - target: x86_64-apple-darwin
+            os: macos-15-intel
+            archive: tar.gz
+            bin_ext: ""
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+            archive: zip
+            bin_ext: ".exe"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Resolve bundle metadata
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          SHA: ${{ github.sha }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "push" ]; then
+            VERSION="$REF_NAME"
+          elif [ -n "$INPUT_VERSION" ]; then
+            VERSION="$INPUT_VERSION"
+          else
+            VERSION="dev-${SHA:0:7}"
+          fi
+          if [[ ! "$VERSION" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || [[ "$VERSION" == *..* ]]; then
+            echo "::error::Invalid release version label: $VERSION"
+            exit 1
+          fi
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "BUNDLE_NAME=pendulum-${VERSION}-${TARGET}" >> "$GITHUB_ENV"
+
+      - name: Install Linux native build dependencies
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev libvulkan-dev
+
+      - name: Activate pinned Rust toolchain
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          rustup show active-toolchain
+          rustup target add "$TARGET"
+          rustc --version
+          cargo --version
+
+      - name: Build shipped release binaries
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          cargo build --release --locked --target "$TARGET" \
+            -p pendulum-client --bin pendulum \
+            -p pendulum-importer --bin pendulum-import
+
+      - name: Stage portable release bundle
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          BIN_EXT: ${{ matrix.bin_ext }}
+        run: |
+          set -euo pipefail
+          bundle="stage/${BUNDLE_NAME}"
+          rm -rf stage dist
+          mkdir -p "${bundle}/packs" "${bundle}/docs"
+          cp "target/${TARGET}/release/pendulum${BIN_EXT}" "${bundle}/pendulum${BIN_EXT}"
+          cp "target/${TARGET}/release/pendulum-import${BIN_EXT}" "${bundle}/pendulum-import${BIN_EXT}"
+          if [ -z "$BIN_EXT" ]; then
+            chmod +x "${bundle}/pendulum" "${bundle}/pendulum-import"
+          fi
+          cp -R packs/sandbox "${bundle}/packs/sandbox"
+          cp -R packs/template "${bundle}/packs/template"
+          cp -R schemas "${bundle}/schemas"
+          cp docs/ARCHITECTURE.md docs/MODDING.md "${bundle}/docs/"
+          cp README.md LICENSE "${bundle}/"
+
+      - name: Smoke-test and verify clean-room bundle
+        shell: bash
+        env:
+          BIN_EXT: ${{ matrix.bin_ext }}
+        run: |
+          set -euo pipefail
+          cd "stage/${BUNDLE_NAME}"
+          test ! -e "pendulum-oracle"
+          test ! -e "pendulum-oracle.exe"
+          test ! -e "packs/base"
+          test ! -e "roms"
+          "./pendulum${BIN_EXT}" --help >/dev/null
+          "./pendulum${BIN_EXT}" validate packs/sandbox --strict
+          "./pendulum${BIN_EXT}" validate packs/template --strict
+          "./pendulum-import${BIN_EXT}" --help >/dev/null
+
+      - name: Package tar.gz release archive
+        if: matrix.archive == 'tar.gz'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          tar -czf "dist/${BUNDLE_NAME}.tar.gz" -C stage "${BUNDLE_NAME}"
+
+      - name: Package zip release archive
+        if: matrix.archive == 'zip'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Compress-Archive -Path "stage/$env:BUNDLE_NAME" -DestinationPath "dist/$env:BUNDLE_NAME.zip" -Force
+
+      - name: Upload target release archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-${{ matrix.target }}
+          path: dist/pendulum-*
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    needs: [build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Download build archives
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-*
+          path: dist
+          merge-multiple: true
+
+      - name: Generate SHA-256 checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd dist
+          shopt -s nullglob
+          archives=(pendulum-*.tar.gz pendulum-*.zip)
+          test "${#archives[@]}" -eq 5
+          LC_ALL=C sha256sum "${archives[@]}" > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Upload release checksums artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-checksums
+          path: dist/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Publish GitHub Release assets
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          prerelease_args=()
+          if [[ "$TAG" == *-* ]]; then
+            prerelease_args+=(--prerelease)
+          fi
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" \
+              --verify-tag \
+              --title "Pendulum ${TAG}" \
+              --generate-notes \
+              "${prerelease_args[@]}"
+          fi
