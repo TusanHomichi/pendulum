@@ -5,6 +5,7 @@ use clap::{Parser, Subcommand};
 use pendulum_importer::RomImage;
 use pendulum_oracle::{
     DEFAULT_BOOT_MAX_STEPS, DEFAULT_FRAME_MAX_STEPS, SnesOracle, run_builtin_self_test,
+    run_campaign_parity_self_test,
 };
 
 #[derive(Debug, Parser)]
@@ -56,9 +57,18 @@ fn run(cli: Cli) -> Result<bool, Box<dyn std::error::Error>> {
     match cli.command {
         Command::SelfTest => {
             let (world, battle) = run_builtin_self_test()?;
-            println!("world parity:  {}", world.format_summary());
-            println!("battle parity: {}", battle.format_summary());
-            Ok(world.is_clean() && battle.is_clean())
+            let campaign = run_campaign_parity_self_test()?;
+            println!("world parity:           {}", world.format_summary());
+            println!("battle parity:          {}", battle.format_summary());
+            println!(
+                "extended battle parity: {}",
+                campaign.extended_battle_report.format_summary()
+            );
+            println!(
+                "boss phase parity:      {}",
+                campaign.boss_phase_report.format_summary()
+            );
+            Ok(world.is_clean() && battle.is_clean() && campaign.is_clean())
         }
         Command::Inspect {
             rom,

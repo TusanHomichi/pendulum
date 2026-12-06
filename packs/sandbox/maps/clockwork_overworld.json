@@ -31,6 +31,15 @@
     "vehicle_name": "Brass Glider",
     "landing_zones": []
   },
+  "hdma": {
+    "preset": "water_shimmer",
+    "wave_amplitude_px": 2.5,
+    "wave_frequency": 6.0,
+    "wave_speed": 2.2,
+    "top_tint": [56, 138, 224, 255],
+    "bottom_tint": [18, 62, 140, 255],
+    "tint_strength": 0.14
+  },
   "tileset": null,
   "palette": "sandbox_overworld",
   "music": "square_theme",

@@ -16,3 +16,16 @@ handler activate("wind_vane") {
     play_sfx("sfx.join_chime")
   }
 }
+
+handler activate("sovereign_altar") {
+  if flag("sovereign_defeated") {
+    say("sovereign.calmed")
+  } else {
+    say("sovereign.awaken")
+    start_battle("aether_sovereign", "enemy.aether_sovereign_shell")
+    set_flag("sovereign_defeated", true)
+    give_item("item.ether", 2)
+    say("sovereign.victory")
+    play_sfx("sfx.join_chime")
+  }
+}

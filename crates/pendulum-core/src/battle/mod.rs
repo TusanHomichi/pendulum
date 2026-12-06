@@ -1,11 +1,14 @@
 mod actions;
 mod ai;
+mod phases;
 pub mod status;
 pub mod types;
 
 use std::collections::BTreeMap;
 
-use pendulum_schema::{CharacterDef, CharacterStats, ItemDef, ItemKind, MapDef, MultipartRole};
+use pendulum_schema::{
+    CharacterDef, CharacterStats, HdmaEffectConfig, ItemDef, ItemKind, MapDef, MultipartRole,
+};
 
 use crate::sim::{Direction, EquipmentLoadout, InputFrame, PartyVitals, SUBPIXELS_PER_PIXEL};
 use crate::vfs::GameDatabase;
@@ -18,7 +21,7 @@ pub use status::{ElementalOutcome, resolve_elemental_damage, status_short_label}
 pub use types::{
     ACTION_ANIM_TICKS, ATB_MAX, BATTLE_INTRO_TICKS, BattleCombatant, BattleError, BattleMenuFocus,
     BattleMode, BattlePhase, BattleRewards, BattleTickOutcome, CombatantSide, DamagePopup,
-    POPUP_MAX_TICKS, PendingPartyAction, PopupKind,
+    PHASE_TRANSITION_TICKS, POPUP_MAX_TICKS, PendingPartyAction, PopupKind,
 };
 
 const PARTY_SPREAD_PX: i32 = 22;
@@ -141,6 +144,19 @@ pub struct BattleState {
     pub popups: Vec<DamagePopup>,
     pub(super) turn_counter: u32,
     pub(super) active_lunge: Option<(CombatantSide, usize, i32, i32)>,
+    pub phase_music_override: Option<String>,
+    pub hdma_override: Option<HdmaEffectConfig>,
+    pub phase_shake_request: Option<(u8, u16)>,
+    pub(super) banked_exp: u32,
+    pub(super) banked_gold: u32,
+    pub(super) banked_tp: u16,
+    pub(super) banked_drops: Vec<String>,
+    pub(super) battle_min_x: i32,
+    pub(super) battle_max_x: i32,
+    pub(super) battle_min_y: i32,
+    pub(super) battle_max_y: i32,
+    pub(super) battle_perp_x: i32,
+    pub(super) battle_perp_y: i32,
 }
 
 impl BattleState {
@@ -263,6 +279,7 @@ impl BattleState {
                 multipart_group: None,
                 multipart_role: MultipartRole::Standard,
                 protected_while_parts_alive: false,
+                phase_index: 0,
                 ai_turns_taken: 0,
                 rule_cooldowns: BTreeMap::new(),
                 counter_cooldowns: BTreeMap::new(),
@@ -341,6 +358,7 @@ impl BattleState {
                 multipart_group: def.multipart_group.clone(),
                 multipart_role: def.multipart_role,
                 protected_while_parts_alive: def.protected_while_parts_alive,
+                phase_index: 0,
                 ai_turns_taken: 0,
                 rule_cooldowns: BTreeMap::new(),
                 counter_cooldowns: BTreeMap::new(),
@@ -360,6 +378,19 @@ impl BattleState {
             popups: Vec::new(),
             turn_counter: 0,
             active_lunge: None,
+            phase_music_override: None,
+            hdma_override: None,
+            phase_shake_request: None,
+            banked_exp: 0,
+            banked_gold: 0,
+            banked_tp: 0,
+            banked_drops: Vec::new(),
+            battle_min_x: min_x,
+            battle_max_x: max_x,
+            battle_min_y: min_y,
+            battle_max_y: max_y,
+            battle_perp_x: perp_x,
+            battle_perp_y: perp_y,
         })
     }
 
@@ -415,6 +446,9 @@ impl BattleState {
                 if next == 0 {
                     self.reset_all_positions_home();
                     self.active_lunge = None;
+                    if self.evaluate_boss_phase_transitions(db, queued_sfx) {
+                        return BattleTickOutcome::Ongoing;
+                    }
                     if self.enemies.iter().all(|e| !e.is_alive()) {
                         let rewards = self.compute_rewards(db);
                         queued_sfx.push("sfx.victory".to_string());
@@ -460,6 +494,23 @@ impl BattleState {
                     BattleTickOutcome::Ongoing
                 }
             }
+            BattlePhase::PhaseTransition {
+                actor_name,
+                banner,
+                ticks_remaining,
+            } => {
+                let next = ticks_remaining.saturating_sub(1);
+                if next == 0 {
+                    self.phase = BattlePhase::Active;
+                } else {
+                    self.phase = BattlePhase::PhaseTransition {
+                        actor_name,
+                        banner,
+                        ticks_remaining: next,
+                    };
+                }
+                BattleTickOutcome::Ongoing
+            }
             BattlePhase::Defeat => {
                 if input.confirm_pressed {
                     BattleTickOutcome::FinishedDefeat
@@ -498,6 +549,28 @@ impl BattleState {
                     enemy.atb = enemy.atb.saturating_add(inc).min(ATB_MAX);
                 }
             }
+        }
+
+        if self.evaluate_boss_phase_transitions(db, queued_sfx) {
+            return;
+        }
+        self.collapse_orphaned_multipart_parts();
+        if self.enemies.iter().all(|e| !e.is_alive()) {
+            let rewards = self.compute_rewards(db);
+            queued_sfx.push("sfx.victory".to_string());
+            self.active_turn_party_idx = None;
+            self.menu = None;
+            self.phase = BattlePhase::Victory {
+                rewards,
+                ticks_elapsed: 0,
+            };
+            return;
+        }
+        if self.party.iter().all(|p| !p.is_alive()) {
+            self.active_turn_party_idx = None;
+            self.menu = None;
+            self.phase = BattlePhase::Defeat;
+            return;
         }
 
         if let Some(idx) = self.active_turn_party_idx
@@ -980,6 +1053,7 @@ mod tests {
                 multipart_group: None,
                 multipart_role: MultipartRole::Standard,
                 protected_while_parts_alive: false,
+                phase_transitions: Vec::new(),
             },
         );
 
@@ -1070,6 +1144,7 @@ mod tests {
             era: None,
             mode7: None,
             wind_hazard: None,
+            hdma: None,
             tileset: None,
             palette: None,
             music: None,
@@ -1152,6 +1227,7 @@ mod tests {
             multipart_group: None,
             multipart_role: MultipartRole::Standard,
             protected_while_parts_alive: false,
+            phase_index: 0,
             ai_turns_taken: 0,
             rule_cooldowns: BTreeMap::new(),
             counter_cooldowns: BTreeMap::new(),

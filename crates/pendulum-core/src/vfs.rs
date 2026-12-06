@@ -3,15 +3,19 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use pendulum_schema::{
-    CharacterDef, DialogueEntry, EnemyAiAction, EnemyAiCondition, EnemyAiDef, EnemyDef, EraDef,
-    FlagDef, ItemDef, MapDef, MinigameDef, MinigameKind, PackManifest, PaletteDef, RecordEntry,
-    RecordTable, ShopDef, SpriteAnimDef, TechDef, TechKind,
+    CharacterDef, DialogueEntry, EnemyAiDef, EnemyDef, EraDef, FlagDef, ItemDef, MapDef,
+    MinigameDef, PackManifest, PaletteDef, RecordEntry, RecordTable, ShopDef, SpriteAnimDef,
+    TechDef,
 };
 use serde::de::DeserializeOwned;
 use thiserror::Error;
 
-use crate::script::{ScriptCondition, ScriptError, ScriptOp, ScriptProgram};
-use crate::sim::can_character_equip;
+use crate::script::{ScriptError, ScriptProgram};
+use crate::vfs_validate::{
+    validate_database_tables, validate_eras_and_maps, validate_map_hdma, validate_map_mode7,
+    validate_map_wind_hazard, validate_map_wind_hazard_targets, validate_minigames,
+    validate_script_references,
+};
 
 #[derive(Debug, Error)]
 pub enum ContentError {
@@ -91,6 +95,10 @@ pub enum ContentError {
     InvalidMinigame { minigame: String, reason: String },
     #[error("script '{script}' references missing minigame '{minigame}'")]
     MissingMinigame { script: String, minigame: String },
+    #[error("enemy '{enemy}' has invalid phase transition: {reason}")]
+    InvalidEnemyPhase { enemy: String, reason: String },
+    #[error("HDMA target '{target}' has invalid configuration: {reason}")]
+    InvalidHdmaConfig { target: String, reason: String },
 }
 
 /// One mounted pack directory with its validated manifest.
@@ -237,6 +245,7 @@ impl ContentStack {
             let map: MapDef = read_json(&path)?;
             validate_map_mode7(&map)?;
             validate_map_wind_hazard(&map)?;
+            validate_map_hdma(&map)?;
             maps.insert(map.id.clone(), map);
         }
         validate_eras_and_maps(&eras, &maps)?;
@@ -372,517 +381,6 @@ fn apply_record_table<T>(target: &mut BTreeMap<String, T>, table: RecordTable<T>
             }
         }
     }
-}
-
-fn validate_eras_and_maps(
-    eras: &BTreeMap<String, EraDef>,
-    maps: &BTreeMap<String, MapDef>,
-) -> Result<(), ContentError> {
-    for (era_id, era) in eras {
-        let Some(map) = maps.get(&era.overworld_map) else {
-            return Err(ContentError::MissingEraMap {
-                era: era_id.clone(),
-                map: era.overworld_map.clone(),
-            });
-        };
-        if let Some(spawn_id) = &era.default_spawn
-            && !map.spawns.iter().any(|sp| sp.id == *spawn_id)
-        {
-            return Err(ContentError::MissingEraSpawn {
-                era: era_id.clone(),
-                map: era.overworld_map.clone(),
-                spawn: spawn_id.clone(),
-            });
-        }
-    }
-    for map in maps.values() {
-        if let Some(era_id) = &map.era
-            && !eras.contains_key(era_id)
-        {
-            return Err(ContentError::UnknownMapEra {
-                map: map.id.clone(),
-                era: era_id.clone(),
-            });
-        }
-    }
-    Ok(())
-}
-
-fn validate_script_references(
-    script_id: &str,
-    ops: &[ScriptOp],
-    enemies: &BTreeMap<String, EnemyDef>,
-    shops: &BTreeMap<String, ShopDef>,
-    eras: &BTreeMap<String, EraDef>,
-    minigames: &BTreeMap<String, MinigameDef>,
-    maps: &BTreeMap<String, MapDef>,
-) -> Result<(), ContentError> {
-    for op in ops {
-        match op {
-            ScriptOp::StartBattle {
-                encounter_id,
-                enemies: encounter_enemies,
-            } => {
-                for enemy_id in encounter_enemies {
-                    if !enemies.contains_key(enemy_id) {
-                        return Err(ContentError::MissingEnemy {
-                            script: script_id.to_string(),
-                            encounter: encounter_id.clone(),
-                            enemy: enemy_id.clone(),
-                        });
-                    }
-                }
-            }
-            ScriptOp::StartMinigame { minigame_id } => {
-                if !minigames.contains_key(minigame_id) {
-                    return Err(ContentError::MissingMinigame {
-                        script: script_id.to_string(),
-                        minigame: minigame_id.clone(),
-                    });
-                }
-            }
-            ScriptOp::OpenShop { shop_id } => {
-                if !shops.contains_key(shop_id) {
-                    return Err(ContentError::MissingShop {
-                        script: script_id.to_string(),
-                        shop: shop_id.clone(),
-                    });
-                }
-            }
-            ScriptOp::SetEra { era_id } => {
-                if !eras.contains_key(era_id) {
-                    return Err(ContentError::MissingEra {
-                        script: script_id.to_string(),
-                        era: era_id.clone(),
-                    });
-                }
-            }
-            ScriptOp::TravelEra { era_id, spawn_id } => {
-                let Some(era) = eras.get(era_id) else {
-                    return Err(ContentError::MissingEra {
-                        script: script_id.to_string(),
-                        era: era_id.clone(),
-                    });
-                };
-                if let Some(sid) = spawn_id
-                    && let Some(map) = maps.get(&era.overworld_map)
-                    && !map.spawns.iter().any(|sp| sp.id == *sid)
-                {
-                    return Err(ContentError::MissingEraSpawn {
-                        era: era_id.clone(),
-                        map: era.overworld_map.clone(),
-                        spawn: sid.clone(),
-                    });
-                }
-            }
-            ScriptOp::If {
-                condition,
-                then_ops,
-                else_ops,
-                ..
-            } => {
-                if let ScriptCondition::Era(era_id) = condition
-                    && !eras.contains_key(era_id)
-                {
-                    return Err(ContentError::MissingEra {
-                        script: script_id.to_string(),
-                        era: era_id.clone(),
-                    });
-                }
-                validate_script_references(
-                    script_id, then_ops, enemies, shops, eras, minigames, maps,
-                )?;
-                validate_script_references(
-                    script_id, else_ops, enemies, shops, eras, minigames, maps,
-                )?;
-            }
-            ScriptOp::Choice { options, .. } => {
-                for option in options {
-                    validate_script_references(
-                        script_id,
-                        &option.ops,
-                        enemies,
-                        shops,
-                        eras,
-                        minigames,
-                        maps,
-                    )?;
-                }
-            }
-            _ => {}
-        }
-    }
-    Ok(())
-}
-
-fn validate_database_tables(
-    characters: &BTreeMap<String, CharacterDef>,
-    enemies: &BTreeMap<String, EnemyDef>,
-    enemy_ai: &BTreeMap<String, EnemyAiDef>,
-    techs: &BTreeMap<String, TechDef>,
-    items: &BTreeMap<String, ItemDef>,
-    shops: &BTreeMap<String, ShopDef>,
-) -> Result<(), ContentError> {
-    for (char_id, character) in characters {
-        for tech_id in &character.starting_techs {
-            if !techs.contains_key(tech_id) {
-                return Err(ContentError::MissingTech {
-                    character: char_id.clone(),
-                    tech: tech_id.clone(),
-                });
-            }
-        }
-        for entry in &character.learnable_techs {
-            let Some(tech) = techs.get(&entry.tech_id) else {
-                return Err(ContentError::MissingTech {
-                    character: char_id.clone(),
-                    tech: entry.tech_id.clone(),
-                });
-            };
-            if tech.kind != TechKind::Single
-                || (!tech.participants.is_empty()
-                    && !tech.participants.iter().any(|p| p == char_id))
-            {
-                return Err(ContentError::InvalidLearnableTech {
-                    character: char_id.clone(),
-                    tech: entry.tech_id.clone(),
-                });
-            }
-        }
-        for item_id in &character.starting_equipment {
-            let Some(item) = items.get(item_id) else {
-                return Err(ContentError::MissingStartingEquipment {
-                    character: char_id.clone(),
-                    item: item_id.clone(),
-                });
-            };
-            if !can_character_equip(item, char_id) {
-                return Err(ContentError::InvalidStartingEquipment {
-                    character: char_id.clone(),
-                    item: item_id.clone(),
-                });
-            }
-        }
-    }
-    for (tech_id, tech) in techs {
-        for req_id in &tech.required_techs {
-            if !techs.contains_key(req_id) {
-                return Err(ContentError::MissingRequiredTech {
-                    tech: tech_id.clone(),
-                    required: req_id.clone(),
-                });
-            }
-        }
-        let mut seen_participants = Vec::with_capacity(tech.participants.len());
-        for participant in &tech.participants {
-            if !characters.contains_key(participant) {
-                return Err(ContentError::MissingTechParticipant {
-                    tech: tech_id.clone(),
-                    character: participant.clone(),
-                });
-            }
-            if seen_participants.contains(&participant) {
-                return Err(ContentError::DuplicateTechParticipant {
-                    tech: tech_id.clone(),
-                    character: participant.clone(),
-                });
-            }
-            seen_participants.push(participant);
-        }
-        if !tech.participant_mp_costs.is_empty()
-            && tech.participant_mp_costs.len() != tech.participants.len()
-        {
-            return Err(ContentError::InvalidTechMpCosts {
-                tech: tech_id.clone(),
-            });
-        }
-    }
-    for (enemy_id, enemy) in enemies {
-        for item_id in [&enemy.drop_item, &enemy.charm_item].into_iter().flatten() {
-            if !items.contains_key(item_id) {
-                return Err(ContentError::MissingDropItem {
-                    enemy: enemy_id.clone(),
-                    item: item_id.clone(),
-                });
-            }
-        }
-        if let Some(ai_id) = &enemy.ai_script
-            && !enemy_ai.contains_key(ai_id)
-        {
-            return Err(ContentError::MissingEnemyAi {
-                enemy: enemy_id.clone(),
-                ai_script: ai_id.clone(),
-            });
-        }
-    }
-    for (ai_id, ai_def) in enemy_ai {
-        for rule in ai_def.turn_rules.iter().chain(ai_def.counter_rules.iter()) {
-            match rule.condition {
-                EnemyAiCondition::TurnModulo { every: 0, .. } => {
-                    return Err(ContentError::InvalidEnemyAi {
-                        ai_script: ai_id.clone(),
-                        reason: "turn_modulo.every must be >= 1".to_string(),
-                    });
-                }
-                EnemyAiCondition::HpBelowPct { pct } | EnemyAiCondition::HpAtOrAbovePct { pct }
-                    if pct > 100 =>
-                {
-                    return Err(ContentError::InvalidEnemyAi {
-                        ai_script: ai_id.clone(),
-                        reason: format!("HP percentage {pct} exceeds 100"),
-                    });
-                }
-                _ => {}
-            }
-            if let EnemyAiAction::ReviveMultipartPart { hp_pct, .. } = rule.action
-                && (hp_pct == 0 || hp_pct > 100)
-            {
-                return Err(ContentError::InvalidEnemyAi {
-                    ai_script: ai_id.clone(),
-                    reason: format!("revive_multipart_part hp_pct {hp_pct} must be in 1..=100"),
-                });
-            }
-        }
-    }
-    for (shop_id, shop) in shops {
-        for item_id in &shop.items {
-            if !items.contains_key(item_id) {
-                return Err(ContentError::MissingShopItem {
-                    shop: shop_id.clone(),
-                    item: item_id.clone(),
-                });
-            }
-        }
-    }
-    Ok(())
-}
-
-fn validate_map_mode7(map: &MapDef) -> Result<(), ContentError> {
-    let Some(cfg) = &map.mode7 else {
-        return Ok(());
-    };
-    let err = |reason: String| ContentError::InvalidMode7Config {
-        map: map.id.clone(),
-        reason,
-    };
-    if !cfg.horizon_fraction.is_finite() || !(0.05..=0.75).contains(&cfg.horizon_fraction) {
-        return Err(err(format!(
-            "horizon_fraction {} must be in 0.05..=0.75",
-            cfg.horizon_fraction
-        )));
-    }
-    if !cfg.focal_length.is_finite() || cfg.focal_length <= 0.0 {
-        return Err(err(format!(
-            "focal_length {} must be positive and finite",
-            cfg.focal_length
-        )));
-    }
-    if !cfg.cruise_altitude_px.is_finite() || cfg.cruise_altitude_px <= 0.0 {
-        return Err(err(format!(
-            "cruise_altitude_px {} must be positive and finite",
-            cfg.cruise_altitude_px
-        )));
-    }
-    if !cfg.fog_strength.is_finite() || !(0.0..=1.0).contains(&cfg.fog_strength) {
-        return Err(err(format!(
-            "fog_strength {} must be in 0.0..=1.0",
-            cfg.fog_strength
-        )));
-    }
-    if let Some([vx, vy]) = cfg.vehicle_spawn
-        && (vx >= map.width || vy >= map.height)
-    {
-        return Err(err(format!(
-            "vehicle_spawn [{vx}, {vy}] exceeds map bounds {}x{}",
-            map.width, map.height
-        )));
-    }
-    for zone in &cfg.landing_zones {
-        if zone.width == 0
-            || zone.height == 0
-            || u32::from(zone.tile_x) + u32::from(zone.width) > u32::from(map.width)
-            || u32::from(zone.tile_y) + u32::from(zone.height) > u32::from(map.height)
-        {
-            return Err(err(format!(
-                "landing zone '{}' at ({}, {}) {}x{} exceeds map bounds {}x{}",
-                zone.id, zone.tile_x, zone.tile_y, zone.width, zone.height, map.width, map.height
-            )));
-        }
-    }
-    Ok(())
-}
-
-fn validate_map_wind_hazard(map: &MapDef) -> Result<(), ContentError> {
-    let Some(cfg) = &map.wind_hazard else {
-        return Ok(());
-    };
-    let err = |reason: String| ContentError::InvalidWindHazardConfig {
-        map: map.id.clone(),
-        reason,
-    };
-    if cfg.gust_ticks == 0 {
-        return Err(err("gust_ticks must be >= 1".to_string()));
-    }
-    if cfg.push_x_subpx == 0 && cfg.push_y_subpx == 0 {
-        return Err(err(
-            "push_x_subpx and push_y_subpx cannot both be zero".to_string()
-        ));
-    }
-    for (label, zone) in cfg
-        .shelter_zones
-        .iter()
-        .map(|z| ("shelter_zone", z))
-        .chain(cfg.slip_zones.iter().map(|z| ("slip_zone", z)))
-    {
-        if zone.width == 0
-            || zone.height == 0
-            || u32::from(zone.tile_x) + u32::from(zone.width) > u32::from(map.width)
-            || u32::from(zone.tile_y) + u32::from(zone.height) > u32::from(map.height)
-        {
-            return Err(err(format!(
-                "{label} '{}' at ({}, {}) {}x{} exceeds map bounds {}x{}",
-                zone.id, zone.tile_x, zone.tile_y, zone.width, zone.height, map.width, map.height
-            )));
-        }
-    }
-    if !cfg.slip_zones.is_empty() && cfg.slip_reset_spawn.is_none() {
-        return Err(err(
-            "slip_zones requires slip_reset_spawn to be specified".to_string()
-        ));
-    }
-    Ok(())
-}
-
-fn validate_map_wind_hazard_targets(maps: &BTreeMap<String, MapDef>) -> Result<(), ContentError> {
-    for map in maps.values() {
-        let Some(cfg) = &map.wind_hazard else {
-            continue;
-        };
-        let err = |reason: String| ContentError::InvalidWindHazardConfig {
-            map: map.id.clone(),
-            reason,
-        };
-        let target_map = match &cfg.slip_reset_map {
-            Some(target_id) => maps.get(target_id).ok_or_else(|| {
-                err(format!(
-                    "slip_reset_map '{target_id}' does not exist in loaded maps"
-                ))
-            })?,
-            None => map,
-        };
-        if let Some(spawn_id) = &cfg.slip_reset_spawn
-            && !target_map.spawns.iter().any(|sp| sp.id == *spawn_id)
-        {
-            return Err(err(format!(
-                "slip_reset_spawn '{spawn_id}' not found on map '{}'",
-                target_map.id
-            )));
-        }
-    }
-    Ok(())
-}
-
-fn validate_minigames(
-    minigames: &BTreeMap<String, MinigameDef>,
-    items: &BTreeMap<String, ItemDef>,
-    maps: &BTreeMap<String, MapDef>,
-) -> Result<(), ContentError> {
-    for (id, mg) in minigames {
-        let err = |reason: String| ContentError::InvalidMinigame {
-            minigame: id.clone(),
-            reason,
-        };
-        if let Some(item_id) = &mg.reward_item {
-            if !items.contains_key(item_id) {
-                return Err(err(format!("reward_item '{item_id}' does not exist")));
-            }
-            if mg.reward_item_count == 0 {
-                return Err(err("reward_item_count must be >= 1".to_string()));
-            }
-        }
-        if mg.first_win_only_item && mg.win_flag.is_none() {
-            return Err(err(
-                "first_win_only_item requires win_flag to be set".to_string()
-            ));
-        }
-
-        match &mg.kind {
-            MinigameKind::Mode7Race(cfg) => {
-                let Some(track) = maps.get(&cfg.track_map) else {
-                    return Err(err(format!("track_map '{}' does not exist", cfg.track_map)));
-                };
-                if track.mode7.is_none() {
-                    return Err(err(format!(
-                        "track_map '{}' must define mode7 settings",
-                        cfg.track_map
-                    )));
-                }
-                if cfg.start_tile_x >= track.width || cfg.start_tile_y >= track.height {
-                    return Err(err(format!(
-                        "start_tile ({}, {}) exceeds track_map '{}' bounds {}x{}",
-                        cfg.start_tile_x,
-                        cfg.start_tile_y,
-                        cfg.track_map,
-                        track.width,
-                        track.height
-                    )));
-                }
-                if cfg.road_half_width_px < 16 {
-                    return Err(err("road_half_width_px must be >= 16".to_string()));
-                }
-                if cfg.course_length_px < 64 {
-                    return Err(err("course_length_px must be >= 64".to_string()));
-                }
-                if cfg.base_speed_subpx == 0
-                    || cfg.boost_speed_subpx < cfg.base_speed_subpx
-                    || cfg.steer_speed_subpx == 0
-                    || cfg.rival_speed_subpx == 0
-                {
-                    return Err(err(
-                        "race speeds and steer_speed_subpx must be positive (and boost >= base)"
-                            .to_string(),
-                    ));
-                }
-                if cfg.time_limit_ticks < 60 {
-                    return Err(err("time_limit_ticks must be >= 60".to_string()));
-                }
-                if cfg.boost_charges > 0 && cfg.boost_duration_ticks == 0 {
-                    return Err(err(
-                        "boost_duration_ticks must be >= 1 when boost_charges > 0".to_string(),
-                    ));
-                }
-            }
-            MinigameKind::TimedReflex(cfg) => {
-                if cfg.rounds == 0 {
-                    return Err(err("rounds must be >= 1".to_string()));
-                }
-                if cfg.cursor_speed == 0 || cfg.cursor_speed > 500 {
-                    return Err(err("cursor_speed must be in 1..=500".to_string()));
-                }
-                if cfg.perfect_half_width > cfg.good_half_width || cfg.good_half_width > 500 {
-                    return Err(err(
-                        "sweet spot widths must satisfy perfect <= good <= 500".to_string()
-                    ));
-                }
-                if cfg.round_time_ticks < 30 {
-                    return Err(err("round_time_ticks must be >= 30".to_string()));
-                }
-                if cfg.good_points == 0 || cfg.perfect_points < cfg.good_points {
-                    return Err(err(
-                        "good_points must be > 0 and perfect_points >= good_points".to_string(),
-                    ));
-                }
-                let max_score = u32::from(cfg.rounds).saturating_mul(cfg.perfect_points);
-                if cfg.target_score == 0 || cfg.target_score > max_score {
-                    return Err(err(format!(
-                        "target_score {} must be in 1..={max_score}",
-                        cfg.target_score
-                    )));
-                }
-            }
-        }
-    }
-    Ok(())
 }
 
 fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T, ContentError> {
@@ -1987,5 +1485,171 @@ mod tests {
         )
         .expect("load valid minigame table override");
         assert!(good_db.minigames.contains_key("minigame.mod_bell"));
+    }
+
+    #[test]
+    fn validates_hdma_configs_and_boss_phase_graphs() {
+        let base_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join("packs/sandbox");
+
+        let run_mod = |label: &str, files: &[(&str, &str)]| -> Result<GameDatabase, ContentError> {
+            let dir = temp_dir(label);
+            fs::write(
+                dir.join("pack.json"),
+                r#"{"id":"phase_hdma_mod","name":"Phase/HDMA Mod","version":"0.1.0","author":"Test"}"#,
+            )
+            .unwrap();
+            for (rel, body) in files {
+                let path = dir.join(rel);
+                if let Some(parent) = path.parent() {
+                    fs::create_dir_all(parent).unwrap();
+                }
+                fs::write(path, body).unwrap();
+            }
+            let stack = ContentStack::mount([&base_dir, &dir]).expect("mount mod");
+            let res = stack.load_database();
+            let _ = fs::remove_dir_all(&dir);
+            res
+        };
+
+        let bad_hdma = run_mod(
+            "bad-hdma-amp",
+            &[(
+                "maps/bad_hdma.json",
+                r#"{
+                    "id":"bad_hdma",
+                    "name":"Bad HDMA",
+                    "width":2,
+                    "height":2,
+                    "layers":[],
+                    "collision":[false,false,false,false],
+                    "hdma":{"preset":"water_shimmer","wave_amplitude_px":32.0}
+                }"#,
+            )],
+        )
+        .expect_err("reject oversized HDMA amplitude");
+        assert!(matches!(
+            bad_hdma,
+            ContentError::InvalidHdmaConfig { ref target, .. } if target == "map:bad_hdma"
+        ));
+
+        let missing_phase_next = run_mod(
+            "missing-phase-next",
+            &[(
+                "data/enemies.json",
+                r#"{
+                    "enemy.phase_a": {
+                        "name":"Phase A",
+                        "sprite":"a",
+                        "stats":{"hp":50,"mp":0,"power":5,"speed":5,"magic":5,"defense":5,"magic_defense":5},
+                        "exp":1,"gold":1,"tech_points":1,
+                        "phase_transitions":[
+                            {"trigger":{"kind":"on_defeat"},"next_enemy_id":"enemy.missing_b","banner":"Awaken!"}
+                        ]
+                    }
+                }"#,
+            )],
+        )
+        .expect_err("reject missing next_enemy_id");
+        assert!(matches!(
+            missing_phase_next,
+            ContentError::InvalidEnemyPhase { ref enemy, .. } if enemy == "enemy.phase_a"
+        ));
+
+        let bad_pct = run_mod(
+            "bad-phase-pct",
+            &[(
+                "data/enemies.json",
+                r#"{
+                    "enemy.phase_a": {
+                        "name":"Phase A",
+                        "sprite":"a",
+                        "stats":{"hp":50,"mp":0,"power":5,"speed":5,"magic":5,"defense":5,"magic_defense":5},
+                        "exp":1,"gold":1,"tech_points":1,
+                        "phase_transitions":[
+                            {"trigger":{"kind":"hp_at_or_below_pct","pct":100},"next_enemy_id":"enemy.clockwork_beetle","banner":"Enrage!"}
+                        ]
+                    }
+                }"#,
+            )],
+        )
+        .expect_err("reject pct == 100");
+        assert!(matches!(
+            bad_pct,
+            ContentError::InvalidEnemyPhase { ref enemy, .. } if enemy == "enemy.phase_a"
+        ));
+
+        let cycle_err = run_mod(
+            "cycle-phases",
+            &[(
+                "data/enemies.json",
+                r#"{
+                    "enemy.loop_a": {
+                        "name":"Loop A",
+                        "sprite":"a",
+                        "stats":{"hp":50,"mp":0,"power":5,"speed":5,"magic":5,"defense":5,"magic_defense":5},
+                        "exp":1,"gold":1,"tech_points":1,
+                        "phase_transitions":[
+                            {"trigger":{"kind":"on_defeat"},"next_enemy_id":"enemy.loop_b","banner":"To B!"}
+                        ]
+                    },
+                    "enemy.loop_b": {
+                        "name":"Loop B",
+                        "sprite":"b",
+                        "stats":{"hp":50,"mp":0,"power":5,"speed":5,"magic":5,"defense":5,"magic_defense":5},
+                        "exp":1,"gold":1,"tech_points":1,
+                        "phase_transitions":[
+                            {"trigger":{"kind":"on_defeat"},"next_enemy_id":"enemy.loop_a","banner":"Back to A!"}
+                        ]
+                    }
+                }"#,
+            )],
+        )
+        .expect_err("reject cycle in phase graph");
+        assert!(matches!(cycle_err, ContentError::InvalidEnemyPhase { .. }));
+
+        let valid_db = run_mod(
+            "valid-hdma-phase",
+            &[
+                (
+                    "maps/good_hdma.json",
+                    r#"{
+                        "id":"good_hdma",
+                        "name":"Good HDMA",
+                        "width":2,
+                        "height":2,
+                        "layers":[],
+                        "collision":[false,false,false,false],
+                        "hdma":{"preset":"spotlight_window","window_radius":0.40,"window_softness":0.15}
+                    }"#,
+                ),
+                (
+                    "data/enemies.json",
+                    r#"{
+                        "enemy.form_one": {
+                            "name":"Form One",
+                            "sprite":"f1",
+                            "stats":{"hp":80,"mp":0,"power":8,"speed":8,"magic":6,"defense":6,"magic_defense":6},
+                            "exp":20,"gold":30,"tech_points":2,
+                            "phase_transitions":[
+                                {
+                                    "trigger":{"kind":"on_defeat"},
+                                    "next_enemy_id":"enemy.clockwork_beetle",
+                                    "banner":"Unleashed!",
+                                    "hdma_effect":{"preset":"heat_wave","wave_amplitude_px":2.5}
+                                }
+                            ]
+                        }
+                    }"#,
+                ),
+            ],
+        )
+        .expect("load valid HDMA and phase transition");
+        assert!(valid_db.maps["good_hdma"].hdma.is_some());
+        assert_eq!(
+            valid_db.enemies["enemy.form_one"].phase_transitions.len(),
+            1
+        );
     }
 }

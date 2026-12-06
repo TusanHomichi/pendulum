@@ -26,6 +26,8 @@ pub const ATB_MAX: u16 = 1000;
 pub const BATTLE_INTRO_TICKS: u16 = 24;
 /// Number of 60Hz ticks each attack/tech/item action animation plays.
 pub const ACTION_ANIM_TICKS: u16 = 24;
+/// Number of 60Hz ticks a mid-battle boss phase transition banner pauses action.
+pub const PHASE_TRANSITION_TICKS: u16 = 45;
 /// Number of 60Hz ticks floating damage/heal popups stay visible.
 pub const POPUP_MAX_TICKS: u16 = 48;
 
@@ -100,6 +102,11 @@ pub enum BattlePhase {
     ActionAnim {
         actor_name: String,
         label: String,
+        ticks_remaining: u16,
+    },
+    PhaseTransition {
+        actor_name: String,
+        banner: String,
         ticks_remaining: u16,
     },
     Victory {
@@ -188,6 +195,7 @@ pub struct BattleCombatant {
     pub multipart_group: Option<String>,
     pub multipart_role: MultipartRole,
     pub protected_while_parts_alive: bool,
+    pub phase_index: u8,
     pub ai_turns_taken: u16,
     pub rule_cooldowns: BTreeMap<usize, u16>,
     pub counter_cooldowns: BTreeMap<usize, u16>,

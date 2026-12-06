@@ -1,6 +1,7 @@
 mod audio;
 mod battle_ui;
 mod crt_overlay;
+mod hdma_render;
 mod launcher;
 mod menu_render;
 mod menu_state;
@@ -145,6 +146,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         world::plugin,
         ppu_render::plugin,
         mode7_render::plugin,
+        hdma_render::plugin,
         minigame_ui::plugin,
         crt_overlay::plugin,
         ui::plugin,

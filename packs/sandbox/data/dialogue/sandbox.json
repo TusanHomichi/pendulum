@@ -209,5 +209,23 @@
     "lines": [
       "Steady breezes hum harmlessly across the calmed ridge."
     ]
+  },
+  "sovereign.awaken": {
+    "speaker": "Aether Altar",
+    "lines": [
+      "Ancient tuning forks resonate around the plateau—the Aether Sovereign awakens!"
+    ]
+  },
+  "sovereign.victory": {
+    "speaker": "Mina",
+    "lines": [
+      "Both prisms and the Radiant Core shattered! Grabbed two Aether Phials from the altar."
+    ]
+  },
+  "sovereign.calmed": {
+    "speaker": "Aether Altar",
+    "lines": [
+      "The shattered core rests peacefully in stillness atop Gale Ridge."
+    ]
   }
 }

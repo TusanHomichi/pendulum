@@ -921,6 +921,7 @@ mod tests {
             era: None,
             mode7: None,
             wind_hazard: None,
+            hdma: None,
             tileset: None,
             palette: None,
             music: None,

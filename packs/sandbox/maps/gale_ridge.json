@@ -40,6 +40,12 @@
     ],
     "slip_reset_spawn": "slip_base"
   },
+  "hdma": {
+    "preset": "vertical_gradient",
+    "top_tint": [72, 54, 148, 255],
+    "bottom_tint": [40, 128, 168, 255],
+    "tint_strength": 0.16
+  },
   "tileset": null,
   "palette": "sandbox_courtyard",
   "music": "square_theme",
@@ -1375,6 +1381,20 @@
         150,
         230,
         255,
+        255
+      ]
+    },
+    {
+      "id": "sovereign_altar",
+      "name": "Aether Altar",
+      "sprite": "sprites/monument",
+      "tile_x": 12,
+      "tile_y": 3,
+      "solid": true,
+      "tint": [
+        255,
+        215,
+        100,
         255
       ]
     }

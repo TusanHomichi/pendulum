@@ -38,7 +38,7 @@ const BATTLE_LAYOUT: BattleMathMemoryMap = BattleMathMemoryMap {
 };
 
 /// Clean-room MIT 65C816 assembler for synthesizing deterministic headless oracle test ROMs.
-struct Asm65816 {
+pub(crate) struct Asm65816 {
     org: u16,
     bytes: Vec<u8>,
     labels: BTreeMap<String, u16>,
@@ -47,7 +47,7 @@ struct Asm65816 {
 }
 
 impl Asm65816 {
-    fn new(org: u16) -> Self {
+    pub(crate) fn new(org: u16) -> Self {
         Self {
             org,
             bytes: Vec::new(),
@@ -61,53 +61,53 @@ impl Asm65816 {
         self.org.wrapping_add(self.bytes.len() as u16)
     }
 
-    fn label(&mut self, name: &str) {
+    pub(crate) fn label(&mut self, name: &str) {
         self.labels.insert(name.to_string(), self.pc());
     }
 
-    fn op(&mut self, opcode: u8) {
+    pub(crate) fn op(&mut self, opcode: u8) {
         self.bytes.push(opcode);
     }
 
-    fn op_u8(&mut self, opcode: u8, val: u8) {
+    pub(crate) fn op_u8(&mut self, opcode: u8, val: u8) {
         self.bytes.push(opcode);
         self.bytes.push(val);
     }
 
-    fn op_u16(&mut self, opcode: u8, val: u16) {
+    pub(crate) fn op_u16(&mut self, opcode: u8, val: u16) {
         self.bytes.push(opcode);
         self.bytes.extend_from_slice(&val.to_le_bytes());
     }
 
-    fn op_u24(&mut self, opcode: u8, addr: u32) {
+    pub(crate) fn op_u24(&mut self, opcode: u8, addr: u32) {
         self.bytes.push(opcode);
         self.bytes.push(addr as u8);
         self.bytes.push((addr >> 8) as u8);
         self.bytes.push((addr >> 16) as u8);
     }
 
-    fn branch(&mut self, opcode: u8, target_label: &str) {
+    pub(crate) fn branch(&mut self, opcode: u8, target_label: &str) {
         self.bytes.push(opcode);
         let patch_at = self.bytes.len();
         self.bytes.push(0);
         self.rel8_fixups.push((patch_at, target_label.to_string()));
     }
 
-    fn jmp_abs_label(&mut self, target_label: &str) {
+    pub(crate) fn jmp_abs_label(&mut self, target_label: &str) {
         self.bytes.push(0x4C);
         let patch_at = self.bytes.len();
         self.bytes.extend_from_slice(&[0, 0]);
         self.abs16_fixups.push((patch_at, target_label.to_string()));
     }
 
-    fn jsr_abs_label(&mut self, target_label: &str) {
+    pub(crate) fn jsr_abs_label(&mut self, target_label: &str) {
         self.bytes.push(0x20);
         let patch_at = self.bytes.len();
         self.bytes.extend_from_slice(&[0, 0]);
         self.abs16_fixups.push((patch_at, target_label.to_string()));
     }
 
-    fn finish(mut self) -> Vec<u8> {
+    pub(crate) fn finish(mut self) -> Vec<u8> {
         for (pos, target) in self.rel8_fixups {
             let target_pc = *self
                 .labels
@@ -130,7 +130,12 @@ impl Asm65816 {
     }
 }
 
-fn build_hirom_4mb(title: &str, segments: &[(u16, &[u8])], reset_pc: u16, nmi_pc: u16) -> Vec<u8> {
+pub(crate) fn build_hirom_4mb(
+    title: &str,
+    segments: &[(u16, &[u8])],
+    reset_pc: u16,
+    nmi_pc: u16,
+) -> Vec<u8> {
     let mut payload = vec![0u8; HIROM_4MB_SIZE];
     for &(org, data) in segments {
         let start = usize::from(org);
@@ -630,6 +635,7 @@ pub fn build_parity_world_sim() -> (WorldSim, OracleMemoryMap) {
             era: None,
             mode7: None,
             wind_hazard: None,
+            hdma: None,
             tileset: None,
             palette: None,
             music: None,
