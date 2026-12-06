@@ -3,7 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use pendulum_schema::{
-    CharacterDef, DialogueEntry, EnemyAiDef, EnemyDef, EraDef, FlagDef, ItemDef, MapDef,
+    CharacterDef, DialogueEntry, EndingDef, EnemyAiDef, EnemyDef, EraDef, FlagDef, ItemDef, MapDef,
     MinigameDef, PackManifest, PaletteDef, RecordEntry, RecordTable, ShopDef, SpriteAnimDef,
     TechDef,
 };
@@ -12,9 +12,9 @@ use thiserror::Error;
 
 use crate::script::{ScriptError, ScriptProgram};
 use crate::vfs_validate::{
-    validate_database_tables, validate_eras_and_maps, validate_map_hdma, validate_map_mode7,
-    validate_map_wind_hazard, validate_map_wind_hazard_targets, validate_minigames,
-    validate_script_references,
+    validate_database_tables, validate_endings, validate_eras_and_maps, validate_map_hdma,
+    validate_map_mode7, validate_map_wind_hazard, validate_map_wind_hazard_targets,
+    validate_minigames, validate_script_references,
 };
 
 #[derive(Debug, Error)]
@@ -99,6 +99,10 @@ pub enum ContentError {
     InvalidEnemyPhase { enemy: String, reason: String },
     #[error("HDMA target '{target}' has invalid configuration: {reason}")]
     InvalidHdmaConfig { target: String, reason: String },
+    #[error("ending '{ending}' is invalid: {reason}")]
+    InvalidEnding { ending: String, reason: String },
+    #[error("script '{script}' references missing ending '{ending}'")]
+    MissingEnding { script: String, ending: String },
 }
 
 /// One mounted pack directory with its validated manifest.
@@ -131,6 +135,7 @@ pub struct GameDatabase {
     pub shops: BTreeMap<String, ShopDef>,
     pub eras: BTreeMap<String, EraDef>,
     pub minigames: BTreeMap<String, MinigameDef>,
+    pub endings: BTreeMap<String, EndingDef>,
     pub flags: BTreeMap<String, FlagDef>,
     pub dialogue: BTreeMap<String, DialogueEntry>,
     pub maps: BTreeMap<String, MapDef>,
@@ -235,10 +240,12 @@ impl ContentStack {
         let shops: BTreeMap<String, ShopDef> = self.merge_table("data/shops.json")?;
         let eras: BTreeMap<String, EraDef> = self.merge_table("data/eras.json")?;
         let minigames: BTreeMap<String, MinigameDef> = self.merge_table("data/minigames.json")?;
+        let endings: BTreeMap<String, EndingDef> = self.merge_table("data/endings.json")?;
         let flags = self.merge_table("data/flags.json")?;
         let dialogue = self.merge_dialogue_dir("data/dialogue")?;
 
         validate_database_tables(&characters, &enemies, &enemy_ai, &techs, &items, &shops)?;
+        validate_endings(&endings, &characters, &flags)?;
 
         let mut maps = BTreeMap::new();
         for (_stem, path) in self.collect_dir_files("maps", "json")? {
@@ -265,7 +272,7 @@ impl ContentStack {
         for (script_id, program) in &scripts {
             for ops in program.handlers().values() {
                 validate_script_references(
-                    script_id, ops, &enemies, &shops, &eras, &minigames, &maps,
+                    script_id, ops, &enemies, &shops, &eras, &minigames, &maps, &endings,
                 )?;
             }
         }
@@ -315,6 +322,7 @@ impl ContentStack {
             shops,
             eras,
             minigames,
+            endings,
             flags,
             dialogue,
             maps,
@@ -1651,5 +1659,143 @@ mod tests {
             valid_db.enemies["enemy.form_one"].phase_transitions.len(),
             1
         );
+    }
+
+    fn load_with_overlay(
+        label: &str,
+        files: &[(&str, &str)],
+    ) -> Result<GameDatabase, ContentError> {
+        let base_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join("packs/sandbox");
+        let dir = temp_dir(label);
+        fs::write(
+            dir.join("pack.json"),
+            r#"{"id":"overlay_mod","name":"Overlay Mod","version":"0.1.0","author":"Test"}"#,
+        )
+        .unwrap();
+        for (rel, body) in files {
+            let path = dir.join(rel);
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent).unwrap();
+            }
+            fs::write(path, body).unwrap();
+        }
+        let stack = ContentStack::mount([&base_dir, &dir]).expect("mount mod");
+        let res = stack.load_database();
+        let _ = fs::remove_dir_all(&dir);
+        res
+    }
+
+    #[test]
+    fn validates_endings_and_trigger_ending_script_references() {
+        let err = load_with_overlay(
+            "invalid-ending-empty-title",
+            &[(
+                "data/endings.json",
+                r#"{"ending.bad":{"title":"  ","epilogue_lines":["Done."]}}"#,
+            )],
+        )
+        .expect_err("empty ending title must fail");
+        assert!(matches!(err, ContentError::InvalidEnding { .. }), "{err:?}");
+
+        let err = load_with_overlay(
+            "invalid-ending-no-epilogue",
+            &[(
+                "data/endings.json",
+                r#"{"ending.bad":{"title":"End","epilogue_lines":[]}}"#,
+            )],
+        )
+        .expect_err("empty epilogue must fail");
+        assert!(matches!(err, ContentError::InvalidEnding { .. }), "{err:?}");
+
+        let err = load_with_overlay(
+            "invalid-ending-missing-char",
+            &[(
+                "data/endings.json",
+                r#"{"ending.bad":{"title":"End","required_party":["hero.ghost"],"epilogue_lines":["Line"]}}"#,
+            )],
+        )
+        .expect_err("unknown required_party must fail");
+        assert!(matches!(err, ContentError::InvalidEnding { .. }), "{err:?}");
+
+        let err = load_with_overlay(
+            "invalid-ending-contradictory-flags",
+            &[(
+                "data/endings.json",
+                r#"{"ending.bad":{"title":"End","required_flags":["sovereign_defeated"],"forbidden_flags":["sovereign_defeated"],"epilogue_lines":["Line"]}}"#,
+            )],
+        )
+        .expect_err("overlapping required and forbidden flags must fail");
+        assert!(
+            matches!(
+                err,
+                ContentError::InvalidEnding { ref reason, .. }
+                    if reason.contains("both required_flags and forbidden_flags")
+            ),
+            "{err:?}"
+        );
+
+        let err = load_with_overlay(
+            "invalid-ending-unknown-required-flag",
+            &[(
+                "data/endings.json",
+                r#"{"ending.bad":{"title":"End","required_flags":["nonexistent_required_flag"],"epilogue_lines":["Line"]}}"#,
+            )],
+        )
+        .expect_err("unknown required_flags entry must fail");
+        assert!(
+            matches!(
+                err,
+                ContentError::InvalidEnding { ref reason, .. }
+                    if reason.contains("required_flags")
+                        && reason.contains("nonexistent_required_flag")
+            ),
+            "{err:?}"
+        );
+
+        let err = load_with_overlay(
+            "invalid-ending-unknown-forbidden-flag",
+            &[(
+                "data/endings.json",
+                r#"{"ending.bad":{"title":"End","forbidden_flags":["nonexistent_forbidden_flag"],"epilogue_lines":["Line"]}}"#,
+            )],
+        )
+        .expect_err("unknown forbidden_flags entry must fail");
+        assert!(
+            matches!(
+                err,
+                ContentError::InvalidEnding { ref reason, .. }
+                    if reason.contains("forbidden_flags")
+                        && reason.contains("nonexistent_forbidden_flag")
+            ),
+            "{err:?}"
+        );
+
+        let err = load_with_overlay(
+            "script-missing-ending",
+            &[(
+                "scripts/clockwork_square.script",
+                "handler activate(\"monument\") {\n  trigger_ending(\"ending.nonexistent\")\n}\n",
+            )],
+        )
+        .expect_err("script referencing missing ending must fail");
+        assert!(matches!(err, ContentError::MissingEnding { .. }), "{err:?}");
+
+        let valid = load_with_overlay(
+            "valid-ending-and-script",
+            &[
+                (
+                    "data/endings.json",
+                    r#"{"ending.good":{"title":"Good End","required_flags":["sovereign_defeated"],"forbidden_flags":["met_clockmaker"],"epilogue_lines":["Peace returns."],"credits":["Created by Pendulum"]}}"#,
+                ),
+                (
+                    "scripts/clockwork_square.script",
+                    "handler activate(\"monument\") {\n  trigger_ending(\"ending.good\")\n}\n",
+                ),
+            ],
+        )
+        .expect("valid ending and trigger_ending script must load");
+        assert!(valid.endings.contains_key("ending.good"));
     }
 }

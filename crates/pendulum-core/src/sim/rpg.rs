@@ -580,6 +580,8 @@ impl WorldSim {
             equipment: self.equipment.clone(),
             parked_vehicles: self.parked_vehicles.clone(),
             current_era: self.current_era.clone(),
+            clear_count: self.clear_count,
+            unlocked_endings: self.unlocked_endings.clone(),
         }
     }
 
@@ -622,6 +624,10 @@ impl WorldSim {
             .map(|(id, &count)| (id.clone(), count))
             .collect();
         self.gold = save.gold;
+        self.clear_count = save.clear_count;
+        self.unlocked_endings = save.unlocked_endings.clone();
+        self.active_ending = None;
+        self.pre_ending_music = None;
         self.party_vitals = save.party_vitals.clone();
         self.equipment = save.equipment.clone();
         for id in &self.roster.clone() {
@@ -1079,6 +1085,7 @@ mod tests {
             shops,
             eras: BTreeMap::new(),
             minigames: BTreeMap::new(),
+            endings: BTreeMap::new(),
             flags: BTreeMap::new(),
             dialogue,
             maps,

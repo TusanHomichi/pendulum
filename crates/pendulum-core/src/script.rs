@@ -141,6 +141,9 @@ pub enum ScriptOp {
     OpenShop {
         shop_id: String,
     },
+    TriggerEnding {
+        ending_id: Option<String>,
+    },
     BoardVehicle,
     If {
         condition: ScriptCondition,
@@ -669,6 +672,14 @@ fn parse_statement(line_no: usize, line: &str) -> Result<ScriptOp, ScriptError> 
         "board_vehicle" => {
             expect_argc(line_no, name, &args, 0)?;
             Ok(ScriptOp::BoardVehicle)
+        }
+        "trigger_ending" => {
+            expect_argc_range(line_no, name, &args, 0, 1)?;
+            let ending_id = match args.first() {
+                Some(&tok) => Some(unquote(line_no, tok)?),
+                None => None,
+            };
+            Ok(ScriptOp::TriggerEnding { ending_id })
         }
         other => Err(ScriptError::Syntax {
             line: line_no,
@@ -1284,6 +1295,48 @@ mod tests {
             }
         "#;
         let err = ScriptProgram::parse(unquoted).expect_err("reject unquoted id");
+        assert!(err.to_string().contains("expected quoted string"), "{err}");
+    }
+
+    #[test]
+    fn parses_trigger_ending_optional_id_and_rejects_invalid_invocations() {
+        let src = r#"
+            handler activate("altar") {
+                trigger_ending()
+                trigger_ending("ending.true_resonance")
+            }
+        "#;
+        let prog = ScriptProgram::parse(src).expect("parse trigger_ending");
+        let ops = prog
+            .handler(&ScriptHandlerKind::Activate, "altar")
+            .expect("activate altar");
+        assert_eq!(
+            ops,
+            &[
+                ScriptOp::TriggerEnding { ending_id: None },
+                ScriptOp::TriggerEnding {
+                    ending_id: Some("ending.true_resonance".to_string())
+                },
+            ]
+        );
+
+        let extra_args = r#"
+            handler activate("altar") {
+                trigger_ending("ending.a", "ending.b")
+            }
+        "#;
+        let err = ScriptProgram::parse(extra_args).expect_err("reject extra args");
+        assert!(
+            err.to_string().contains("expects 0..=1 argument(s)"),
+            "{err}"
+        );
+
+        let unquoted = r#"
+            handler activate("altar") {
+                trigger_ending(ending.true_resonance)
+            }
+        "#;
+        let err = ScriptProgram::parse(unquoted).expect_err("reject unquoted ending id");
         assert!(err.to_string().contains("expected quoted string"), "{err}");
     }
 }

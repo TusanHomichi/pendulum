@@ -1,8 +1,9 @@
 use std::collections::BTreeMap;
 
 use pendulum_schema::{
-    CharacterDef, EnemyAiAction, EnemyAiCondition, EnemyAiDef, EnemyDef, EnemyPhaseTrigger, EraDef,
-    HdmaEffectConfig, ItemDef, MapDef, MinigameDef, MinigameKind, ShopDef, TechDef, TechKind,
+    CharacterDef, EndingDef, EnemyAiAction, EnemyAiCondition, EnemyAiDef, EnemyDef,
+    EnemyPhaseTrigger, EraDef, FlagDef, HdmaEffectConfig, ItemDef, MapDef, MinigameDef,
+    MinigameKind, ShopDef, TechDef, TechKind,
 };
 
 use crate::script::{ScriptCondition, ScriptOp};
@@ -43,6 +44,7 @@ pub(crate) fn validate_eras_and_maps(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn validate_script_references(
     script_id: &str,
     ops: &[ScriptOp],
@@ -51,6 +53,7 @@ pub(crate) fn validate_script_references(
     eras: &BTreeMap<String, EraDef>,
     minigames: &BTreeMap<String, MinigameDef>,
     maps: &BTreeMap<String, MapDef>,
+    endings: &BTreeMap<String, EndingDef>,
 ) -> Result<(), ContentError> {
     for op in ops {
         match op {
@@ -81,6 +84,16 @@ pub(crate) fn validate_script_references(
                     return Err(ContentError::MissingShop {
                         script: script_id.to_string(),
                         shop: shop_id.clone(),
+                    });
+                }
+            }
+            ScriptOp::TriggerEnding {
+                ending_id: Some(ending_id),
+            } => {
+                if !endings.contains_key(ending_id) {
+                    return Err(ContentError::MissingEnding {
+                        script: script_id.to_string(),
+                        ending: ending_id.clone(),
                     });
                 }
             }
@@ -125,10 +138,10 @@ pub(crate) fn validate_script_references(
                     });
                 }
                 validate_script_references(
-                    script_id, then_ops, enemies, shops, eras, minigames, maps,
+                    script_id, then_ops, enemies, shops, eras, minigames, maps, endings,
                 )?;
                 validate_script_references(
-                    script_id, else_ops, enemies, shops, eras, minigames, maps,
+                    script_id, else_ops, enemies, shops, eras, minigames, maps, endings,
                 )?;
             }
             ScriptOp::Choice { options, .. } => {
@@ -141,6 +154,7 @@ pub(crate) fn validate_script_references(
                         eras,
                         minigames,
                         maps,
+                        endings,
                     )?;
                 }
             }
@@ -651,6 +665,54 @@ pub(crate) fn validate_minigames(
                         cfg.target_score
                     )));
                 }
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_endings(
+    endings: &BTreeMap<String, EndingDef>,
+    characters: &BTreeMap<String, CharacterDef>,
+    flags: &BTreeMap<String, FlagDef>,
+) -> Result<(), ContentError> {
+    for (id, ending) in endings {
+        let err = |reason: String| ContentError::InvalidEnding {
+            ending: id.clone(),
+            reason,
+        };
+        if ending.title.trim().is_empty() {
+            return Err(err("ending title must not be empty".to_string()));
+        }
+        if ending.epilogue_lines.is_empty() {
+            return Err(err(
+                "ending epilogue_lines must contain at least one line".to_string()
+            ));
+        }
+        for char_id in &ending.required_party {
+            if !characters.contains_key(char_id) {
+                return Err(err(format!(
+                    "required_party references missing character '{char_id}'"
+                )));
+            }
+        }
+        for flag in &ending.required_flags {
+            if !flags.contains_key(flag) {
+                return Err(err(format!(
+                    "required_flags references undeclared flag '{flag}'"
+                )));
+            }
+            if ending.forbidden_flags.contains(flag) {
+                return Err(err(format!(
+                    "flag '{flag}' appears in both required_flags and forbidden_flags"
+                )));
+            }
+        }
+        for flag in &ending.forbidden_flags {
+            if !flags.contains_key(flag) {
+                return Err(err(format!(
+                    "forbidden_flags references undeclared flag '{flag}'"
+                )));
             }
         }
     }

@@ -1,3 +1,4 @@
+mod endings;
 mod hazards;
 mod minigames;
 mod overworld;
@@ -13,6 +14,8 @@ use crate::battle::{BattleMode, BattleState, BattleTickOutcome, compute_party_vi
 use crate::mode7::OverworldFlightState;
 use crate::script::{ScriptHandlerKind, ScriptOp};
 use crate::vfs::GameDatabase;
+
+pub use endings::{ActiveEnding, CREDITS_TICKS_PER_LINE, EndingPhase};
 
 pub use hazards::{WindHazardState, WindPhase};
 pub use minigames::{
@@ -83,6 +86,10 @@ pub struct WorldSim {
     pub(super) wind_hazard: Option<WindHazardState>,
     pub(super) active_minigame: Option<ActiveMinigame>,
     pub(super) pre_minigame_music: Option<String>,
+    pub(super) clear_count: u8,
+    pub(super) unlocked_endings: Vec<String>,
+    pub(super) active_ending: Option<ActiveEnding>,
+    pub(super) pre_ending_music: Option<String>,
 }
 
 impl WorldSim {
@@ -146,6 +153,10 @@ impl WorldSim {
             wind_hazard: None,
             active_minigame: None,
             pre_minigame_music: None,
+            clear_count: 0,
+            unlocked_endings: Vec::new(),
+            active_ending: None,
+            pre_ending_music: None,
         };
         for id in &sim.roster.clone() {
             sim.ensure_character_equipment(id);
@@ -297,6 +308,7 @@ impl WorldSim {
 
     pub fn is_script_busy(&self) -> bool {
         self.active_battle.is_some()
+            || self.active_ending.is_some()
             || self.active_minigame.is_some()
             || self.active_choice.is_some()
             || self.active_dialogue.is_some()
@@ -347,6 +359,11 @@ impl WorldSim {
         self.tick += 1;
         self.snapshot_prev_positions();
         self.step_screen_shake();
+
+        if self.active_ending.is_some() {
+            self.tick_ending(input);
+            return;
+        }
 
         if let Some(mut battle) = self.active_battle.take() {
             match battle.tick_battle(
@@ -1233,6 +1250,7 @@ mod tests {
             shops: BTreeMap::new(),
             eras: BTreeMap::new(),
             minigames: BTreeMap::new(),
+            endings: BTreeMap::new(),
             flags: BTreeMap::new(),
             dialogue,
             maps,
@@ -2135,6 +2153,7 @@ mod tests {
             shops: BTreeMap::new(),
             eras: BTreeMap::new(),
             minigames: BTreeMap::new(),
+            endings: BTreeMap::new(),
             flags: BTreeMap::new(),
             dialogue,
             maps,

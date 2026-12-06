@@ -119,7 +119,7 @@ fn setup_screen_fade(mut commands: Commands) {
     ));
 }
 
-fn capture_discrete_input(
+pub(crate) fn capture_discrete_input(
     keys: Res<ButtonInput<KeyCode>>,
     settings: Res<SettingsState>,
     launcher: Res<LauncherState>,
@@ -130,6 +130,7 @@ fn capture_discrete_input(
         || settings.menu_open
         || launcher.open
         || menu.open
+        || sim_res.sim.active_ending().is_some()
         || sim_res.sim.active_shop().is_some()
     {
         return;
@@ -158,20 +159,25 @@ fn step_simulation(
         return;
     }
 
-    let mut move_x = 0i8;
-    let mut move_y = 0i8;
-    if keys.pressed(KeyCode::ArrowLeft) || keys.pressed(KeyCode::KeyA) {
-        move_x -= 1;
-    }
-    if keys.pressed(KeyCode::ArrowRight) || keys.pressed(KeyCode::KeyD) {
-        move_x += 1;
-    }
-    if keys.pressed(KeyCode::ArrowUp) || keys.pressed(KeyCode::KeyW) {
-        move_y -= 1;
-    }
-    if keys.pressed(KeyCode::ArrowDown) || keys.pressed(KeyCode::KeyS) {
-        move_y += 1;
-    }
+    let (move_x, move_y) = if sim_res.sim.active_ending().is_some() {
+        (0, 0)
+    } else {
+        let mut mx = 0i8;
+        let mut my = 0i8;
+        if keys.pressed(KeyCode::ArrowLeft) || keys.pressed(KeyCode::KeyA) {
+            mx -= 1;
+        }
+        if keys.pressed(KeyCode::ArrowRight) || keys.pressed(KeyCode::KeyD) {
+            mx += 1;
+        }
+        if keys.pressed(KeyCode::ArrowUp) || keys.pressed(KeyCode::KeyW) {
+            my -= 1;
+        }
+        if keys.pressed(KeyCode::ArrowDown) || keys.pressed(KeyCode::KeyS) {
+            my += 1;
+        }
+        (mx, my)
+    };
 
     let confirm_pressed = sim_res.queued_confirm;
     let cancel_pressed = sim_res.queued_cancel;

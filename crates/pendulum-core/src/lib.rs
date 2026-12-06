@@ -31,10 +31,11 @@ pub use script::{
     ScriptChoiceOption, ScriptCondition, ScriptError, ScriptHandlerKind, ScriptOp, ScriptProgram,
 };
 pub use sim::{
-    ActiveChoice, ActiveDialogue, ActiveMinigame, ActiveMode7Race, ActiveShop, ActiveTimedReflex,
-    ActorState, CameraOverride, CharacterStatusView, Direction, EquipmentLoadout, EquipmentSlot,
-    InputFrame, MinigameResult, PartyFollower, PartyVitals, RacePhase, ReflexJudgment, ReflexPhase,
-    RpgActionError, SaveData, ScreenEffectState, SimError, WindHazardState, WindPhase, WorldSim,
+    ActiveChoice, ActiveDialogue, ActiveEnding, ActiveMinigame, ActiveMode7Race, ActiveShop,
+    ActiveTimedReflex, ActorState, CREDITS_TICKS_PER_LINE, CameraOverride, CharacterStatusView,
+    Direction, EndingPhase, EquipmentLoadout, EquipmentSlot, InputFrame, MinigameResult,
+    PartyFollower, PartyVitals, RacePhase, ReflexJudgment, ReflexPhase, RpgActionError, SaveData,
+    ScreenEffectState, SimError, WindHazardState, WindPhase, WorldSim,
 };
 pub use vfs::{ContentError, ContentStack, GameDatabase, MountedPack};
 pub use viewport::{ViewportMetrics, ViewportRect, clamp_camera, compute_viewport};

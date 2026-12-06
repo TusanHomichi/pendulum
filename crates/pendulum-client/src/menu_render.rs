@@ -489,8 +489,20 @@ fn render_save_tab(menu: &FieldMenuState, sim: &WorldSim) -> String {
             } else {
                 "  [Incompatible]"
             };
+            let clear_tag = if summary.clear_count > 0 {
+                if summary.unlocked_endings_count > 0 {
+                    format!(
+                        "  [CLEAR x{}, {} ending(s)]",
+                        summary.clear_count, summary.unlocked_endings_count
+                    )
+                } else {
+                    format!("  [CLEAR x{}]", summary.clear_count)
+                }
+            } else {
+                String::new()
+            };
             lines.push(format!(
-                "{marker} Slot {}: {}  |  {} Lv.{}  |  {} GP  |  {}s{compat}",
+                "{marker} Slot {}: {}  |  {} Lv.{}  |  {} GP  |  {}s{clear_tag}{compat}",
                 summary.slot,
                 summary.map_name,
                 summary.leader_name,
@@ -503,19 +515,29 @@ fn render_save_tab(menu: &FieldMenuState, sim: &WorldSim) -> String {
         }
     }
 
-    if let MenuFocus::SavePickAction { action_idx, .. } = &menu.focus {
-        let save_label = if action_idx % 2 == 0 {
-            "[Save]"
-        } else {
-            " Save "
+    if let MenuFocus::SavePickAction {
+        slot_idx,
+        action_idx,
+    } = &menu.focus
+    {
+        let has_ng_plus = slots
+            .get(clamp_idx(*slot_idx, slots.len()))
+            .is_some_and(|s| s.occupied && s.compatible && s.clear_count > 0);
+        let action_count = if has_ng_plus { 3 } else { 2 };
+        let sel = action_idx % action_count;
+        let fmt_opt = |i: usize, label: &str| {
+            if sel == i {
+                format!("[{label}]")
+            } else {
+                format!(" {label} ")
+            }
         };
-        let load_label = if action_idx % 2 == 1 {
-            "[Load]"
-        } else {
-            " Load "
-        };
+        let mut actions = format!("{}   {}", fmt_opt(0, "Save"), fmt_opt(1, "Load"));
+        if has_ng_plus {
+            actions.push_str(&format!("   {}", fmt_opt(2, "New Game+")));
+        }
         lines.push(String::new());
-        lines.push(format!("Action: {save_label}   {load_label}"));
+        lines.push(format!("Action: {actions}"));
     }
 
     lines.join("\n")

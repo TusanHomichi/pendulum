@@ -1306,6 +1306,7 @@ mod tests {
             shops: BTreeMap::new(),
             eras: BTreeMap::new(),
             minigames: BTreeMap::new(),
+            endings: BTreeMap::new(),
             flags: BTreeMap::new(),
             dialogue: dialogue_map,
             maps: map_map,

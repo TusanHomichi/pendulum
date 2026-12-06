@@ -1,6 +1,7 @@
 mod audio;
 mod battle_ui;
 mod crt_overlay;
+mod ending_ui;
 mod hdma_render;
 mod launcher;
 mod menu_render;
@@ -151,6 +152,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         crt_overlay::plugin,
         ui::plugin,
         menu_ui::plugin,
+        ending_ui::plugin,
         battle_ui::plugin,
         launcher::plugin,
     ));
