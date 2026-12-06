@@ -1,0 +1,218 @@
+use bevy::prelude::*;
+
+use crate::ending_ui::EndingInputSet;
+use crate::launcher::LauncherInputSet;
+use crate::mod_manager::ModManagerState;
+use crate::settings_store::SettingsState;
+use crate::ui::SettingsInputSet;
+use crate::world::SimResource;
+
+/// Ordering set ensuring Mod Manager `[F3]` input runs before gameplay, launcher, and settings overlays.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ModManagerInputSet;
+
+#[derive(Component)]
+struct ModManagerOverlay;
+
+#[derive(Component)]
+struct ModManagerListText;
+
+#[derive(Component)]
+struct ModManagerStatusText;
+
+pub fn plugin(app: &mut App) {
+    app.add_systems(Startup, setup_mod_manager_ui).add_systems(
+        Update,
+        (
+            handle_mod_manager_input
+                .in_set(ModManagerInputSet)
+                .before(EndingInputSet)
+                .before(crate::menu_ui::MenuInputSet)
+                .before(SettingsInputSet)
+                .before(LauncherInputSet),
+            sync_mod_manager_overlay.after(ModManagerInputSet),
+        ),
+    );
+}
+
+fn setup_mod_manager_ui(mut commands: Commands) {
+    commands
+        .spawn((
+            ModManagerOverlay,
+            Node {
+                position_type: PositionType::Absolute,
+                left: Val::Percent(10.0),
+                right: Val::Percent(10.0),
+                top: Val::Percent(10.0),
+                flex_direction: FlexDirection::Column,
+                row_gap: Val::Px(10.0),
+                padding: UiRect::all(Val::Px(18.0)),
+                border: UiRect::all(Val::Px(2.0)),
+                ..default()
+            },
+            BackgroundColor(Color::srgba(0.04, 0.06, 0.12, 0.97)),
+            BorderColor::all(Color::srgb(0.45, 0.78, 0.92)),
+            Visibility::Hidden,
+            GlobalZIndex(45),
+        ))
+        .with_children(|panel| {
+            panel.spawn((
+                Text::new("PENDULUM — MOD & LOAD-ORDER MANAGER"),
+                TextFont::from_font_size(18.0),
+                TextColor(Color::srgb(0.55, 0.88, 0.98)),
+            ));
+            panel.spawn((
+                Text::new(
+                    "Load order runs top-to-bottom (higher slots override earlier packs; dependencies go above dependents).",
+                ),
+                TextFont::from_font_size(12.0),
+                TextColor(Color::srgb(0.75, 0.80, 0.88)),
+            ));
+            panel.spawn((
+                ModManagerListText,
+                Text::new(""),
+                TextFont::from_font_size(14.0),
+                TextColor(Color::WHITE),
+            ));
+            panel.spawn((
+                ModManagerStatusText,
+                Text::new(""),
+                TextFont::from_font_size(13.0),
+                TextColor(Color::srgb(0.92, 0.85, 0.56)),
+            ));
+        });
+}
+
+fn handle_mod_manager_input(
+    keys: Res<ButtonInput<KeyCode>>,
+    mut mod_manager: ResMut<ModManagerState>,
+    mut sim_res: ResMut<SimResource>,
+    mut settings: ResMut<SettingsState>,
+) {
+    mod_manager.begin_input_frame();
+
+    if keys.just_pressed(KeyCode::F3) {
+        mod_manager.open = !mod_manager.open;
+        if mod_manager.open {
+            mod_manager.sync_from_mounted(&sim_res.mounted_pack_dirs());
+        }
+        mod_manager.mark_input_suppressed();
+        return;
+    }
+
+    if !mod_manager.open {
+        return;
+    }
+
+    mod_manager.mark_input_suppressed();
+
+    if keys.just_pressed(KeyCode::Escape) {
+        mod_manager.open = false;
+        return;
+    }
+
+    let shift = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
+    let up = keys.just_pressed(KeyCode::ArrowUp) || keys.just_pressed(KeyCode::KeyW);
+    let down = keys.just_pressed(KeyCode::ArrowDown) || keys.just_pressed(KeyCode::KeyS);
+
+    if (shift && up)
+        || keys.just_pressed(KeyCode::BracketLeft)
+        || keys.just_pressed(KeyCode::ArrowLeft)
+    {
+        mod_manager.move_selected_order(-1);
+    } else if (shift && down)
+        || keys.just_pressed(KeyCode::BracketRight)
+        || keys.just_pressed(KeyCode::ArrowRight)
+    {
+        mod_manager.move_selected_order(1);
+    } else if up {
+        mod_manager.move_selection(-1);
+    } else if down {
+        mod_manager.move_selection(1);
+    } else if keys.just_pressed(KeyCode::Space) || keys.just_pressed(KeyCode::Enter) {
+        mod_manager.toggle_selected();
+    } else if keys.just_pressed(KeyCode::KeyR) {
+        mod_manager.rescan_preserving_draft(&sim_res.mounted_pack_dirs());
+    } else if keys.just_pressed(KeyCode::KeyA) {
+        let _ = mod_manager.apply_to_sim(&mut sim_res, &mut settings);
+    }
+}
+
+type ModListQuery<'w, 's> =
+    Query<'w, 's, &'static mut Text, (With<ModManagerListText>, Without<ModManagerStatusText>)>;
+type ModStatusQuery<'w, 's> =
+    Query<'w, 's, &'static mut Text, (With<ModManagerStatusText>, Without<ModManagerListText>)>;
+
+fn sync_mod_manager_overlay(
+    mod_manager: Res<ModManagerState>,
+    mut overlay_q: Query<&mut Visibility, With<ModManagerOverlay>>,
+    mut list_q: ModListQuery,
+    mut status_q: ModStatusQuery,
+) {
+    let Ok(mut vis) = overlay_q.single_mut() else {
+        return;
+    };
+    if !mod_manager.open {
+        *vis = Visibility::Hidden;
+        return;
+    }
+    *vis = Visibility::Visible;
+
+    if let Ok(mut list) = list_q.single_mut() {
+        if mod_manager.entries.is_empty() {
+            list.0 = format!(
+                "  No content packs found in '{}'.",
+                mod_manager.packs_dir.display()
+            );
+        } else {
+            let mut lines = Vec::with_capacity(mod_manager.entries.len());
+            for (idx, entry) in mod_manager.entries.iter().enumerate() {
+                let cursor = if idx == mod_manager.selected_row {
+                    ">"
+                } else {
+                    " "
+                };
+                let toggle = if entry.enabled { "[x]" } else { "[ ]" };
+                let mut tags = Vec::new();
+                if entry.pack.replaces_base {
+                    tags.push("replaces-base".to_string());
+                }
+                if !entry.pack.dependencies.is_empty() {
+                    tags.push(format!("deps: {}", entry.pack.dependencies.join(", ")));
+                }
+                let tag_str = if tags.is_empty() {
+                    String::new()
+                } else {
+                    format!(" ({})", tags.join("; "))
+                };
+                lines.push(format!(
+                    "{cursor} {slot:>2}. {toggle} {} v{} — {}{tag_str}",
+                    entry.pack.id,
+                    entry.pack.version,
+                    entry.pack.name,
+                    slot = idx + 1,
+                ));
+            }
+            list.0 = lines.join("\n");
+        }
+    }
+
+    if let Ok(mut status) = status_q.single_mut() {
+        let mut sections = Vec::new();
+        let notes = mod_manager.preview_notes();
+        if !notes.is_empty() {
+            sections.push(notes.join("\n"));
+        }
+        let dirty_tag = if mod_manager.dirty {
+            " [Unsaved changes]"
+        } else {
+            ""
+        };
+        sections.push(format!("{}{dirty_tag}", mod_manager.status_message));
+        sections.push(
+            "[Up/Down] Select   [Space/Enter] Toggle   [Shift+Up/Down or [/]] Reorder   [R] Rescan   [A] Validate & Apply   [F3/Esc] Close"
+                .to_string(),
+        );
+        status.0 = sections.join("\n\n");
+    }
+}

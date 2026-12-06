@@ -168,4 +168,28 @@ handler custom_slot("target_id") { ... }
 | **Audio** | `play_music("track_id")`, `stop_music()`, `play_sfx("sfx_id")` |
 | **Maps, Encounters & Endings** | `warp("map_id", "spawn_id")`, `set_era("era_id")`, `travel_era("era_id"[, "spawn_id"])`, `start_battle("encounter_id", "enemy_1"[, ...])`, `start_minigame("minigame_id")`, `open_shop("shop_id")`, `board_vehicle()`, `trigger_ending(["ending_id"])` |
 
+---
+
+## 8. Live Dev Hot-Reload (`--dev`)
+
+Launch the client with `--dev` to watch every mounted pack directory via native OS filesystem events (event-driven; no timers or background polling):
+
+```sh
+cargo run -p pendulum-client -- --dev --pack packs/my_story
+```
+
+- **Crash-proof validation**: whenever files change, Pendulum validates the pack stack with `validate_packs` before swapping. Syntax or cross-reference errors appear in an on-screen toast while the active game keeps running untouched.
+- **State preservation**: valid reloads snapshot and restore party, flags, inventory, gold, and player coordinates (automatically repositioning to the map's spawn if a map shrinks or moving back to the entry map if the active map was deleted).
+- **Controls**: press `F5` to force a manual reload, or `F6` to pause/resume automatic reload on save.
+
+---
+
+## 9. In-Game Mod Load-Order Manager (`F3`)
+
+Press `F3` at any time (or choose **Manage Mods & Load Order [F3]** in the `F2` Launcher) to configure installed content packs visually:
+
+- **Discovery**: scans `--packs-dir` (default `packs/`) plus any active CLI/base/sandbox directories for valid `pack.json` manifests.
+- **Reordering & advisories**: toggle packs with `Space`/`Enter`, move priority up/down with `Shift+Up`/`Shift+Down` or `[`/`]`, rescan with `R`, and review live warnings before applying if a dependency or `replaces_base` pack is out of order.
+- **Validation & persistence**: press `A` to run `validate_packs` on the chosen order; valid stacks swap cleanly in-game (clearing shadowed packs) and persist `pack_order` to `settings.json` for future launches without CLI `--pack` overrides.
+
 License: MIT — see [LICENSE](../LICENSE).

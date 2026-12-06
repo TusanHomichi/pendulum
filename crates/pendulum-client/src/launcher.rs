@@ -7,8 +7,9 @@ use pendulum_core::{ContentStack, WorldSim};
 use pendulum_importer::{ExportOptions, RomImage, export_base_pack};
 use pendulum_schema::PackManifest;
 
+use crate::mod_manager::ModManagerState;
 use crate::settings_store::SettingsState;
-use crate::world::SimResource;
+use crate::world::{SimResource, mount_sim};
 
 /// Discovered 4 MiB SNES HiROM candidate displayed in the first-launch launcher.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -24,13 +25,15 @@ pub enum LauncherAction {
     LaunchBase,
     ImportRom(usize),
     RescanRoms,
+    OpenModManager,
     LaunchSandbox,
 }
 
-/// Outcome returned when a launcher action requests switching the mounted content packs.
+/// Outcome returned when a launcher action requests switching packs or opening the mod manager.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LauncherOutcome {
     SwitchPacks(Vec<PathBuf>),
+    OpenModManager,
 }
 
 /// First-launch ROM importer and pack-selection overlay state.
@@ -96,13 +99,6 @@ pub fn select_startup_packs(
         return (vec![base_dir.to_path_buf()], false);
     }
     (vec![sandbox_dir.to_path_buf()], true)
-}
-
-fn mount_sim(pack_dirs: &[PathBuf]) -> Result<(ContentStack, WorldSim), String> {
-    let stack = ContentStack::mount(pack_dirs).map_err(|err| err.to_string())?;
-    let db = stack.load_database().map_err(|err| err.to_string())?;
-    let sim = WorldSim::new(db).map_err(|err| err.to_string())?;
-    Ok((stack, sim))
 }
 
 /// Mounts the startup packs and falls back to `sandbox_dir` with recovery UI if `base_dir` fails.
@@ -267,6 +263,10 @@ impl LauncherState {
         }
         items.push(("Rescan ROM Folder".to_string(), LauncherAction::RescanRoms));
         items.push((
+            "Manage Mods & Load Order [F3]".to_string(),
+            LauncherAction::OpenModManager,
+        ));
+        items.push((
             "Launch Sandbox Demo Pack (No ROM Required)".to_string(),
             LauncherAction::LaunchSandbox,
         ));
@@ -324,6 +324,10 @@ impl LauncherState {
             LauncherAction::RescanRoms => {
                 self.rescan();
                 None
+            }
+            LauncherAction::OpenModManager => {
+                self.open = false;
+                Some(LauncherOutcome::OpenModManager)
             }
             LauncherAction::LaunchSandbox => {
                 self.open = false;
@@ -387,11 +391,12 @@ fn setup_launcher_ui(mut commands: Commands) {
 
 fn handle_launcher_input(
     keys: Res<ButtonInput<KeyCode>>,
-    settings: Res<SettingsState>,
+    mut settings: ResMut<SettingsState>,
+    mut mod_manager: ResMut<ModManagerState>,
     mut launcher: ResMut<LauncherState>,
     mut sim_res: ResMut<SimResource>,
 ) {
-    if !launcher.open && settings.menu_open {
+    if mod_manager.blocks_other_input() || (!launcher.open && settings.menu_open) {
         return;
     }
 
@@ -418,23 +423,31 @@ fn handle_launcher_input(
         launcher.move_selection(1);
     } else if keys.just_pressed(KeyCode::KeyR) {
         launcher.rescan();
-    } else if (keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::Space))
-        && let Some(LauncherOutcome::SwitchPacks(pack_dirs)) = launcher.activate_selected()
-        && let Err(err) = apply_pack_switch(&pack_dirs, &mut sim_res)
-    {
-        launcher.open = true;
-        launcher.status_message = format!("Failed to mount pack: {err}");
+    } else if keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::Space) {
+        match launcher.activate_selected() {
+            Some(LauncherOutcome::SwitchPacks(pack_dirs)) => {
+                if let Err(err) = apply_pack_switch(&pack_dirs, &mut sim_res) {
+                    launcher.open = true;
+                    launcher.status_message = format!("Failed to mount pack: {err}");
+                } else {
+                    mod_manager.sync_from_mounted(&sim_res.mounted_pack_dirs());
+                    settings.settings.pack_order = sim_res.mounted_pack_ids();
+                    settings.dirty = true;
+                    settings.save_if_dirty();
+                }
+            }
+            Some(LauncherOutcome::OpenModManager) => {
+                mod_manager.open = true;
+                mod_manager.sync_from_mounted(&sim_res.mounted_pack_dirs());
+            }
+            None => {}
+        }
     }
 }
 
 fn apply_pack_switch(pack_dirs: &[PathBuf], sim_res: &mut SimResource) -> Result<(), String> {
     let (stack, sim) = mount_sim(pack_dirs)?;
-    sim_res.sim = sim;
-    sim_res.stack = stack;
-    sim_res.pack_generation = sim_res.pack_generation.wrapping_add(1);
-    sim_res.rendered_map_id.clear();
-    sim_res.queued_confirm = false;
-    sim_res.queued_cancel = false;
+    sim_res.apply_pack_swap(stack, sim);
     Ok(())
 }
 
@@ -642,6 +655,20 @@ mod tests {
         assert_eq!(state.activate_selected(), None);
         assert!(state.open);
         assert!(state.status_message.starts_with("Import failed:"));
+
+        // OpenModManager row closes the launcher and hands off to ModManager.
+        let mod_row = state
+            .rows()
+            .iter()
+            .position(|(_, action)| matches!(action, LauncherAction::OpenModManager))
+            .expect("OpenModManager row");
+        state.selected_row = mod_row;
+        assert_eq!(
+            state.activate_selected(),
+            Some(LauncherOutcome::OpenModManager)
+        );
+        assert!(!state.open);
+        state.open = true;
 
         // LaunchSandbox row returns SwitchPacks([sandbox]) and closes the launcher.
         state.selected_row = state.rows().len() - 1;
