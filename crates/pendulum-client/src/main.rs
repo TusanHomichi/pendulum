@@ -22,6 +22,9 @@ use bevy::window::PresentMode;
 use clap::{Parser, Subcommand};
 use launcher::LauncherState;
 use menu_state::{FieldMenuState, ShopUiState};
+use pendulum_core::{
+    export_map_file_to_tmj, export_maps_dir_to_tmj, import_tmj_dir_to_maps, import_tmj_file_to_map,
+};
 use pendulum_importer::{ExportOptions, RomImage, export_base_pack};
 use settings_store::SettingsState;
 use world::SimResource;
@@ -72,6 +75,70 @@ enum Command {
         #[arg(long)]
         allow_unverified: bool,
     },
+    /// Convert Pendulum map JSON files to or from Tiled (.tmj) maps.
+    Tmj {
+        #[command(subcommand)]
+        action: TmjCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum TmjCommand {
+    /// Export a Pendulum map JSON file or directory of maps to Tiled .tmj files.
+    Export {
+        input: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// Import a Tiled .tmj map or directory of .tmj files into Pendulum map JSON.
+    Import {
+        input: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long)]
+        id: Option<String>,
+        #[arg(long)]
+        name: Option<String>,
+    },
+}
+
+fn run_tmj_command(action: TmjCommand) -> Result<String, Box<dyn std::error::Error>> {
+    match action {
+        TmjCommand::Export { input, out } => {
+            if input.is_dir() {
+                let paths = export_maps_dir_to_tmj(&input, &out)?;
+                Ok(format!(
+                    "Exported {} Tiled map(s) to '{}'.",
+                    paths.len(),
+                    out.display()
+                ))
+            } else {
+                let map_id = export_map_file_to_tmj(&input, &out)?;
+                Ok(format!("Exported map '{map_id}' to '{}'.", out.display()))
+            }
+        }
+        TmjCommand::Import {
+            input,
+            out,
+            id,
+            name,
+        } => {
+            if input.is_dir() {
+                if id.is_some() || name.is_some() {
+                    return Err("--id and --name cannot be used when importing a directory".into());
+                }
+                let paths = import_tmj_dir_to_maps(&input, &out)?;
+                Ok(format!(
+                    "Imported {} Pendulum map(s) to '{}'.",
+                    paths.len(),
+                    out.display()
+                ))
+            } else {
+                let map = import_tmj_file_to_map(&input, &out, id.as_deref(), name.as_deref())?;
+                Ok(format!("Imported map '{}' to '{}'.", map.id, out.display()))
+            }
+        }
+    }
 }
 
 fn main() -> ExitCode {
@@ -99,6 +166,10 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             let image = RomImage::from_file(&rom)?;
             let summary = export_base_pack(&image, &out, ExportOptions { allow_unverified })?;
             println!("{}", summary.format_report(&out));
+            return Ok(());
+        }
+        Some(Command::Tmj { action }) => {
+            println!("{}", run_tmj_command(action)?);
             return Ok(());
         }
         None => {}
@@ -159,4 +230,118 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
 
     app.run();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::Path;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    use super::*;
+
+    #[test]
+    fn tmj_cli_subcommands_parse_validate_and_roundtrip_single_map() {
+        let export_cli = Cli::try_parse_from([
+            "pendulum",
+            "tmj",
+            "export",
+            "packs/sandbox/maps/clockwork_square.json",
+            "--out",
+            "target/clockwork_square.tmj",
+        ])
+        .expect("parse tmj export");
+        assert!(matches!(
+            export_cli.command,
+            Some(Command::Tmj {
+                action: TmjCommand::Export { .. }
+            })
+        ));
+
+        let import_cli = Cli::try_parse_from([
+            "pendulum",
+            "tmj",
+            "import",
+            "target/clockwork_square.tmj",
+            "--out",
+            "target/clockwork_square.json",
+            "--id",
+            "custom_square",
+            "--name",
+            "Custom Square",
+        ])
+        .expect("parse tmj import");
+        assert!(matches!(
+            import_cli.command,
+            Some(Command::Tmj {
+                action: TmjCommand::Import { .. }
+            })
+        ));
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock after epoch")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "pendulum-cli-tmj-test-{}-{nanos}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&root).unwrap();
+
+        let err = run_tmj_command(TmjCommand::Import {
+            input: root.clone(),
+            out: root.join("out"),
+            id: Some("bad_dir_override".to_string()),
+            name: None,
+        })
+        .expect_err("--id must fail for directory import");
+        assert!(err.to_string().contains("directory"));
+
+        let src_map = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join("packs/sandbox/maps/clockwork_square.json");
+        let tmj_out = root.join("clockwork_square.tmj");
+        let json_out = root.join("reimported.json");
+
+        let export_msg = run_tmj_command(TmjCommand::Export {
+            input: src_map,
+            out: tmj_out.clone(),
+        })
+        .expect("export clockwork_square");
+        assert!(export_msg.contains("clockwork_square"));
+
+        // Verify the materialized tileset atlas PNG decodes cleanly through the `png` crate
+        // and carries the expected sandbox_courtyard palette color at tile ID 1 (slot 0).
+        let tmj_val: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&tmj_out).unwrap()).unwrap();
+        let atlas_rel = tmj_val["tilesets"][0]["image"].as_str().unwrap();
+        let atlas_file = fs::File::open(root.join(atlas_rel)).expect("open exported atlas PNG");
+        let decoder = png::Decoder::new(std::io::BufReader::new(atlas_file));
+        let mut reader = decoder.read_info().expect("decode atlas PNG header");
+        let mut buf = vec![0u8; reader.output_buffer_size().unwrap()];
+        let info = reader.next_frame(&mut buf).expect("decode atlas PNG frame");
+        assert_eq!(info.color_type, png::ColorType::Rgba);
+        assert_eq!(
+            info.width,
+            tmj_val["tilesets"][0]["imagewidth"].as_u64().unwrap() as u32
+        );
+        // Slot 0 represents GID 1 (`sandbox_courtyard` palette index 1 = [58, 116, 78, 255]).
+        assert_eq!(&buf[..4], &[58, 116, 78, 255]);
+
+        let import_msg = run_tmj_command(TmjCommand::Import {
+            input: tmj_out,
+            out: json_out.clone(),
+            id: Some("custom_square".to_string()),
+            name: Some("Custom Square".to_string()),
+        })
+        .expect("import clockwork_square.tmj");
+        assert!(import_msg.contains("custom_square"));
+
+        let reimported: pendulum_schema::MapDef =
+            serde_json::from_str(&fs::read_to_string(&json_out).unwrap()).unwrap();
+        assert_eq!(reimported.id, "custom_square");
+        assert_eq!(reimported.name, "Custom Square");
+
+        let _ = fs::remove_dir_all(&root);
+    }
 }
