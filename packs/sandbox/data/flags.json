@@ -26,5 +26,21 @@
   "visited_skyward_isle": {
     "description": "Player flew the Brass Glider across the Central Sea and activated the Skyward Obelisk.",
     "default_value": false
+  },
+  "won_brass_sprint": {
+    "description": "Player won the Mode 7 Brass Skimmer Sprint against the Iron Comet.",
+    "default_value": false
+  },
+  "won_pendulum_bell": {
+    "description": "Player resonated the Fairground Pendulum Bell minigame.",
+    "default_value": false
+  },
+  "last_minigame_won": {
+    "description": "Most recent minigame attempt resulted in victory.",
+    "default_value": false
+  },
+  "gale_ridge_calmed": {
+    "description": "Player locked the Gale Ridge summit wind vane to calm the mountain gusts.",
+    "default_value": false
   }
 }

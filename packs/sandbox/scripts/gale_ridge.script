@@ -1,0 +1,18 @@
+# Pendulum Sandbox Gale Ridge hazard script
+# Demonstrates periodic wind-gust climbs, boulder shelters, slip resets, and calming the ridge vane.
+
+handler init("gale_ridge") {
+  play_music("square_theme")
+}
+
+handler activate("wind_vane") {
+  if flag("gale_ridge_calmed") {
+    say("wind_vane.calm")
+  } else {
+    say("wind_vane.quell")
+    screen_shake(2, 15)
+    set_flag("gale_ridge_calmed", true)
+    give_item("item.ether", 1)
+    play_sfx("sfx.join_chime")
+  }
+}

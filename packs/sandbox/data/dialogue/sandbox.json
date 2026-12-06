@@ -146,5 +146,68 @@
     "lines": [
       "Return anytime, {leader}."
     ]
+  },
+  "bell_host.prompt": {
+    "speaker": "Bellmaster",
+    "lines": [
+      "Step up, {leader}! Ring our Pendulum Bell near dead center for Aether Phials.",
+      "Care to test your timing across three swings?"
+    ]
+  },
+  "bell_host.won": {
+    "speaker": "Bellmaster",
+    "lines": [
+      "What resonance! The entire plaza heard that chime!"
+    ]
+  },
+  "bell_host.lost": {
+    "speaker": "Bellmaster",
+    "lines": [
+      "Almost had the rhythm—step up again whenever your hands are steady."
+    ]
+  },
+  "bell_host.decline": {
+    "speaker": "Bellmaster",
+    "lines": [
+      "The pendulum keeps swinging whenever you are ready."
+    ]
+  },
+  "race_marshal.prompt": {
+    "speaker": "Track Marshal",
+    "lines": [
+      "Our Brass Skimmer is tuned for a Mode 7 sprint down Aether Speedway!",
+      "Tap Z/Enter after the countdown to fire your three turbo charges. Ready to race?"
+    ]
+  },
+  "race_marshal.won": {
+    "speaker": "Track Marshal",
+    "lines": [
+      "First across the checkered line! Finely flown against the Iron Comet!"
+    ]
+  },
+  "race_marshal.lost": {
+    "speaker": "Track Marshal",
+    "lines": [
+      "The Iron Comet edged you out—save your turbo surges for the straightaway!"
+    ]
+  },
+  "race_marshal.decline": {
+    "speaker": "Track Marshal",
+    "lines": [
+      "Come back anytime the speedway calls to you."
+    ]
+  },
+  "wind_vane.quell": {
+    "speaker": "Summit Wind Vane",
+    "lines": [
+      "{leader} locks the heavy brass brake on the Gale Ridge wind vane!",
+      "The howling gale subsides across the cliffs, revealing an Aether Phial."
+    ]
+  },
+  "wind_vane.calm": {
+    "speaker": "Summit Wind Vane",
+    "lines": [
+      "Steady breezes hum harmlessly across the calmed ridge."
+    ]
   }
 }

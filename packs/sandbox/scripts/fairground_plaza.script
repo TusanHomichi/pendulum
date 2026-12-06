@@ -76,3 +76,35 @@ handler activate("sentinel_guardian") {
     say("sentinel.victory")
   }
 }
+
+handler activate("bell_host") {
+  choice("bell_host.prompt") {
+    option("Ring the Pendulum Bell") {
+      start_minigame("minigame.pendulum_bell")
+      if flag("last_minigame_won") {
+        say("bell_host.won")
+      } else {
+        say("bell_host.lost")
+      }
+    }
+    option("Not now") {
+      say("bell_host.decline")
+    }
+  }
+}
+
+handler activate("race_marshal") {
+  choice("race_marshal.prompt") {
+    option("Race the Brass Skimmer") {
+      start_minigame("minigame.brass_sprint")
+      if flag("last_minigame_won") {
+        say("race_marshal.won")
+      } else {
+        say("race_marshal.lost")
+      }
+    }
+    option("Inspect the track later") {
+      say("race_marshal.decline")
+    }
+  }
+}

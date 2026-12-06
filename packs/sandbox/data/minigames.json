@@ -1,0 +1,54 @@
+{
+  "minigame.brass_sprint": {
+    "name": "Brass Skimmer Sprint",
+    "description": "Pilot a Mode 7 Brass Skimmer down Aether Speedway against the Iron Comet.",
+    "music": "battle_theme",
+    "win_flag": "won_brass_sprint",
+    "result_flag": "last_minigame_won",
+    "reward_gold": 120,
+    "reward_item": "item.chrono_charm",
+    "reward_item_count": 1,
+    "first_win_only_item": true,
+    "kind": {
+      "type": "mode7_race",
+      "track_map": "aether_speedway",
+      "racer_name": "Brass Skimmer",
+      "rival_name": "Iron Comet",
+      "start_tile_x": 8,
+      "start_tile_y": 28,
+      "road_half_width_px": 48,
+      "course_length_px": 960,
+      "base_speed_subpx": 48,
+      "boost_speed_subpx": 80,
+      "steer_speed_subpx": 32,
+      "boost_charges": 3,
+      "boost_duration_ticks": 45,
+      "rival_speed_subpx": 50,
+      "rival_surge_subpx": 4,
+      "countdown_ticks": 60,
+      "time_limit_ticks": 900
+    }
+  },
+  "minigame.pendulum_bell": {
+    "name": "Pendulum Bell Resonance",
+    "description": "Strike the fairground chime on center across three accelerating swings.",
+    "music": "fairground_theme",
+    "win_flag": "won_pendulum_bell",
+    "result_flag": "last_minigame_won",
+    "reward_gold": 50,
+    "reward_item": "item.ether",
+    "reward_item_count": 1,
+    "first_win_only_item": false,
+    "kind": {
+      "type": "timed_reflex",
+      "rounds": 3,
+      "target_score": 200,
+      "cursor_speed": 20,
+      "good_half_width": 140,
+      "perfect_half_width": 55,
+      "good_points": 60,
+      "perfect_points": 100,
+      "round_time_ticks": 240
+    }
+  }
+}

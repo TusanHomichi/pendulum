@@ -521,6 +521,7 @@ mod tests {
             kind: MapKind::Interior,
             era: None,
             mode7: None,
+            wind_hazard: None,
             tileset: None,
             palette: None,
             music: None,

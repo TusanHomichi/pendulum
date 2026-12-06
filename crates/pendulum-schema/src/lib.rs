@@ -8,12 +8,13 @@ pub mod sprite;
 pub use data::{
     AoeGeometry, CharacterDef, CharacterStats, DialogueEntry, DialogueTable, Element,
     ElementAffinity, EnemyAiAction, EnemyAiCondition, EnemyAiDef, EnemyAiRule, EnemyDef,
-    EnemyTargetPolicy, EraDef, FlagDef, ItemDef, ItemKind, MultipartRole, RecordEntry, RecordTable,
-    ShopDef, StatusEffect, TechDef, TechKind, TechLearnEntry,
+    EnemyTargetPolicy, EraDef, FlagDef, ItemDef, ItemKind, MinigameDef, MinigameKind,
+    Mode7RaceConfig, MultipartRole, RecordEntry, RecordTable, ShopDef, StatusEffect, TechDef,
+    TechKind, TechLearnEntry, TimedReflexConfig,
 };
 pub use map::{
     ActorSpawn, BlendMode, LandingZone, MapDef, MapExit, MapKind, MapLayer, MapSpawn, Mode7Config,
-    TileCell,
+    TileCell, TileZone, WindHazardConfig,
 };
 pub use pack::PackManifest;
 pub use palette::{PaletteCycle, PaletteDef, Rgba8};
@@ -60,6 +61,10 @@ pub fn generated_schemas() -> Vec<(&'static str, String)> {
         (
             "eras.schema.json",
             schemars::schema_for!(RecordTable<EraDef>),
+        ),
+        (
+            "minigames.schema.json",
+            schemars::schema_for!(RecordTable<MinigameDef>),
         ),
         (
             "flags.schema.json",

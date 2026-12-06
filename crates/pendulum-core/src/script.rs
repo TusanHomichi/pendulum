@@ -135,6 +135,9 @@ pub enum ScriptOp {
         encounter_id: String,
         enemies: Vec<String>,
     },
+    StartMinigame {
+        minigame_id: String,
+    },
     OpenShop {
         shop_id: String,
     },
@@ -649,6 +652,12 @@ fn parse_statement(line_no: usize, line: &str) -> Result<ScriptOp, ScriptError> 
             Ok(ScriptOp::StartBattle {
                 encounter_id,
                 enemies,
+            })
+        }
+        "start_minigame" => {
+            expect_argc(line_no, name, &args, 1)?;
+            Ok(ScriptOp::StartMinigame {
+                minigame_id: unquote(line_no, args[0])?,
             })
         }
         "open_shop" => {
@@ -1223,5 +1232,58 @@ mod tests {
                 spawn_id: Some("skyward_isle".to_string()),
             }
         );
+    }
+
+    #[test]
+    fn parses_start_minigame_and_rejects_invalid_invocations() {
+        let src = r#"
+            handler activate("host") {
+                choice("host.prompt") {
+                    option("Play") {
+                        start_minigame("minigame.pendulum_bell")
+                    }
+                    option("Skip") {
+                        if flag("won_bell") {
+                            start_minigame("minigame.brass_sprint")
+                        }
+                    }
+                }
+            }
+        "#;
+        let prog = ScriptProgram::parse(src).expect("parse start_minigame script");
+        let ops = prog
+            .handler(&ScriptHandlerKind::Activate, "host")
+            .expect("activate host");
+        let ScriptOp::Choice { options, .. } = &ops[0] else {
+            panic!("expected choice");
+        };
+        assert_eq!(
+            options[0].ops,
+            vec![ScriptOp::StartMinigame {
+                minigame_id: "minigame.pendulum_bell".to_string(),
+            }]
+        );
+        assert!(matches!(
+            &options[1].ops[0],
+            ScriptOp::If { then_ops, .. } if then_ops == &[ScriptOp::StartMinigame {
+                minigame_id: "minigame.brass_sprint".to_string(),
+            }]
+        ));
+
+        let bad_argc = r#"
+            handler activate("host") {
+                start_minigame()
+            }
+        "#;
+        let err = ScriptProgram::parse(bad_argc).expect_err("reject missing arg");
+        assert!(err.to_string().contains("expects 1 argument(s)"), "{err}");
+
+        let unquoted = r#"
+            handler activate("host") {
+                start_minigame(minigame.pendulum_bell)
+            }
+        "#;
+        let err = ScriptProgram::parse(unquoted).expect_err("reject unquoted id");
+        assert!(err.to_string().contains("expected quoted string"), "{err}");
     }
 }

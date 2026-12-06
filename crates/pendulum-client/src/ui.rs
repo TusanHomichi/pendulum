@@ -214,7 +214,11 @@ fn format_status_banner(sim: &WorldSim) -> String {
             }
         })
         .unwrap_or_default();
-    let action_hint = if sim.is_mode7_flight_active() {
+    let action_hint = if sim.active_mode7_race().is_some() {
+        "[Left/Right] Steer  [Z/Enter] Turbo Boost  [X] Forfeit".to_string()
+    } else if sim.active_timed_reflex().is_some() {
+        "[Z/Enter] Strike on Center  [X] Forfeit".to_string()
+    } else if sim.is_mode7_flight_active() {
         "[Arrows] Steer/Fly  [Z/X] Land  [Esc] Options  [F2] Launcher".to_string()
     } else if sim.can_board_overworld_vehicle() {
         let craft = map
@@ -223,6 +227,8 @@ fn format_status_banner(sim: &WorldSim) -> String {
             .and_then(|cfg| cfg.vehicle_name.as_deref())
             .unwrap_or("Craft");
         format!("[WASD/Arrows] Move  [Z] Board {craft}  [Tab] Menu  [Esc] Options  [F2] Launcher")
+    } else if sim.wind_hazard().is_some_and(|w| !w.suppressed_by_flag) {
+        "[WASD/Arrows] Brace in Shelter During Gusts  [Z] Act  [Tab] Menu".to_string()
     } else {
         "[WASD/Arrows] Move  [Z/Enter] Act  [Tab] Menu  [Esc] Options  [F2] Launcher".to_string()
     };

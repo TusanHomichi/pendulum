@@ -1,3 +1,5 @@
+mod hazards;
+mod minigames;
 mod overworld;
 mod rpg;
 mod script_exec;
@@ -12,6 +14,11 @@ use crate::mode7::OverworldFlightState;
 use crate::script::{ScriptHandlerKind, ScriptOp};
 use crate::vfs::GameDatabase;
 
+pub use hazards::{WindHazardState, WindPhase};
+pub use minigames::{
+    ActiveMinigame, ActiveMode7Race, ActiveTimedReflex, MinigameResult, RacePhase, ReflexJudgment,
+    ReflexPhase,
+};
 pub(crate) use rpg::can_character_equip;
 pub(crate) use rpg::validate_save_for_db;
 pub use types::{
@@ -73,6 +80,9 @@ pub struct WorldSim {
     pub(super) prev_move_y: i8,
     pub(super) parked_vehicles: BTreeMap<String, (i32, i32)>,
     pub(super) overworld_flight: Option<OverworldFlightState>,
+    pub(super) wind_hazard: Option<WindHazardState>,
+    pub(super) active_minigame: Option<ActiveMinigame>,
+    pub(super) pre_minigame_music: Option<String>,
 }
 
 impl WorldSim {
@@ -133,6 +143,9 @@ impl WorldSim {
             prev_move_y: 0,
             parked_vehicles: BTreeMap::new(),
             overworld_flight: None,
+            wind_hazard: None,
+            active_minigame: None,
+            pre_minigame_music: None,
         };
         for id in &sim.roster.clone() {
             sim.ensure_character_equipment(id);
@@ -275,6 +288,7 @@ impl WorldSim {
 
     pub fn is_script_busy(&self) -> bool {
         self.active_battle.is_some()
+            || self.active_minigame.is_some()
             || self.active_choice.is_some()
             || self.active_dialogue.is_some()
             || self.active_shop.is_some()
@@ -355,6 +369,10 @@ impl WorldSim {
 
         self.step_screen_shake();
 
+        if self.tick_active_minigame(input) {
+            return;
+        }
+
         if self.tick_active_choice(input, prev_y) {
             return;
         }
@@ -416,11 +434,13 @@ impl WorldSim {
         let bumped_actor = self.apply_movement(input.move_x, input.move_y);
 
         if input.confirm_pressed {
-            if !self.try_activate_in_front() {
-                let _ = self.try_board_overworld_vehicle();
+            let activated = self.try_activate_in_front() || self.try_board_overworld_vehicle();
+            if activated {
+                self.drain_script_queue();
+            } else if !self.tick_wind_hazard() {
+                self.check_map_exits();
             }
-            self.drain_script_queue();
-        } else if !self.try_touch_contact(bumped_actor) {
+        } else if !self.try_touch_contact(bumped_actor) && !self.tick_wind_hazard() {
             self.check_map_exits();
         }
     }
@@ -463,6 +483,8 @@ impl WorldSim {
         self.active_shop = None;
         self.active_battle = None;
         self.pre_battle_music = None;
+        self.active_minigame = None;
+        self.pre_minigame_music = None;
         self.wait_ticks = 0;
         self.active_move = None;
         self.camera_override = None;
@@ -505,6 +527,7 @@ impl WorldSim {
             .collect();
 
         self.sync_overworld_flight_for_current_map();
+        self.init_wind_hazard_for_current_map();
 
         if let Some(script_id) = map.script.as_deref()
             && let Some(ops) = self
@@ -525,6 +548,7 @@ impl WorldSim {
         self.prev_player_x_subpx = self.player_x_subpx;
         self.prev_player_y_subpx = self.player_y_subpx;
         self.snapshot_prev_flight();
+        self.snapshot_prev_minigame();
         for actor in &mut self.actors {
             actor.prev_x_subpx = actor.x_subpx;
             actor.prev_y_subpx = actor.y_subpx;
@@ -1133,6 +1157,7 @@ mod tests {
             kind: MapKind::Interior,
             era: None,
             mode7: None,
+            wind_hazard: None,
             tileset: None,
             palette: None,
             music: None,
@@ -1192,6 +1217,7 @@ mod tests {
             items: BTreeMap::new(),
             shops: BTreeMap::new(),
             eras: BTreeMap::new(),
+            minigames: BTreeMap::new(),
             flags: BTreeMap::new(),
             dialogue,
             maps,
@@ -2032,6 +2058,7 @@ mod tests {
             kind: MapKind::Interior,
             era: None,
             mode7: None,
+            wind_hazard: None,
             tileset: None,
             palette: None,
             music: Some("stage_bgm".to_string()),
@@ -2091,6 +2118,7 @@ mod tests {
             items,
             shops: BTreeMap::new(),
             eras: BTreeMap::new(),
+            minigames: BTreeMap::new(),
             flags: BTreeMap::new(),
             dialogue,
             maps,

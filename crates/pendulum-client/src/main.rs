@@ -5,6 +5,7 @@ mod launcher;
 mod menu_render;
 mod menu_state;
 mod menu_ui;
+mod minigame_ui;
 mod mode7_render;
 mod ppu_render;
 mod settings_store;
@@ -144,6 +145,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         world::plugin,
         ppu_render::plugin,
         mode7_render::plugin,
+        minigame_ui::plugin,
         crt_overlay::plugin,
         ui::plugin,
         menu_ui::plugin,

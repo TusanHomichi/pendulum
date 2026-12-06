@@ -1,0 +1,1382 @@
+{
+  "id": "gale_ridge",
+  "name": "Gale Ridge",
+  "width": 16,
+  "height": 20,
+  "tile_size": 16,
+  "kind": "interior",
+  "era": "era.clockwork_present",
+  "wind_hazard": {
+    "calm_ticks": 90,
+    "warning_ticks": 30,
+    "gust_ticks": 60,
+    "push_x_subpx": 0,
+    "push_y_subpx": 32,
+    "calm_flag": "gale_ridge_calmed",
+    "shelter_zones": [
+      {
+        "id": "lower_boulder_alcove",
+        "tile_x": 5,
+        "tile_y": 13,
+        "width": 2,
+        "height": 2
+      },
+      {
+        "id": "upper_boulder_alcove",
+        "tile_x": 9,
+        "tile_y": 8,
+        "width": 2,
+        "height": 2
+      }
+    ],
+    "slip_zones": [
+      {
+        "id": "cliff_drop",
+        "tile_x": 1,
+        "tile_y": 18,
+        "width": 14,
+        "height": 1
+      }
+    ],
+    "slip_reset_spawn": "slip_base"
+  },
+  "tileset": null,
+  "palette": "sandbox_courtyard",
+  "music": "square_theme",
+  "script": "gale_ridge",
+  "layers": [
+    {
+      "name": "bg2",
+      "z_order": 0,
+      "blend": "normal",
+      "opacity": 1.0,
+      "parallax_x": 1.0,
+      "parallax_y": 1.0,
+      "tiles": [
+        {
+          "tile": 2
+        },
+        {
+          "tile": 2
+        },
+        {
+          "tile": 2
+        },
+        {
+          "tile": 2
+        },
+        {
+          "tile": 2
+        },
+        {
+          "tile": 2
+        },
+        {
+          "tile": 2
+        },
+        {
+          "tile": 2
+        },
+        {
+          "tile": 2
+        },
+        {
+          "tile": 2
+        },
+        {
+          "tile": 2
+        },
+        {
+          "tile": 2
+        },
+        {
+          "tile": 2
+        },
+        {
+          "tile": 2
+        },
+        {
+          "tile": 2
+        },
+        {
+          "tile": 2
+        },
+        {
+          "tile": 2
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 2
+        },
+        {
+          "tile": 2
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 2
+        },
+        {
+          "tile": 2
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 2
+        },
+        {
+          "tile": 2
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 2
+        },
+        {
+          "tile": 2
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 2
+        },
+        {
+          "tile": 2
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 2
+        },
+        {
+          "tile": 2
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 2
+        },
+        {
+          "tile": 2
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 2
+        },
+        {
+          "tile": 2
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 3
+        },
+        {
+          "tile": 3
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 2
+        },
+        {
+          "tile": 2
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 3
+        },
+        {
+          "tile": 3
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 2
+        },
+        {
+          "tile": 2
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 2
+        },
+        {
+          "tile": 2
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 2
+        },
+        {
+          "tile": 2
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 2
+        },
+        {
+          "tile": 2
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 2
+        },
+        {
+          "tile": 2
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 3
+        },
+        {
+          "tile": 3
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 2
+        },
+        {
+          "tile": 2
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 3
+        },
+        {
+          "tile": 3
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 2
+        },
+        {
+          "tile": 2
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 2
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 2
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 4
+        },
+        {
+          "tile": 2
+        },
+        {
+          "tile": 2
+        },
+        {
+          "tile": 1
+        },
+        {
+          "tile": 1
+        },
+        {
+          "tile": 1
+        },
+        {
+          "tile": 1
+        },
+        {
+          "tile": 1
+        },
+        {
+          "tile": 1
+        },
+        {
+          "tile": 1
+        },
+        {
+          "tile": 1
+        },
+        {
+          "tile": 1
+        },
+        {
+          "tile": 1
+        },
+        {
+          "tile": 1
+        },
+        {
+          "tile": 1
+        },
+        {
+          "tile": 1
+        },
+        {
+          "tile": 1
+        },
+        {
+          "tile": 2
+        },
+        {
+          "tile": 2
+        },
+        {
+          "tile": 2
+        },
+        {
+          "tile": 2
+        },
+        {
+          "tile": 2
+        },
+        {
+          "tile": 2
+        },
+        {
+          "tile": 2
+        },
+        {
+          "tile": 2
+        },
+        {
+          "tile": 2
+        },
+        {
+          "tile": 2
+        },
+        {
+          "tile": 2
+        },
+        {
+          "tile": 2
+        },
+        {
+          "tile": 2
+        },
+        {
+          "tile": 2
+        },
+        {
+          "tile": 2
+        },
+        {
+          "tile": 2
+        },
+        {
+          "tile": 2
+        }
+      ]
+    }
+  ],
+  "collision": [
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    true,
+    true,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    true,
+    true,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    true,
+    true,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    true,
+    true,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    true,
+    true,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    true,
+    true,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    true,
+    true,
+    false,
+    false,
+    false,
+    false,
+    true,
+    true,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    true,
+    true,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    true,
+    true,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    true,
+    true,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    true,
+    true,
+    false,
+    false,
+    false,
+    false,
+    true,
+    true,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    true,
+    true,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    true,
+    true,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    true,
+    true,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    true,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    true,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    true,
+    true,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true
+  ],
+  "spawns": [
+    {
+      "id": "from_fairground",
+      "tile_x": 2,
+      "tile_y": 16,
+      "facing": "right"
+    },
+    {
+      "id": "slip_base",
+      "tile_x": 8,
+      "tile_y": 16,
+      "facing": "up"
+    }
+  ],
+  "exits": [
+    {
+      "id": "to_fairground",
+      "tile_x": 0,
+      "tile_y": 16,
+      "width": 1,
+      "height": 2,
+      "target_map": "fairground_plaza",
+      "target_spawn": "from_ridge"
+    }
+  ],
+  "actors": [
+    {
+      "id": "wind_vane",
+      "name": "Summit Wind Vane",
+      "sprite": "sprites/monument",
+      "tile_x": 8,
+      "tile_y": 2,
+      "solid": true,
+      "tint": [
+        150,
+        230,
+        255,
+        255
+      ]
+    }
+  ]
+}

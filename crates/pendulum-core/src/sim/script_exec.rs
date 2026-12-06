@@ -109,6 +109,21 @@ impl WorldSim {
         }
     }
 
+    pub(super) fn trigger_screen_shake(&mut self, intensity_px: u8, ticks: u16) {
+        if intensity_px == 0 || ticks == 0 {
+            self.screen_effect.shake_intensity_px = 0;
+            self.screen_effect.shake_ticks_remaining = 0;
+            self.screen_effect.shake_total_ticks = 0;
+            self.screen_effect.shake_offset_x_px = 0.0;
+            self.screen_effect.shake_offset_y_px = 0.0;
+        } else {
+            self.screen_effect.shake_intensity_px = intensity_px;
+            self.screen_effect.shake_ticks_remaining = ticks;
+            self.screen_effect.shake_total_ticks = ticks;
+            self.apply_screen_shake_offset();
+        }
+    }
+
     fn apply_screen_shake_offset(&mut self) {
         let total = self.screen_effect.shake_total_ticks.max(1);
         let rem = self.screen_effect.shake_ticks_remaining;
@@ -473,18 +488,7 @@ impl WorldSim {
                     intensity_px,
                     ticks,
                 } => {
-                    if intensity_px == 0 || ticks == 0 {
-                        self.screen_effect.shake_intensity_px = 0;
-                        self.screen_effect.shake_ticks_remaining = 0;
-                        self.screen_effect.shake_total_ticks = 0;
-                        self.screen_effect.shake_offset_x_px = 0.0;
-                        self.screen_effect.shake_offset_y_px = 0.0;
-                    } else {
-                        self.screen_effect.shake_intensity_px = intensity_px;
-                        self.screen_effect.shake_ticks_remaining = ticks;
-                        self.screen_effect.shake_total_ticks = ticks;
-                        self.apply_screen_shake_offset();
-                    }
+                    self.trigger_screen_shake(intensity_px, ticks);
                 }
                 ScriptOp::PortalEffect { ticks } => {
                     if ticks == 0 {
@@ -613,6 +617,12 @@ impl WorldSim {
                             return;
                         }
                     }
+                }
+                ScriptOp::StartMinigame { minigame_id } => {
+                    if self.start_minigame(&minigame_id) {
+                        return;
+                    }
+                    self.queued_sfx.push("sfx.buzzer".to_string());
                 }
                 ScriptOp::OpenShop { shop_id } => {
                     if self.open_shop(&shop_id).is_ok() {
