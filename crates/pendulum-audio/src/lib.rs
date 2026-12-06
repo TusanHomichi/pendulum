@@ -92,23 +92,15 @@ impl AudioRouter {
         track_id: &str,
         settings: &AudioSettings,
     ) -> Option<ResolvedTrack> {
-        if !is_safe_audio_id(track_id) {
-            return None;
-        }
-        let external_candidates: Vec<String> = ["ogg", "flac", "wav"]
-            .into_iter()
-            .map(|ext| format!("assets/audio/music/{track_id}.{ext}"))
-            .collect();
-        let external = resolve_first_by_pack_priority(stack, &external_candidates)
-            .map(ResolvedTrack::External);
-        let spc = stack
-            .resolve_file(format!("assets/audio/music/{track_id}.spc"))
-            .map(ResolvedTrack::Spc);
+        resolve_looping_track(stack, "music", track_id, settings)
+    }
 
-        match settings.source {
-            AudioSource::AuthenticSpc => spc.or(external),
-            AudioSource::ModOverride => external.or(spc),
-        }
+    pub fn resolve_ambient(
+        stack: &ContentStack,
+        track_id: &str,
+        settings: &AudioSettings,
+    ) -> Option<ResolvedTrack> {
+        resolve_looping_track(stack, "ambient", track_id, settings)
     }
 
     pub fn resolve_sfx(
@@ -236,6 +228,31 @@ fn sfx_slot_for_id(sfx_id: &str) -> usize {
             }
             hash as usize
         }
+    }
+}
+
+fn resolve_looping_track(
+    stack: &ContentStack,
+    subdir: &str,
+    track_id: &str,
+    settings: &AudioSettings,
+) -> Option<ResolvedTrack> {
+    if !is_safe_audio_id(track_id) {
+        return None;
+    }
+    let external_candidates: Vec<String> = ["ogg", "flac", "wav"]
+        .into_iter()
+        .map(|ext| format!("assets/audio/{subdir}/{track_id}.{ext}"))
+        .collect();
+    let external =
+        resolve_first_by_pack_priority(stack, &external_candidates).map(ResolvedTrack::External);
+    let spc = stack
+        .resolve_file(format!("assets/audio/{subdir}/{track_id}.spc"))
+        .map(ResolvedTrack::Spc);
+
+    match settings.source {
+        AudioSource::AuthenticSpc => spc.or(external),
+        AudioSource::ModOverride => external.or(spc),
     }
 }
 
@@ -493,6 +510,21 @@ mod tests {
         assert_eq!(
             AudioRouter::resolve_sfx(&stack, "sfx.cursor", &spc_pref),
             Some(ResolvedSfx::Spc(upper_sfx_spc))
+        );
+
+        fs::create_dir_all(lower_pack.join("assets/audio/ambient")).unwrap();
+        fs::create_dir_all(upper_pack.join("assets/audio/ambient")).unwrap();
+        let lower_ambient_spc = lower_pack.join("assets/audio/ambient/wind.spc");
+        let upper_ambient_ogg = upper_pack.join("assets/audio/ambient/wind.ogg");
+        fs::write(&lower_ambient_spc, b"audio").unwrap();
+        fs::write(&upper_ambient_ogg, b"audio").unwrap();
+        assert_eq!(
+            AudioRouter::resolve_ambient(&stack, "wind", &mod_pref),
+            Some(ResolvedTrack::External(upper_ambient_ogg))
+        );
+        assert_eq!(
+            AudioRouter::resolve_ambient(&stack, "wind", &spc_pref),
+            Some(ResolvedTrack::Spc(lower_ambient_spc))
         );
 
         let _ = fs::remove_dir_all(&root);
