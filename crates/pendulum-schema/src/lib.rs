@@ -8,7 +8,7 @@ pub mod sprite;
 pub use data::{
     AoeGeometry, CharacterDef, CharacterStats, DialogueEntry, DialogueTable, Element,
     ElementAffinity, EnemyAiAction, EnemyAiCondition, EnemyAiDef, EnemyAiRule, EnemyDef,
-    EnemyTargetPolicy, FlagDef, ItemDef, ItemKind, MultipartRole, RecordEntry, RecordTable,
+    EnemyTargetPolicy, EraDef, FlagDef, ItemDef, ItemKind, MultipartRole, RecordEntry, RecordTable,
     ShopDef, StatusEffect, TechDef, TechKind, TechLearnEntry,
 };
 pub use map::{
@@ -56,6 +56,10 @@ pub fn generated_schemas() -> Vec<(&'static str, String)> {
         (
             "shops.schema.json",
             schemars::schema_for!(RecordTable<ShopDef>),
+        ),
+        (
+            "eras.schema.json",
+            schemars::schema_for!(RecordTable<EraDef>),
         ),
         (
             "flags.schema.json",

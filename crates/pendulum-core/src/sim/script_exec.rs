@@ -1,11 +1,12 @@
 use pendulum_schema::DialogueEntry;
 
 use crate::battle::BattleState;
-use crate::script::ScriptOp;
+use crate::script::{ScriptCondition, ScriptOp};
 
+use super::rpg::{add_inventory, decrement_inventory};
 use super::types::{
-    ActiveDialogue, ActiveMove, CameraOverride, CameraPanState, Direction, FadeTween, MoveTarget,
-    step_point_toward, tile_center_subpx,
+    ActiveChoice, ActiveDialogue, ActiveMove, CameraOverride, CameraPanState, Direction, FadeTween,
+    InputFrame, MoveTarget, step_point_toward, tile_center_subpx,
 };
 use super::{MAX_PARTY_SIZE, WorldSim};
 
@@ -91,33 +92,238 @@ impl WorldSim {
         true
     }
 
+    pub(super) fn step_screen_shake(&mut self) {
+        if self.screen_effect.shake_ticks_remaining == 0 {
+            self.screen_effect.shake_offset_x_px = 0.0;
+            self.screen_effect.shake_offset_y_px = 0.0;
+            return;
+        }
+        self.screen_effect.shake_ticks_remaining -= 1;
+        if self.screen_effect.shake_ticks_remaining == 0 {
+            self.screen_effect.shake_intensity_px = 0;
+            self.screen_effect.shake_total_ticks = 0;
+            self.screen_effect.shake_offset_x_px = 0.0;
+            self.screen_effect.shake_offset_y_px = 0.0;
+        } else {
+            self.apply_screen_shake_offset();
+        }
+    }
+
+    fn apply_screen_shake_offset(&mut self) {
+        let total = self.screen_effect.shake_total_ticks.max(1);
+        let rem = self.screen_effect.shake_ticks_remaining;
+        let elapsed = total.saturating_sub(rem);
+        let amp =
+            f32::from(self.screen_effect.shake_intensity_px) * (f32::from(rem) / f32::from(total));
+        let sx = if elapsed.is_multiple_of(2) { 1.0 } else { -1.0 };
+        let sy = if (elapsed / 2).is_multiple_of(2) {
+            1.0
+        } else {
+            -1.0
+        };
+        self.screen_effect.shake_offset_x_px = sx * amp;
+        self.screen_effect.shake_offset_y_px = sy * (amp * 0.5);
+    }
+
+    pub(super) fn tick_active_choice(&mut self, input: InputFrame, prev_y: i8) -> bool {
+        let Some(mut choice) = self.active_choice.take() else {
+            return false;
+        };
+        if choice.options.is_empty() {
+            self.active_choice_branches.clear();
+            return false;
+        }
+
+        let len = choice.options.len();
+        if input.move_y != 0 && input.move_y != prev_y {
+            if input.move_y > 0 {
+                choice.selected = (choice.selected + 1) % len;
+            } else {
+                choice.selected = (choice.selected + len - 1) % len;
+            }
+            self.queued_sfx.push("sfx.cursor".to_string());
+        } else if input.cancel_pressed && choice.selected + 1 != len {
+            choice.selected = len - 1;
+            self.queued_sfx.push("sfx.cursor".to_string());
+        } else if input.confirm_pressed {
+            let branches = std::mem::take(&mut self.active_choice_branches);
+            if let Some(ops) = branches.into_iter().nth(choice.selected) {
+                for op in ops.into_iter().rev() {
+                    self.pending_ops.push_front(op);
+                }
+            }
+            self.queued_sfx.push("sfx.confirm".to_string());
+            self.drain_script_queue();
+            return true;
+        }
+
+        self.active_choice = Some(choice);
+        true
+    }
+
+    fn resolve_dialogue_entry(&self, dialogue_id: &str) -> (Option<String>, Vec<String>) {
+        let entry = self
+            .db
+            .dialogue
+            .get(dialogue_id)
+            .cloned()
+            .unwrap_or_else(|| DialogueEntry {
+                speaker: None,
+                portrait: None,
+                lines: vec![format!("[missing dialogue: {dialogue_id}]")],
+            });
+        let speaker = entry.speaker.map(|s| self.resolve_dialogue_text(&s));
+        let lines = entry
+            .lines
+            .into_iter()
+            .map(|line| self.resolve_dialogue_text(&line))
+            .collect();
+        (speaker, lines)
+    }
+
+    fn character_display_name(&self, character_id: &str) -> String {
+        self.db
+            .characters
+            .get(character_id)
+            .map(|c| c.name.clone())
+            .unwrap_or_else(|| character_id.to_string())
+    }
+
+    fn resolve_dialogue_text(&self, raw: &str) -> String {
+        if !raw.contains('{') {
+            return raw.to_string();
+        }
+        let leader = self
+            .party
+            .first()
+            .map(|id| self.character_display_name(id))
+            .unwrap_or_else(|| "Hero".to_string());
+        let member1 = self
+            .party
+            .get(1)
+            .map(|id| self.character_display_name(id))
+            .unwrap_or_else(|| leader.clone());
+        let member2 = self
+            .party
+            .get(2)
+            .map(|id| self.character_display_name(id))
+            .unwrap_or_else(|| leader.clone());
+        let vehicle = self
+            .current_map()
+            .mode7
+            .as_ref()
+            .and_then(|cfg| cfg.vehicle_name.clone())
+            .or_else(|| {
+                self.db
+                    .maps
+                    .values()
+                    .find_map(|m| m.mode7.as_ref()?.vehicle_name.clone())
+            })
+            .unwrap_or_else(|| "Craft".to_string());
+        let era = self
+            .current_era_def()
+            .map(|e| {
+                if e.year_label.is_empty() {
+                    e.name.clone()
+                } else {
+                    format!("{} — {}", e.year_label, e.name)
+                }
+            })
+            .unwrap_or_else(|| "Unknown Era".to_string());
+
+        let mut out = raw
+            .replace("{leader}", &leader)
+            .replace("{nickname}", &leader)
+            .replace("{member1}", &member1)
+            .replace("{member2}", &member2)
+            .replace("{vehicle}", &vehicle)
+            .replace("{gold}", &self.gold.to_string())
+            .replace("{era}", &era);
+
+        if out.contains("{pc") {
+            for idx in 0usize..=6 {
+                let token = format!("{{pc{idx}}}");
+                if out.contains(&token) {
+                    let pc_key = format!("pc_{idx}");
+                    let replacement = self
+                        .db
+                        .characters
+                        .get(&pc_key)
+                        .map(|c| c.name.clone())
+                        .or_else(|| {
+                            self.party
+                                .get(idx)
+                                .map(|id| self.character_display_name(id))
+                        })
+                        .unwrap_or_else(|| format!("Companion {}", idx + 1));
+                    out = out.replace(&token, &replacement);
+                }
+            }
+        }
+        out
+    }
+
+    fn eval_condition(&self, condition: &ScriptCondition) -> bool {
+        match condition {
+            ScriptCondition::Flag(flag) => self.flag(flag),
+            ScriptCondition::HasItem { item_id, min_count } => {
+                self.item_count(item_id) >= *min_count
+            }
+            ScriptCondition::InParty(character_id) => {
+                self.party.iter().any(|id| id == character_id)
+            }
+            ScriptCondition::HasGold(amount) => self.gold >= *amount,
+            ScriptCondition::Era(era_id) => self.current_era.as_deref() == Some(era_id.as_str()),
+        }
+    }
+
     pub(super) fn drain_script_queue(&mut self) {
         while let Some(op) = self.pending_ops.pop_front() {
             match op {
                 ScriptOp::Say { dialogue_id } => {
-                    let entry = self
-                        .db
-                        .dialogue
-                        .get(&dialogue_id)
-                        .cloned()
-                        .unwrap_or_else(|| DialogueEntry {
-                            speaker: None,
-                            portrait: None,
-                            lines: vec![format!("[missing dialogue: {dialogue_id}]")],
-                        });
+                    let (speaker, lines) = self.resolve_dialogue_entry(&dialogue_id);
                     self.active_dialogue = Some(ActiveDialogue {
                         dialogue_id,
-                        speaker: entry.speaker,
-                        lines: entry.lines,
+                        speaker,
+                        lines,
                     });
+                    return;
+                }
+                ScriptOp::Choice {
+                    dialogue_id,
+                    options,
+                } => {
+                    let (speaker, lines) = self.resolve_dialogue_entry(&dialogue_id);
+                    let mut labels = Vec::with_capacity(options.len());
+                    let mut branches = Vec::with_capacity(options.len());
+                    for opt in options {
+                        labels.push(self.resolve_dialogue_text(&opt.label));
+                        branches.push(opt.ops);
+                    }
+                    self.active_choice = Some(ActiveChoice {
+                        dialogue_id,
+                        speaker,
+                        lines,
+                        options: labels,
+                        selected: 0,
+                    });
+                    self.active_choice_branches = branches;
                     return;
                 }
                 ScriptOp::SetFlag { flag, value } => {
                     self.flags.insert(flag, value);
                 }
                 ScriptOp::GiveItem { item_id, count } => {
-                    let entry = self.inventory.entry(item_id).or_insert(0);
-                    *entry = entry.saturating_add(count);
+                    add_inventory(&mut self.inventory, &item_id, count);
+                }
+                ScriptOp::TakeItem { item_id, count } => {
+                    decrement_inventory(&mut self.inventory, &item_id, count);
+                }
+                ScriptOp::GiveGold { amount } => {
+                    self.gold = self.gold.saturating_add(amount);
+                }
+                ScriptOp::TakeGold { amount } => {
+                    self.gold = self.gold.saturating_sub(amount);
                 }
                 ScriptOp::Warp { map_id, spawn_id } => {
                     let _ = self.enter_map(&map_id, Some(&spawn_id));
@@ -125,6 +331,9 @@ impl WorldSim {
                 }
                 ScriptOp::PlayMusic { track_id } => {
                     self.active_music = Some(track_id);
+                }
+                ScriptOp::StopMusic => {
+                    self.active_music = None;
                 }
                 ScriptOp::PlaySfx { sfx_id } => {
                     self.queued_sfx.push(sfx_id);
@@ -240,8 +449,13 @@ impl WorldSim {
                         return;
                     }
                 }
-                ScriptOp::FadeScreen { alpha_pct, ticks } => {
+                ScriptOp::FadeScreen {
+                    alpha_pct,
+                    ticks,
+                    color,
+                } => {
                     let target_alpha = (f32::from(alpha_pct.min(100)) / 100.0).clamp(0.0, 1.0);
+                    self.screen_effect.fade_color = color;
                     if ticks == 0 {
                         self.screen_effect.fade_alpha = target_alpha;
                         self.fade_tween = None;
@@ -255,6 +469,23 @@ impl WorldSim {
                         return;
                     }
                 }
+                ScriptOp::ScreenShake {
+                    intensity_px,
+                    ticks,
+                } => {
+                    if intensity_px == 0 || ticks == 0 {
+                        self.screen_effect.shake_intensity_px = 0;
+                        self.screen_effect.shake_ticks_remaining = 0;
+                        self.screen_effect.shake_total_ticks = 0;
+                        self.screen_effect.shake_offset_x_px = 0.0;
+                        self.screen_effect.shake_offset_y_px = 0.0;
+                    } else {
+                        self.screen_effect.shake_intensity_px = intensity_px;
+                        self.screen_effect.shake_ticks_remaining = ticks;
+                        self.screen_effect.shake_total_ticks = ticks;
+                        self.apply_screen_shake_offset();
+                    }
+                }
                 ScriptOp::PortalEffect { ticks } => {
                     if ticks == 0 {
                         self.screen_effect.portal_ticks_remaining = 0;
@@ -266,6 +497,9 @@ impl WorldSim {
                     }
                 }
                 ScriptOp::AddParty { character_id } => {
+                    if !self.db.characters.contains_key(&character_id) {
+                        continue;
+                    }
                     self.ensure_party_vitals(&character_id);
                     self.ensure_character_equipment(&character_id);
                     if !self.roster.contains(&character_id) {
@@ -289,26 +523,59 @@ impl WorldSim {
                         && let Some(pos) = self.party.iter().position(|id| *id == character_id)
                     {
                         self.party.remove(pos);
-                        let prev_followers = std::mem::take(&mut self.followers);
-                        self.followers = self
-                            .party
-                            .iter()
-                            .skip(1)
-                            .map(|id| {
-                                prev_followers
-                                    .iter()
-                                    .find(|f| f.character_id == *id)
-                                    .cloned()
-                                    .unwrap_or_else(|| {
-                                        self.make_follower(
-                                            id,
-                                            self.player_x_subpx,
-                                            self.player_y_subpx,
-                                            self.facing,
-                                        )
-                                    })
-                            })
-                            .collect();
+                        self.sync_followers_after_party_change();
+                    }
+                }
+                ScriptOp::SetPartyLeader { character_id } => {
+                    if !self.db.characters.contains_key(&character_id) {
+                        continue;
+                    }
+                    self.ensure_party_vitals(&character_id);
+                    self.ensure_character_equipment(&character_id);
+                    if !self.roster.contains(&character_id) {
+                        self.roster.push(character_id.clone());
+                    }
+                    if let Some(pos) = self.party.iter().position(|id| *id == character_id) {
+                        if pos > 0 {
+                            let leader = self.party.remove(pos);
+                            self.party.insert(0, leader);
+                        }
+                    } else {
+                        if self.party.len() >= MAX_PARTY_SIZE {
+                            self.party.pop();
+                        }
+                        self.party.insert(0, character_id);
+                    }
+                    self.sync_followers_after_party_change();
+                }
+                ScriptOp::HealParty => {
+                    for id in self.roster.clone() {
+                        self.ensure_party_vitals(&id);
+                        if let Some(vitals) = self.party_vitals.get_mut(&id) {
+                            vitals.hp = vitals.max_hp;
+                            vitals.mp = vitals.max_mp;
+                        }
+                    }
+                    self.queued_sfx.push("sfx.heal".to_string());
+                }
+                ScriptOp::SetEra { era_id } => {
+                    if self.db.eras.contains_key(&era_id) {
+                        self.current_era = Some(era_id);
+                    }
+                }
+                ScriptOp::TravelEra { era_id, spawn_id } => {
+                    if !self.is_era_unlocked(&era_id) {
+                        self.queued_sfx.push("sfx.buzzer".to_string());
+                        continue;
+                    }
+                    if let Some(era) = self.db.eras.get(&era_id).cloned() {
+                        let target_spawn = spawn_id.or(era.default_spawn);
+                        let _ = self.enter_map_with_era(
+                            &era.overworld_map,
+                            target_spawn.as_deref(),
+                            Some(era_id),
+                        );
+                        return;
                     }
                 }
                 ScriptOp::StartBattle {
@@ -356,13 +623,13 @@ impl WorldSim {
                 ScriptOp::BoardVehicle => {
                     self.begin_overworld_takeoff();
                 }
-                ScriptOp::IfFlag {
-                    flag,
+                ScriptOp::If {
+                    condition,
                     negated,
                     then_ops,
                     else_ops,
                 } => {
-                    let cond = self.flag(&flag) ^ negated;
+                    let cond = self.eval_condition(&condition) ^ negated;
                     let branch = if cond { then_ops } else { else_ops };
                     for nested in branch.into_iter().rev() {
                         self.pending_ops.push_front(nested);

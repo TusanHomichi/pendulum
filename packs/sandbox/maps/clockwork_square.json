@@ -4,6 +4,7 @@
   "width": 24,
   "height": 16,
   "tile_size": 16,
+  "era": "era.clockwork_present",
   "tileset": null,
   "palette": "sandbox_courtyard",
   "music": "square_theme",
@@ -3987,6 +3988,20 @@
         107,
         173,
         245,
+        255
+      ]
+    },
+    {
+      "id": "chronokeeper",
+      "name": "Chronokeeper",
+      "sprite": "sprites/monument",
+      "tile_x": 18,
+      "tile_y": 4,
+      "solid": true,
+      "tint": [
+        150,
+        220,
+        180,
         255
       ]
     }

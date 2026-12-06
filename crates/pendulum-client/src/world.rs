@@ -527,9 +527,16 @@ fn sync_entities_and_camera(
         }
     }
 
-    let fade_alpha = sim_res.sim.screen_effect().fade_alpha.clamp(0.0, 1.0);
+    let screen = sim_res.sim.screen_effect();
+    let fade_alpha = screen.fade_alpha.clamp(0.0, 1.0);
+    let [fr, fg, fb] = screen.fade_color;
     for (mut bg, mut vis) in &mut fade_q {
-        bg.0 = Color::srgba(0.0, 0.0, 0.0, fade_alpha);
+        bg.0 = Color::srgba(
+            f32::from(fr) / 255.0,
+            f32::from(fg) / 255.0,
+            f32::from(fb) / 255.0,
+            fade_alpha,
+        );
         *vis = visibility_for(fade_alpha > 0.001);
     }
 
@@ -578,14 +585,16 @@ fn sync_entities_and_camera(
         metrics.logical_height,
     );
     let cam_y = map_h_px - cam_y_top_down;
+    let shake_x = screen.shake_offset_x_px;
+    let shake_y = screen.shake_offset_y_px;
     match pacing {
         FramePacing::Snapped60Hz => {
-            cam_tf.translation.x = cam_x.round();
-            cam_tf.translation.y = cam_y.round();
+            cam_tf.translation.x = (cam_x + shake_x).round();
+            cam_tf.translation.y = (cam_y - shake_y).round();
         }
         FramePacing::Interpolated => {
-            cam_tf.translation.x = cam_x;
-            cam_tf.translation.y = cam_y;
+            cam_tf.translation.x = cam_x + shake_x;
+            cam_tf.translation.y = cam_y - shake_y;
         }
     }
 }

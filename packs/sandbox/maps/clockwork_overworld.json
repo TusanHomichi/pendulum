@@ -5,6 +5,7 @@
   "height": 32,
   "tile_size": 16,
   "kind": "overworld",
+  "era": "era.clockwork_present",
   "mode7": {
     "horizon_fraction": 0.34,
     "focal_length": 1.15,
@@ -124,6 +125,12 @@
       "tile_x": 13,
       "tile_y": 19,
       "facing": "down"
+    },
+    {
+      "id": "skyward_isle",
+      "tile_x": 24,
+      "tile_y": 15,
+      "facing": "up"
     }
   ],
   "exits": [

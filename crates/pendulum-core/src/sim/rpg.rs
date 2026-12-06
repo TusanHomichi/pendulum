@@ -3,14 +3,16 @@ use std::collections::BTreeMap;
 use pendulum_schema::{CharacterStats, ItemDef};
 
 use crate::battle::{
-    effective_character_stats, exp_for_next_level, learned_single_techs, tech_heal_amount,
-    unlocked_combo_techs,
+    BattleRewards, BattleState, compute_party_vitals, effective_character_stats,
+    exp_for_next_level, learned_single_techs, tech_heal_amount, unlocked_combo_techs,
 };
+use crate::vfs::GameDatabase;
 
 use super::types::{
-    ActiveShop, CharacterStatusView, EquipmentLoadout, EquipmentSlot, RpgActionError,
+    ActiveShop, CharacterStatusView, EquipmentLoadout, EquipmentSlot, PartyVitals, RpgActionError,
+    SaveData, ScreenEffectState, SimError,
 };
-use super::{MAX_PARTY_SIZE, WorldSim};
+use super::{MAX_PARTY_SIZE, WorldSim, initial_party};
 
 const MAX_ITEM_STACK: u16 = 99;
 
@@ -552,6 +554,151 @@ impl WorldSim {
             .map(|c| c.name.clone())
             .ok_or_else(|| RpgActionError::UnknownCharacter(char_id.to_string()))
     }
+
+    pub fn to_save_data(&self) -> SaveData {
+        let (player_x_subpx, player_y_subpx) = if self.is_mode7_flight_active() {
+            self.parked_vehicles
+                .get(&self.map_id)
+                .copied()
+                .unwrap_or((self.player_x_subpx, self.player_y_subpx))
+        } else {
+            (self.player_x_subpx, self.player_y_subpx)
+        };
+        SaveData {
+            pack_ids: self.db.pack_ids.clone(),
+            tick: self.tick,
+            map_id: self.map_id.clone(),
+            player_x_subpx,
+            player_y_subpx,
+            facing: self.facing,
+            flags: self.flags.clone(),
+            inventory: self.inventory.clone(),
+            party: self.party.clone(),
+            roster: self.roster.clone(),
+            gold: self.gold,
+            party_vitals: self.party_vitals.clone(),
+            equipment: self.equipment.clone(),
+            parked_vehicles: self.parked_vehicles.clone(),
+            current_era: self.current_era.clone(),
+        }
+    }
+
+    pub fn restore_save(&mut self, save: &SaveData) -> Result<(), SimError> {
+        validate_save_for_db(save, &self.db)?;
+        self.flags = save.flags.clone();
+        self.parked_vehicles = save.parked_vehicles.clone();
+        self.current_era = None;
+        self.enter_map_with_era(&save.map_id, None, save.current_era.clone())?;
+        self.parked_vehicles = save.parked_vehicles.clone();
+        self.sync_overworld_flight_for_current_map();
+        self.tick = save.tick;
+        self.player_x_subpx = save.player_x_subpx;
+        self.player_y_subpx = save.player_y_subpx;
+        self.prev_player_x_subpx = save.player_x_subpx;
+        self.prev_player_y_subpx = save.player_y_subpx;
+        self.facing = save.facing;
+        self.flags = save.flags.clone();
+        let mut party = Vec::new();
+        for id in &save.party {
+            if !party.contains(id) && party.len() < MAX_PARTY_SIZE {
+                party.push(id.clone());
+            }
+        }
+        if party.is_empty() {
+            party = initial_party(&self.db);
+        }
+        self.party = party;
+        let mut roster = Vec::new();
+        for id in save.roster.iter().chain(self.party.iter()) {
+            if !roster.contains(id) {
+                roster.push(id.clone());
+            }
+        }
+        self.roster = roster;
+        self.inventory = save
+            .inventory
+            .iter()
+            .filter(|&(_, &count)| count > 0)
+            .map(|(id, &count)| (id.clone(), count))
+            .collect();
+        self.gold = save.gold;
+        self.party_vitals = save.party_vitals.clone();
+        self.equipment = save.equipment.clone();
+        for id in &self.roster.clone() {
+            self.ensure_party_vitals(id);
+            self.ensure_character_equipment(id);
+        }
+        self.rebuild_followers_snapped();
+        self.active_dialogue = None;
+        self.active_choice = None;
+        self.active_choice_branches.clear();
+        self.active_shop = None;
+        self.active_battle = None;
+        self.pre_battle_music = None;
+        self.pending_ops.clear();
+        self.wait_ticks = 0;
+        self.active_move = None;
+        self.camera_override = None;
+        self.camera_pan = None;
+        self.screen_effect = ScreenEffectState::default();
+        self.fade_tween = None;
+        self.queued_sfx.clear();
+        self.last_touched_actor = None;
+        self.prev_move_x = 0;
+        self.prev_move_y = 0;
+        Ok(())
+    }
+
+    pub(super) fn apply_battle_victory(&mut self, battle: &BattleState, rewards: &BattleRewards) {
+        self.gold = self.gold.saturating_add(rewards.gold);
+        for item_id in &rewards.items {
+            let entry = self.inventory.entry(item_id.clone()).or_insert(0);
+            *entry = entry.saturating_add(1).min(99);
+        }
+
+        for member in &battle.party {
+            let mut level = member.level.max(1);
+            let mut exp = member.exp.saturating_add(rewards.exp);
+            while exp >= exp_for_next_level(level) && level < u8::MAX {
+                exp -= exp_for_next_level(level);
+                level += 1;
+            }
+            let base_vitals = PartyVitals {
+                level,
+                hp: member.hp.max(1),
+                max_hp: member.max_hp,
+                mp: member.mp,
+                max_mp: member.max_mp,
+                exp,
+                tech_points: member.tech_points.saturating_add(rewards.tech_points),
+            };
+            if let Some(def) = self.db.characters.get(&member.def_id) {
+                let mut updated = compute_party_vitals(def, Some(&base_vitals));
+                if level > member.level {
+                    updated.hp = updated.max_hp;
+                    updated.mp = updated.max_mp;
+                }
+                self.party_vitals.insert(member.def_id.clone(), updated);
+            }
+        }
+    }
+
+    pub(super) fn apply_battle_defeat(&mut self, battle: &BattleState) {
+        self.active_shop = None;
+        for member in &battle.party {
+            if let Some(def) = self.db.characters.get(&member.def_id) {
+                let mut vitals = compute_party_vitals(def, self.party_vitals.get(&member.def_id));
+                vitals.hp = (vitals.max_hp / 2).max(1);
+                vitals.mp = vitals.mp.max(vitals.max_mp / 2);
+                self.party_vitals.insert(member.def_id.clone(), vitals);
+            }
+        }
+        let map_id = self.map_id.clone();
+        let fallback_music = self.pre_battle_music.take();
+        if self.enter_map(&map_id, None).is_err() || self.active_music.is_none() {
+            self.active_music = fallback_music;
+        }
+    }
 }
 
 pub(crate) fn can_character_equip(item: &ItemDef, char_id: &str) -> bool {
@@ -559,18 +706,87 @@ pub(crate) fn can_character_equip(item: &ItemDef, char_id: &str) -> bool {
         && (item.equip_users.is_empty() || item.equip_users.iter().any(|id| id == char_id))
 }
 
-fn add_inventory(inventory: &mut BTreeMap<String, u16>, item_id: &str, count: u16) {
+pub(crate) fn add_inventory(inventory: &mut BTreeMap<String, u16>, item_id: &str, count: u16) {
+    if count == 0 {
+        return;
+    }
     let entry = inventory.entry(item_id.to_string()).or_insert(0);
     *entry = entry.saturating_add(count).min(MAX_ITEM_STACK);
 }
 
-fn decrement_inventory(inventory: &mut BTreeMap<String, u16>, item_id: &str, count: u16) {
+pub(crate) fn decrement_inventory(
+    inventory: &mut BTreeMap<String, u16>,
+    item_id: &str,
+    count: u16,
+) {
+    if count == 0 {
+        return;
+    }
     if let Some(entry) = inventory.get_mut(item_id) {
         *entry = entry.saturating_sub(count);
         if *entry == 0 {
             inventory.remove(item_id);
         }
     }
+}
+
+pub(crate) fn validate_save_for_db(save: &SaveData, db: &GameDatabase) -> Result<(), SimError> {
+    let missing: Vec<String> = save
+        .pack_ids
+        .iter()
+        .filter(|pack_id| !db.pack_ids.contains(pack_id))
+        .cloned()
+        .collect();
+    if !missing.is_empty() {
+        return Err(SimError::IncompatiblePacks {
+            missing,
+            loaded: db.pack_ids.clone(),
+        });
+    }
+    if !db.maps.contains_key(&save.map_id) {
+        return Err(SimError::UnknownMap(save.map_id.clone()));
+    }
+    if let Some(era_id) = &save.current_era
+        && !db.eras.contains_key(era_id)
+    {
+        return Err(SimError::UnknownEra(era_id.clone()));
+    }
+    for char_id in save
+        .party
+        .iter()
+        .chain(save.roster.iter())
+        .chain(save.party_vitals.keys())
+        .chain(save.equipment.keys())
+    {
+        if !db.characters.contains_key(char_id) {
+            return Err(SimError::UnknownCharacter(char_id.clone()));
+        }
+    }
+    for item_id in save.inventory.keys() {
+        if !db.items.contains_key(item_id) {
+            return Err(SimError::UnknownItem(item_id.clone()));
+        }
+    }
+    for (char_id, loadout) in &save.equipment {
+        for slot in EquipmentSlot::ALL {
+            if let Some(item_id) = loadout.get(slot) {
+                let Some(item) = db.items.get(item_id) else {
+                    return Err(SimError::UnknownItem(item_id.to_string()));
+                };
+                if EquipmentSlot::from_item_kind(item.kind) != Some(slot)
+                    || !can_character_equip(item, char_id)
+                {
+                    return Err(SimError::InvalidEquipment {
+                        character: char_id.clone(),
+                        item: item_id.to_string(),
+                        slot: slot.label(),
+                    });
+                }
+            }
+        }
+    }
+    super::overworld::validate_saved_parked_vehicles(save, db)?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -771,6 +987,7 @@ mod tests {
                 height: 8,
                 tile_size: 16,
                 kind: MapKind::Interior,
+                era: None,
                 mode7: None,
                 tileset: None,
                 palette: None,
@@ -848,6 +1065,7 @@ mod tests {
             techs,
             items,
             shops,
+            eras: BTreeMap::new(),
             flags: BTreeMap::new(),
             dialogue,
             maps,

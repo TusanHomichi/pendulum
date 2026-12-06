@@ -627,6 +627,7 @@ pub fn build_parity_world_sim() -> (WorldSim, OracleMemoryMap) {
             height: 6,
             tile_size: 16,
             kind: MapKind::Interior,
+            era: None,
             mode7: None,
             tileset: None,
             palette: None,

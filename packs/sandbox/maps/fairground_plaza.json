@@ -4,6 +4,7 @@
   "width": 24,
   "height": 16,
   "tile_size": 16,
+  "era": "era.clockwork_present",
   "tileset": null,
   "palette": "sandbox_courtyard",
   "music": "fairground_theme",

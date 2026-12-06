@@ -211,6 +211,8 @@ pub struct MapDef {
     #[serde(default)]
     pub kind: MapKind,
     #[serde(default)]
+    pub era: Option<String>,
+    #[serde(default)]
     pub mode7: Option<Mode7Config>,
     #[serde(default)]
     pub tileset: Option<String>,

@@ -108,5 +108,43 @@
       "The Central Sea shimmers far below toward Clockwork Square.",
       "Board your Brass Glider at any time to soar across the overworld!"
     ]
+  },
+  "chronokeeper.menu": {
+    "speaker": "Chronokeeper",
+    "lines": [
+      "Welcome, {leader}! Active era: {era}.",
+      "You carry {gold} GP. How may the Pendulum serve you?"
+    ]
+  },
+  "chronokeeper.rested": {
+    "speaker": "Chronokeeper",
+    "lines": [
+      "Fresh gears unwind gently—{leader} and companions feel fully restored!"
+    ]
+  },
+  "chronokeeper.broke": {
+    "speaker": "Chronokeeper",
+    "lines": [
+      "An inn stay costs 10 GP, traveler ({gold} GP held)."
+    ]
+  },
+  "chronokeeper.rift_locked": {
+    "speaker": "Chronokeeper",
+    "lines": [
+      "A distant horizon shimmers beyond reach.",
+      "Synchronize the Chronometer Arch in Fairground Plaza first."
+    ]
+  },
+  "chronokeeper.rift_jump": {
+    "speaker": "Chronokeeper",
+    "lines": [
+      "Stepping across time into {era}—brace for resonance!"
+    ]
+  },
+  "chronokeeper.farewell": {
+    "speaker": "Chronokeeper",
+    "lines": [
+      "Return anytime, {leader}."
+    ]
   }
 }

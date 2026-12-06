@@ -3,14 +3,14 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use pendulum_schema::{
-    CharacterDef, DialogueEntry, EnemyAiAction, EnemyAiCondition, EnemyAiDef, EnemyDef, FlagDef,
-    ItemDef, MapDef, PackManifest, PaletteDef, RecordEntry, RecordTable, ShopDef, SpriteAnimDef,
-    TechDef, TechKind,
+    CharacterDef, DialogueEntry, EnemyAiAction, EnemyAiCondition, EnemyAiDef, EnemyDef, EraDef,
+    FlagDef, ItemDef, MapDef, PackManifest, PaletteDef, RecordEntry, RecordTable, ShopDef,
+    SpriteAnimDef, TechDef, TechKind,
 };
 use serde::de::DeserializeOwned;
 use thiserror::Error;
 
-use crate::script::{ScriptError, ScriptOp, ScriptProgram};
+use crate::script::{ScriptCondition, ScriptError, ScriptOp, ScriptProgram};
 use crate::sim::can_character_equip;
 
 #[derive(Debug, Error)]
@@ -71,6 +71,18 @@ pub enum ContentError {
     },
     #[error("script '{script}' references missing shop '{shop}'")]
     MissingShop { script: String, shop: String },
+    #[error("era '{era}' references missing overworld map '{map}'")]
+    MissingEraMap { era: String, map: String },
+    #[error("era '{era}' references missing spawn '{spawn}' on map '{map}'")]
+    MissingEraSpawn {
+        era: String,
+        map: String,
+        spawn: String,
+    },
+    #[error("map '{map}' references unknown era '{era}'")]
+    UnknownMapEra { map: String, era: String },
+    #[error("script '{script}' references missing era '{era}'")]
+    MissingEra { script: String, era: String },
     #[error("map '{map}' has invalid Mode 7 configuration: {reason}")]
     InvalidMode7Config { map: String, reason: String },
 }
@@ -103,6 +115,7 @@ pub struct GameDatabase {
     pub techs: BTreeMap<String, TechDef>,
     pub items: BTreeMap<String, ItemDef>,
     pub shops: BTreeMap<String, ShopDef>,
+    pub eras: BTreeMap<String, EraDef>,
     pub flags: BTreeMap<String, FlagDef>,
     pub dialogue: BTreeMap<String, DialogueEntry>,
     pub maps: BTreeMap<String, MapDef>,
@@ -205,6 +218,7 @@ impl ContentStack {
         let techs: BTreeMap<String, TechDef> = self.merge_table("data/techs.json")?;
         let items: BTreeMap<String, ItemDef> = self.merge_table("data/items.json")?;
         let shops: BTreeMap<String, ShopDef> = self.merge_table("data/shops.json")?;
+        let eras: BTreeMap<String, EraDef> = self.merge_table("data/eras.json")?;
         let flags = self.merge_table("data/flags.json")?;
         let dialogue = self.merge_dialogue_dir("data/dialogue")?;
 
@@ -216,6 +230,7 @@ impl ContentStack {
             validate_map_mode7(&map)?;
             maps.insert(map.id.clone(), map);
         }
+        validate_eras_and_maps(&eras, &maps)?;
 
         let mut scripts = BTreeMap::new();
         for (stem, path) in self.collect_dir_files("scripts", "script")? {
@@ -229,7 +244,7 @@ impl ContentStack {
         }
         for (script_id, program) in &scripts {
             for ops in program.handlers().values() {
-                validate_script_references(script_id, ops, &enemies, &shops)?;
+                validate_script_references(script_id, ops, &enemies, &shops, &eras, &maps)?;
             }
         }
 
@@ -276,6 +291,7 @@ impl ContentStack {
             techs,
             items,
             shops,
+            eras,
             flags,
             dialogue,
             maps,
@@ -344,11 +360,47 @@ fn apply_record_table<T>(target: &mut BTreeMap<String, T>, table: RecordTable<T>
     }
 }
 
+fn validate_eras_and_maps(
+    eras: &BTreeMap<String, EraDef>,
+    maps: &BTreeMap<String, MapDef>,
+) -> Result<(), ContentError> {
+    for (era_id, era) in eras {
+        let Some(map) = maps.get(&era.overworld_map) else {
+            return Err(ContentError::MissingEraMap {
+                era: era_id.clone(),
+                map: era.overworld_map.clone(),
+            });
+        };
+        if let Some(spawn_id) = &era.default_spawn
+            && !map.spawns.iter().any(|sp| sp.id == *spawn_id)
+        {
+            return Err(ContentError::MissingEraSpawn {
+                era: era_id.clone(),
+                map: era.overworld_map.clone(),
+                spawn: spawn_id.clone(),
+            });
+        }
+    }
+    for map in maps.values() {
+        if let Some(era_id) = &map.era
+            && !eras.contains_key(era_id)
+        {
+            return Err(ContentError::UnknownMapEra {
+                map: map.id.clone(),
+                era: era_id.clone(),
+            });
+        }
+    }
+    Ok(())
+}
+
 fn validate_script_references(
     script_id: &str,
     ops: &[ScriptOp],
     enemies: &BTreeMap<String, EnemyDef>,
     shops: &BTreeMap<String, ShopDef>,
+    eras: &BTreeMap<String, EraDef>,
+    maps: &BTreeMap<String, MapDef>,
 ) -> Result<(), ContentError> {
     for op in ops {
         match op {
@@ -374,11 +426,53 @@ fn validate_script_references(
                     });
                 }
             }
-            ScriptOp::IfFlag {
-                then_ops, else_ops, ..
+            ScriptOp::SetEra { era_id } => {
+                if !eras.contains_key(era_id) {
+                    return Err(ContentError::MissingEra {
+                        script: script_id.to_string(),
+                        era: era_id.clone(),
+                    });
+                }
+            }
+            ScriptOp::TravelEra { era_id, spawn_id } => {
+                let Some(era) = eras.get(era_id) else {
+                    return Err(ContentError::MissingEra {
+                        script: script_id.to_string(),
+                        era: era_id.clone(),
+                    });
+                };
+                if let Some(sid) = spawn_id
+                    && let Some(map) = maps.get(&era.overworld_map)
+                    && !map.spawns.iter().any(|sp| sp.id == *sid)
+                {
+                    return Err(ContentError::MissingEraSpawn {
+                        era: era_id.clone(),
+                        map: era.overworld_map.clone(),
+                        spawn: sid.clone(),
+                    });
+                }
+            }
+            ScriptOp::If {
+                condition,
+                then_ops,
+                else_ops,
+                ..
             } => {
-                validate_script_references(script_id, then_ops, enemies, shops)?;
-                validate_script_references(script_id, else_ops, enemies, shops)?;
+                if let ScriptCondition::Era(era_id) = condition
+                    && !eras.contains_key(era_id)
+                {
+                    return Err(ContentError::MissingEra {
+                        script: script_id.to_string(),
+                        era: era_id.clone(),
+                    });
+                }
+                validate_script_references(script_id, then_ops, enemies, shops, eras, maps)?;
+                validate_script_references(script_id, else_ops, enemies, shops, eras, maps)?;
+            }
+            ScriptOp::Choice { options, .. } => {
+                for option in options {
+                    validate_script_references(script_id, &option.ops, enemies, shops, eras, maps)?;
+                }
             }
             _ => {}
         }
@@ -1373,5 +1467,150 @@ mod tests {
             "mode7-bad-zone",
             r#"{"landing_zones": [{"id": "z", "tile_x": 6, "tile_y": 6, "width": 3, "height": 1}]}"#,
         );
+    }
+
+    #[test]
+    fn rejects_invalid_era_definitions_and_nested_choice_references() {
+        let base_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join("packs/sandbox");
+
+        let run_mod = |label: &str, files: &[(&str, &str)]| -> ContentError {
+            let mod_dir = temp_dir(label);
+            fs::create_dir_all(mod_dir.join("data")).unwrap();
+            fs::write(
+                mod_dir.join("pack.json"),
+                format!(
+                    r#"{{
+                      "id": "{label}",
+                      "name": "{label}",
+                      "version": "0.1.0",
+                      "author": "Test",
+                      "dependencies": ["sandbox"]
+                    }}"#
+                ),
+            )
+            .unwrap();
+            for (rel, body) in files {
+                let p = mod_dir.join(rel);
+                fs::create_dir_all(p.parent().unwrap()).unwrap();
+                fs::write(p, body).unwrap();
+            }
+            let err = ContentStack::mount([&base_dir, &mod_dir])
+                .expect("mount")
+                .load_database()
+                .expect_err("expected validation failure");
+            let _ = fs::remove_dir_all(&mod_dir);
+            err
+        };
+
+        let missing_map_err = run_mod(
+            "era-missing-map",
+            &[(
+                "data/eras.json",
+                r#"{"era.bad":{"name":"Bad","overworld_map":"missing_map"}}"#,
+            )],
+        );
+        assert!(matches!(
+            missing_map_err,
+            ContentError::MissingEraMap { ref era, ref map } if era == "era.bad" && map == "missing_map"
+        ));
+
+        let missing_spawn_err = run_mod(
+            "era-missing-spawn",
+            &[(
+                "data/eras.json",
+                r#"{"era.bad":{"name":"Bad","overworld_map":"clockwork_square","default_spawn":"no_spawn"}}"#,
+            )],
+        );
+        assert!(matches!(
+            missing_spawn_err,
+            ContentError::MissingEraSpawn { ref era, ref map, ref spawn }
+                if era == "era.bad" && map == "clockwork_square" && spawn == "no_spawn"
+        ));
+
+        let unknown_map_era_err = run_mod(
+            "map-unknown-era",
+            &[(
+                "maps/bad_era_map.json",
+                &format!(
+                    r#"{{"id":"bad_era_map","name":"Bad Era Map","width":2,"height":2,"era":"era.nope","layers":[],"collision":[{}]}}"#,
+                    ["false"; 4].join(",")
+                ),
+            )],
+        );
+        assert!(matches!(
+            unknown_map_era_err,
+            ContentError::UnknownMapEra { ref map, ref era } if map == "bad_era_map" && era == "era.nope"
+        ));
+
+        let missing_script_era_err = run_mod(
+            "script-missing-era",
+            &[(
+                "scripts/clockwork_square.script",
+                r#"
+                  handler activate("clockmaker") {
+                    choice("clockmaker.again") {
+                      option("Jump") {
+                        travel_era("era.unknown")
+                      }
+                      option("Stay") {
+                        say("clockmaker.again")
+                      }
+                    }
+                  }
+                "#,
+            )],
+        );
+        assert!(matches!(
+            missing_script_era_err,
+            ContentError::MissingEra { ref script, ref era } if script == "clockwork_square" && era == "era.unknown"
+        ));
+
+        let nested_shop_err = run_mod(
+            "choice-missing-shop",
+            &[(
+                "scripts/clockwork_square.script",
+                r#"
+                  handler activate("clockmaker") {
+                    choice("clockmaker.again") {
+                      option("Shop") {
+                        open_shop("shop.missing")
+                      }
+                      option("Bye") {
+                        say("clockmaker.again")
+                      }
+                    }
+                  }
+                "#,
+            )],
+        );
+        assert!(matches!(
+            nested_shop_err,
+            ContentError::MissingShop { ref script, ref shop } if script == "clockwork_square" && shop == "shop.missing"
+        ));
+
+        let nested_enemy_err = run_mod(
+            "choice-missing-enemy",
+            &[(
+                "scripts/clockwork_square.script",
+                r#"
+                  handler activate("clockmaker") {
+                    choice("clockmaker.again") {
+                      option("Fight") {
+                        start_battle("ambush", "enemy.missing")
+                      }
+                      option("Flee") {
+                        say("clockmaker.again")
+                      }
+                    }
+                  }
+                "#,
+            )],
+        );
+        assert!(matches!(
+            nested_enemy_err,
+            ContentError::MissingEnemy { ref script, ref enemy, .. } if script == "clockwork_square" && enemy == "enemy.missing"
+        ));
     }
 }
