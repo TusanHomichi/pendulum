@@ -3594,4 +3594,109 @@ mod tests {
             Err(TiledError::InvalidProperty { ref property, .. }) if property == "era"
         ));
     }
+
+    #[test]
+    fn exports_priority_overlays_after_all_normal_visual_layers() {
+        let cell = |tile: u16, high_priority: bool| TileCell {
+            tile,
+            palette: 0,
+            flip_x: false,
+            flip_y: false,
+            high_priority,
+        };
+        let make_layer = |name: &str, z_order: i16, tiles: Vec<TileCell>| MapLayer {
+            name: name.to_string(),
+            z_order,
+            tileset: None,
+            blend: BlendMode::Normal,
+            opacity: 1.0,
+            parallax_x: 1.0,
+            parallax_y: 1.0,
+            tiles,
+        };
+
+        let top_layer = make_layer(
+            "top",
+            20,
+            vec![
+                TileCell::default(),
+                TileCell::default(),
+                TileCell::default(),
+                cell(5, false),
+            ],
+        );
+        let bottom_layer = make_layer(
+            "bottom",
+            0,
+            vec![
+                cell(1, true),
+                cell(2, false),
+                TileCell::default(),
+                TileCell::default(),
+            ],
+        );
+        let mid_layer = make_layer(
+            "mid",
+            10,
+            vec![
+                cell(3, false),
+                TileCell::default(),
+                cell(4, true),
+                TileCell::default(),
+            ],
+        );
+
+        let map = MapDef {
+            id: "prio_order".to_string(),
+            name: "Priority Order".to_string(),
+            width: 2,
+            height: 2,
+            tile_size: 16,
+            kind: MapKind::Interior,
+            era: None,
+            mode7: None,
+            wind_hazard: None,
+            hdma: None,
+            tileset: None,
+            palette: None,
+            music: None,
+            script: None,
+            layers: vec![top_layer.clone(), bottom_layer.clone(), mid_layer.clone()],
+            collision: vec![false; 4],
+            spawns: Vec::new(),
+            exits: Vec::new(),
+            actors: Vec::new(),
+        };
+
+        let tiled = map_def_to_tiled(&map).expect("export map with overlapping priority tiles");
+        let non_collision_tilelayers: Vec<&str> = tiled
+            .layers
+            .iter()
+            .filter(|l| l.layer_type == "tilelayer" && l.name != "collision")
+            .map(|l| l.name.as_str())
+            .collect();
+        assert_eq!(
+            non_collision_tilelayers,
+            vec!["bottom", "mid", "top", "bottom:priority", "mid:priority"]
+        );
+
+        let layer_ids: Vec<u32> = tiled.layers.iter().map(|l| l.id).collect();
+        let expected_ids: Vec<u32> = (1..=(tiled.layers.len() as u32)).collect();
+        assert_eq!(layer_ids, expected_ids, "layer IDs must stay sequential");
+        assert_eq!(tiled.nextlayerid, tiled.layers.len() as u32 + 1);
+
+        let target_id_for = |prio_name: &str| -> Option<i64> {
+            tiled
+                .layers
+                .iter()
+                .find(|l| l.name == prio_name)
+                .and_then(|l| l.properties.iter().find(|p| p.name == "target_layer_id"))
+                .and_then(|p| p.value.as_i64())
+        };
+        assert_eq!(target_id_for("bottom:priority"), Some(1));
+        assert_eq!(target_id_for("mid:priority"), Some(2));
+
+        let reimported = tiled_to_map_def(&tiled).expect("reimport priority-ordered map");
+        assert_eq!(reimported.layers, vec![bottom_layer, mid_layer, top_layer]);
+    }
 }

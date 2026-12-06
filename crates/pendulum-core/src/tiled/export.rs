@@ -250,6 +250,7 @@ pub fn map_def_to_tiled(map: &MapDef) -> Result<TiledMap, TiledError> {
     }
 
     let mut layers = Vec::new();
+    let mut priority_layers = Vec::new();
     let mut next_layer_id = 1u32;
 
     for (_, layer) in &ordered_layers {
@@ -319,8 +320,8 @@ pub fn map_def_to_tiled(map: &MapDef) -> Result<TiledMap, TiledError> {
         next_layer_id += 1;
 
         if has_prio {
-            layers.push(TiledLayer {
-                id: next_layer_id,
+            priority_layers.push(TiledLayer {
+                id: 0,
                 name: format!("{}:priority", layer.name),
                 layer_type: "tilelayer".to_string(),
                 visible: true,
@@ -345,8 +346,13 @@ pub fn map_def_to_tiled(map: &MapDef) -> Result<TiledMap, TiledError> {
                     prop_str("target_layer", &layer.name),
                 ],
             });
-            next_layer_id += 1;
         }
+    }
+
+    for mut prio_layer in priority_layers {
+        prio_layer.id = next_layer_id;
+        next_layer_id += 1;
+        layers.push(prio_layer);
     }
 
     let collision_data: Vec<u32> = map
