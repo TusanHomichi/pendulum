@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -6,7 +7,9 @@ use thiserror::Error;
 
 use crate::audio::extract_audio;
 use crate::base_pack_manifest;
-use crate::events::extract_location_events;
+use crate::campaign::{extract_campaign_tables, extract_overworld_and_eras};
+use crate::enemy_ai::extract_enemy_ai;
+use crate::events::{EventContextTables, extract_location_events_with_context};
 use crate::graphics::{
     GraphicsError, extract_location_palettes, extract_sprite_palettes, write_indexed_png,
 };
@@ -53,12 +56,18 @@ pub struct ExportOptions {
 pub struct ExportSummary {
     pub characters: usize,
     pub enemies: usize,
+    pub enemy_ai: usize,
     pub techs: usize,
     pub items: usize,
     pub shops: usize,
+    pub eras: usize,
+    pub minigames: usize,
+    pub endings: usize,
+    pub flags: usize,
     pub dialogue_tables: usize,
     pub dialogue_entries: usize,
     pub location_palettes: usize,
+    pub overworld_palettes: usize,
     pub sprite_palettes: usize,
     pub tilesets: usize,
     pub fonts: usize,
@@ -76,16 +85,22 @@ impl ExportSummary {
     /// Formats a human-readable export summary for CLI output.
     pub fn format_report(&self, out_dir: &Path) -> String {
         format!(
-            "Exported base pack to {}\n  characters:        {}\n  enemies:           {}\n  techs:             {}\n  items:             {}\n  shops:             {}\n  dialogue:          {} tables ({} entries)\n  location palettes: {}\n  sprite palettes:   {}\n  tilesets:          {}\n  fonts:             {}\n  sprites:           {}\n  sprite anims:      {}\n  maps:              {}\n  exits:             {}\n  actor spawns:      {}\n  scripts:           {}\n  music tracks:      {}\n  sfx banks:         {}",
+            "Exported base pack to {}\n  characters:         {}\n  enemies:            {}\n  enemy AI scripts:   {}\n  techs:              {}\n  items:              {}\n  shops:              {}\n  eras:               {}\n  minigames:          {}\n  endings:            {}\n  flags:              {}\n  dialogue:           {} tables ({} entries)\n  location palettes:  {}\n  overworld palettes: {}\n  sprite palettes:    {}\n  tilesets:           {}\n  fonts:              {}\n  sprites:            {}\n  sprite anims:       {}\n  maps:               {}\n  exits:              {}\n  actor spawns:       {}\n  scripts:            {}\n  music tracks:       {}\n  sfx banks:          {}",
             out_dir.display(),
             self.characters,
             self.enemies,
+            self.enemy_ai,
             self.techs,
             self.items,
             self.shops,
+            self.eras,
+            self.minigames,
+            self.endings,
+            self.flags,
             self.dialogue_tables,
             self.dialogue_entries,
             self.location_palettes,
+            self.overworld_palettes,
             self.sprite_palettes,
             self.tilesets,
             self.fonts,
@@ -115,7 +130,8 @@ pub fn export_base_pack(
 
     let dict = SubstringDictionary::load_from_rom(rom)?;
     let characters = extract_characters(rom)?;
-    let enemies = extract_enemies(rom)?;
+    let mut enemies = extract_enemies(rom)?;
+    let enemy_ai = extract_enemy_ai(rom, &mut enemies)?;
     let techs = extract_techs(rom, &dict)?;
     let items = extract_items(rom, &dict)?;
     let shops = extract_shops(rom)?;
@@ -137,7 +153,30 @@ pub fn export_base_pack(
         &sprites.sheets,
     )?);
     let mut maps = extract_maps(rom, &l12_assemblies, &l3_assemblies)?;
-    let events = extract_location_events(rom, &mut maps, &dialogue_tables)?;
+    let valid_loc_maps: BTreeSet<String> = maps.iter().map(|m| m.id.clone()).collect();
+    let overworld = extract_overworld_and_eras(rom, &valid_loc_maps)?;
+    maps.extend(overworld.maps);
+
+    let valid_items: BTreeSet<String> = items.0.keys().cloned().collect();
+    let valid_shops: BTreeSet<String> = shops.0.keys().cloned().collect();
+    let valid_enemies: BTreeSet<String> = enemies.0.keys().cloned().collect();
+    let valid_characters: BTreeSet<String> = characters.0.keys().cloned().collect();
+    let event_ctx = EventContextTables {
+        valid_items: Some(&valid_items),
+        valid_shops: Some(&valid_shops),
+        valid_enemies: Some(&valid_enemies),
+        valid_characters: Some(&valid_characters),
+    };
+    let events =
+        extract_location_events_with_context(rom, &mut maps, &dialogue_tables, &event_ctx)?;
+    let campaign = extract_campaign_tables(
+        rom,
+        &maps,
+        &valid_items,
+        &valid_characters,
+        &overworld.eras,
+        &events.referenced_flags,
+    )?;
     sprites.anims.extend(extract_npc_sprite_anims(
         rom,
         events.npc_indices.iter().copied(),
@@ -160,10 +199,10 @@ pub fn export_base_pack(
     let manifest_path = out_dir.join("pack.json");
     let manifest_tmp = out_dir.join("pack.json.tmp");
 
-    create_dir(&data_dir)?;
     remove_if_exists(&manifest_path)?;
     remove_if_exists(&manifest_tmp)?;
-    reset_dir(&dialogue_dir)?;
+    reset_dir(&data_dir)?;
+    create_dir(&dialogue_dir)?;
     reset_dir(&palettes_dir)?;
     reset_dir(&tilesets_dir)?;
     reset_dir(&fonts_dir)?;
@@ -175,9 +214,14 @@ pub fn export_base_pack(
 
     write_json(&data_dir.join("characters.json"), &characters)?;
     write_json(&data_dir.join("enemies.json"), &enemies)?;
+    write_json(&data_dir.join("enemy_ai.json"), &enemy_ai)?;
     write_json(&data_dir.join("techs.json"), &techs)?;
     write_json(&data_dir.join("items.json"), &items)?;
     write_json(&data_dir.join("shops.json"), &shops)?;
+    write_json(&data_dir.join("eras.json"), &overworld.eras)?;
+    write_json(&data_dir.join("minigames.json"), &campaign.minigames)?;
+    write_json(&data_dir.join("endings.json"), &campaign.endings)?;
+    write_json(&data_dir.join("flags.json"), &campaign.flags)?;
 
     let mut dialogue_entries = 0usize;
     for (stem, table) in &dialogue_tables {
@@ -185,7 +229,11 @@ pub fn export_base_pack(
         write_json(&dialogue_dir.join(format!("{stem}.json")), table)?;
     }
 
-    for palette in location_palettes.iter().chain(sprite_palettes.iter()) {
+    for palette in location_palettes
+        .iter()
+        .chain(sprite_palettes.iter())
+        .chain(overworld.palettes.iter())
+    {
         write_json(&palettes_dir.join(format!("{}.json", palette.id)), palette)?;
     }
 
@@ -274,12 +322,18 @@ pub fn export_base_pack(
     Ok(ExportSummary {
         characters: characters.0.len(),
         enemies: enemies.0.len(),
+        enemy_ai: enemy_ai.0.len(),
         techs: techs.0.len(),
         items: items.0.len(),
         shops: shops.0.len(),
+        eras: overworld.eras.0.len(),
+        minigames: campaign.minigames.0.len(),
+        endings: campaign.endings.0.len(),
+        flags: campaign.flags.0.len(),
         dialogue_tables: dialogue_tables.len(),
         dialogue_entries,
         location_palettes: location_palettes.len(),
+        overworld_palettes: overworld.palettes.len(),
         sprite_palettes: sprite_palettes.len(),
         tilesets: tilesets.len(),
         fonts: 1,
@@ -339,15 +393,24 @@ fn write_bytes(path: &Path, bytes: &[u8]) -> Result<(), ImportError> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
     use std::time::{SystemTime, UNIX_EPOCH};
 
-    use pendulum_core::{ContentStack, InputFrame, WorldSim};
+    use pendulum_core::sim::types::SUBPIXELS_PER_PIXEL;
+    use pendulum_core::{
+        BattleMode, BattleState, ContentStack, Direction, InputFrame, WorldSim, validate_packs,
+    };
+    use pendulum_schema::{Element, ElementAffinity, MapKind, MinigameKind, TechLearnEntry};
 
     use super::*;
     use crate::audio::{
         AUDIO_BANK_BASE, AUDIO_IPL_DST_TABLE_OFFSET, AUDIO_IPL_SRC_TABLE_OFFSET, SFX_BANK_0_OFFSET,
         SFX_BANK_1_OFFSET, SONG_PTRS_OFFSET,
     };
+    use crate::campaign::{
+        ENDINGS_TABLE_OFFSET, MINIGAME_TABLE_OFFSET, OVERWORLD_EXITS_OFFSET, OVERWORLD_PTRS_OFFSET,
+    };
+    use crate::enemy_ai::ENEMY_AI_PTRS_OFFSET;
     use crate::maps::{LOCATION_TABLE_OFFSET, MAP_PTRS_OFFSET};
     use crate::rom::HIROM_4MB_SIZE;
     use crate::sprites::{
@@ -585,10 +648,16 @@ mod tests {
         assert_eq!(summary.items, 1);
         assert_eq!(summary.techs, 116);
         assert_eq!(summary.enemies, 1);
+        assert_eq!(summary.enemy_ai, 0);
         assert_eq!(summary.shops, 1);
+        assert_eq!(summary.eras, 0);
+        assert_eq!(summary.minigames, 0);
+        assert_eq!(summary.endings, 0);
+        assert_eq!(summary.flags, 1);
         assert_eq!(summary.dialogue_tables, 1);
         assert_eq!(summary.dialogue_entries, 2);
         assert_eq!(summary.location_palettes, 88);
+        assert_eq!(summary.overworld_palettes, 0);
         assert_eq!(summary.sprite_palettes, 256);
         assert_eq!(summary.tilesets, 2);
         assert_eq!(summary.fonts, 1);
@@ -615,6 +684,15 @@ mod tests {
         assert!(out_dir.join("assets/audio/sfx/sfx_banks.json").is_file());
         assert!(out_dir.join("pack.json").is_file());
         assert!(!out_dir.join("pack.json.tmp").exists());
+
+        let validation = validate_packs([&out_dir]);
+        assert_eq!(validation.error_count(), 0, "{:?}", validation.diagnostics);
+        assert_eq!(
+            validation.warning_count(),
+            0,
+            "{:?}",
+            validation.diagnostics
+        );
 
         // Standalone mount without sandbox pack.
         let stack = ContentStack::mount([&out_dir]).expect("mount standalone exported pack");
@@ -697,6 +775,7 @@ mod tests {
         let out_dir = std::env::temp_dir().join(format!("pendulum-prune-{nanos}"));
         let stale_files = [
             out_dir.join("data/dialogue/stale.json"),
+            out_dir.join("data/stale_campaign.json"),
             out_dir.join("assets/palettes/loc_999.json"),
             out_dir.join("assets/tilesets/stale.png"),
             out_dir.join("assets/sprites/stale.png"),
@@ -716,27 +795,28 @@ mod tests {
             r#"{"dlg.stale.000":{"lines":["Stale line"]}}"#,
         )
         .unwrap();
+        fs::write(&stale_files[1], r#"{"stale":{}}"#).unwrap();
         fs::write(
-            &stale_files[1],
+            &stale_files[2],
             r#"{"id":"loc_999","colors":[{"r":0,"g":0,"b":0,"a":255}]}"#,
         )
         .unwrap();
-        fs::write(&stale_files[2], b"stale").unwrap();
         fs::write(&stale_files[3], b"stale").unwrap();
+        fs::write(&stale_files[4], b"stale").unwrap();
         fs::write(
-            &stale_files[4],
+            &stale_files[5],
             r#"{"id":"stale","sheet":"assets/sprites/stale.png","clips":{}}"#,
         )
         .unwrap();
-        fs::write(&stale_files[5], b"stale").unwrap();
         fs::write(&stale_files[6], b"stale").unwrap();
         fs::write(&stale_files[7], b"stale").unwrap();
+        fs::write(&stale_files[8], b"stale").unwrap();
         fs::write(
-            &stale_files[8],
+            &stale_files[9],
             r#"{"id":"stale","name":"Stale","width":1,"height":1,"layers":[],"collision":[false]}"#,
         )
         .unwrap();
-        fs::write(&stale_files[9], "handler init(\"stale\") {\n}\n").unwrap();
+        fs::write(&stale_files[10], "handler init(\"stale\") {\n}\n").unwrap();
 
         // Rejected unverified exports must leave pre-existing files untouched.
         assert!(matches!(
@@ -764,6 +844,197 @@ mod tests {
         assert!(!db.maps.contains_key("stale"));
         assert!(db.dialogue.contains_key("dlg.f80000.000"));
         assert!(db.palettes.contains_key("loc_000"));
+
+        let _ = fs::remove_dir_all(&out_dir);
+    }
+
+    #[test]
+    fn exports_campaign_tables_enemy_ai_and_overworld_and_boots_standalone() {
+        let mut bytes = build_synthetic_export_rom().bytes().to_vec();
+
+        // Learnable tech TP threshold for pc_0 slot 1 -> tech_002 = 15 TP.
+        bytes[0x0C_261A + 2..0x0C_261A + 4].copy_from_slice(&15u16.to_le_bytes());
+
+        // Enemy 000 elemental affinities + AI pointer & turn/counter bytecode.
+        bytes[0x0C_4700 + 16..0x0C_4700 + 20].copy_from_slice(&[0x05, 0xFF, 0x28, 0x80]);
+        bytes[ENEMY_AI_PTRS_OFFSET..ENEMY_AI_PTRS_OFFSET + 2]
+            .copy_from_slice(&0x9800u16.to_le_bytes());
+        let ai_stream = [
+            0x01, 50, 0, 2, 0x03, 5, 0x03, // Turn rule: HpBelowPct(50) -> Heal Self
+            0xFE, // Counter rules separator
+            0x08, 0, 0, 0, 0x01, 120, 0x00, // Counter rule: OnPhysicalHit -> Attack 120%
+            0xFF,
+        ];
+        bytes[0x0C_9800..0x0C_9800 + ai_stream.len()].copy_from_slice(&ai_stream);
+
+        // Mode 7 overworld ow_00 (12x10, spawn 3,4) with mixed border/interior tiles + exit to loc_000.
+        let mut ow_payload = vec![12u8, 10u8, 3u8, 4u8];
+        for y in 0..10u8 {
+            for x in 0..12u8 {
+                ow_payload.push(if x == 0 || y == 0 { 0x82 } else { 0x01 });
+            }
+        }
+        let ow_lz = wrap_lzss_literals(&ow_payload);
+        bytes[0x3F_1000..0x3F_1000 + ow_lz.len()].copy_from_slice(&ow_lz);
+        bytes[OVERWORLD_PTRS_OFFSET..OVERWORLD_PTRS_OFFSET + 3]
+            .copy_from_slice(&[0x00, 0x10, 0xFF]);
+        bytes[OVERWORLD_EXITS_OFFSET..OVERWORLD_EXITS_OFFSET + 8]
+            .copy_from_slice(&[5, 0, 5, 0, 0, 0, 1, 0]);
+
+        // Minigames: Mode7Race on ow_00 + TimedReflex.
+        bytes[MINIGAME_TABLE_OFFSET..MINIGAME_TABLE_OFFSET + 5].copy_from_slice(b"PMNG\x02");
+        bytes[MINIGAME_TABLE_OFFSET + 5..MINIGAME_TABLE_OFFSET + 21]
+            .copy_from_slice(&[0, 0, 2, 2, 1, 100, 0, 40, 10, 48, 84, 0x20, 0x01, 1, 8, 3]);
+        bytes[MINIGAME_TABLE_OFFSET + 21..MINIGAME_TABLE_OFFSET + 37]
+            .copy_from_slice(&[1, 0, 0, 0, 0, 50, 0, 3, 24, 140, 50, 0x22, 0x01, 0, 0, 0]);
+
+        // Endings: fallback + gated ending requiring rom_7f0130_b0.
+        bytes[ENDINGS_TABLE_OFFSET..ENDINGS_TABLE_OFFSET + 5].copy_from_slice(b"PEND\x02");
+        bytes[ENDINGS_TABLE_OFFSET + 5..ENDINGS_TABLE_OFFSET + 21].copy_from_slice(&[
+            1,
+            0,
+            0,
+            0b0000_0001,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            0,
+            0,
+        ]);
+        bytes[ENDINGS_TABLE_OFFSET + 21..ENDINGS_TABLE_OFFSET + 37].copy_from_slice(&[
+            2,
+            10,
+            0,
+            0b0000_0001,
+            0x30,
+            0x01,
+            0,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            0,
+            0,
+        ]);
+
+        let rom = RomImage::from_bytes(bytes).expect("extended synthetic export rom");
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock after epoch")
+            .as_nanos();
+        let out_dir = std::env::temp_dir().join(format!("pendulum-import-campaign-{nanos}"));
+
+        let summary = export_base_pack(
+            &rom,
+            &out_dir,
+            ExportOptions {
+                allow_unverified: true,
+            },
+        )
+        .expect("export extended synthetic pack");
+
+        assert_eq!(summary.enemy_ai, 1);
+        assert_eq!(summary.eras, 1);
+        assert_eq!(summary.minigames, 2);
+        assert_eq!(summary.endings, 2);
+        assert_eq!(summary.overworld_palettes, 1);
+        assert_eq!(summary.maps, 2);
+        assert!(summary.flags >= 4);
+
+        let validation = validate_packs([&out_dir]);
+        assert_eq!(validation.error_count(), 0, "{:?}", validation.diagnostics);
+        assert_eq!(
+            validation.warning_count(),
+            0,
+            "{:?}",
+            validation.diagnostics
+        );
+
+        let db = ContentStack::mount([&out_dir])
+            .expect("mount extended pack")
+            .load_database()
+            .expect("load extended database");
+
+        assert_eq!(
+            db.characters["pc_0"].learnable_techs,
+            vec![TechLearnEntry {
+                tech_id: "tech_002".to_string(),
+                tp_required: 15,
+            }]
+        );
+        let slime = &db.enemies["enemy_000"];
+        assert_eq!(slime.ai_script.as_deref(), Some("ai_enemy_000"));
+        assert_eq!(
+            slime.elemental_affinities.get(&Element::Lightning).copied(),
+            Some(ElementAffinity::Weak)
+        );
+        assert!(db.enemy_ai.contains_key("ai_enemy_000"));
+        assert!(db.eras.contains_key("era_00"));
+        assert!(matches!(
+            db.minigames["minigame_00"].kind,
+            MinigameKind::Mode7Race(_)
+        ));
+        assert!(matches!(
+            db.minigames["minigame_01"].kind,
+            MinigameKind::TimedReflex(_)
+        ));
+        assert_eq!(db.endings.len(), 2);
+        assert!(db.flags.contains_key("rom_7f0130_b0"));
+        assert_eq!(db.maps["ow_00"].kind, MapKind::Overworld);
+        assert_eq!(db.maps["ow_00"].palette.as_deref(), Some("ow_00"));
+        assert!(db.palettes.contains_key("ow_00"));
+        assert!(db.maps["ow_00"].mode7.is_some());
+        let (_, _, ground_rgba) = pendulum_core::composite_mode7_ground_rgba(
+            &db.maps["ow_00"],
+            db.palettes.get("ow_00"),
+            0,
+            &BTreeMap::new(),
+        );
+        let (chunks, _) = ground_rgba.as_chunks::<4>();
+        let distinct_colors: BTreeSet<[u8; 4]> = chunks.iter().copied().collect();
+        assert!(distinct_colors.len() >= 2);
+
+        let mut sim = WorldSim::new(db).expect("boot extended WorldSim");
+        assert_eq!(
+            sim.resolve_ending().map(|(id, _)| id).as_deref(),
+            Some("ending_00")
+        );
+        let mut save = sim.to_save_data();
+        save.flags.insert("rom_7f0130_b0".to_string(), true);
+        sim.restore_save(&save).expect("restore ending flag");
+        assert_eq!(
+            sim.resolve_ending().map(|(id, _)| id).as_deref(),
+            Some("ending_01")
+        );
+
+        sim.enter_map("ow_00", Some("default"))
+            .expect("enter ow_00 overworld");
+        assert_eq!(sim.current_map().kind, MapKind::Overworld);
+
+        let battle = BattleState::start(
+            "enc_00",
+            &["enemy_000".to_string()],
+            BattleMode::Wait,
+            sim.party(),
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &[(48 * SUBPIXELS_PER_PIXEL, 48 * SUBPIXELS_PER_PIXEL)],
+            Direction::Down,
+            sim.current_map(),
+            sim.db(),
+        )
+        .expect("start battle with exported enemy_000");
+        assert_eq!(battle.enemies[0].ai_script.as_deref(), Some("ai_enemy_000"));
 
         let _ = fs::remove_dir_all(&out_dir);
     }

@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 
 use pendulum_schema::{
-    AoeGeometry, CharacterDef, CharacterStats, Element, EnemyDef, ItemDef, ItemKind, MultipartRole,
-    RecordEntry, RecordTable, ShopDef, TechDef, TechKind,
+    AoeGeometry, CharacterDef, CharacterStats, Element, ElementAffinity, EnemyDef, ItemDef,
+    ItemKind, MultipartRole, RecordEntry, RecordTable, ShopDef, TechDef, TechKind, TechLearnEntry,
 };
 
 use crate::export::ImportError;
@@ -33,6 +33,7 @@ const TECH_CONTROL_OFFSET: usize = 0x0C_1BEB;
 const TECH_EFFECT_OFFSET: usize = 0x0C_213F;
 const TECH_EFFECT_COUNT: usize = 85;
 const TECH_MP_OFFSET: usize = 0x0C_253B;
+const TECH_TP_OFFSET: usize = 0x0C_261A;
 const TECH_COMBO_REQS_OFFSET: usize = 0x0C_27FA;
 const TECH_MENU_GROUPS_OFFSET: usize = 0x0C_2963;
 const TECH_DESC_PTRS_OFFSET: usize = 0x0C_3A09;
@@ -73,6 +74,17 @@ pub fn extract_characters(rom: &RomImage) -> Result<RecordTable<CharacterDef>, I
             .map(|item_id| format!("item_{item_id:03}"))
             .collect();
 
+        let mut learnable_techs = Vec::new();
+        for slot in 1..8 {
+            let tp_required = rom.read_u16(TECH_TP_OFFSET + (i * 8 + slot) * 2)?;
+            if tp_required > 0 {
+                learnable_techs.push(TechLearnEntry {
+                    tech_id: format!("tech_{:03}", i * 8 + slot + 1),
+                    tp_required,
+                });
+            }
+        }
+
         records.insert(
             format!("pc_{i}"),
             RecordEntry::Value(CharacterDef {
@@ -89,7 +101,7 @@ pub fn extract_characters(rom: &RomImage) -> Result<RecordTable<CharacterDef>, I
                     magic_defense: u16::from(c[17]),
                 },
                 starting_techs: vec![format!("tech_{:03}", i * 8 + 1)],
-                learnable_techs: Vec::new(),
+                learnable_techs,
                 starting_equipment,
             }),
         );
@@ -272,6 +284,7 @@ pub fn extract_enemies(rom: &RomImage) -> Result<RecordTable<EnemyDef>, ImportEr
 
         let drop_item = non_zero_item_id(rewards[4]);
         let charm_item = non_zero_item_id(rewards[5]);
+        let elemental_affinities = decode_enemy_affinities(stats);
         let id = format!("enemy_{idx:03}");
 
         records.insert(
@@ -294,7 +307,7 @@ pub fn extract_enemies(rom: &RomImage) -> Result<RecordTable<EnemyDef>, ImportEr
                 tech_points: u16::from(rewards[6]),
                 drop_item,
                 charm_item,
-                elemental_affinities: BTreeMap::new(),
+                elemental_affinities,
                 status_immunities: Vec::new(),
                 ai_script: None,
                 multipart_group: None,
@@ -357,6 +370,33 @@ fn read_bank_0c_compressed(
 
 fn non_zero_item_id(id: u8) -> Option<String> {
     (id != 0).then(|| format!("item_{id:03}"))
+}
+
+fn decode_element_affinity(raw: u8) -> ElementAffinity {
+    match raw {
+        0xFF => ElementAffinity::Immune,
+        r if (r & 0x80) != 0 => ElementAffinity::Absorb,
+        1..=0x0F => ElementAffinity::Weak,
+        0x20..=0x7F => ElementAffinity::Resist,
+        _ => ElementAffinity::Normal,
+    }
+}
+
+fn decode_enemy_affinities(stats: &[u8]) -> BTreeMap<Element, ElementAffinity> {
+    let mapping = [
+        (16, Element::Lightning),
+        (17, Element::Shadow),
+        (18, Element::Water),
+        (19, Element::Fire),
+    ];
+    let mut affinities = BTreeMap::new();
+    for (idx, element) in mapping {
+        let affinity = decode_element_affinity(stats[idx]);
+        if affinity != ElementAffinity::Normal {
+            affinities.insert(element, affinity);
+        }
+    }
+    affinities
 }
 
 fn decode_aoe_geometry(shape: u8, radius: u8) -> AoeGeometry {
@@ -496,6 +536,8 @@ mod tests {
         bytes[TECH_TARGETING_OFFSET + 3] = 3;
 
         bytes[TECH_MP_OFFSET + 9] = 3; // pc_1 slot 1
+        bytes[TECH_TP_OFFSET + 2..TECH_TP_OFFSET + 4].copy_from_slice(&10u16.to_le_bytes());
+        bytes[TECH_TP_OFFSET + 4..TECH_TP_OFFSET + 6].copy_from_slice(&45u16.to_le_bytes());
 
         // Dual tech 57 -> group 0 (mask 0xC0 = pc_0 + pc_1), slots [1, 1, 255] => mp = 2 + 3 = 5.
         write_fixed(
@@ -529,6 +571,8 @@ mod tests {
         bytes[ENEMY_STATS_OFFSET + 13] = 6;
         bytes[ENEMY_STATS_OFFSET + 14] = 11;
         bytes[ENEMY_STATS_OFFSET + 15] = 8;
+        bytes[ENEMY_STATS_OFFSET + 16..ENEMY_STATS_OFFSET + 20]
+            .copy_from_slice(&[0x05, 0xFF, 0x28, 0x80]);
         bytes[ENEMY_REWARDS_OFFSET..ENEMY_REWARDS_OFFSET + 2].copy_from_slice(&25u16.to_le_bytes());
         bytes[ENEMY_REWARDS_OFFSET + 2..ENEMY_REWARDS_OFFSET + 4]
             .copy_from_slice(&40u16.to_le_bytes());
@@ -559,6 +603,19 @@ mod tests {
         assert_eq!(
             pc0.starting_equipment,
             vec!["item_124", "item_091", "item_001"]
+        );
+        assert_eq!(
+            pc0.learnable_techs,
+            vec![
+                TechLearnEntry {
+                    tech_id: "tech_002".to_string(),
+                    tp_required: 10,
+                },
+                TechLearnEntry {
+                    tech_id: "tech_003".to_string(),
+                    tp_required: 45,
+                },
+            ]
         );
 
         let items = extract_items(&rom, &dict).expect("items");
@@ -623,6 +680,22 @@ mod tests {
         assert_eq!(slime.tech_points, 2);
         assert_eq!(slime.drop_item.as_deref(), Some("item_189"));
         assert_eq!(slime.charm_item.as_deref(), Some("item_001"));
+        assert_eq!(
+            slime.elemental_affinities.get(&Element::Lightning).copied(),
+            Some(ElementAffinity::Weak)
+        );
+        assert_eq!(
+            slime.elemental_affinities.get(&Element::Shadow).copied(),
+            Some(ElementAffinity::Immune)
+        );
+        assert_eq!(
+            slime.elemental_affinities.get(&Element::Water).copied(),
+            Some(ElementAffinity::Resist)
+        );
+        assert_eq!(
+            slime.elemental_affinities.get(&Element::Fire).copied(),
+            Some(ElementAffinity::Absorb)
+        );
 
         let shops = extract_shops(&rom).expect("shops");
         assert_eq!(shops.0.len(), 1);

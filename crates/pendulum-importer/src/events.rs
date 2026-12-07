@@ -2,37 +2,18 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use pendulum_schema::{ActorSpawn, DialogueEntry, MapDef, RecordEntry, RecordTable};
 
+use crate::events_ops::{DecompileCtx, DecompileState, LocInfo, decompile_slice, op_len};
 use crate::export::ImportError;
 use crate::maps::{LOCATION_COUNT, LOCATION_TABLE_OFFSET};
 use crate::rom::RomImage;
 use crate::text::EVENT_PTR_TABLE_OFFSET;
 use crate::tilesets::decompress_snes_ptr;
 
+#[cfg(test)]
+use crate::events_ops::{rom_set_flag_name, rom_test_flag_name};
+
 const LOCATION_STRIDE: usize = 14;
 const OBJ_SLOT_TABLE_BYTES: usize = 32;
-const MAX_BRANCH_DEPTH: usize = 8;
-
-/// Base instruction lengths (`1..=18`) for all 256 SNES location-event opcodes.
-#[rustfmt::skip]
-const OPCODE_BASE_LENS: [u8; 256] = [
-//   0  1  2  3  4  5  6  7  8  9  A  B  C  D  E  F
-     1, 1, 3, 3, 3, 3, 3, 3, 1, 1, 2, 2, 2, 2, 2, 1, // 00..0F
-     2, 2, 5, 5, 5, 5, 5, 1, 3, 2, 3, 1, 3, 1, 2, 2, // 10..1F
-     2, 4, 4, 3, 3, 2, 2, 3, 3, 2, 1, 1, 3, 2, 2, 3, // 20..2F
-     1, 2, 1, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, // 30..3F
-     1, 1, 1, 1, 1, 1, 1, 1, 5, 5, 5, 6, 5, 5, 6, 3, // 40..4F
-     4, 3, 3, 4, 4, 2, 4, 1, 4, 4, 2, 3, 1, 3, 3, 3, // 50..5F
-     3, 3, 1, 3, 3, 3, 3, 3, 1, 3, 1, 3, 1, 1, 3, 3, // 60..6F
-     1, 2, 2, 2, 1, 2, 2, 2, 1, 1, 4, 5, 2, 2, 1, 2, // 70..7F
-     2, 2, 2, 3, 2, 1, 1, 2, 2, 2, 2, 3, 3, 5, 2, 2, // 80..8F
-     1, 1, 3, 1, 2, 2, 3, 3, 3, 3, 3, 1, 3, 2, 2, 2, // 90..9F
-     3, 3, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 1, 1, // A0..AF
-     1, 1, 1, 1, 1, 2, 2, 3, 4, 1, 1, 2, 1, 1, 1, 1, // B0..BF
-     3, 2, 2, 3, 3, 1, 1, 2, 2, 2, 2, 1, 3, 3, 1, 3, // C0..CF
-     2, 2, 3, 2, 2, 3, 2, 3, 3, 7, 1, 1, 5, 5, 5, 5, // D0..DF
-     5, 5, 5, 2, 8, 8, 5, 3, 2, 1, 2, 3, 4, 1, 1, 1, // E0..EF
-     2, 3, 1, 1, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 18, 2, // F0..FF
-];
 
 /// One decompiled `.script` source file keyed by map ID.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,49 +22,22 @@ pub struct ExtractedScript {
     pub source: String,
 }
 
+/// Optional validated record ID sets used to guard emitted script references.
+#[derive(Debug, Clone, Default)]
+pub struct EventContextTables<'a> {
+    pub valid_items: Option<&'a BTreeSet<String>>,
+    pub valid_shops: Option<&'a BTreeSet<String>>,
+    pub valid_enemies: Option<&'a BTreeSet<String>>,
+    pub valid_characters: Option<&'a BTreeSet<String>>,
+}
+
 /// Output of location-event decompilation and actor extraction.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ExtractedEvents {
     pub scripts: Vec<ExtractedScript>,
     pub npc_indices: Vec<usize>,
     pub actor_spawns: usize,
-}
-
-#[derive(Debug, Clone, Copy)]
-struct LocInfo {
-    ev_id: usize,
-    x0: usize,
-    y0: usize,
-    x1: usize,
-    y1: usize,
-    width: usize,
-    height: usize,
-}
-
-impl LocInfo {
-    fn metatile_to_tile(&self, mx: u8, my: u8) -> Option<(u16, u16)> {
-        let mx = usize::from(mx);
-        let my = usize::from(my);
-        if (self.x0..=self.x1).contains(&mx) && (self.y0..=self.y1).contains(&my) {
-            Some((((mx - self.x0) * 2) as u16, ((my - self.y0) * 2) as u16))
-        } else {
-            None
-        }
-    }
-
-    fn fixed8_to_tile(&self, x_lo: u8, x_hi: u8, y_lo: u8, y_hi: u8) -> Option<(u16, u16)> {
-        let hx = usize::from(x_hi);
-        let hy = usize::from(y_hi);
-        if (self.x0..=self.x1).contains(&hx) && (self.y0..=self.y1).contains(&hy) {
-            let tx =
-                ((hx - self.x0) * 2 + usize::from(x_lo >= 0x80)).min(self.width.saturating_sub(1));
-            let ty =
-                ((hy - self.y0) * 2 + usize::from(y_lo >= 0x80)).min(self.height.saturating_sub(1));
-            Some((tx as u16, ty as u16))
-        } else {
-            None
-        }
-    }
+    pub referenced_flags: BTreeSet<String>,
 }
 
 #[derive(Debug, Default)]
@@ -101,6 +55,16 @@ pub fn extract_location_events(
     rom: &RomImage,
     maps: &mut [MapDef],
     dialogue_tables: &BTreeMap<String, RecordTable<DialogueEntry>>,
+) -> Result<ExtractedEvents, ImportError> {
+    extract_location_events_with_context(rom, maps, dialogue_tables, &EventContextTables::default())
+}
+
+/// Decompiles location events while checking emitted shop, item, enemy, and character IDs.
+pub fn extract_location_events_with_context(
+    rom: &RomImage,
+    maps: &mut [MapDef],
+    dialogue_tables: &BTreeMap<String, RecordTable<DialogueEntry>>,
+    context: &EventContextTables<'_>,
 ) -> Result<ExtractedEvents, ImportError> {
     let valid_dialogue: BTreeMap<&str, &DialogueEntry> = dialogue_tables
         .values()
@@ -140,6 +104,7 @@ pub fn extract_location_events(
 
     let mut ev_cache: BTreeMap<usize, Option<Vec<u8>>> = BTreeMap::new();
     let mut npc_indices = BTreeSet::new();
+    let mut referenced_flags = BTreeSet::new();
     let mut scripts = Vec::new();
     let mut actor_spawns = 0usize;
 
@@ -189,14 +154,24 @@ pub fn extract_location_events(
             bounds,
             valid_dialogue: &valid_dialogue,
             valid_maps: &valid_maps,
+            valid_items: context.valid_items,
+            valid_shops: context.valid_shops,
+            valid_enemies: context.valid_enemies,
+            valid_characters: context.valid_characters,
         };
 
         let mut handler_blocks: BTreeMap<(&'static str, String), Vec<String>> = BTreeMap::new();
 
         // Map controller init handler (`obj_00`, slot `0`): safe music / string-table setup only.
         if let Some((start, end)) = fn_range(ev, &fn_starts, obj_slot(ev, 0, 0)) {
-            let mut str_table = default_str_table;
-            let body = decompile_slice(&ctx, start, end, "obj_00", &mut str_table, true, 0);
+            let mut init_state = DecompileState {
+                obj_id: "obj_00",
+                str_table: default_str_table,
+                is_init_only: true,
+                depth: 0,
+                referenced_flags: &mut referenced_flags,
+            };
+            let body = decompile_slice(&ctx, start, end, &mut init_state);
             if !body.is_empty() {
                 handler_blocks.insert(("init", map.id.clone()), body);
             }
@@ -224,16 +199,28 @@ pub fn extract_location_events(
             if f_act != f_init
                 && let Some((a_start, a_end)) = fn_range(ev, &fn_starts, f_act)
             {
-                let mut st = default_str_table;
-                act_body = decompile_slice(&ctx, a_start, a_end, &actor_id, &mut st, false, 0);
+                let mut act_state = DecompileState {
+                    obj_id: &actor_id,
+                    str_table: default_str_table,
+                    is_init_only: false,
+                    depth: 0,
+                    referenced_flags: &mut referenced_flags,
+                };
+                act_body = decompile_slice(&ctx, a_start, a_end, &mut act_state);
             }
 
             let mut touch_body = Vec::new();
             if f_touch != f_init
                 && let Some((t_start, t_end)) = fn_range(ev, &fn_starts, f_touch)
             {
-                let mut st = default_str_table;
-                touch_body = decompile_slice(&ctx, t_start, t_end, &actor_id, &mut st, false, 0);
+                let mut touch_state = DecompileState {
+                    obj_id: &actor_id,
+                    str_table: default_str_table,
+                    is_init_only: false,
+                    depth: 0,
+                    referenced_flags: &mut referenced_flags,
+                };
+                touch_body = decompile_slice(&ctx, t_start, t_end, &mut touch_state);
             }
 
             let spawn = if let Some(npc_id) = probe.npc_id {
@@ -296,14 +283,8 @@ pub fn extract_location_events(
         scripts,
         npc_indices: npc_indices.into_iter().collect(),
         actor_spawns,
+        referenced_flags,
     })
-}
-
-struct DecompileCtx<'a> {
-    ev: &'a [u8],
-    bounds: LocInfo,
-    valid_dialogue: &'a BTreeMap<&'a str, &'a DialogueEntry>,
-    valid_maps: &'a BTreeSet<String>,
 }
 
 fn obj_slot(ev: &[u8], obj_idx: usize, slot: usize) -> usize {
@@ -404,431 +385,6 @@ fn probe_object_init(ev: &[u8], start: usize, end: usize, bounds: LocInfo) -> In
     probe
 }
 
-#[allow(clippy::too_many_arguments)]
-fn decompile_slice(
-    ctx: &DecompileCtx<'_>,
-    start: usize,
-    end: usize,
-    obj_id: &str,
-    str_table: &mut Option<u32>,
-    is_init_only: bool,
-    depth: usize,
-) -> Vec<String> {
-    if depth >= MAX_BRANCH_DEPTH || start >= end {
-        return Vec::new();
-    }
-
-    let ev = ctx.ev;
-    let indent = "  ".repeat(depth + 1);
-    let mut out = Vec::new();
-    let mut pos = start;
-
-    while pos < end {
-        let op = ev[pos];
-        let ln = op_len(ev, pos, end).min(end - pos).max(1);
-
-        if op == 0x00 && depth == 0 {
-            break;
-        }
-
-        if op == 0xB8 && ln >= 4 && (0xC0..=0xFF).contains(&ev[pos + 3]) {
-            let addr = u32::from(ev[pos + 1])
-                | (u32::from(ev[pos + 2]) << 8)
-                | (u32::from(ev[pos + 3]) << 16);
-            *str_table = Some(addr);
-            pos += ln;
-            continue;
-        }
-
-        if op == 0xEA && ln >= 2 {
-            let song = ev[pos + 1];
-            if song == 0xFF {
-                out.push(format!("{indent}stop_music()"));
-            } else {
-                out.push(format!("{indent}play_music(\"track_{song:02x}\")"));
-            }
-            pos += ln;
-            continue;
-        }
-
-        if op == 0xEC && ln >= 4 {
-            let cmd = ev[pos + 1];
-            let arg1 = ev[pos + 2];
-            if cmd == 0x10 {
-                if arg1 == 0xFF {
-                    out.push(format!("{indent}stop_music()"));
-                } else {
-                    out.push(format!("{indent}play_music(\"track_{arg1:02x}\")"));
-                }
-            } else if !is_init_only && matches!(cmd, 0x18..=0x1A) {
-                out.push(format!("{indent}play_sfx(\"sfx_{arg1:02x}\")"));
-            }
-            pos += ln;
-            continue;
-        }
-
-        if is_init_only {
-            pos += ln;
-            continue;
-        }
-
-        match op {
-            0xBB | 0xC1 | 0xC2 if ln >= 2 => {
-                if let Some(tbl) = *str_table {
-                    let key = format!("dlg.{tbl:06x}.{:03}", ev[pos + 1]);
-                    if ctx.valid_dialogue.contains_key(key.as_str()) {
-                        out.push(format!("{indent}say(\"{key}\")"));
-                    }
-                }
-            }
-            0xC0 | 0xC3 | 0xC4 if ln >= 3 => {
-                if let Some(tbl) = *str_table {
-                    let key = format!("dlg.{tbl:06x}.{:03}", ev[pos + 1]);
-                    if let Some(&entry) = ctx.valid_dialogue.get(key.as_str()) {
-                        let (opt0, opt1) = extract_choice_labels(entry, ev[pos + 2]);
-                        let next = pos + ln;
-                        if next + 5 <= end && ev[next] == 0x12 && depth + 2 < MAX_BRANCH_DEPTH {
-                            let val = ev[next + 2];
-                            let cmp_op = ev[next + 3] & 0x7F;
-                            let target = next + 4 + usize::from(ev[next + 4]);
-                            if (cmp_op == 0x00 || cmp_op == 0x01)
-                                && val <= 1
-                                && target >= next + 5
-                                && target <= end
-                            {
-                                let (then_lines, else_lines, after_branch) =
-                                    decompile_two_way_branch(
-                                        ctx,
-                                        next + 5,
-                                        target,
-                                        end,
-                                        obj_id,
-                                        str_table,
-                                        depth + 2,
-                                    );
-                                if then_lines.is_empty() && else_lines.is_empty() {
-                                    out.push(format!("{indent}say(\"{key}\")"));
-                                } else {
-                                    let then_is_opt0 = (val == 0 && cmp_op == 0x00)
-                                        || (val == 1 && cmp_op == 0x01);
-                                    let (opt0_lines, opt1_lines) = if then_is_opt0 {
-                                        (then_lines, else_lines)
-                                    } else {
-                                        (else_lines, then_lines)
-                                    };
-                                    let inner_indent = "  ".repeat(depth + 2);
-                                    out.push(format!("{indent}choice(\"{key}\") {{"));
-                                    out.push(format!("{inner_indent}option(\"{opt0}\") {{"));
-                                    out.extend(opt0_lines);
-                                    out.push(format!("{inner_indent}}}"));
-                                    out.push(format!("{inner_indent}option(\"{opt1}\") {{"));
-                                    out.extend(opt1_lines);
-                                    out.push(format!("{inner_indent}}}"));
-                                    out.push(format!("{indent}}}"));
-                                }
-                                pos = after_branch;
-                                continue;
-                            }
-                        }
-                        out.push(format!("{indent}say(\"{key}\")"));
-                    }
-                }
-            }
-            0x65 | 0x66 if ln >= 3 => {
-                let flag_name = rom_set_flag_name(ev[pos + 1], ev[pos + 2]);
-                let val = op == 0x65;
-                out.push(format!("{indent}set_flag(\"{flag_name}\", {val})"));
-            }
-            0xCA if ln >= 2 => {
-                let item_id = ev[pos + 1];
-                if item_id > 0 {
-                    out.push(format!("{indent}give_item(\"item_{item_id:03}\", 1)"));
-                }
-            }
-            0xE8 if ln >= 2 => {
-                out.push(format!("{indent}play_sfx(\"sfx_{:02x}\")", ev[pos + 1]));
-            }
-            0x90 | 0x91 => {
-                let visible = op == 0x90;
-                out.push(format!(
-                    "{indent}set_actor_visible(\"{obj_id}\", {visible})"
-                ));
-            }
-            0xF0 if ln >= 2 => {
-                let ticks = (u16::from(ev[pos + 1]) * 4).clamp(8, 60);
-                out.push(format!("{indent}fade_screen(100, {ticks})"));
-            }
-            0xF2 => {
-                out.push(format!("{indent}fade_screen(0, 15)"));
-            }
-            0xF4 if ln >= 2 => {
-                if ev[pos + 1] != 0 {
-                    out.push(format!("{indent}screen_shake(3, 30)"));
-                } else {
-                    out.push(format!("{indent}screen_shake(0, 0)"));
-                }
-            }
-            0xF8 => {
-                out.push(format!("{indent}heal_party()"));
-            }
-            0x0F | 0x17 | 0x1B | 0x1D => {
-                let dir = match op {
-                    0x0F => "up",
-                    0x17 => "down",
-                    0x1B => "left",
-                    _ => "right",
-                };
-                out.push(format!("{indent}face_actor(\"{obj_id}\", \"{dir}\")"));
-            }
-            0xA6 if ln >= 2 => {
-                let dir = match ev[pos + 1] & 0x03 {
-                    0 => "up",
-                    1 => "down",
-                    2 => "left",
-                    _ => "right",
-                };
-                out.push(format!("{indent}face_actor(\"{obj_id}\", \"{dir}\")"));
-            }
-            0x96 if ln >= 3 => {
-                if let Some((tx, ty)) = ctx.bounds.metatile_to_tile(ev[pos + 1], ev[pos + 2]) {
-                    out.push(format!("{indent}move_actor(\"{obj_id}\", {tx}, {ty})"));
-                }
-            }
-            0xE7 if ln >= 3 => {
-                if let Some((tx, ty)) = ctx.bounds.metatile_to_tile(ev[pos + 1], ev[pos + 2]) {
-                    out.push(format!("{indent}camera_pan({tx}, {ty}, 30)"));
-                }
-            }
-            0xAD if ln >= 2 => {
-                let ticks = u16::from(ev[pos + 1]).clamp(1, 240);
-                out.push(format!("{indent}wait({ticks})"));
-            }
-            0xD0 | 0xD4 if ln >= 2 && ev[pos + 1] < 7 => {
-                out.push(format!("{indent}add_party(\"pc_{}\")", ev[pos + 1]));
-            }
-            0xD1 | 0xD6 if ln >= 2 && ev[pos + 1] < 7 => {
-                out.push(format!("{indent}remove_party(\"pc_{}\")", ev[pos + 1]));
-            }
-            0xDF..=0xE2 if ln >= 5 => {
-                let dst_word = u16::from_le_bytes([ev[pos + 1], ev[pos + 2]]);
-                let target_map = format!("loc_{:03}", dst_word & 0x01FF);
-                if ctx.valid_maps.contains(&target_map) {
-                    out.push(format!("{indent}warp(\"{target_map}\", \"default\")"));
-                }
-            }
-            0xCF if ln >= 3 && ev[pos + 1] > 0 => {
-                let target = pos + 2 + usize::from(ev[pos + 2]);
-                if target >= pos + 3 && target <= end {
-                    let (then_lines, else_lines, next_pos) = decompile_two_way_branch(
-                        ctx,
-                        pos + 3,
-                        target,
-                        end,
-                        obj_id,
-                        str_table,
-                        depth + 1,
-                    );
-                    emit_conditional_block(
-                        &mut out,
-                        &indent,
-                        &format!("has_item(\"item_{:03}\")", ev[pos + 1]),
-                        then_lines,
-                        else_lines,
-                    );
-                    pos = next_pos;
-                    continue;
-                }
-            }
-            0xD2 if ln >= 3 && ev[pos + 1] < 7 => {
-                let target = pos + 2 + usize::from(ev[pos + 2]);
-                if target >= pos + 3 && target <= end {
-                    let (then_lines, else_lines, next_pos) = decompile_two_way_branch(
-                        ctx,
-                        pos + 3,
-                        target,
-                        end,
-                        obj_id,
-                        str_table,
-                        depth + 1,
-                    );
-                    emit_conditional_block(
-                        &mut out,
-                        &indent,
-                        &format!("in_party(\"pc_{}\")", ev[pos + 1]),
-                        then_lines,
-                        else_lines,
-                    );
-                    pos = next_pos;
-                    continue;
-                }
-            }
-            0x16 if ln >= 5 => {
-                let var_lo = ev[pos + 1];
-                let mask = ev[pos + 2];
-                let op_flags = ev[pos + 3];
-                let rel = usize::from(ev[pos + 4]);
-                let target = pos + 4 + rel;
-
-                if (op_flags & 0x7F) == 0x06
-                    && mask.is_power_of_two()
-                    && target >= pos + 5
-                    && target <= end
-                {
-                    let (then_lines, else_lines, next_pos) = decompile_two_way_branch(
-                        ctx,
-                        pos + 5,
-                        target,
-                        end,
-                        obj_id,
-                        str_table,
-                        depth + 1,
-                    );
-                    let flag_name = rom_test_flag_name(var_lo, mask, op_flags);
-                    emit_conditional_block(
-                        &mut out,
-                        &indent,
-                        &format!("flag(\"{flag_name}\")"),
-                        then_lines,
-                        else_lines,
-                    );
-                    pos = next_pos;
-                    continue;
-                }
-            }
-            _ => {}
-        }
-
-        pos += ln;
-    }
-
-    out
-}
-
-fn sanitize_script_string(raw: &str) -> String {
-    raw.replace(['\r', '\n'], " ")
-        .replace('"', "'")
-        .trim()
-        .to_string()
-}
-
-fn extract_choice_labels(entry: &DialogueEntry, line_spec: u8) -> (String, String) {
-    let first = usize::from((line_spec >> 2) & 0x03);
-    let last = usize::from(line_spec & 0x03);
-    if first < last && last < entry.lines.len() {
-        let a = sanitize_script_string(&entry.lines[first]);
-        let b = sanitize_script_string(&entry.lines[first + 1]);
-        (
-            if a.is_empty() { "Yes".to_string() } else { a },
-            if b.is_empty() { "No".to_string() } else { b },
-        )
-    } else {
-        ("Yes".to_string(), "No".to_string())
-    }
-}
-
-fn decompile_two_way_branch(
-    ctx: &DecompileCtx<'_>,
-    branch_start: usize,
-    target: usize,
-    end: usize,
-    obj_id: &str,
-    str_table: &mut Option<u32>,
-    depth: usize,
-) -> (Vec<String>, Vec<String>, usize) {
-    let (then_end, else_range, next_pos) =
-        split_then_else_branch(ctx.ev, branch_start, target, end);
-    let mut then_st = *str_table;
-    let then_lines = decompile_slice(
-        ctx,
-        branch_start,
-        then_end,
-        obj_id,
-        &mut then_st,
-        false,
-        depth,
-    );
-    let else_lines = if let Some((es, ee)) = else_range {
-        let mut else_st = *str_table;
-        decompile_slice(ctx, es, ee, obj_id, &mut else_st, false, depth)
-    } else {
-        Vec::new()
-    };
-    *str_table = then_st;
-    (then_lines, else_lines, next_pos)
-}
-
-fn emit_conditional_block(
-    out: &mut Vec<String>,
-    indent: &str,
-    cond_expr: &str,
-    then_lines: Vec<String>,
-    else_lines: Vec<String>,
-) {
-    match (then_lines.is_empty(), else_lines.is_empty()) {
-        (false, false) => {
-            out.push(format!("{indent}if {cond_expr} {{"));
-            out.extend(then_lines);
-            out.push(format!("{indent}}} else {{"));
-            out.extend(else_lines);
-            out.push(format!("{indent}}}"));
-        }
-        (false, true) => {
-            out.push(format!("{indent}if {cond_expr} {{"));
-            out.extend(then_lines);
-            out.push(format!("{indent}}}"));
-        }
-        (true, false) => {
-            out.push(format!("{indent}if not {cond_expr} {{"));
-            out.extend(else_lines);
-            out.push(format!("{indent}}}"));
-        }
-        (true, true) => {}
-    }
-}
-
-fn split_then_else_branch(
-    ev: &[u8],
-    then_start: usize,
-    target: usize,
-    end: usize,
-) -> (usize, Option<(usize, usize)>, usize) {
-    let mut cursor = then_start;
-    let mut last_jump: Option<(usize, usize)> = None;
-    while cursor < target {
-        let op = ev[cursor];
-        let ln = op_len(ev, cursor, target).min(target - cursor).max(1);
-        if cursor + ln == target && op == 0x10 && ln == 2 {
-            let else_end = cursor + 1 + usize::from(ev[cursor + 1]);
-            if else_end > target && else_end <= end {
-                last_jump = Some((cursor, else_end));
-            }
-        }
-        cursor += ln;
-    }
-
-    match last_jump {
-        Some((jump_pos, else_end)) => (jump_pos, Some((target, else_end)), else_end),
-        None => (target, None, target),
-    }
-}
-
-fn rom_set_flag_name(b1: u8, b2: u8) -> String {
-    let off = (usize::from(b1 & 0x80) << 1) | usize::from(b2);
-    let bit = b1 & 0x07;
-    format!("rom_7f{off:04x}_b{bit}")
-}
-
-fn rom_test_flag_name(var_lo: u8, mask: u8, op_flags: u8) -> String {
-    let high = if (op_flags & 0x80) != 0 {
-        0x0100
-    } else {
-        0x0000
-    };
-    let off = high | usize::from(var_lo);
-    let bit = mask.trailing_zeros();
-    format!("rom_7f{off:04x}_b{bit}")
-}
-
 fn render_script_source(
     map_id: &str,
     handlers: &BTreeMap<(&'static str, String), Vec<String>>,
@@ -842,63 +398,6 @@ fn render_script_source(
     }
     lines.push(String::new());
     lines.join("\n")
-}
-
-fn op_len(ev: &[u8], pos: usize, end: usize) -> usize {
-    let rem = end.saturating_sub(pos);
-    if rem == 0 {
-        return 1;
-    }
-    let op = ev[pos];
-    let len = match op {
-        0x2E => {
-            if rem < 2 {
-                1
-            } else {
-                let mode = ev[pos + 1] & 0xF0;
-                if mode == 0x40 || mode == 0x50 {
-                    6
-                } else if mode == 0x80 && rem >= 5 {
-                    3 + usize::from(u16::from_le_bytes([ev[pos + 3], ev[pos + 4]]))
-                } else {
-                    2
-                }
-            }
-        }
-        0x88 => {
-            if rem < 2 {
-                1
-            } else {
-                let b1 = ev[pos + 1];
-                let mode = b1 & 0xF0;
-                if b1 == 0x20 || b1 == 0x30 {
-                    4
-                } else if mode == 0x40 || mode == 0x50 {
-                    5
-                } else if mode == 0x80 && rem >= 4 {
-                    2 + usize::from(u16::from_le_bytes([ev[pos + 2], ev[pos + 3]]))
-                } else {
-                    2
-                }
-            }
-        }
-        0x4E => {
-            if rem >= 6 {
-                4 + usize::from(u16::from_le_bytes([ev[pos + 4], ev[pos + 5]]))
-            } else {
-                6
-            }
-        }
-        0xFF => {
-            if rem >= 2 && matches!(ev[pos + 1], 0x90 | 0x97) {
-                5
-            } else {
-                2
-            }
-        }
-        other => usize::from(OPCODE_BASE_LENS[usize::from(other)]),
-    };
-    len.min(rem).max(1)
 }
 
 #[cfg(test)]
@@ -1353,5 +852,190 @@ mod tests {
         });
         assert_eq!(sim.current_map().id, "loc_001");
         assert_eq!(sim.active_music(), None);
+    }
+
+    #[test]
+    fn decompiles_economy_shop_battle_camera_and_negated_flag_opcodes() {
+        let mut rom_bytes = vec![0u8; HIROM_4MB_SIZE];
+        let loc0 = LOCATION_TABLE_OFFSET;
+        rom_bytes[loc0 + 8..loc0 + 10].copy_from_slice(&0u16.to_le_bytes());
+        rom_bytes[loc0 + 10..loc0 + 14].copy_from_slice(&[0, 0, 7, 7]);
+        let loc1 = LOCATION_TABLE_OFFSET + LOCATION_STRIDE;
+        rom_bytes[loc1 + 8..loc1 + 10].copy_from_slice(&1u16.to_le_bytes());
+
+        let n_objs = 2u8;
+        let code_base = 1 + usize::from(n_objs) * OBJ_SLOT_TABLE_BYTES;
+        let mut ev = vec![0u8; code_base];
+        ev[0] = n_objs;
+
+        let set_slot = |ev_buf: &mut [u8], obj: usize, slot: usize, abs_idx: usize| {
+            let rel = (abs_idx - 1) as u16;
+            let off = 1 + obj * OBJ_SLOT_TABLE_BYTES + slot * 2;
+            ev_buf[off..off + 2].copy_from_slice(&rel.to_le_bytes());
+        };
+
+        let o0_init = ev.len();
+        ev.extend_from_slice(&[0xB8, 0x00, 0x00, 0xF8, 0x00]);
+        let o0_idle = ev.len();
+        ev.push(0x00);
+
+        let o1_init = ev.len();
+        ev.extend_from_slice(&[0x82, 0x03, 0x8B, 2, 2, 0x00]);
+        let o1_act = ev.len();
+        ev.extend_from_slice(&[
+            0xC9, 0x01, // take_item("item_001", 1)
+            0xCD, 0x90, 0x01, // give_gold(400)
+            0xCC, 0x32, 0x00, // take_gold(50)
+            0xC8, 0x02, // open_shop("shop_02") (present in valid_shops -> kept)
+            0xC8, 0x09, // open_shop("shop_09") (missing from valid_shops -> skipped)
+            0xD3, 0x00, // set_party_leader("pc_0")
+            0xD8, 0x04, 0x01, // start_battle("enc_04_01", "enemy_004")
+            0xD8, 0x63, 0x00, // enemy_099 missing -> skipped
+            0x97, 3, 4, // move_player(6, 8)
+            0xA7, 0x01, // face_player("down")
+            0xE6, 0, 0, 0, 0, // camera_reset(30)
+            0xB5, 18, // wait(18)
+            0x15, 0x40, 0x04, 0x86, 0x04, // if not flag("rom_7f0140_b2")
+            0xCD, 0x0A, 0x00, // give_gold(10)
+            0xDC, 0x01, 0x00, 0x00, 0x00, // portal_effect(45) + warp("loc_001", "default")
+            0x00,
+        ]);
+
+        set_slot(&mut ev, 0, 0, o0_init);
+        for slot in 1..16 {
+            set_slot(&mut ev, 0, slot, o0_idle);
+        }
+        set_slot(&mut ev, 1, 0, o1_init);
+        set_slot(&mut ev, 1, 1, o1_act);
+        for slot in 2..16 {
+            set_slot(&mut ev, 1, slot, o1_init);
+        }
+
+        let lz = wrap_lzss_literals(&ev);
+        rom_bytes[0x37_0000..0x37_0000 + lz.len()].copy_from_slice(&lz);
+        rom_bytes[EVENT_PTR_TABLE_OFFSET..EVENT_PTR_TABLE_OFFSET + 3]
+            .copy_from_slice(&[0x00, 0x00, 0xF7]);
+        let rom = RomImage::from_bytes(rom_bytes).expect("synthetic rom");
+
+        let mut maps = vec![
+            make_empty_map("loc_000", 16, 16),
+            make_empty_map("loc_001", 16, 16),
+        ];
+        let valid_items = BTreeSet::from(["item_001".to_string()]);
+        let valid_shops = BTreeSet::from(["shop_02".to_string()]);
+        let valid_enemies = BTreeSet::from(["enemy_004".to_string()]);
+        let valid_characters = BTreeSet::from(["pc_0".to_string()]);
+        let ctx = EventContextTables {
+            valid_items: Some(&valid_items),
+            valid_shops: Some(&valid_shops),
+            valid_enemies: Some(&valid_enemies),
+            valid_characters: Some(&valid_characters),
+        };
+
+        let extracted =
+            extract_location_events_with_context(&rom, &mut maps, &BTreeMap::new(), &ctx)
+                .expect("extract extended events");
+        let src = &extracted.scripts[0].source;
+        assert!(src.contains("take_item(\"item_001\", 1)"), "{src}");
+        assert!(src.contains("give_gold(400)"), "{src}");
+        assert!(src.contains("take_gold(50)"), "{src}");
+        assert!(src.contains("open_shop(\"shop_02\")"), "{src}");
+        assert!(!src.contains("shop_09"), "{src}");
+        assert!(src.contains("set_party_leader(\"pc_0\")"), "{src}");
+        assert!(
+            src.contains("start_battle(\"enc_04_01\", \"enemy_004\")"),
+            "{src}"
+        );
+        assert!(!src.contains("enemy_099"), "{src}");
+        assert!(src.contains("move_player(6, 8)"), "{src}");
+        assert!(src.contains("face_player(\"down\")"), "{src}");
+        assert!(src.contains("camera_reset(30)"), "{src}");
+        assert!(src.contains("wait(18)"), "{src}");
+        assert!(src.contains("if not flag(\"rom_7f0140_b2\") {"), "{src}");
+        assert!(src.contains("portal_effect(45)"), "{src}");
+        assert!(src.contains("warp(\"loc_001\", \"default\")"), "{src}");
+        assert!(extracted.referenced_flags.contains("rom_7f0140_b2"));
+        ScriptProgram::parse(src).expect("extended decompiled script parses via core");
+    }
+
+    #[test]
+    fn skips_unsupported_conditional_branches_without_leaking_body() {
+        let mut rom_bytes = vec![0u8; HIROM_4MB_SIZE];
+        let loc0 = LOCATION_TABLE_OFFSET;
+        rom_bytes[loc0 + 8..loc0 + 10].copy_from_slice(&0u16.to_le_bytes());
+        rom_bytes[loc0 + 10..loc0 + 14].copy_from_slice(&[0, 0, 7, 7]);
+
+        let n_objs = 2u8;
+        let code_base = 1 + usize::from(n_objs) * OBJ_SLOT_TABLE_BYTES;
+        let mut ev = vec![0u8; code_base];
+        ev[0] = n_objs;
+
+        let set_slot = |ev_buf: &mut [u8], obj: usize, slot: usize, abs_idx: usize| {
+            let rel = (abs_idx - 1) as u16;
+            let off = 1 + obj * OBJ_SLOT_TABLE_BYTES + slot * 2;
+            ev_buf[off..off + 2].copy_from_slice(&rel.to_le_bytes());
+        };
+
+        let o0_init = ev.len();
+        ev.extend_from_slice(&[0xB8, 0x00, 0x00, 0xF8, 0x00]);
+        let o0_idle = ev.len();
+        ev.push(0x00);
+
+        let o1_init = ev.len();
+        ev.extend_from_slice(&[0x82, 0x03, 0x8B, 2, 2, 0x00]);
+        let o1_act = ev.len();
+        ev.extend_from_slice(&[
+            // Unsupported item_099 condition with 2-way branch (then=500g, else=600g).
+            0xCF, 0x63, 0x06, // rel_target=6 -> target=pos+8
+            0xCD, 0xF4, 0x01, // give_gold(500)
+            0x10, 0x04, // skip else (3 bytes)
+            0xCD, 0x58, 0x02, // give_gold(600)
+            // Unsupported party pc_5 condition (then=700g).
+            0xD2, 0x05, 0x04, // rel_target=4 -> target=pos+6
+            0xCD, 0xBC, 0x02, // give_gold(700)
+            // Unsupported multi-bit mask flag condition (then=800g).
+            0x16, 0x40, 0x03, 0x86, 0x04, // rel_target=4 -> target=pos+8
+            0xCD, 0x20, 0x03, // give_gold(800)
+            // Unconditional tail that MUST still decompile.
+            0xCD, 0x19, 0x00, // give_gold(25)
+            0x00,
+        ]);
+
+        set_slot(&mut ev, 0, 0, o0_init);
+        for slot in 1..16 {
+            set_slot(&mut ev, 0, slot, o0_idle);
+        }
+        set_slot(&mut ev, 1, 0, o1_init);
+        set_slot(&mut ev, 1, 1, o1_act);
+        for slot in 2..16 {
+            set_slot(&mut ev, 1, slot, o1_init);
+        }
+
+        let lz = wrap_lzss_literals(&ev);
+        rom_bytes[0x37_0000..0x37_0000 + lz.len()].copy_from_slice(&lz);
+        rom_bytes[EVENT_PTR_TABLE_OFFSET..EVENT_PTR_TABLE_OFFSET + 3]
+            .copy_from_slice(&[0x00, 0x00, 0xF7]);
+        let rom = RomImage::from_bytes(rom_bytes).expect("synthetic rom");
+
+        let mut maps = vec![make_empty_map("loc_000", 16, 16)];
+        let valid_items = BTreeSet::from(["item_001".to_string()]);
+        let valid_characters = BTreeSet::from(["pc_0".to_string()]);
+        let ctx = EventContextTables {
+            valid_items: Some(&valid_items),
+            valid_shops: None,
+            valid_enemies: None,
+            valid_characters: Some(&valid_characters),
+        };
+
+        let extracted =
+            extract_location_events_with_context(&rom, &mut maps, &BTreeMap::new(), &ctx)
+                .expect("extract events");
+        let src = &extracted.scripts[0].source;
+        assert!(src.contains("give_gold(25)"), "{src}");
+        assert!(!src.contains("give_gold(500)"), "{src}");
+        assert!(!src.contains("give_gold(600)"), "{src}");
+        assert!(!src.contains("give_gold(700)"), "{src}");
+        assert!(!src.contains("give_gold(800)"), "{src}");
+        ScriptProgram::parse(src).expect("filtered decompiled script parses via core");
     }
 }

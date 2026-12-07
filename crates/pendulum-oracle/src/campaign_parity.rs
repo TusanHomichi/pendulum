@@ -10,7 +10,15 @@ use pendulum_schema::{
     MultipartRole,
 };
 
+use crate::campaign_systems_parity::{
+    build_ending_parity_test_rom, build_enemy_ai_parity_test_rom, default_ending_resolution_cases,
+    default_enemy_ai_parity_cases, run_ending_resolution_parity, run_enemy_ai_parity,
+};
 use crate::cpu::CpuError;
+use crate::overworld_hazard_parity::{
+    build_overworld_hazard_parity_test_rom, default_overworld_hazard_cases,
+    run_overworld_hazard_parity,
+};
 use crate::parity::{
     BattleMathCase, DEFAULT_BOOT_MAX_STEPS, DEFAULT_FRAME_MAX_STEPS, ParityMismatch, ParityReport,
     ParityTolerance, SnesOracle, run_battle_math_parity,
@@ -62,11 +70,18 @@ pub struct BossPhaseCase {
 pub struct CampaignParitySummary {
     pub extended_battle_report: ParityReport,
     pub boss_phase_report: ParityReport,
+    pub ending_resolution_report: ParityReport,
+    pub enemy_ai_report: ParityReport,
+    pub overworld_hazard_report: ParityReport,
 }
 
 impl CampaignParitySummary {
     pub fn is_clean(&self) -> bool {
-        self.extended_battle_report.is_clean() && self.boss_phase_report.is_clean()
+        self.extended_battle_report.is_clean()
+            && self.boss_phase_report.is_clean()
+            && self.ending_resolution_report.is_clean()
+            && self.enemy_ai_report.is_clean()
+            && self.overworld_hazard_report.is_clean()
     }
 }
 
@@ -618,8 +633,25 @@ pub fn run_campaign_parity_self_test() -> Result<CampaignParitySummary, CpuError
     phase_oracle.boot(DEFAULT_BOOT_MAX_STEPS)?;
     let boss_phase_report = run_boss_phase_parity(&mut phase_oracle, &default_boss_phase_cases())?;
 
+    let mut ending_oracle = SnesOracle::from_hirom_bytes(build_ending_parity_test_rom());
+    ending_oracle.boot(DEFAULT_BOOT_MAX_STEPS)?;
+    let ending_resolution_report =
+        run_ending_resolution_parity(&mut ending_oracle, &default_ending_resolution_cases())?;
+
+    let mut ai_oracle = SnesOracle::from_hirom_bytes(build_enemy_ai_parity_test_rom());
+    ai_oracle.boot(DEFAULT_BOOT_MAX_STEPS)?;
+    let enemy_ai_report = run_enemy_ai_parity(&mut ai_oracle, &default_enemy_ai_parity_cases())?;
+
+    let mut ow_oracle = SnesOracle::from_hirom_bytes(build_overworld_hazard_parity_test_rom());
+    ow_oracle.boot(DEFAULT_BOOT_MAX_STEPS)?;
+    let overworld_hazard_report =
+        run_overworld_hazard_parity(&mut ow_oracle, &default_overworld_hazard_cases())?;
+
     Ok(CampaignParitySummary {
         extended_battle_report,
         boss_phase_report,
+        ending_resolution_report,
+        enemy_ai_report,
+        overworld_hazard_report,
     })
 }
