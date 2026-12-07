@@ -67,6 +67,7 @@ pub struct ExportSummary {
     pub dialogue_tables: usize,
     pub dialogue_entries: usize,
     pub location_palettes: usize,
+    pub overworld_palettes: usize,
     pub sprite_palettes: usize,
     pub tilesets: usize,
     pub fonts: usize,
@@ -84,7 +85,7 @@ impl ExportSummary {
     /// Formats a human-readable export summary for CLI output.
     pub fn format_report(&self, out_dir: &Path) -> String {
         format!(
-            "Exported base pack to {}\n  characters:        {}\n  enemies:           {}\n  enemy AI scripts:  {}\n  techs:             {}\n  items:             {}\n  shops:             {}\n  eras:              {}\n  minigames:         {}\n  endings:           {}\n  flags:             {}\n  dialogue:          {} tables ({} entries)\n  location palettes: {}\n  sprite palettes:   {}\n  tilesets:          {}\n  fonts:             {}\n  sprites:           {}\n  sprite anims:      {}\n  maps:              {}\n  exits:             {}\n  actor spawns:      {}\n  scripts:           {}\n  music tracks:      {}\n  sfx banks:         {}",
+            "Exported base pack to {}\n  characters:         {}\n  enemies:            {}\n  enemy AI scripts:   {}\n  techs:              {}\n  items:              {}\n  shops:              {}\n  eras:               {}\n  minigames:          {}\n  endings:            {}\n  flags:              {}\n  dialogue:           {} tables ({} entries)\n  location palettes:  {}\n  overworld palettes: {}\n  sprite palettes:    {}\n  tilesets:           {}\n  fonts:              {}\n  sprites:            {}\n  sprite anims:       {}\n  maps:               {}\n  exits:              {}\n  actor spawns:       {}\n  scripts:            {}\n  music tracks:       {}\n  sfx banks:          {}",
             out_dir.display(),
             self.characters,
             self.enemies,
@@ -99,6 +100,7 @@ impl ExportSummary {
             self.dialogue_tables,
             self.dialogue_entries,
             self.location_palettes,
+            self.overworld_palettes,
             self.sprite_palettes,
             self.tilesets,
             self.fonts,
@@ -227,7 +229,11 @@ pub fn export_base_pack(
         write_json(&dialogue_dir.join(format!("{stem}.json")), table)?;
     }
 
-    for palette in location_palettes.iter().chain(sprite_palettes.iter()) {
+    for palette in location_palettes
+        .iter()
+        .chain(sprite_palettes.iter())
+        .chain(overworld.palettes.iter())
+    {
         write_json(&palettes_dir.join(format!("{}.json", palette.id)), palette)?;
     }
 
@@ -327,6 +333,7 @@ pub fn export_base_pack(
         dialogue_tables: dialogue_tables.len(),
         dialogue_entries,
         location_palettes: location_palettes.len(),
+        overworld_palettes: overworld.palettes.len(),
         sprite_palettes: sprite_palettes.len(),
         tilesets: tilesets.len(),
         fonts: 1,
@@ -650,6 +657,7 @@ mod tests {
         assert_eq!(summary.dialogue_tables, 1);
         assert_eq!(summary.dialogue_entries, 2);
         assert_eq!(summary.location_palettes, 88);
+        assert_eq!(summary.overworld_palettes, 0);
         assert_eq!(summary.sprite_palettes, 256);
         assert_eq!(summary.tilesets, 2);
         assert_eq!(summary.fonts, 1);
@@ -859,9 +867,13 @@ mod tests {
         ];
         bytes[0x0C_9800..0x0C_9800 + ai_stream.len()].copy_from_slice(&ai_stream);
 
-        // Mode 7 overworld ow_00 (12x10, spawn 3,4) + exit to loc_000.
+        // Mode 7 overworld ow_00 (12x10, spawn 3,4) with mixed border/interior tiles + exit to loc_000.
         let mut ow_payload = vec![12u8, 10u8, 3u8, 4u8];
-        ow_payload.extend(std::iter::repeat_n(0x01u8, 12 * 10));
+        for y in 0..10u8 {
+            for x in 0..12u8 {
+                ow_payload.push(if x == 0 || y == 0 { 0x82 } else { 0x01 });
+            }
+        }
         let ow_lz = wrap_lzss_literals(&ow_payload);
         bytes[0x3F_1000..0x3F_1000 + ow_lz.len()].copy_from_slice(&ow_lz);
         bytes[OVERWORLD_PTRS_OFFSET..OVERWORLD_PTRS_OFFSET + 3]
@@ -935,6 +947,7 @@ mod tests {
         assert_eq!(summary.eras, 1);
         assert_eq!(summary.minigames, 2);
         assert_eq!(summary.endings, 2);
+        assert_eq!(summary.overworld_palettes, 1);
         assert_eq!(summary.maps, 2);
         assert!(summary.flags >= 4);
 
@@ -978,7 +991,18 @@ mod tests {
         assert_eq!(db.endings.len(), 2);
         assert!(db.flags.contains_key("rom_7f0130_b0"));
         assert_eq!(db.maps["ow_00"].kind, MapKind::Overworld);
+        assert_eq!(db.maps["ow_00"].palette.as_deref(), Some("ow_00"));
+        assert!(db.palettes.contains_key("ow_00"));
         assert!(db.maps["ow_00"].mode7.is_some());
+        let (_, _, ground_rgba) = pendulum_core::composite_mode7_ground_rgba(
+            &db.maps["ow_00"],
+            db.palettes.get("ow_00"),
+            0,
+            &BTreeMap::new(),
+        );
+        let (chunks, _) = ground_rgba.as_chunks::<4>();
+        let distinct_colors: BTreeSet<[u8; 4]> = chunks.iter().copied().collect();
+        assert!(distinct_colors.len() >= 2);
 
         let mut sim = WorldSim::new(db).expect("boot extended WorldSim");
         assert_eq!(

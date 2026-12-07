@@ -19,8 +19,8 @@ pub use audio::{
 };
 pub use campaign::{
     ENDINGS_TABLE_OFFSET, ExtractedCampaignTables, ExtractedOverworld, MINIGAME_TABLE_OFFSET,
-    OVERWORLD_EXITS_OFFSET, OVERWORLD_MAP_COUNT, OVERWORLD_PTRS_OFFSET, extract_campaign_tables,
-    extract_overworld_and_eras,
+    OVERWORLD_EXITS_OFFSET, OVERWORLD_MAP_COUNT, OVERWORLD_PALETTES_OFFSET, OVERWORLD_PTRS_OFFSET,
+    extract_campaign_tables, extract_overworld_and_eras,
 };
 pub use enemy_ai::{ENEMY_AI_PTRS_OFFSET, extract_enemy_ai};
 pub use events::{

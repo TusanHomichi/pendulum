@@ -2,11 +2,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use pendulum_schema::{
     BlendMode, EndingDef, EraDef, FlagDef, LandingZone, MapDef, MapExit, MapKind, MapLayer,
-    MapSpawn, MinigameDef, MinigameKind, Mode7Config, Mode7RaceConfig, RecordEntry, RecordTable,
-    TileCell, TimedReflexConfig,
+    MapSpawn, MinigameDef, MinigameKind, Mode7Config, Mode7RaceConfig, PaletteDef, RecordEntry,
+    RecordTable, Rgba8, TileCell, TimedReflexConfig,
 };
 
 use crate::export::ImportError;
+use crate::graphics::decode_palette_bgr555;
 use crate::rom::RomImage;
 use crate::tilesets::decompress_snes_ptr;
 
@@ -16,6 +17,8 @@ pub const OVERWORLD_MAP_COUNT: usize = 8;
 pub const OVERWORLD_PTRS_OFFSET: usize = 0x3F_0000;
 /// Bank `$3F` table of overworld exits (`8` maps × `8` exits × `8` bytes).
 pub const OVERWORLD_EXITS_OFFSET: usize = 0x3F_0100;
+/// Bank `$3F` table of 16-color BGR555 overworld palettes (`8` maps × `32` bytes).
+pub const OVERWORLD_PALETTES_OFFSET: usize = 0x3F_0300;
 /// Bank `$3F` minigame definition table (`b"PMNG"` + `count` + 16-byte records).
 pub const MINIGAME_TABLE_OFFSET: usize = 0x3F_0800;
 /// Bank `$3F` branching ending definition table (`b"PEND"` + `count` + 16-byte records).
@@ -26,11 +29,111 @@ const MAX_OVERWORLD_DIM: usize = 128;
 const OVERWORLD_EXITS_PER_MAP: usize = 8;
 const MAX_CAMPAIGN_RECORDS: usize = 16;
 
-/// Extracted Mode 7 overworld maps paired with `data/eras.json` definitions.
+const DEFAULT_OVERWORLD_PALETTE: [Rgba8; 16] = [
+    Rgba8 {
+        r: 22,
+        g: 54,
+        b: 122,
+        a: 255,
+    },
+    Rgba8 {
+        r: 62,
+        g: 134,
+        b: 68,
+        a: 255,
+    },
+    Rgba8 {
+        r: 112,
+        g: 98,
+        b: 92,
+        a: 255,
+    },
+    Rgba8 {
+        r: 38,
+        g: 96,
+        b: 52,
+        a: 255,
+    },
+    Rgba8 {
+        r: 196,
+        g: 172,
+        b: 116,
+        a: 255,
+    },
+    Rgba8 {
+        r: 44,
+        g: 108,
+        b: 178,
+        a: 255,
+    },
+    Rgba8 {
+        r: 164,
+        g: 148,
+        b: 118,
+        a: 255,
+    },
+    Rgba8 {
+        r: 218,
+        g: 172,
+        b: 76,
+        a: 255,
+    },
+    Rgba8 {
+        r: 216,
+        g: 224,
+        b: 234,
+        a: 255,
+    },
+    Rgba8 {
+        r: 74,
+        g: 148,
+        b: 212,
+        a: 255,
+    },
+    Rgba8 {
+        r: 152,
+        g: 112,
+        b: 74,
+        a: 255,
+    },
+    Rgba8 {
+        r: 92,
+        g: 78,
+        b: 110,
+        a: 255,
+    },
+    Rgba8 {
+        r: 78,
+        g: 114,
+        b: 86,
+        a: 255,
+    },
+    Rgba8 {
+        r: 192,
+        g: 76,
+        b: 52,
+        a: 255,
+    },
+    Rgba8 {
+        r: 136,
+        g: 156,
+        b: 92,
+        a: 255,
+    },
+    Rgba8 {
+        r: 184,
+        g: 150,
+        b: 102,
+        a: 255,
+    },
+];
+
+/// Extracted Mode 7 overworld maps paired with `data/eras.json` definitions and terrain palettes.
 #[derive(Debug, Clone, Default)]
 pub struct ExtractedOverworld {
     pub maps: Vec<MapDef>,
     pub eras: RecordTable<EraDef>,
+    pub palettes: Vec<PaletteDef>,
 }
 
 /// Extracted `data/minigames.json`, `data/endings.json`, and `data/flags.json` tables.
@@ -49,6 +152,7 @@ pub fn extract_overworld_and_eras(
 ) -> Result<ExtractedOverworld, ImportError> {
     let mut maps = Vec::new();
     let mut eras = BTreeMap::new();
+    let mut palettes = Vec::new();
 
     for idx in 0..OVERWORLD_MAP_COUNT {
         let ptr = rom.read_u24(OVERWORLD_PTRS_OFFSET + idx * 3)?;
@@ -117,6 +221,21 @@ pub fn extract_overworld_and_eras(
         let era_id = format!("era_{idx:02}");
         let lz_w = (width - spawn_x).clamp(1, 2);
         let lz_h = (height - spawn_y).clamp(1, 2);
+        let raw_pal = rom.slice(OVERWORLD_PALETTES_OFFSET + idx * 32, 32)?;
+        let base_colors = if raw_pal.iter().any(|&b| b != 0) {
+            decode_palette_bgr555(raw_pal, false)
+        } else {
+            DEFAULT_OVERWORLD_PALETTE.to_vec()
+        };
+        let mut colors = Vec::with_capacity(128);
+        for _ in 0..8 {
+            colors.extend_from_slice(&base_colors);
+        }
+        palettes.push(PaletteDef {
+            id: map_id.clone(),
+            colors,
+            cycles: Vec::new(),
+        });
 
         maps.push(MapDef {
             id: map_id.clone(),
@@ -142,7 +261,7 @@ pub fn extract_overworld_and_eras(
             wind_hazard: None,
             hdma: None,
             tileset: None,
-            palette: None,
+            palette: Some(map_id.clone()),
             music: None,
             script: None,
             tile_animations: Vec::new(),
@@ -183,6 +302,7 @@ pub fn extract_overworld_and_eras(
     Ok(ExtractedOverworld {
         maps,
         eras: RecordTable(eras),
+        palettes,
     })
 }
 
@@ -424,6 +544,12 @@ mod tests {
         bytes[OVERWORLD_PTRS_OFFSET..OVERWORLD_PTRS_OFFSET + 3]
             .copy_from_slice(&[0x00, 0x10, 0xFF]);
 
+        // Custom BGR555 overworld palette colors for indices 1 (green) and 2 (red).
+        bytes[OVERWORLD_PALETTES_OFFSET + 2..OVERWORLD_PALETTES_OFFSET + 4]
+            .copy_from_slice(&0x03E0u16.to_le_bytes());
+        bytes[OVERWORLD_PALETTES_OFFSET + 4..OVERWORLD_PALETTES_OFFSET + 6]
+            .copy_from_slice(&0x001Fu16.to_le_bytes());
+
         // Overworld exit 0 -> (5, 5) -> loc_000.
         bytes[OVERWORLD_EXITS_OFFSET..OVERWORLD_EXITS_OFFSET + 8]
             .copy_from_slice(&[5, 0, 5, 0, 0, 0, 1, 0]);
@@ -492,7 +618,23 @@ mod tests {
         assert_eq!(ow.maps[0].exits.len(), 1);
         assert_eq!(ow.maps[0].exits[0].target_map, "loc_000");
         assert!(ow.maps[0].mode7.as_ref().expect("mode7").wrap_edges);
+        assert_eq!(ow.maps[0].palette.as_deref(), Some("ow_00"));
+        assert_eq!(ow.palettes.len(), 1);
+        assert_eq!(ow.palettes[0].id, "ow_00");
         assert_eq!(ow.eras.0.len(), 1);
+        let ow_pal = ow.maps[0]
+            .palette
+            .as_deref()
+            .and_then(|pid| ow.palettes.iter().find(|p| p.id == pid));
+        let (_, _, ground_rgba) =
+            pendulum_core::composite_mode7_ground_rgba(&ow.maps[0], ow_pal, 0, &BTreeMap::new());
+        let (chunks, _) = ground_rgba.as_chunks::<4>();
+        let distinct_colors: BTreeSet<[u8; 4]> = chunks.iter().copied().collect();
+        assert!(
+            distinct_colors.len() >= 2,
+            "expected distinct rendered terrain colors, got {}",
+            distinct_colors.len()
+        );
 
         let campaign = extract_campaign_tables(
             &rom,
