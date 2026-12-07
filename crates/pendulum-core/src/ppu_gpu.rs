@@ -26,11 +26,7 @@ pub fn rasterize_map_planes_for_gpu(
         return rasterize_map_planes(map, None, tick, tilesets);
     };
     let cycled_palette = eval_cycled_palette(pal, tick);
-    let pal_all_opaque = pal
-        .colors
-        .iter()
-        .enumerate()
-        .all(|(i, c)| i == 0 || c.a == 255);
+    let pal_all_opaque = palette_non_zero_indices_always_opaque(pal);
 
     let mut ordered_layers: Vec<(usize, &MapLayer)> = map.layers.iter().enumerate().collect();
     ordered_layers.sort_by_key(|(idx, layer)| (layer.z_order, *idx));
@@ -309,6 +305,20 @@ impl GpuLaneBuilder {
             )
             .collect()
     }
+}
+
+fn palette_non_zero_indices_always_opaque(pal: &PaletteDef) -> bool {
+    if pal.colors.iter().skip(1).any(|c| c.a < 255) {
+        return false;
+    }
+    let index_zero_translucent = pal.colors.first().is_some_and(|c| c.a < 255);
+    !(index_zero_translucent
+        && pal.cycles.iter().any(|cycle| {
+            cycle.interval_ticks > 0
+                && cycle.start_index == 0
+                && cycle.end_index > 0
+                && usize::from(cycle.end_index) < pal.colors.len()
+        }))
 }
 
 fn has_visible_indexed_pixels(buf: &[u8]) -> bool {

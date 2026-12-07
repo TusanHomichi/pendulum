@@ -1,4 +1,5 @@
 use std::fs;
+use std::path::PathBuf;
 
 use bevy::prelude::*;
 use bevy::text::{FontCx, FontSmoothing, FontSource};
@@ -122,38 +123,49 @@ fn load_pack_font_override(
     candidates: &[&str],
     fonts: &mut Assets<Font>,
 ) -> Option<Handle<Font>> {
-    for rel_path in candidates {
-        let Some(path) = stack.resolve_file(rel_path) else {
-            continue;
-        };
-        let bytes = match fs::read(&path) {
-            Ok(bytes) => bytes,
-            Err(err) => {
-                warn!("failed to read pack font {}: {err}", path.display());
+    resolve_pack_font_override(stack, candidates, fonts).map(|(_, handle)| handle)
+}
+
+fn resolve_pack_font_override(
+    stack: &ContentStack,
+    candidates: &[&str],
+    fonts: &mut Assets<Font>,
+) -> Option<(PathBuf, Handle<Font>)> {
+    for pack in stack.packs().iter().rev() {
+        for rel_path in candidates {
+            let path = pack.root.join(rel_path);
+            if !path.is_file() {
                 continue;
             }
-        };
-        if !has_sfnt_magic(&bytes) {
-            warn!(
-                "ignoring pack font {} without a valid TTF/OTF header",
-                path.display()
-            );
-            continue;
+            let bytes = match fs::read(&path) {
+                Ok(bytes) => bytes,
+                Err(err) => {
+                    warn!("failed to read pack font {}: {err}", path.display());
+                    continue;
+                }
+            };
+            if !has_sfnt_magic(&bytes) {
+                warn!(
+                    "ignoring pack font {} without a valid TTF/OTF header",
+                    path.display()
+                );
+                continue;
+            }
+            let font = Font::from_bytes(bytes);
+            let mut probe_cx = FontCx::default();
+            if probe_cx
+                .collection
+                .register_fonts(font.data.clone(), None)
+                .is_empty()
+            {
+                warn!(
+                    "ignoring corrupt or empty pack font {}; keeping fallback",
+                    path.display()
+                );
+                continue;
+            }
+            return Some((path, fonts.add(font)));
         }
-        let font = Font::from_bytes(bytes);
-        let mut probe_cx = FontCx::default();
-        if probe_cx
-            .collection
-            .register_fonts(font.data.clone(), None)
-            .is_empty()
-        {
-            warn!(
-                "ignoring corrupt or empty pack font {}; keeping fallback",
-                path.display()
-            );
-            continue;
-        }
-        return Some(fonts.add(font));
     }
     None
 }
@@ -287,5 +299,47 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn higher_priority_pack_otf_overrides_lower_priority_pack_ttf() {
+        let root = temp_dir("priority");
+        let low_dir = root.join("low");
+        let high_dir = root.join("high");
+        fs::create_dir_all(low_dir.join("assets/fonts")).expect("create low fonts");
+        fs::create_dir_all(high_dir.join("assets/fonts")).expect("create high fonts");
+
+        fs::write(
+            low_dir.join("pack.json"),
+            r#"{"id":"low-font","name":"Low Font","version":"0.1.0","author":"Test"}"#,
+        )
+        .expect("write low manifest");
+        fs::write(
+            high_dir.join("pack.json"),
+            r#"{"id":"high-font","name":"High Font","version":"0.1.0","author":"Test"}"#,
+        )
+        .expect("write high manifest");
+
+        let sandbox = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packs/sandbox");
+        let valid_ttf = build_classic_pixel_ttf();
+        fs::write(low_dir.join("assets/fonts/pixel.ttf"), &valid_ttf).expect("write low ttf");
+        fs::write(high_dir.join("assets/fonts/pixel.otf"), &valid_ttf).expect("write high otf");
+
+        let stack = ContentStack::mount([&sandbox, &low_dir, &high_dir]).expect("mount stack");
+        let mut fonts = Assets::<Font>::default();
+        let (chosen_path, _) =
+            resolve_pack_font_override(&stack, PIXEL_FONT_CANDIDATES, &mut fonts)
+                .expect("must resolve override");
+        assert_eq!(chosen_path, high_dir.join("assets/fonts/pixel.otf"));
+
+        // Corrupt higher-priority .otf falls back to lower-priority .ttf safely.
+        fs::write(high_dir.join("assets/fonts/pixel.otf"), b"OTTOcorrupt0")
+            .expect("corrupt high otf");
+        let (fallback_path, _) =
+            resolve_pack_font_override(&stack, PIXEL_FONT_CANDIDATES, &mut fonts)
+                .expect("must fall back to lower-priority ttf");
+        assert_eq!(fallback_path, low_dir.join("assets/fonts/pixel.ttf"));
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

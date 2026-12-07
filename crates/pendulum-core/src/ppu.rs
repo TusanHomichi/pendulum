@@ -1541,4 +1541,76 @@ mod tests {
         assert_eq!(&rgba0[0].pixels[0..4], &[20, 40, 200, 255]);
         assert_eq!(&rgba10[0].pixels[0..4], &[80, 180, 240, 255]);
     }
+
+    #[test]
+    fn gpu_rasterizer_keeps_indexed_layers_separate_when_cycle_rotates_transparent_index_zero() {
+        use pendulum_schema::PaletteCycle;
+
+        let mut pal = PaletteDef {
+            id: "idx0_cycle".to_string(),
+            colors: vec![
+                rgba(0, 0, 0, 0),
+                rgba(40, 80, 120, 255),
+                rgba(200, 220, 40, 255),
+            ],
+            cycles: vec![PaletteCycle {
+                start_index: 0,
+                end_index: 2,
+                interval_ticks: 6,
+                reverse: false,
+            }],
+        };
+
+        let make_layer = |name: &str, z_order: i16, tile: u16| MapLayer {
+            name: name.to_string(),
+            z_order,
+            tileset: None,
+            blend: BlendMode::Normal,
+            opacity: 1.0,
+            parallax_x: 1.0,
+            parallax_y: 1.0,
+            tiles: vec![TileCell {
+                tile,
+                ..TileCell::default()
+            }],
+        };
+
+        let map = MapDef {
+            id: "idx0_merge".to_string(),
+            name: "Index 0 Cycle".to_string(),
+            width: 1,
+            height: 1,
+            tile_size: 4,
+            kind: MapKind::Interior,
+            era: None,
+            mode7: None,
+            wind_hazard: None,
+            hdma: None,
+            tileset: None,
+            palette: Some("idx0_cycle".to_string()),
+            music: None,
+            script: None,
+            tile_animations: Vec::new(),
+            layers: vec![make_layer("lower", 0, 1), make_layer("upper", 10, 2)],
+            collision: vec![false],
+            spawns: Vec::new(),
+            exits: Vec::new(),
+            actors: Vec::new(),
+        };
+
+        let separate = crate::rasterize_map_planes_for_gpu(&map, Some(&pal), 0, &BTreeMap::new());
+        assert_eq!(
+            separate.len(),
+            2,
+            "layers must stay separate when a palette cycle can rotate transparent index 0 into upper indices"
+        );
+        assert_eq!(&separate[0].pixels[0..4], &[1, 0, 0, 255]);
+        assert_eq!(&separate[1].pixels[0..4], &[2, 0, 0, 255]);
+
+        // Without an index-0 cycle (and all non-zero indices opaque), normal layers still merge cleanly.
+        pal.cycles.clear();
+        let merged = crate::rasterize_map_planes_for_gpu(&map, Some(&pal), 0, &BTreeMap::new());
+        assert_eq!(merged.len(), 1);
+        assert_eq!(&merged[0].pixels[0..4], &[2, 0, 0, 255]);
+    }
 }
