@@ -5,8 +5,8 @@ use pendulum_schema::{FontStyle, InputBindings};
 
 use crate::hot_reload::DevHotReloadState;
 use crate::input_map::{
-    RebindAction, action_primary_label, cancel_hint_label, confirm_hint_label, menu_hint_label,
-    settings_close_hint_label, settings_just_pressed,
+    GamepadInputState, RebindAction, action_primary_label, cancel_hint_label, confirm_hint_label,
+    menu_hint_label, resolve_effective_glyphs, settings_close_hint_label, settings_just_pressed,
 };
 use crate::launcher::{LauncherInputSet, LauncherState};
 use crate::menu_state::FieldMenuState;
@@ -223,6 +223,7 @@ fn setup_ui(mut commands: Commands) {
 
 pub(crate) fn handle_settings_input(
     keys: Res<ButtonInput<KeyCode>>,
+    gamepad: Option<Res<GamepadInputState>>,
     launcher: Res<LauncherState>,
     mod_manager: Option<Res<ModManagerState>>,
     mut menu: ResMut<FieldMenuState>,
@@ -234,11 +235,13 @@ pub(crate) fn handle_settings_input(
     {
         return;
     }
+    let gp = gamepad.as_deref();
 
     if settings.menu_open && settings.awaiting_rebind.is_some() {
-        if keys.just_pressed(KeyCode::F1) {
+        if keys.just_pressed(KeyCode::F1) || gp.is_some_and(|g| g.cancel || g.settings) {
             settings.awaiting_rebind = None;
             settings.status_note = Some("Rebind cancelled.".to_string());
+            menu.mark_world_input_locked();
             return;
         }
         if let Some(pressed) = keys.get_just_pressed().copied().next() {
@@ -248,37 +251,54 @@ pub(crate) fn handle_settings_input(
         return;
     }
 
-    if settings_just_pressed(&keys, &settings.settings.input) {
+    if settings_just_pressed(&keys, &settings.settings.input)
+        || gp.is_some_and(|g| g.settings)
+        || (settings.menu_open && gp.is_some_and(|g| g.cancel))
+    {
         settings.menu_open = !settings.menu_open;
         if !settings.menu_open {
             settings.awaiting_rebind = None;
             settings.save_if_dirty();
         }
+        menu.mark_world_input_locked();
         return;
     }
 
     if !settings.menu_open {
         return;
     }
+    menu.mark_world_input_locked();
 
-    if keys.just_pressed(KeyCode::ArrowUp) || keys.just_pressed(KeyCode::KeyW) {
+    if keys.just_pressed(KeyCode::ArrowUp)
+        || keys.just_pressed(KeyCode::KeyW)
+        || gp.is_some_and(|g| g.nav_up)
+    {
         settings.move_selection(-1);
-    } else if keys.just_pressed(KeyCode::ArrowDown) || keys.just_pressed(KeyCode::KeyS) {
+    } else if keys.just_pressed(KeyCode::ArrowDown)
+        || keys.just_pressed(KeyCode::KeyS)
+        || gp.is_some_and(|g| g.nav_down)
+    {
         settings.move_selection(1);
-    } else if keys.just_pressed(KeyCode::KeyR) {
+    } else if keys.just_pressed(KeyCode::KeyR) || gp.is_some_and(|g| g.rescan) {
         settings.reset_keybinds();
         settings.save_if_dirty();
     } else if settings.selected_rebind_action().is_some()
-        && (keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::Space))
+        && (keys.just_pressed(KeyCode::Enter)
+            || keys.just_pressed(KeyCode::Space)
+            || gp.is_some_and(|g| g.confirm))
     {
         settings.begin_rebind();
-    } else if keys.just_pressed(KeyCode::ArrowLeft) || keys.just_pressed(KeyCode::KeyA) {
+    } else if keys.just_pressed(KeyCode::ArrowLeft)
+        || keys.just_pressed(KeyCode::KeyA)
+        || gp.is_some_and(|g| g.nav_left)
+    {
         settings.adjust_selected(-1);
         settings.save_if_dirty();
     } else if keys.just_pressed(KeyCode::ArrowRight)
         || keys.just_pressed(KeyCode::KeyD)
         || keys.just_pressed(KeyCode::Enter)
         || keys.just_pressed(KeyCode::Space)
+        || gp.is_some_and(|g| g.nav_right || g.confirm)
     {
         settings.adjust_selected(1);
         settings.save_if_dirty();
@@ -423,6 +443,7 @@ type DialogueBodyQuery<'w, 's> = Query<
 fn sync_dialogue_panel(
     sim_res: Res<SimResource>,
     settings: Res<SettingsState>,
+    gamepad: Option<Res<GamepadInputState>>,
     mut dialogue_reveal: Option<ResMut<DialogueRevealState>>,
     mut panel_q: Query<&mut Visibility, With<DialoguePanel>>,
     mut speaker_q: DialogueSpeakerQuery,
@@ -431,7 +452,11 @@ fn sync_dialogue_panel(
     let Ok(mut vis) = panel_q.single_mut() else {
         return;
     };
-    let confirm_label = settings.settings.input.glyphs.label();
+    let confirm_label = resolve_effective_glyphs(
+        settings.settings.input.glyphs,
+        gamepad.as_ref().and_then(|g| g.detected_glyphs),
+    )
+    .label();
     let (speaker, body) = if let Some(choice) = sim_res.sim.active_choice() {
         if let Some(reveal) = dialogue_reveal.as_deref_mut() {
             reveal.clear();
