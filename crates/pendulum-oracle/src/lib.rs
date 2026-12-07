@@ -1,7 +1,9 @@
 pub mod bus;
 pub mod campaign_parity;
+pub mod campaign_systems_parity;
 pub mod cpu;
 pub mod memory_map;
+pub mod overworld_hazard_parity;
 pub mod parity;
 pub mod synth;
 
@@ -14,9 +16,18 @@ pub use campaign_parity::{
     default_boss_phase_cases, extended_battle_math_cases, run_boss_phase_parity,
     run_campaign_parity_self_test,
 };
+pub use campaign_systems_parity::{
+    EndingResolutionCase, EnemyAiParityCase, build_ending_parity_test_rom,
+    build_enemy_ai_parity_test_rom, default_ending_resolution_cases, default_enemy_ai_parity_cases,
+    run_ending_resolution_parity, run_enemy_ai_parity,
+};
 pub use cpu::{Cpu65816, CpuError};
 pub use memory_map::{
     BattleMathMemoryMap, FlagBinding, OracleMemoryMap, input_frame_to_snes_joypad,
+};
+pub use overworld_hazard_parity::{
+    OverworldHazardCase, build_overworld_hazard_parity_test_rom, default_overworld_hazard_cases,
+    run_overworld_hazard_parity,
 };
 pub use parity::{
     BattleMathCase, DEFAULT_BOOT_MAX_STEPS, DEFAULT_FRAME_MAX_STEPS, NTSC_FRAME_MASTER_CLOCKS,
@@ -575,6 +586,27 @@ mod tests {
         );
         assert_eq!(summary.boss_phase_report.frames_checked, 10);
         assert_eq!(summary.boss_phase_report.checks_passed, 10);
+        assert!(
+            summary.ending_resolution_report.is_clean(),
+            "{}",
+            summary.ending_resolution_report.format_summary()
+        );
+        assert_eq!(summary.ending_resolution_report.frames_checked, 8);
+        assert_eq!(summary.ending_resolution_report.checks_passed, 8);
+        assert!(
+            summary.enemy_ai_report.is_clean(),
+            "{}",
+            summary.enemy_ai_report.format_summary()
+        );
+        assert_eq!(summary.enemy_ai_report.frames_checked, 8);
+        assert_eq!(summary.enemy_ai_report.checks_passed, 8);
+        assert!(
+            summary.overworld_hazard_report.is_clean(),
+            "{}",
+            summary.overworld_hazard_report.format_summary()
+        );
+        assert_eq!(summary.overworld_hazard_report.frames_checked, 7);
+        assert_eq!(summary.overworld_hazard_report.checks_passed, 7);
     }
 
     #[test]
@@ -593,6 +625,54 @@ mod tests {
                 oracle_kind: 0,
                 core_kind: 1
             }] if case_label == "on_defeat_at_zero_hp"
+        ));
+    }
+
+    #[test]
+    fn ending_resolution_parity_detects_forced_divergence() {
+        let mut broken = SnesOracle::from_hirom_bytes(build_world_parity_test_rom());
+        broken.boot(DEFAULT_BOOT_MAX_STEPS).expect("boot");
+        let cases = vec![default_ending_resolution_cases()[0].clone()];
+        let report = run_ending_resolution_parity(&mut broken, &cases).expect("run ending parity");
+        assert!(!report.is_clean());
+        assert!(matches!(
+            report.mismatches.as_slice(),
+            [ParityMismatch::BattleOutcome {
+                case_label,
+                oracle_kind: 0,
+                core_kind: 4
+            }] if case_label == "ending_fallback_clean_run"
+        ));
+    }
+
+    #[test]
+    fn enemy_ai_parity_detects_forced_divergence() {
+        let mut broken = SnesOracle::from_hirom_bytes(build_world_parity_test_rom());
+        broken.boot(DEFAULT_BOOT_MAX_STEPS).expect("boot");
+        let cases = vec![default_enemy_ai_parity_cases()[2].clone()];
+        let report = run_enemy_ai_parity(&mut broken, &cases).expect("run ai parity");
+        assert!(!report.is_clean());
+        assert!(matches!(
+            report.mismatches.as_slice(),
+            [ParityMismatch::BattleOutcome {
+                case_label,
+                oracle_kind: 0,
+                core_kind: 1
+            }] if case_label == "turn_hp_below_50_strict_fires"
+        ));
+    }
+
+    #[test]
+    fn overworld_hazard_parity_detects_forced_divergence() {
+        let mut broken = SnesOracle::from_hirom_bytes(build_world_parity_test_rom());
+        broken.boot(DEFAULT_BOOT_MAX_STEPS).expect("boot");
+        let cases = vec![default_overworld_hazard_cases()[0].clone()];
+        let report =
+            run_overworld_hazard_parity(&mut broken, &cases).expect("run overworld parity");
+        assert!(!report.is_clean());
+        assert!(matches!(
+            report.mismatches.as_slice(),
+            [ParityMismatch::PlayerPosition { .. }]
         ));
     }
 }

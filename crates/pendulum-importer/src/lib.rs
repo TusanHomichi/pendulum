@@ -1,5 +1,8 @@
 pub mod audio;
+pub mod campaign;
+pub mod enemy_ai;
 pub mod events;
+mod events_ops;
 pub mod export;
 pub mod graphics;
 pub mod lzss;
@@ -14,7 +17,16 @@ pub use audio::{
     ExtractedAudio, ExtractedSfxData, ExtractedSpcTrack, SPC_FILE_SIZE, SfxBankRecord,
     SfxBanksManifest, SfxSampleEntry, extract_audio,
 };
-pub use events::{ExtractedEvents, ExtractedScript, extract_location_events};
+pub use campaign::{
+    ENDINGS_TABLE_OFFSET, ExtractedCampaignTables, ExtractedOverworld, MINIGAME_TABLE_OFFSET,
+    OVERWORLD_EXITS_OFFSET, OVERWORLD_MAP_COUNT, OVERWORLD_PTRS_OFFSET, extract_campaign_tables,
+    extract_overworld_and_eras,
+};
+pub use enemy_ai::{ENEMY_AI_PTRS_OFFSET, extract_enemy_ai};
+pub use events::{
+    EventContextTables, ExtractedEvents, ExtractedScript, extract_location_events,
+    extract_location_events_with_context,
+};
 pub use export::{ExportOptions, ExportSummary, ImportError, export_base_pack};
 pub use graphics::{
     GraphicsError, LOCATION_PALETTE_COUNT, LOCATION_PALETTES_OFFSET, SPRITE_PALETTE_COUNT,

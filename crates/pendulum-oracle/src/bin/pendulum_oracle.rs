@@ -68,6 +68,18 @@ fn run(cli: Cli) -> Result<bool, Box<dyn std::error::Error>> {
                 "boss phase parity:      {}",
                 campaign.boss_phase_report.format_summary()
             );
+            println!(
+                "ending resolution parity: {}",
+                campaign.ending_resolution_report.format_summary()
+            );
+            println!(
+                "enemy ai parity:        {}",
+                campaign.enemy_ai_report.format_summary()
+            );
+            println!(
+                "overworld/hazard parity: {}",
+                campaign.overworld_hazard_report.format_summary()
+            );
             Ok(world.is_clean() && battle.is_clean() && campaign.is_clean())
         }
         Command::Inspect {
