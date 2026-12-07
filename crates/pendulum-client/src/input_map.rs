@@ -92,15 +92,6 @@ impl GamepadInputState {
         glyph_setting: ControllerGlyphs,
     ) {
         self.connected = !gamepads.is_empty();
-        self.detected_glyphs = gamepads
-            .first()
-            .map(|(_, name)| detect_controller_glyphs(*name));
-        let effective_glyphs = resolve_effective_glyphs(glyph_setting, self.detected_glyphs);
-        let (confirm_btn, cancel_btn) = if effective_glyphs == ControllerGlyphs::Nintendo {
-            (GamepadButton::East, GamepadButton::South)
-        } else {
-            (GamepadButton::South, GamepadButton::East)
-        };
 
         let prev_stick_x = self.prev_stick_x;
         let prev_stick_y = self.prev_stick_y;
@@ -124,8 +115,17 @@ impl GamepadInputState {
         let mut launcher = false;
         let mut rescan = false;
         let mut apply = false;
+        let mut active_pad_glyphs: Option<ControllerGlyphs> = None;
 
-        for &(gp, _) in gamepads {
+        for &(gp, name) in gamepads {
+            let pad_glyphs = detect_controller_glyphs(name);
+            let effective_glyphs = resolve_effective_glyphs(glyph_setting, Some(pad_glyphs));
+            let (confirm_btn, cancel_btn) = if effective_glyphs == ControllerGlyphs::Nintendo {
+                (GamepadButton::East, GamepadButton::South)
+            } else {
+                (GamepadButton::South, GamepadButton::East)
+            };
+
             let stick = gp.left_stick();
             if gp.pressed(GamepadButton::DPadLeft) || stick.x <= -0.45 {
                 move_x = move_x.saturating_sub(1);
@@ -164,7 +164,31 @@ impl GamepadInputState {
             tab_next |= gp.just_pressed(GamepadButton::RightTrigger);
             rescan |= gp.just_pressed(GamepadButton::West);
             apply |= gp.just_pressed(GamepadButton::North);
+
+            let has_pad_input = gp.get_just_pressed().next().is_some()
+                || gp.get_pressed().next().is_some()
+                || stick.x.abs() >= 0.45
+                || stick.y.abs() >= 0.45;
+            if has_pad_input && active_pad_glyphs.is_none() {
+                active_pad_glyphs = Some(pad_glyphs);
+            }
         }
+
+        self.detected_glyphs = if gamepads.is_empty() {
+            None
+        } else if let Some(active) = active_pad_glyphs {
+            Some(active)
+        } else if let Some(prev) = self.detected_glyphs
+            && gamepads
+                .iter()
+                .any(|(_, name)| detect_controller_glyphs(*name) == prev)
+        {
+            Some(prev)
+        } else {
+            gamepads
+                .first()
+                .map(|(_, name)| detect_controller_glyphs(*name))
+        };
 
         self.move_x = move_x.clamp(-1, 1);
         self.move_y = move_y.clamp(-1, 1);
@@ -775,6 +799,52 @@ mod tests {
             &[(&nintendo, Some("Nintendo Switch Pro Controller"))],
             ControllerGlyphs::Auto,
         );
+        assert!(state.cancel);
+        assert!(!state.confirm);
+    }
+
+    #[test]
+    fn mixed_controllers_resolve_face_buttons_per_pad() {
+        let mut state = GamepadInputState::default();
+        let mut nintendo = Gamepad::default();
+        let mut xbox = Gamepad::default();
+        fn pads<'a>(n: &'a Gamepad, x: &'a Gamepad) -> [(&'a Gamepad, Option<&'static str>); 2] {
+            [
+                (n, Some("Nintendo Switch Pro Controller")),
+                (x, Some("Xbox Series X Controller")),
+            ]
+        }
+
+        // Xbox (second in slice) South must Confirm, not Cancel, even with Nintendo first.
+        xbox.digital_mut().press(GamepadButton::South);
+        state.update_from_gamepads(&pads(&nintendo, &xbox), ControllerGlyphs::Auto);
+        assert!(state.confirm);
+        assert!(!state.cancel);
+        assert_eq!(state.detected_glyphs, Some(ControllerGlyphs::Xbox));
+
+        // Next idle frame retains the last active controller's glyph layout.
+        xbox.digital_mut().clear();
+        state.update_from_gamepads(&pads(&nintendo, &xbox), ControllerGlyphs::Auto);
+        assert_eq!(state.detected_glyphs, Some(ControllerGlyphs::Xbox));
+
+        // Xbox East must Cancel, not Confirm.
+        xbox.digital_mut().press(GamepadButton::East);
+        state.update_from_gamepads(&pads(&nintendo, &xbox), ControllerGlyphs::Auto);
+        assert!(state.cancel);
+        assert!(!state.confirm);
+
+        // Nintendo (first in slice) East confirms and switches detected_glyphs back to Nintendo.
+        xbox.digital_mut().clear();
+        nintendo.digital_mut().press(GamepadButton::East);
+        state.update_from_gamepads(&pads(&nintendo, &xbox), ControllerGlyphs::Auto);
+        assert!(state.confirm);
+        assert!(!state.cancel);
+        assert_eq!(state.detected_glyphs, Some(ControllerGlyphs::Nintendo));
+
+        // Nintendo South cancels.
+        nintendo.digital_mut().clear();
+        nintendo.digital_mut().press(GamepadButton::South);
+        state.update_from_gamepads(&pads(&nintendo, &xbox), ControllerGlyphs::Auto);
         assert!(state.cancel);
         assert!(!state.confirm);
     }
