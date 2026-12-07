@@ -1010,6 +1010,7 @@ mod tests {
                 palette: None,
                 music: None,
                 script: Some("town".to_string()),
+                tile_animations: Vec::new(),
                 layers: Vec::new(),
                 collision: vec![false; 64],
                 spawns: vec![MapSpawn {

@@ -16,7 +16,7 @@ pub(crate) const HDMA_SCANLINE_PACKED_LEN: usize = SNES_SCANLINES / 4;
 pub(crate) struct PpuPlaneHdmaUniform {
     // x: plane_w_px, y: plane_h_px, z: plane_top_world_y, w: cam_top_world_y
     pub(crate) plane_viewport: Vec4,
-    // x: logical_h_px, y: active (> 0.5 applies scanline scroll_x_px), z/w: unused
+    // x: logical_h_px, y: hdma_active (> 0.5), z: indexed_palette (> 0.5), w: unused
     pub(crate) camera_window: Vec4,
     // Packed 224 SNES scanline horizontal scroll offsets in pixels (4 per vec4).
     pub(crate) scanline_scroll_px: [Vec4; HDMA_SCANLINE_PACKED_LEN],
@@ -105,6 +105,7 @@ pub(crate) fn build_plane_hdma_uniform(
     cam_center_y: f32,
     logical_h: f32,
     packed_scrolls: Option<&[Vec4; HDMA_SCANLINE_PACKED_LEN]>,
+    indexed_palette: bool,
 ) -> PpuPlaneHdmaUniform {
     let lh = logical_h.max(1.0);
     let plane_top_y = plane_center_y + plane_h * 0.5;
@@ -115,7 +116,7 @@ pub(crate) fn build_plane_hdma_uniform(
     };
     PpuPlaneHdmaUniform {
         plane_viewport: Vec4::new(plane_w.max(1.0), plane_h.max(1.0), plane_top_y, cam_top_y),
-        camera_window: Vec4::new(lh, active, 0.0, 0.0),
+        camera_window: Vec4::new(lh, active, if indexed_palette { 1.0 } else { 0.0 }, 0.0),
         scanline_scroll_px: scrolls,
     }
 }
@@ -307,10 +308,24 @@ mod tests {
 
             let plane_w = 512.0;
             let plane_h = 224.0;
-            let uniform0 =
-                build_plane_hdma_uniform(plane_w, plane_h, 112.0, 112.0, 224.0, Some(&packed0));
-            let uniform30 =
-                build_plane_hdma_uniform(plane_w, plane_h, 112.0, 112.0, 224.0, Some(&packed30));
+            let uniform0 = build_plane_hdma_uniform(
+                plane_w,
+                plane_h,
+                112.0,
+                112.0,
+                224.0,
+                Some(&packed0),
+                false,
+            );
+            let uniform30 = build_plane_hdma_uniform(
+                plane_w,
+                plane_h,
+                112.0,
+                112.0,
+                224.0,
+                Some(&packed30),
+                false,
+            );
 
             let shifted_a = apply_plane_hdma_uv(Vec2::new(0.5, 0.25), &uniform0);
             let expected_line = ((0.25f32 * 224.0).floor() as usize).min(223);
@@ -334,7 +349,7 @@ mod tests {
             };
             let (_, active) = pack_hdma_scanline_scrolls(&cfg, 0);
             assert!(!active, "expected no scanline scroll for {non_wave:?}");
-            let uniform = build_plane_hdma_uniform(512.0, 224.0, 112.0, 112.0, 224.0, None);
+            let uniform = build_plane_hdma_uniform(512.0, 224.0, 112.0, 112.0, 224.0, None, false);
             assert_eq!(
                 apply_plane_hdma_uv(Vec2::new(0.5, 0.25), &uniform),
                 Vec2::new(0.5, 0.25)

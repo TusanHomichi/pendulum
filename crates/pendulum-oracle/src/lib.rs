@@ -504,6 +504,7 @@ mod tests {
                 palette: None,
                 music: None,
                 script: None,
+                tile_animations: Vec::new(),
                 layers: Vec::new(),
                 collision: vec![false; 136 * 6],
                 spawns: vec![pendulum_schema::MapSpawn {

@@ -539,6 +539,7 @@ mod tests {
             palette: Some("ow".to_string()),
             music: None,
             script: None,
+            tile_animations: Vec::new(),
             layers: vec![MapLayer {
                 name: "base".to_string(),
                 z_order: 0,

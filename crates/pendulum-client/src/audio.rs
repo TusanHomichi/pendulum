@@ -688,6 +688,7 @@ mod tests {
             palette: None,
             music: None,
             script: None,
+            tile_animations: Vec::new(),
             layers: Vec::new(),
             collision: vec![false; 4],
             spawns: vec![MapSpawn {

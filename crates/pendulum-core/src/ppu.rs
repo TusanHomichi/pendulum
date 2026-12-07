@@ -92,14 +92,95 @@ impl TileSheet {
             TileSheetData::Rgba(pixels) => pixels.get(offset).copied().filter(|c| c.a > 0),
         }
     }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn sample_indexed_tile_pixel(
+        &self,
+        tile_id_1based: u16,
+        tile_size: u16,
+        local_x: u16,
+        local_y: u16,
+        flip_x: bool,
+        flip_y: bool,
+        sub_palette: u8,
+        palette_len: usize,
+    ) -> IndexedPixelSample {
+        if tile_id_1based == 0
+            || tile_size == 0
+            || self.width == 0
+            || self.height == 0
+            || local_x >= tile_size
+            || local_y >= tile_size
+        {
+            return IndexedPixelSample::Transparent;
+        }
+        let tile_px = u32::from(tile_size);
+        let tiles_per_row = self.width / tile_px;
+        if tiles_per_row == 0 {
+            return IndexedPixelSample::Transparent;
+        }
+        let tile_idx = u32::from(tile_id_1based - 1);
+        let tile_col = tile_idx % tiles_per_row;
+        let tile_row = tile_idx / tiles_per_row;
+        let sx = if flip_x {
+            tile_size - 1 - local_x
+        } else {
+            local_x
+        };
+        let sy = if flip_y {
+            tile_size - 1 - local_y
+        } else {
+            local_y
+        };
+        let px_x = tile_col * tile_px + u32::from(sx);
+        let px_y = tile_row * tile_px + u32::from(sy);
+        if px_x >= self.width || px_y >= self.height {
+            return IndexedPixelSample::Transparent;
+        }
+        let offset = (px_y * self.width + px_x) as usize;
+        match &self.data {
+            TileSheetData::Indexed { indices, bpp, .. } => {
+                let color_idx = indices.get(offset).copied().unwrap_or(0);
+                if color_idx == 0 {
+                    return IndexedPixelSample::Transparent;
+                }
+                let stride = if *bpp == 2 { 4usize } else { 16usize };
+                let pal_idx = usize::from(sub_palette) * stride + usize::from(color_idx);
+                if pal_idx < palette_len.min(256) {
+                    IndexedPixelSample::Index(pal_idx as u8)
+                } else {
+                    IndexedPixelSample::NeedsFallback
+                }
+            }
+            TileSheetData::Rgba(_) => IndexedPixelSample::NeedsFallback,
+        }
+    }
 }
 
-/// One composited RGBA plane ready to upload as a sprite or GPU color-math mesh layer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum IndexedPixelSample {
+    Transparent,
+    Index(u8),
+    NeedsFallback,
+}
+
+/// GPU upload pixel encoding for a rasterized [`PpuPlaneBuffer`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PpuPlaneFormat {
+    /// Direct sRGB RGBA8 texels.
+    #[default]
+    Rgba8Srgb,
+    /// Linear RGBA8 where `R = palette_index (0..=255)` and `A = layer opacity`.
+    IndexedPalette8,
+}
+
+/// One composited plane ready to upload as a sprite or GPU color-math mesh layer.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PpuPlaneBuffer {
     pub width: u32,
     pub height: u32,
     pub pixels: Vec<u8>,
+    pub format: PpuPlaneFormat,
     pub z: f32,
     pub parallax_x: f32,
     pub parallax_y: f32,
@@ -156,6 +237,85 @@ pub fn palette_cycle_signature(palette: Option<&PaletteDef>, tick: u64) -> u64 {
                 hash ^= u64::from(byte);
                 hash = hash.wrapping_mul(0x0100_0000_01b3);
             }
+        }
+    }
+    if active_count == 0 { 0 } else { hash.max(1) }
+}
+
+/// Resolves an animated 1-based tile ID for `layer_tileset` at simulation `tick`.
+pub fn resolve_animated_tile(
+    map: &MapDef,
+    layer_tileset: Option<&str>,
+    tile_id: u16,
+    tick: u64,
+) -> u16 {
+    if tile_id == 0 || map.tile_animations.is_empty() {
+        return tile_id;
+    }
+    let layer_ts = layer_tileset.or(map.tileset.as_deref());
+    let Some(anim) = map.tile_animations.iter().find(|a| {
+        a.tile_id == tile_id
+            && a.tileset.as_deref().or(map.tileset.as_deref()) == layer_ts
+            && !a.frames.is_empty()
+    }) else {
+        return tile_id;
+    };
+    let total_ticks: u64 = anim
+        .frames
+        .iter()
+        .map(|f| u64::from(f.duration_ticks.max(1)))
+        .sum();
+    if total_ticks == 0 {
+        return tile_id;
+    }
+    let mut elapsed = tick % total_ticks;
+    for frame in &anim.frames {
+        let dur = u64::from(frame.duration_ticks.max(1));
+        if elapsed < dur {
+            return frame.tile;
+        }
+        elapsed -= dur;
+    }
+    anim.frames.last().map_or(tile_id, |f| f.tile)
+}
+
+/// Stable hash signature of all active background tile animations at `tick` (`0` when none).
+pub fn tile_animation_signature(map: &MapDef, tick: u64) -> u64 {
+    if map.tile_animations.is_empty() {
+        return 0;
+    }
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    let mut active_count = 0usize;
+    for (anim_idx, anim) in map.tile_animations.iter().enumerate() {
+        if anim.tile_id == 0 || anim.frames.is_empty() {
+            continue;
+        }
+        let total_ticks: u64 = anim
+            .frames
+            .iter()
+            .map(|f| u64::from(f.duration_ticks.max(1)))
+            .sum();
+        if total_ticks == 0 {
+            continue;
+        }
+        active_count += 1;
+        let mut elapsed = tick % total_ticks;
+        let mut frame_idx = anim.frames.len() - 1;
+        for (i, frame) in anim.frames.iter().enumerate() {
+            let dur = u64::from(frame.duration_ticks.max(1));
+            if elapsed < dur {
+                frame_idx = i;
+                break;
+            }
+            elapsed -= dur;
+        }
+        for byte in (anim_idx as u64).to_le_bytes() {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x0100_0000_01b3);
+        }
+        for byte in (frame_idx as u64).to_le_bytes() {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x0100_0000_01b3);
         }
     }
     if active_count == 0 { 0 } else { hash.max(1) }
@@ -283,6 +443,7 @@ pub fn rasterize_map_planes(
             rasterize_layer_into(
                 map,
                 layer,
+                tick,
                 cycled_palette.as_deref(),
                 tilesets,
                 Some(raster_blend),
@@ -310,6 +471,7 @@ pub fn rasterize_map_planes(
             rasterize_layer_into(
                 map,
                 layer,
+                tick,
                 cycled_palette.as_deref(),
                 tilesets,
                 None,
@@ -333,6 +495,7 @@ pub fn rasterize_map_planes(
                 rasterize_layer_into(
                     map,
                     layer,
+                    tick,
                     cycled_palette.as_deref(),
                     tilesets,
                     Some(layer.blend),
@@ -352,6 +515,7 @@ pub fn rasterize_map_planes(
             rasterize_layer_into(
                 map,
                 layer,
+                tick,
                 cycled_palette.as_deref(),
                 tilesets,
                 Some(BlendMode::Normal),
@@ -370,6 +534,7 @@ pub fn rasterize_map_planes(
         rasterize_layer_into(
             map,
             layer,
+            tick,
             cycled_palette.as_deref(),
             tilesets,
             Some(BlendMode::Normal),
@@ -407,6 +572,7 @@ pub fn rasterize_map_planes(
             width,
             height,
             pixels: pack_rgba(&buf),
+            format: PpuPlaneFormat::Rgba8Srgb,
             z: i as f32 * low_step,
             parallax_x,
             parallax_y,
@@ -419,6 +585,7 @@ pub fn rasterize_map_planes(
             width,
             height,
             pixels: pack_rgba(&buf),
+            format: PpuPlaneFormat::Rgba8Srgb,
             z: 15.0 + i as f32 * high_step,
             parallax_x,
             parallax_y,
@@ -430,9 +597,10 @@ pub fn rasterize_map_planes(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn rasterize_layer_into(
+pub(crate) fn rasterize_layer_into(
     map: &MapDef,
     layer: &MapLayer,
+    tick: u64,
     cycled_palette: Option<&[Rgba8]>,
     tilesets: &BTreeMap<String, TileSheet>,
     blend_override: Option<BlendMode>,
@@ -460,7 +628,8 @@ fn rasterize_layer_into(
             let Some(cell) = layer.tiles.get(cell_idx) else {
                 continue;
             };
-            if cell.tile == 0 {
+            let tile_id = resolve_animated_tile(map, layer.tileset.as_deref(), cell.tile, tick);
+            if tile_id == 0 {
                 continue;
             }
             if let Some(want_high) = priority_filter
@@ -479,7 +648,7 @@ fn rasterize_layer_into(
                     for ly in 0..map.tile_size {
                         for lx in 0..map.tile_size {
                             let Some(src) = ts.sample_tile_pixel(
-                                cell.tile,
+                                tile_id,
                                 map.tile_size,
                                 lx,
                                 ly,
@@ -500,7 +669,7 @@ fn rasterize_layer_into(
                 }
                 None => {
                     let Some(src) = cycled_palette
-                        .and_then(|c| c.get(usize::from(cell.tile)))
+                        .and_then(|c| c.get(usize::from(tile_id)))
                         .copied()
                     else {
                         continue;
@@ -524,11 +693,11 @@ fn rasterize_layer_into(
     }
 }
 
-fn has_visible_pixels(buf: &[Rgba8]) -> bool {
+pub(crate) fn has_visible_pixels(buf: &[Rgba8]) -> bool {
     buf.iter().any(|c| c.a > 0)
 }
 
-fn pack_rgba(buf: &[Rgba8]) -> Vec<u8> {
+pub(crate) fn pack_rgba(buf: &[Rgba8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(buf.len() * 4);
     for c in buf {
         out.extend_from_slice(&[c.r, c.g, c.b, c.a]);
@@ -826,6 +995,7 @@ mod tests {
             palette: Some("test_pal".to_string()),
             music: None,
             script: None,
+            tile_animations: Vec::new(),
             layers: vec![
                 MapLayer {
                     name: "bg1".to_string(),
@@ -1064,6 +1234,7 @@ mod tests {
             palette: Some("pal".to_string()),
             music: None,
             script: None,
+            tile_animations: Vec::new(),
             layers: vec![
                 MapLayer {
                     name: "bg_sky".to_string(),
@@ -1154,6 +1325,7 @@ mod tests {
             palette: None,
             music: None,
             script: None,
+            tile_animations: Vec::new(),
             layers: vec![MapLayer {
                 name: "base".to_string(),
                 z_order: 0,
@@ -1231,6 +1403,7 @@ mod tests {
             palette: Some("pal".to_string()),
             music: None,
             script: None,
+            tile_animations: Vec::new(),
             layers: vec![
                 MapLayer {
                     name: "ground".to_string(),
@@ -1277,5 +1450,95 @@ mod tests {
         // Subtractive layer preserves src.rgb (30,60,90) + effective alpha (128), NOT blackened (0,0,0)!
         assert_eq!(planes[2].blend, BlendMode::Subtractive);
         assert_eq!(&planes[2].pixels[0..4], &[30, 60, 90, 128]);
+    }
+
+    #[test]
+    fn animated_tiles_advance_across_ticks_and_gpu_rasterizer_emits_indexed_planes() {
+        use pendulum_schema::{TileAnimationDef, TileAnimationFrame};
+
+        let pal = PaletteDef {
+            id: "anim_pal".to_string(),
+            colors: vec![
+                rgba(0, 0, 0, 0),
+                rgba(20, 40, 200, 255),
+                rgba(80, 180, 240, 255),
+            ],
+            cycles: Vec::new(),
+        };
+        let map = MapDef {
+            id: "anim_map".to_string(),
+            name: "Anim Map".to_string(),
+            width: 1,
+            height: 1,
+            tile_size: 4,
+            kind: MapKind::Interior,
+            era: None,
+            mode7: None,
+            wind_hazard: None,
+            hdma: None,
+            tileset: None,
+            palette: Some("anim_pal".to_string()),
+            music: None,
+            script: None,
+            tile_animations: vec![TileAnimationDef {
+                tile_id: 1,
+                tileset: None,
+                frames: vec![
+                    TileAnimationFrame {
+                        tile: 1,
+                        duration_ticks: 10,
+                    },
+                    TileAnimationFrame {
+                        tile: 2,
+                        duration_ticks: 5,
+                    },
+                ],
+            }],
+            layers: vec![MapLayer {
+                name: "water".to_string(),
+                z_order: 0,
+                tileset: None,
+                blend: BlendMode::Normal,
+                opacity: 1.0,
+                parallax_x: 1.0,
+                parallax_y: 1.0,
+                tiles: vec![TileCell {
+                    tile: 1,
+                    palette: 0,
+                    flip_x: false,
+                    flip_y: false,
+                    high_priority: false,
+                }],
+            }],
+            collision: vec![false],
+            spawns: Vec::new(),
+            exits: Vec::new(),
+            actors: Vec::new(),
+        };
+
+        assert_eq!(resolve_animated_tile(&map, None, 1, 0), 1);
+        assert_eq!(resolve_animated_tile(&map, None, 1, 9), 1);
+        assert_eq!(resolve_animated_tile(&map, None, 1, 10), 2);
+        assert_eq!(resolve_animated_tile(&map, None, 1, 15), 1);
+
+        let sig0 = tile_animation_signature(&map, 0);
+        let sig10 = tile_animation_signature(&map, 10);
+        assert_ne!(sig0, 0);
+        assert_ne!(sig0, sig10);
+
+        let gpu0 = crate::rasterize_map_planes_for_gpu(&map, Some(&pal), 0, &BTreeMap::new());
+        let gpu10 = crate::rasterize_map_planes_for_gpu(&map, Some(&pal), 10, &BTreeMap::new());
+        assert_eq!(gpu0.len(), 1);
+        assert_eq!(gpu0[0].width, 4);
+        assert_eq!(gpu0[0].height, 4);
+        assert_eq!(gpu0[0].format, PpuPlaneFormat::IndexedPalette8);
+        assert_eq!(&gpu0[0].pixels[0..4], &[1, 0, 0, 255]);
+        assert_eq!(&gpu10[0].pixels[0..4], &[2, 0, 0, 255]);
+
+        let rgba0 = rasterize_map_planes(&map, Some(&pal), 0, &BTreeMap::new());
+        let rgba10 = rasterize_map_planes(&map, Some(&pal), 10, &BTreeMap::new());
+        assert_eq!(rgba0[0].format, PpuPlaneFormat::Rgba8Srgb);
+        assert_eq!(&rgba0[0].pixels[0..4], &[20, 40, 200, 255]);
+        assert_eq!(&rgba10[0].pixels[0..4], &[80, 180, 240, 255]);
     }
 }

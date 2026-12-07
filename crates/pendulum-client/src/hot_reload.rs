@@ -501,6 +501,7 @@ mod tests {
             palette: None,
             music: None,
             script: None,
+            tile_animations: Vec::new(),
             layers: Vec::new(),
             collision: vec![false; usize::from(width) * usize::from(height)],
             spawns: vec![MapSpawn {
@@ -662,6 +663,7 @@ mod tests {
             palette: None,
             music: None,
             script: None,
+            tile_animations: Vec::new(),
             layers: Vec::new(),
             collision: vec![false; 4],
             spawns: vec![MapSpawn {
@@ -792,6 +794,7 @@ mod tests {
                 palette: None,
                 music: None,
                 script: None,
+                tile_animations: Vec::new(),
                 layers: Vec::new(),
                 collision,
                 spawns,
@@ -876,6 +879,7 @@ mod tests {
             palette: None,
             music: None,
             script: None,
+            tile_animations: Vec::new(),
             layers: Vec::new(),
             collision: vec![false; 4],
             spawns: vec![MapSpawn {

@@ -7,6 +7,7 @@ use bevy::sprite_render::{AlphaMode2d, Material2d, Material2dPlugin};
 use pendulum_core::{
     ActiveMode7Race, MODE7_CRAFT_SCREEN_V, Mode7Camera, RacePhase, WorldSim,
     composite_mode7_ground_rgba, mode7_project_world, palette_cycle_signature,
+    tile_animation_signature,
 };
 use pendulum_schema::{FontStyle, FramePacing, InputBindings, MapDef, Mode7Config};
 
@@ -76,6 +77,7 @@ struct Mode7RenderState {
     rendered_pack_generation: u64,
     rendered_map_id: String,
     last_palette_sig: u64,
+    last_tile_anim_sig: u64,
     ground_image: Option<Handle<Image>>,
     material: Option<Handle<Mode7Material>>,
 }
@@ -340,10 +342,12 @@ fn sync_mode7_ground_texture(
         .and_then(|id| sim_res.sim.db().palettes.get(id));
     let tick = sim_res.sim.tick_count();
     let pal_sig = palette_cycle_signature(palette, tick);
+    let anim_sig = tile_animation_signature(map, tick);
 
     let needs_refresh = state.rendered_pack_generation != sim_res.pack_generation
         || state.rendered_map_id != map.id
-        || state.last_palette_sig != pal_sig;
+        || state.last_palette_sig != pal_sig
+        || state.last_tile_anim_sig != anim_sig;
     if !needs_refresh {
         return;
     }
@@ -374,6 +378,7 @@ fn sync_mode7_ground_texture(
     state.rendered_pack_generation = sim_res.pack_generation;
     state.rendered_map_id = map.id.clone();
     state.last_palette_sig = pal_sig;
+    state.last_tile_anim_sig = anim_sig;
 }
 
 type Mode7CameraQuery<'w, 's> = Query<
@@ -712,6 +717,7 @@ mod tests {
             palette: None,
             music: None,
             script: None,
+            tile_animations: Vec::new(),
             layers: Vec::new(),
             collision: vec![false; 16 * 32],
             spawns: vec![MapSpawn {

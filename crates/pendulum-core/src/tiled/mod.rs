@@ -13,7 +13,9 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::vfs::ContentError;
-use crate::vfs_validate::{validate_map_hdma, validate_map_mode7, validate_map_wind_hazard};
+use crate::vfs_validate::{
+    validate_map_hdma, validate_map_mode7, validate_map_tile_animations, validate_map_wind_hazard,
+};
 
 pub use export::map_def_to_tiled;
 pub use import::{tiled_to_map_def, tiled_to_map_def_with_defaults};
@@ -175,6 +177,21 @@ pub struct TiledTileOffset {
     pub y: i32,
 }
 
+/// One animation frame inside a Tiled inline tileset's `tiles` metadata array.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TiledTileAnimationFrame {
+    pub tileid: u32,
+    pub duration: u32,
+}
+
+/// Per-tile metadata attached inside a Tiled inline tileset (`id` is 0-based local tile ID).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TiledTileMeta {
+    pub id: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub animation: Vec<TiledTileAnimationFrame>,
+}
+
 /// Tileset reference entry in a Tiled `.tmj` document.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TiledTileset {
@@ -203,6 +220,8 @@ pub struct TiledTileset {
     pub imagewidth: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub imageheight: Option<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tiles: Vec<TiledTileMeta>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub properties: Vec<TiledProperty>,
 }
@@ -565,6 +584,7 @@ pub fn import_tmj_file_to_map(
     validate_map_mode7(&map)?;
     validate_map_wind_hazard(&map)?;
     validate_map_hdma(&map)?;
+    validate_map_tile_animations(&map)?;
     write_json_pretty(output, &map)?;
     Ok(map)
 }
@@ -831,6 +851,7 @@ mod tests {
             palette: Some("sandbox_overworld".to_string()),
             music: Some("square_theme".to_string()),
             script: Some("full_feature_script".to_string()),
+            tile_animations: Vec::new(),
             layers: vec![
                 MapLayer {
                     name: "bg2".to_string(),
@@ -1060,6 +1081,7 @@ mod tests {
             palette: None,
             music: None,
             script: None,
+            tile_animations: Vec::new(),
             layers: vec![MapLayer {
                 name: "bg2".to_string(),
                 z_order: 0,
@@ -1127,6 +1149,7 @@ mod tests {
             image: None,
             imagewidth: None,
             imageheight: None,
+            tiles: Vec::new(),
             properties: Vec::new(),
         });
         mixed.layers[0].data = Some(TiledLayerData::Array(vec![1, 10, 0, 0]));
@@ -1675,6 +1698,7 @@ mod tests {
             palette: None,
             music: None,
             script: None,
+            tile_animations: Vec::new(),
             layers: vec![
                 MapLayer {
                     name: "bg2".to_string(),
@@ -1992,6 +2016,7 @@ mod tests {
             palette: None,
             music: None,
             script: None,
+            tile_animations: Vec::new(),
             layers: vec![MapLayer {
                 name: "bg2".to_string(),
                 z_order: 0,
@@ -2041,6 +2066,7 @@ mod tests {
             palette: None,
             music: None,
             script: None,
+            tile_animations: Vec::new(),
             layers: vec![
                 MapLayer {
                     name: "bg1".to_string(),
@@ -2237,6 +2263,7 @@ mod tests {
             palette: None,
             music: None,
             script: None,
+            tile_animations: Vec::new(),
             layers: vec![
                 make_layer("top", 20),
                 make_layer("bottom", -5),
@@ -2951,6 +2978,7 @@ mod tests {
             palette: None,
             music: None,
             script: None,
+            tile_animations: Vec::new(),
             layers: vec![
                 MapLayer {
                     name: "collision".to_string(),
@@ -3053,6 +3081,7 @@ mod tests {
             palette: None,
             music: None,
             script: None,
+            tile_animations: Vec::new(),
             layers: vec![
                 MapLayer {
                     name: "bg2".to_string(),
@@ -3661,6 +3690,7 @@ mod tests {
             palette: None,
             music: None,
             script: None,
+            tile_animations: Vec::new(),
             layers: vec![top_layer.clone(), bottom_layer.clone(), mid_layer.clone()],
             collision: vec![false; 4],
             spawns: Vec::new(),
@@ -3698,5 +3728,110 @@ mod tests {
 
         let reimported = tiled_to_map_def(&tiled).expect("reimport priority-ordered map");
         assert_eq!(reimported.layers, vec![bottom_layer, mid_layer, top_layer]);
+    }
+
+    #[test]
+    fn exports_and_imports_tile_animations_across_tiled_tmj_roundtrip() {
+        use pendulum_schema::{TileAnimationDef, TileAnimationFrame};
+
+        let map = MapDef {
+            id: "anim_tmj".to_string(),
+            name: "Anim TMJ".to_string(),
+            width: 2,
+            height: 1,
+            tile_size: 16,
+            kind: MapKind::Interior,
+            era: None,
+            mode7: None,
+            wind_hazard: None,
+            hdma: None,
+            tileset: Some("town_main".to_string()),
+            palette: None,
+            music: None,
+            script: None,
+            tile_animations: vec![
+                TileAnimationDef {
+                    tile_id: 2,
+                    tileset: None,
+                    frames: vec![
+                        TileAnimationFrame {
+                            tile: 2,
+                            duration_ticks: 12,
+                        },
+                        TileAnimationFrame {
+                            tile: 5,
+                            duration_ticks: 18,
+                        },
+                    ],
+                },
+                TileAnimationDef {
+                    tile_id: 1,
+                    tileset: Some("water_2bpp".to_string()),
+                    frames: vec![
+                        TileAnimationFrame {
+                            tile: 1,
+                            duration_ticks: 15,
+                        },
+                        TileAnimationFrame {
+                            tile: 3,
+                            duration_ticks: 15,
+                        },
+                    ],
+                },
+            ],
+            layers: vec![
+                MapLayer {
+                    name: "ground".to_string(),
+                    z_order: 0,
+                    tileset: None,
+                    blend: BlendMode::Normal,
+                    opacity: 1.0,
+                    parallax_x: 1.0,
+                    parallax_y: 1.0,
+                    tiles: vec![
+                        TileCell {
+                            tile: 2,
+                            ..TileCell::default()
+                        },
+                        TileCell::default(),
+                    ],
+                },
+                MapLayer {
+                    name: "water".to_string(),
+                    z_order: 5,
+                    tileset: Some("water_2bpp".to_string()),
+                    blend: BlendMode::Normal,
+                    opacity: 1.0,
+                    parallax_x: 1.0,
+                    parallax_y: 1.0,
+                    tiles: vec![
+                        TileCell::default(),
+                        TileCell {
+                            tile: 1,
+                            ..TileCell::default()
+                        },
+                    ],
+                },
+            ],
+            collision: vec![false; 2],
+            spawns: Vec::new(),
+            exits: Vec::new(),
+            actors: Vec::new(),
+        };
+
+        let tiled = map_def_to_tiled(&map).expect("export map with tile_animations");
+        assert!(tiled.tilesets[0].tilecount >= 5);
+        assert_eq!(tiled.tilesets[0].tiles.len(), 1);
+        assert_eq!(tiled.tilesets[0].tiles[0].id, 1);
+        assert_eq!(tiled.tilesets[1].tiles.len(), 1);
+        assert_eq!(tiled.tilesets[1].tiles[0].id, 0);
+
+        let reimported = tiled_to_map_def(&tiled).expect("reimport map with tile_animations");
+        assert_eq!(reimported.tile_animations, map.tile_animations);
+
+        let mut bad = tiled.clone();
+        bad.tilesets[0].tiles[0].animation[0].duration = 0;
+        let err = tiled_to_map_def(&bad).expect_err("0ms tile animation frame must fail");
+        assert!(matches!(err, TiledError::InvalidProperty { .. }), "{err:?}");
     }
 }

@@ -66,13 +66,14 @@ Every campaign or mod uses the exact same directory structure:
 │   └── dialogue/
 │       └── *.json            # Keyed speaker + line tables for scenes & localization
 ├── maps/
-│   └── <map_id>.json         # Layers (bg2/bg1/bg3), collision, spawns, exits, actors, effects
+│   └── <map_id>.json         # Layers (bg2/bg1/bg3), tile_animations, collision, spawns, exits, effects
 ├── scripts/
 │   └── <script_id>.script    # Human-readable event handlers compiled to VM IR
 └── assets/
-    ├── palettes/*.json       # Sub-palettes and color-cycling animation ranges
+    ├── palettes/*.json       # Sub-palettes and color-cycling animation ranges (GPU LUT on indexed planes)
     ├── tilesets/*.png        # Optional tile sheets (falls back to palette swatches if absent)
     ├── sprites/*.png         # Optional sprite sheets + *.anim.json frame metadata
+    ├── fonts/                # Optional pixel.{ttf,otf} and hd.{ttf,otf} UI font overrides
     └── audio/{music,sfx}/    # Optional .spc/.ogg/.flac/.wav overrides
 ```
 

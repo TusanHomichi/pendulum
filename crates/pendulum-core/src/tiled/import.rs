@@ -2,10 +2,13 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use pendulum_schema::{
-    BlendMode, HdmaEffectConfig, MapDef, MapKind, MapLayer, Mode7Config, TileCell, WindHazardConfig,
+    BlendMode, HdmaEffectConfig, MapDef, MapKind, MapLayer, Mode7Config, TileAnimationDef,
+    TileAnimationFrame, TileCell, WindHazardConfig,
 };
 
-use crate::vfs_validate::{validate_map_hdma, validate_map_mode7, validate_map_wind_hazard};
+use crate::vfs_validate::{
+    validate_map_hdma, validate_map_mode7, validate_map_tile_animations, validate_map_wind_hazard,
+};
 
 use super::objects::{ObjectGrid, ParsedObjects, import_objectgroup};
 use super::props::{
@@ -788,6 +791,59 @@ pub fn tiled_to_map_def_with_defaults(
         },
     };
 
+    let mut tile_animations = Vec::new();
+    for (ts_idx, ts) in tilesets.iter().enumerate() {
+        let anim_ts = if ts_idx == 0 {
+            None
+        } else {
+            Some(ts.name.clone())
+        };
+        for meta in &ts.tiles {
+            if meta.animation.is_empty() {
+                continue;
+            }
+            let base_tile = meta
+                .id
+                .checked_add(1)
+                .and_then(|t| u16::try_from(t).ok())
+                .ok_or_else(|| TiledError::InvalidProperty {
+                    context: format!("tileset '{}'", ts.name),
+                    property: "tiles.id".to_string(),
+                    reason: format!("tile id {} exceeds u16 tile range", meta.id),
+                })?;
+            let mut frames = Vec::with_capacity(meta.animation.len());
+            for frame in &meta.animation {
+                if frame.duration == 0 {
+                    return Err(TiledError::InvalidProperty {
+                        context: format!("tileset '{}'", ts.name),
+                        property: "tiles.animation.duration".to_string(),
+                        reason: format!("tile {} frame duration must be >= 1 ms", meta.id),
+                    });
+                }
+                let frame_tile = frame
+                    .tileid
+                    .checked_add(1)
+                    .and_then(|t| u16::try_from(t).ok())
+                    .ok_or_else(|| TiledError::InvalidProperty {
+                        context: format!("tileset '{}'", ts.name),
+                        property: "tiles.animation.tileid".to_string(),
+                        reason: format!("frame tileid {} exceeds u16 tile range", frame.tileid),
+                    })?;
+                let ticks = ((u64::from(frame.duration) * 60 + 500) / 1000)
+                    .clamp(1, u64::from(u16::MAX)) as u16;
+                frames.push(TileAnimationFrame {
+                    tile: frame_tile,
+                    duration_ticks: ticks,
+                });
+            }
+            tile_animations.push(TileAnimationDef {
+                tile_id: base_tile,
+                tileset: anim_ts.clone(),
+                frames,
+            });
+        }
+    }
+
     let map = MapDef {
         id: map_id,
         name: map_name,
@@ -803,6 +859,7 @@ pub fn tiled_to_map_def_with_defaults(
         palette: get_non_empty_string_prop(&tiled.properties, "palette", "map")?,
         music: get_non_empty_string_prop(&tiled.properties, "music", "map")?,
         script: get_non_empty_string_prop(&tiled.properties, "script", "map")?,
+        tile_animations,
         layers,
         collision: collision.unwrap_or_else(|| vec![false; expected_cells]),
         spawns: parsed_objects.spawns,
@@ -813,6 +870,7 @@ pub fn tiled_to_map_def_with_defaults(
     validate_map_mode7(&map)?;
     validate_map_wind_hazard(&map)?;
     validate_map_hdma(&map)?;
+    validate_map_tile_animations(&map)?;
     Ok(map)
 }
 

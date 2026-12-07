@@ -2,9 +2,9 @@ use pendulum_schema::{MapDef, TileCell, TileZone};
 
 use super::{
     TILED_FLIP_H, TILED_FLIP_V, TiledError, TiledLayer, TiledLayerData, TiledMap, TiledObject,
-    TiledTileset, blend_name, default_compressionlevel, default_map_type, default_orientation,
-    default_renderorder, default_tiledversion, default_version, map_kind_name, prop_bool,
-    prop_color, prop_int, prop_str, validate_map_id,
+    TiledTileAnimationFrame, TiledTileMeta, TiledTileset, blend_name, default_compressionlevel,
+    default_map_type, default_orientation, default_renderorder, default_tiledversion,
+    default_version, map_kind_name, prop_bool, prop_color, prop_int, prop_str, validate_map_id,
 };
 
 fn encode_cell_gid(cell: TileCell, firstgid: u32) -> u32 {
@@ -198,6 +198,56 @@ pub fn map_def_to_tiled(map: &MapDef) -> Result<TiledMap, TiledError> {
         tileset_specs[ts_idx].1 = tileset_specs[ts_idx].1.max(layer_max);
     }
 
+    let mut tileset_anims: Vec<Vec<TiledTileMeta>> = vec![Vec::new(); tileset_specs.len()];
+    for anim in &map.tile_animations {
+        if anim.tile_id == 0 || anim.frames.is_empty() {
+            return Err(TiledError::InvalidMapDef(format!(
+                "map '{}' contains invalid tile animation for tile_id {}",
+                map.id, anim.tile_id
+            )));
+        }
+        let mut max_anim_tile = anim.tile_id;
+        let mut frames = Vec::with_capacity(anim.frames.len());
+        for frame in &anim.frames {
+            if frame.tile == 0 || frame.duration_ticks == 0 {
+                return Err(TiledError::InvalidMapDef(format!(
+                    "map '{}' animation for tile_id {} has invalid frame (tile={}, ticks={})",
+                    map.id, anim.tile_id, frame.tile, frame.duration_ticks
+                )));
+            }
+            max_anim_tile = max_anim_tile.max(frame.tile);
+            frames.push(TiledTileAnimationFrame {
+                tileid: u32::from(frame.tile - 1),
+                duration: ((u32::from(frame.duration_ticks) * 1000 + 30) / 60).max(1),
+            });
+        }
+        let ts_idx = match &anim.tileset {
+            Some(ts_id) if map.tileset.as_deref() != Some(ts_id.as_str()) => {
+                if let Some(pos) = tileset_specs
+                    .iter()
+                    .enumerate()
+                    .skip(1)
+                    .find_map(|(i, (id, _))| (id.as_deref() == Some(ts_id.as_str())).then_some(i))
+                {
+                    pos
+                } else {
+                    tileset_specs.push((Some(ts_id.clone()), max_anim_tile));
+                    tileset_anims.push(Vec::new());
+                    tileset_specs.len() - 1
+                }
+            }
+            _ => 0,
+        };
+        tileset_specs[ts_idx].1 = tileset_specs[ts_idx].1.max(max_anim_tile);
+        tileset_anims[ts_idx].push(TiledTileMeta {
+            id: u32::from(anim.tile_id - 1),
+            animation: frames,
+        });
+    }
+    for metas in &mut tileset_anims {
+        metas.sort_by_key(|m| m.id);
+    }
+
     let mut tilesets = Vec::with_capacity(tileset_specs.len());
     let mut next_firstgid = 1u32;
     for (idx, (ts_opt, max_tile)) in tileset_specs.iter().enumerate() {
@@ -230,6 +280,7 @@ pub fn map_def_to_tiled(map: &MapDef) -> Result<TiledMap, TiledError> {
         } else {
             Vec::new()
         };
+        let ts_tiles = std::mem::take(&mut tileset_anims[idx]);
         tilesets.push(TiledTileset {
             firstgid: next_firstgid,
             name,
@@ -244,6 +295,7 @@ pub fn map_def_to_tiled(map: &MapDef) -> Result<TiledMap, TiledError> {
             image: Some(default_tileset_image_path(ts_opt.as_deref(), &map.id, idx)),
             imagewidth: Some(imagewidth),
             imageheight: Some(imageheight),
+            tiles: ts_tiles,
             properties: ts_props,
         });
         next_firstgid = next_gid;

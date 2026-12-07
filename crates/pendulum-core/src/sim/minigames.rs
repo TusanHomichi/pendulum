@@ -686,6 +686,7 @@ mod tests {
             palette: Some("sandbox_overworld".to_string()),
             music: None,
             script: None,
+            tile_animations: Vec::new(),
             layers: Vec::new(),
             collision: vec![false; 16 * 32],
             spawns: vec![MapSpawn {

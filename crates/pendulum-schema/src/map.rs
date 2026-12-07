@@ -352,6 +352,32 @@ const fn default_hdma_window_softness() -> f32 {
     0.16
 }
 
+/// One frame of a deterministic 60Hz animated background tile sequence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TileAnimationFrame {
+    /// 1-based replacement tile ID (`0` is invalid).
+    pub tile: u16,
+    /// Duration of this frame in 60Hz ticks (must be >= 1; default 12).
+    #[serde(default = "default_tile_anim_ticks")]
+    pub duration_ticks: u16,
+}
+
+/// Deterministic background tile animation replacing `tile_id` across `frames`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TileAnimationDef {
+    /// 1-based base tile ID placed in `MapLayer.tiles` (`0` is invalid).
+    pub tile_id: u16,
+    /// Optional tileset ID this animation targets (`None` targets the map's primary tileset).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tileset: Option<String>,
+    /// Ordered 1-based tile frames cycled by simulation tick.
+    pub frames: Vec<TileAnimationFrame>,
+}
+
+const fn default_tile_anim_ticks() -> u16 {
+    12
+}
+
 /// Complete map definition (`maps/<map_id>.json`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct MapDef {
@@ -379,6 +405,8 @@ pub struct MapDef {
     pub music: Option<String>,
     #[serde(default)]
     pub script: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tile_animations: Vec<TileAnimationDef>,
     pub layers: Vec<MapLayer>,
     /// Row-major `width * height` solidity flags (`true` blocks movement).
     pub collision: Vec<bool>,

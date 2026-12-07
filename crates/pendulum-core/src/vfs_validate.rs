@@ -526,6 +526,55 @@ pub(crate) fn validate_map_hdma(map: &MapDef) -> Result<(), ContentError> {
     first_error(collect_map_hdma_errors(map))
 }
 
+pub(crate) fn collect_map_tile_animation_errors(map: &MapDef) -> Vec<ContentError> {
+    let err = |reason: String| ContentError::InvalidTileAnimation {
+        map: map.id.clone(),
+        reason,
+    };
+    let mut errors = Vec::new();
+    let mut seen: BTreeSet<(Option<&str>, u16)> = BTreeSet::new();
+    for anim in &map.tile_animations {
+        if anim.tile_id == 0 {
+            errors.push(err(
+                "tile animation tile_id 0 is invalid (tiles are 1-based)".to_string(),
+            ));
+        }
+        let target_ts = anim.tileset.as_deref().or(map.tileset.as_deref());
+        if !seen.insert((target_ts, anim.tile_id)) {
+            errors.push(err(format!(
+                "duplicate tile animation for tile_id {} on tileset '{}'",
+                anim.tile_id,
+                target_ts.unwrap_or("<primary>")
+            )));
+        }
+        if anim.frames.is_empty() {
+            errors.push(err(format!(
+                "tile_id {} animation frames must not be empty",
+                anim.tile_id
+            )));
+        }
+        for (idx, frame) in anim.frames.iter().enumerate() {
+            if frame.tile == 0 {
+                errors.push(err(format!(
+                    "tile_id {} frame[{idx}] replacement tile 0 is invalid",
+                    anim.tile_id
+                )));
+            }
+            if frame.duration_ticks == 0 {
+                errors.push(err(format!(
+                    "tile_id {} frame[{idx}] duration_ticks must be >= 1",
+                    anim.tile_id
+                )));
+            }
+        }
+    }
+    errors
+}
+
+pub(crate) fn validate_map_tile_animations(map: &MapDef) -> Result<(), ContentError> {
+    first_error(collect_map_tile_animation_errors(map))
+}
+
 pub(crate) fn collect_map_mode7_errors(map: &MapDef) -> Vec<ContentError> {
     let Some(cfg) = &map.mode7 else {
         return Vec::new();

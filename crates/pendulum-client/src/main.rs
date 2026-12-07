@@ -2,6 +2,7 @@ mod audio;
 mod battle_ui;
 mod crt_overlay;
 mod ending_ui;
+mod fonts;
 mod hdma_render;
 mod hot_reload;
 mod input_map;
@@ -13,6 +14,9 @@ mod minigame_ui;
 mod mod_manager;
 mod mod_manager_ui;
 mod mode7_render;
+mod pixel_font_ttf;
+mod ppu_material;
+mod ppu_png;
 mod ppu_render;
 mod settings_store;
 mod ui;
@@ -484,7 +488,8 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         launcher::plugin,
         mod_manager_ui::plugin,
         hot_reload::plugin,
-    ));
+    ))
+    .add_plugins(fonts::plugin);
 
     app.run();
     Ok(())
