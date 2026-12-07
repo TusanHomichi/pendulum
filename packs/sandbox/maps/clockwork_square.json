@@ -9,6 +9,15 @@
   "palette": "sandbox_courtyard",
   "music": "square_theme",
   "script": "clockwork_square",
+  "tile_animations": [
+    {
+      "tile_id": 3,
+      "frames": [
+        { "tile": 3, "duration_ticks": 30 },
+        { "tile": 2, "duration_ticks": 30 }
+      ]
+    }
+  ],
   "layers": [
     {
       "name": "bg2",

@@ -233,6 +233,7 @@ pub fn extract_maps(
                 .then(|| format!("loc_{pal:03}")),
             music: (music != 0xFF).then(|| format!("track_{music:02x}")),
             script: None,
+            tile_animations: Vec::new(),
             layers,
             collision,
             spawns: vec![default_spawn],

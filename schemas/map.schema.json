@@ -104,6 +104,12 @@
         "$ref": "#/$defs/MapSpawn"
       }
     },
+    "tile_animations": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/TileAnimationDef"
+      }
+    },
     "tile_size": {
       "type": "integer",
       "format": "uint16",
@@ -568,6 +574,61 @@
           "default": true
         }
       }
+    },
+    "TileAnimationDef": {
+      "description": "Deterministic background tile animation replacing `tile_id` across `frames`.",
+      "type": "object",
+      "properties": {
+        "frames": {
+          "description": "Ordered 1-based tile frames cycled by simulation tick.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TileAnimationFrame"
+          }
+        },
+        "tile_id": {
+          "description": "1-based base tile ID placed in `MapLayer.tiles` (`0` is invalid).",
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "tileset": {
+          "description": "Optional tileset ID this animation targets (`None` targets the map's primary tileset).",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "tile_id",
+        "frames"
+      ]
+    },
+    "TileAnimationFrame": {
+      "description": "One frame of a deterministic 60Hz animated background tile sequence.",
+      "type": "object",
+      "properties": {
+        "duration_ticks": {
+          "description": "Duration of this frame in 60Hz ticks (must be >= 1; default 12).",
+          "type": "integer",
+          "format": "uint16",
+          "default": 12,
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "tile": {
+          "description": "1-based replacement tile ID (`0` is invalid).",
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        }
+      },
+      "required": [
+        "tile"
+      ]
     },
     "TileCell": {
       "description": "A single tile cell in a map layer.",

@@ -13,8 +13,8 @@ use thiserror::Error;
 use crate::script::{ScriptError, ScriptProgram};
 use crate::vfs_validate::{
     validate_database_tables, validate_endings, validate_eras_and_maps, validate_map_hdma,
-    validate_map_mode7, validate_map_wind_hazard, validate_map_wind_hazard_targets,
-    validate_minigames, validate_script_references,
+    validate_map_mode7, validate_map_tile_animations, validate_map_wind_hazard,
+    validate_map_wind_hazard_targets, validate_minigames, validate_script_references,
 };
 
 #[derive(Debug, Error)]
@@ -103,6 +103,8 @@ pub enum ContentError {
     InvalidEnding { ending: String, reason: String },
     #[error("script '{script}' references missing ending '{ending}'")]
     MissingEnding { script: String, ending: String },
+    #[error("map '{map}' has invalid tile animation: {reason}")]
+    InvalidTileAnimation { map: String, reason: String },
 }
 
 /// One mounted pack directory with its validated manifest.
@@ -253,6 +255,7 @@ impl ContentStack {
             validate_map_mode7(&map)?;
             validate_map_wind_hazard(&map)?;
             validate_map_hdma(&map)?;
+            validate_map_tile_animations(&map)?;
             maps.insert(map.id.clone(), map);
         }
         validate_eras_and_maps(&eras, &maps)?;
@@ -1797,5 +1800,47 @@ mod tests {
         )
         .expect("valid ending and trigger_ending script must load");
         assert!(valid.endings.contains_key("ending.good"));
+    }
+
+    #[test]
+    fn rejects_invalid_tile_animations() {
+        let mut bad_zero_id: MapDef = serde_json::from_str(include_str!(
+            "../../../packs/sandbox/maps/clockwork_square.json"
+        ))
+        .unwrap();
+        bad_zero_id.tile_animations = vec![pendulum_schema::TileAnimationDef {
+            tile_id: 0,
+            tileset: None,
+            frames: vec![pendulum_schema::TileAnimationFrame {
+                tile: 1,
+                duration_ticks: 10,
+            }],
+        }];
+        let err = crate::vfs_validate::validate_map_tile_animations(&bad_zero_id)
+            .expect_err("tile_id 0 must fail");
+        assert!(matches!(err, ContentError::InvalidTileAnimation { .. }));
+
+        let mut bad_dup = bad_zero_id.clone();
+        bad_dup.tile_animations = vec![
+            pendulum_schema::TileAnimationDef {
+                tile_id: 2,
+                tileset: None,
+                frames: vec![pendulum_schema::TileAnimationFrame {
+                    tile: 2,
+                    duration_ticks: 10,
+                }],
+            },
+            pendulum_schema::TileAnimationDef {
+                tile_id: 2,
+                tileset: None,
+                frames: vec![pendulum_schema::TileAnimationFrame {
+                    tile: 3,
+                    duration_ticks: 10,
+                }],
+            },
+        ];
+        let err = crate::vfs_validate::validate_map_tile_animations(&bad_dup)
+            .expect_err("duplicate tile_id animation must fail");
+        assert!(matches!(err, ContentError::InvalidTileAnimation { .. }));
     }
 }

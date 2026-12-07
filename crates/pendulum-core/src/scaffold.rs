@@ -560,6 +560,7 @@ fn scaffold_total_conversion(
         palette: Some("starter_grove".to_string()),
         music: None,
         script: Some("opening_clearing".to_string()),
+        tile_animations: Vec::new(),
         layers: vec![
             MapLayer {
                 name: "bg2".to_string(),

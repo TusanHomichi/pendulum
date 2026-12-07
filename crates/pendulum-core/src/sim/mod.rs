@@ -1194,6 +1194,7 @@ mod tests {
             palette: None,
             music: None,
             script: Some("arena".to_string()),
+            tile_animations: Vec::new(),
             layers: Vec::new(),
             collision: vec![false; 8 * 6],
             spawns: vec![MapSpawn {
@@ -2097,6 +2098,7 @@ mod tests {
             palette: None,
             music: Some("stage_bgm".to_string()),
             script: Some("stage".to_string()),
+            tile_animations: Vec::new(),
             layers: Vec::new(),
             collision: vec![false; 8 * 6],
             spawns: vec![MapSpawn {

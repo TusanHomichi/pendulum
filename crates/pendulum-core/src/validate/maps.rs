@@ -4,8 +4,8 @@ use pendulum_schema::{EraDef, MapDef, PaletteDef};
 
 use crate::diagnostics::Diagnostic;
 use crate::vfs_validate::{
-    collect_map_hdma_errors, collect_map_mode7_errors, collect_map_wind_hazard_errors,
-    validate_single_map_wind_hazard_target,
+    collect_map_hdma_errors, collect_map_mode7_errors, collect_map_tile_animation_errors,
+    collect_map_wind_hazard_errors, validate_single_map_wind_hazard_target,
 };
 
 use super::{LoadedTable, PackInput, ParsedScriptFile, diag_at_json_key, suggest_help};
@@ -318,6 +318,7 @@ pub(super) fn validate_maps(
                     .collect(),
             ),
             ("hdma", collect_map_hdma_errors(map)),
+            ("tile_animations", collect_map_tile_animation_errors(map)),
         ] {
             for err in errs {
                 diags.push(diag_at_json_key(

@@ -14,7 +14,8 @@ pub use data::{
 };
 pub use map::{
     ActorSpawn, BlendMode, HdmaEffectConfig, HdmaPreset, LandingZone, MapDef, MapExit, MapKind,
-    MapLayer, MapSpawn, Mode7Config, TileCell, TileZone, WindHazardConfig,
+    MapLayer, MapSpawn, Mode7Config, TileAnimationDef, TileAnimationFrame, TileCell, TileZone,
+    WindHazardConfig,
 };
 pub use pack::PackManifest;
 pub use palette::{PaletteCycle, PaletteDef, Rgba8};

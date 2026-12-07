@@ -1,7 +1,7 @@
 struct PpuPlaneHdmaUniform {
     // x: plane_w_px, y: plane_h_px, z: plane_top_world_y, w: cam_top_world_y
     plane_viewport: vec4<f32>,
-    // x: logical_h_px, y: active (> 0.5 applies scanline scroll_x_px)
+    // x: logical_h_px, y: hdma_active (> 0.5), z: indexed_palette (> 0.5)
     camera_window: vec4<f32>,
     scanline_scroll_px: array<vec4<f32>, 56>,
 }
@@ -9,6 +9,7 @@ struct PpuPlaneHdmaUniform {
 @group(2) @binding(0) var plane_texture: texture_2d<f32>;
 @group(2) @binding(1) var plane_sampler: sampler;
 @group(2) @binding(2) var<uniform> hdma: PpuPlaneHdmaUniform;
+@group(2) @binding(3) var palette_lut: texture_2d<f32>;
 
 @fragment
 fn fragment(@location(2) uv: vec2<f32>) -> @location(0) vec4<f32> {
@@ -30,5 +31,14 @@ fn fragment(@location(2) uv: vec2<f32>) -> @location(0) vec4<f32> {
         let scroll_x_px = select(s01, s23, lane >= 2u);
         sample_uv.x = clamp(uv.x + scroll_x_px / plane_w, 0.0, 1.0);
     }
-    return textureSample(plane_texture, plane_sampler, sample_uv);
+    let raw = textureSample(plane_texture, plane_sampler, sample_uv);
+    if hdma.camera_window.z > 0.5 {
+        if raw.a <= 0.0 {
+            return vec4<f32>(0.0, 0.0, 0.0, 0.0);
+        }
+        let idx = min(u32(round(raw.r * 255.0)), 255u);
+        let pal = textureLoad(palette_lut, vec2<i32>(i32(idx), 0), 0);
+        return vec4<f32>(pal.rgb, pal.a * raw.a);
+    }
+    return raw;
 }
