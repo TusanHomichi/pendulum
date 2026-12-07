@@ -333,9 +333,10 @@ pub fn extract_campaign_tables(
             let forbid_off = u16::from_le_bytes([rec[8], rec[9]]);
             if forbid_off != 0 {
                 let flag = format!("rom_7f{forbid_off:04x}_b0");
-                if !required_flags.contains(&flag) {
-                    forbidden_flags.push(flag);
+                if required_flags.contains(&flag) {
+                    continue;
                 }
+                forbidden_flags.push(flag);
             }
 
             for flag in required_flags.iter().chain(forbidden_flags.iter()) {
@@ -434,8 +435,8 @@ mod tests {
         bytes[MINIGAME_TABLE_OFFSET + 5..MINIGAME_TABLE_OFFSET + 21].copy_from_slice(&rec0);
         bytes[MINIGAME_TABLE_OFFSET + 21..MINIGAME_TABLE_OFFSET + 37].copy_from_slice(&rec1);
 
-        // Two endings: fallback (priority 0) + true ending (priority 20, req rom_7f0130_b0).
-        bytes[ENDINGS_TABLE_OFFSET..ENDINGS_TABLE_OFFSET + 5].copy_from_slice(b"PEND\x02");
+        // Three endings: fallback (priority 0), gated ending (req 0x0130, forbid 0x0132), and contradictory record (rejected).
+        bytes[ENDINGS_TABLE_OFFSET..ENDINGS_TABLE_OFFSET + 5].copy_from_slice(b"PEND\x03");
         let end0 = [1, 0, 0, 0b0000_0001, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0];
         let end1 = [
             2,
@@ -446,8 +447,26 @@ mod tests {
             0x01,
             0,
             0,
-            0x30,
-            0x01, // same as req_a -> deduplicated out of forbidden_flags
+            0x32,
+            0x01,
+            1,
+            0,
+            0,
+            0,
+            0,
+            0,
+        ];
+        let end2 = [
+            3,
+            30,
+            0,
+            0b0000_0001,
+            0x34,
+            0x01,
+            0,
+            0,
+            0x34,
+            0x01, // contradictory: required and forbidden on the same flag
             1,
             0,
             0,
@@ -457,6 +476,7 @@ mod tests {
         ];
         bytes[ENDINGS_TABLE_OFFSET + 5..ENDINGS_TABLE_OFFSET + 21].copy_from_slice(&end0);
         bytes[ENDINGS_TABLE_OFFSET + 21..ENDINGS_TABLE_OFFSET + 37].copy_from_slice(&end1);
+        bytes[ENDINGS_TABLE_OFFSET + 37..ENDINGS_TABLE_OFFSET + 53].copy_from_slice(&end2);
 
         let rom = RomImage::from_bytes(bytes).expect("synthetic rom");
         let valid_locs = BTreeSet::from(["loc_000".to_string()]);
@@ -496,12 +516,13 @@ mod tests {
         assert!(matches!(m1.kind, MinigameKind::TimedReflex(_)));
 
         assert_eq!(campaign.endings.0.len(), 2);
+        assert!(!campaign.endings.0.contains_key("ending_02"));
         let RecordEntry::Value(e1) = &campaign.endings.0["ending_01"] else {
             panic!("ending_01");
         };
         assert_eq!(e1.priority, 20);
         assert_eq!(e1.required_flags, vec!["rom_7f0130_b0"]);
-        assert!(e1.forbidden_flags.is_empty());
+        assert_eq!(e1.forbidden_flags, vec!["rom_7f0132_b0"]);
         assert_eq!(e1.required_party, vec!["pc_0", "pc_1"]);
 
         let RecordEntry::Value(flag_entry) = &campaign.flags.0["rom_7f0140_b2"] else {
@@ -510,5 +531,7 @@ mod tests {
         assert_eq!(flag_entry.legacy_address.as_deref(), Some("0x7F0140:2"));
         assert!(campaign.flags.0.contains_key("minigame_00_result"));
         assert!(campaign.flags.0.contains_key("rom_7f0130_b0"));
+        assert!(campaign.flags.0.contains_key("rom_7f0132_b0"));
+        assert!(!campaign.flags.0.contains_key("rom_7f0134_b0"));
     }
 }
