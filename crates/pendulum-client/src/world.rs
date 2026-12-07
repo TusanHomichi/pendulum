@@ -11,7 +11,7 @@ use pendulum_core::{
 use pendulum_schema::FramePacing;
 
 use crate::crt_overlay::{ActiveViewportMetrics, SceneRenderTarget, WORLD_RENDER_LAYER};
-use crate::input_map::{cancel_just_pressed, confirm_just_pressed};
+use crate::input_map::{GamepadInputState, cancel_just_pressed, confirm_just_pressed};
 use crate::launcher::{LauncherInputSet, LauncherState};
 use crate::menu_state::FieldMenuState;
 use crate::mod_manager::ModManagerState;
@@ -123,6 +123,7 @@ pub fn plugin(app: &mut App) {
             Update,
             capture_discrete_input
                 .after(crate::menu_ui::MenuInputSet)
+                .after(crate::ui::SettingsInputSet)
                 .before(LauncherInputSet),
         )
         .add_systems(FixedUpdate, step_simulation)
@@ -182,6 +183,7 @@ fn setup_screen_fade(mut commands: Commands) {
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn capture_discrete_input(
     keys: Res<ButtonInput<KeyCode>>,
+    gamepad: Option<Res<GamepadInputState>>,
     settings: Res<SettingsState>,
     launcher: Res<LauncherState>,
     mod_manager: Option<Res<ModManagerState>>,
@@ -201,13 +203,14 @@ pub(crate) fn capture_discrete_input(
         return;
     }
 
-    if keys.just_pressed(KeyCode::F4)
+    let gp = gamepad.as_deref();
+    if (keys.just_pressed(KeyCode::F4) || gp.is_some_and(|g| g.turbo))
         && let Some(turbo_state) = turbo.as_deref_mut()
     {
         turbo_state.active = !turbo_state.active;
     }
 
-    if confirm_just_pressed(&keys, &settings.settings.input) {
+    if confirm_just_pressed(&keys, &settings.settings.input) || gp.is_some_and(|g| g.confirm) {
         if let Some(dialogue) = sim_res.sim.active_dialogue()
             && let Some(reveal) = dialogue_reveal.as_deref_mut()
         {
@@ -219,7 +222,7 @@ pub(crate) fn capture_discrete_input(
         }
         sim_res.queued_confirm = true;
     }
-    if cancel_just_pressed(&keys, &settings.settings.input) {
+    if cancel_just_pressed(&keys, &settings.settings.input) || gp.is_some_and(|g| g.cancel) {
         sim_res.queued_cancel = true;
     }
 }
@@ -227,6 +230,7 @@ pub(crate) fn capture_discrete_input(
 #[allow(clippy::too_many_arguments)]
 fn step_simulation(
     keys: Res<ButtonInput<KeyCode>>,
+    gamepad: Option<Res<GamepadInputState>>,
     settings: Res<SettingsState>,
     launcher: Res<LauncherState>,
     mod_manager: Option<Res<ModManagerState>>,
@@ -271,6 +275,10 @@ fn step_simulation(
         }
         if keys.pressed(KeyCode::ArrowDown) || keys.pressed(KeyCode::KeyS) {
             my += 1;
+        }
+        if let Some(gp) = gamepad.as_deref() {
+            mx = (mx + gp.move_x).clamp(-1, 1);
+            my = (my + gp.move_y).clamp(-1, 1);
         }
         (mx, my)
     };

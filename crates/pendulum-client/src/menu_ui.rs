@@ -2,8 +2,8 @@ use bevy::prelude::*;
 use pendulum_schema::{FontStyle, InputBindings};
 
 use crate::input_map::{
-    cancel_just_pressed, confirm_just_pressed, escape_dismiss_just_pressed, menu_just_pressed,
-    settings_just_pressed,
+    GamepadInputState, cancel_just_pressed, confirm_just_pressed, escape_dismiss_just_pressed,
+    menu_just_pressed, settings_just_pressed,
 };
 use crate::launcher::{LauncherInputSet, LauncherState};
 use crate::menu_render::{render_field_menu, render_shop_overlay};
@@ -141,8 +141,10 @@ fn setup_menu_and_shop_ui(mut commands: Commands) {
         });
 }
 
+#[allow(clippy::too_many_arguments)]
 fn handle_menu_and_shop_input(
     keys: Res<ButtonInput<KeyCode>>,
+    gamepad: Option<Res<GamepadInputState>>,
     launcher: Res<LauncherState>,
     settings: Res<SettingsState>,
     mod_manager: Option<Res<ModManagerState>>,
@@ -161,11 +163,13 @@ fn handle_menu_and_shop_input(
         return;
     }
 
+    let gp = gamepad.as_deref();
     shop_ui.sync_with_sim(&sim_res.sim);
     if sim_res.sim.active_shop().is_some() {
         menu.mark_world_input_locked();
         handle_shop_keys(
             &keys,
+            gp,
             &settings.settings.input,
             &mut menu,
             &mut shop_ui,
@@ -174,7 +178,7 @@ fn handle_menu_and_shop_input(
         return;
     }
 
-    if menu_just_pressed(&keys, &settings.settings.input)
+    if (menu_just_pressed(&keys, &settings.settings.input) || gp.is_some_and(|g| g.menu))
         && !sim_res.sim.is_script_busy()
         && !sim_res.sim.is_mode7_active()
     {
@@ -197,36 +201,55 @@ fn handle_menu_and_shop_input(
         return;
     }
 
-    if confirm_just_pressed(&keys, &settings.settings.input) {
+    if confirm_just_pressed(&keys, &settings.settings.input) || gp.is_some_and(|g| g.confirm) {
         if menu.confirm(&mut sim_res.sim) {
             sim_res.rendered_map_id.clear();
         }
         return;
     }
-    if cancel_just_pressed(&keys, &settings.settings.input) {
+    if cancel_just_pressed(&keys, &settings.settings.input) || gp.is_some_and(|g| g.cancel) {
         menu.cancel();
         return;
     }
-    if settings_just_pressed(&keys, &settings.settings.input) {
+    if settings_just_pressed(&keys, &settings.settings.input) || gp.is_some_and(|g| g.settings) {
         return;
     }
-    if keys.just_pressed(KeyCode::KeyQ) || keys.just_pressed(KeyCode::BracketLeft) {
+    if keys.just_pressed(KeyCode::KeyQ)
+        || keys.just_pressed(KeyCode::BracketLeft)
+        || gp.is_some_and(|g| g.tab_prev)
+    {
         menu.switch_tab(-1);
-    } else if keys.just_pressed(KeyCode::KeyE) || keys.just_pressed(KeyCode::BracketRight) {
+    } else if keys.just_pressed(KeyCode::KeyE)
+        || keys.just_pressed(KeyCode::BracketRight)
+        || gp.is_some_and(|g| g.tab_next)
+    {
         menu.switch_tab(1);
-    } else if keys.just_pressed(KeyCode::ArrowUp) || keys.just_pressed(KeyCode::KeyW) {
+    } else if keys.just_pressed(KeyCode::ArrowUp)
+        || keys.just_pressed(KeyCode::KeyW)
+        || gp.is_some_and(|g| g.nav_up)
+    {
         menu.move_vertical(-1, &sim_res.sim);
-    } else if keys.just_pressed(KeyCode::ArrowDown) || keys.just_pressed(KeyCode::KeyS) {
+    } else if keys.just_pressed(KeyCode::ArrowDown)
+        || keys.just_pressed(KeyCode::KeyS)
+        || gp.is_some_and(|g| g.nav_down)
+    {
         menu.move_vertical(1, &sim_res.sim);
-    } else if keys.just_pressed(KeyCode::ArrowLeft) || keys.just_pressed(KeyCode::KeyA) {
+    } else if keys.just_pressed(KeyCode::ArrowLeft)
+        || keys.just_pressed(KeyCode::KeyA)
+        || gp.is_some_and(|g| g.nav_left)
+    {
         menu.move_horizontal(-1, &sim_res.sim);
-    } else if keys.just_pressed(KeyCode::ArrowRight) || keys.just_pressed(KeyCode::KeyD) {
+    } else if keys.just_pressed(KeyCode::ArrowRight)
+        || keys.just_pressed(KeyCode::KeyD)
+        || gp.is_some_and(|g| g.nav_right)
+    {
         menu.move_horizontal(1, &sim_res.sim);
     }
 }
 
 fn handle_shop_keys(
     keys: &ButtonInput<KeyCode>,
+    gp: Option<&GamepadInputState>,
     bindings: &InputBindings,
     menu: &mut FieldMenuState,
     shop_ui: &mut ShopUiState,
@@ -238,24 +261,36 @@ fn handle_shop_keys(
         return;
     }
 
-    if confirm_just_pressed(keys, bindings) {
+    if confirm_just_pressed(keys, bindings) || gp.is_some_and(|g| g.confirm) {
         shop_ui.confirm(&mut sim_res.sim);
         return;
     }
-    if cancel_just_pressed(keys, bindings) {
+    if cancel_just_pressed(keys, bindings) || gp.is_some_and(|g| g.cancel) {
         sim_res.sim.close_shop();
         return;
     }
-    if settings_just_pressed(keys, bindings) {
+    if settings_just_pressed(keys, bindings) || gp.is_some_and(|g| g.settings) {
         return;
     }
-    if keys.just_pressed(KeyCode::ArrowLeft) || keys.just_pressed(KeyCode::KeyA) {
+    if keys.just_pressed(KeyCode::ArrowLeft)
+        || keys.just_pressed(KeyCode::KeyA)
+        || gp.is_some_and(|g| g.nav_left || g.tab_prev)
+    {
         shop_ui.switch_tab(ShopTab::Buy);
-    } else if keys.just_pressed(KeyCode::ArrowRight) || keys.just_pressed(KeyCode::KeyD) {
+    } else if keys.just_pressed(KeyCode::ArrowRight)
+        || keys.just_pressed(KeyCode::KeyD)
+        || gp.is_some_and(|g| g.nav_right || g.tab_next)
+    {
         shop_ui.switch_tab(ShopTab::Sell);
-    } else if keys.just_pressed(KeyCode::ArrowUp) || keys.just_pressed(KeyCode::KeyW) {
+    } else if keys.just_pressed(KeyCode::ArrowUp)
+        || keys.just_pressed(KeyCode::KeyW)
+        || gp.is_some_and(|g| g.nav_up)
+    {
         shop_ui.move_selection(-1, &sim_res.sim);
-    } else if keys.just_pressed(KeyCode::ArrowDown) || keys.just_pressed(KeyCode::KeyS) {
+    } else if keys.just_pressed(KeyCode::ArrowDown)
+        || keys.just_pressed(KeyCode::KeyS)
+        || gp.is_some_and(|g| g.nav_down)
+    {
         shop_ui.move_selection(1, &sim_res.sim);
     }
 }
@@ -491,6 +526,90 @@ mod tests {
         // F1 and swapped KeyZ also open Settings from Shop.
         press_key(&mut app, KeyCode::F1);
         assert!(app.world().resource::<SettingsState>().menu_open);
+
+        let _ = std::fs::remove_dir_all(&temp_root);
+    }
+
+    #[test]
+    fn gamepad_drives_menu_shop_and_settings_without_leaking_cancel() {
+        let (mut app, temp_root) = setup_menu_test_app("menu-gamepad-test");
+        app.insert_resource(GamepadInputState::default())
+            .add_systems(
+                Update,
+                crate::world::capture_discrete_input
+                    .after(handle_menu_and_shop_input)
+                    .after(crate::ui::handle_settings_input),
+            );
+
+        let step_gamepad = |app: &mut App, apply: fn(&mut GamepadInputState)| {
+            let mut gp = GamepadInputState::default();
+            apply(&mut gp);
+            app.insert_resource(gp);
+            app.update();
+            app.insert_resource(GamepadInputState::default());
+        };
+
+        // 1. Open Field Menu with gamepad menu (North), switch tabs with RightTrigger, drill into Equip.
+        step_gamepad(&mut app, |g| g.menu = true);
+        assert!(app.world().resource::<FieldMenuState>().open);
+
+        step_gamepad(&mut app, |g| g.tab_next = true);
+        assert_eq!(app.world().resource::<FieldMenuState>().tab, MenuTab::Equip);
+
+        step_gamepad(&mut app, |g| g.confirm = true);
+        assert!(!app.world().resource::<FieldMenuState>().at_tab_root());
+
+        // 2. Open Settings via Start (settings), navigate right to adjust Aspect Ratio, close with cancel.
+        step_gamepad(&mut app, |g| g.settings = true);
+        assert!(app.world().resource::<SettingsState>().menu_open);
+
+        let aspect_before = app
+            .world()
+            .resource::<SettingsState>()
+            .settings
+            .graphics
+            .aspect_mode;
+        step_gamepad(&mut app, |g| g.nav_right = true);
+        let aspect_after = app
+            .world()
+            .resource::<SettingsState>()
+            .settings
+            .graphics
+            .aspect_mode;
+        assert_ne!(aspect_before, aspect_after);
+
+        step_gamepad(&mut app, |g| g.cancel = true);
+        {
+            let settings = app.world().resource::<SettingsState>();
+            let sim_res = app.world().resource::<SimResource>();
+            assert!(!settings.menu_open);
+            assert!(
+                !sim_res.queued_cancel,
+                "closing Settings with gamepad cancel must not leak cancel to world input"
+            );
+        }
+
+        // 3. In Shop, confirm buys an item and cancel leaves without leaking cancel.
+        app.world_mut()
+            .resource_mut::<FieldMenuState>()
+            .close(false);
+        app.world_mut()
+            .resource_mut::<SimResource>()
+            .sim
+            .open_shop("shop.clockwork_armory")
+            .expect("open shop");
+        step_gamepad(&mut app, |g| g.confirm = true);
+        {
+            let sim_res = app.world().resource::<SimResource>();
+            assert_eq!(sim_res.sim.gold(), 90);
+            assert_eq!(sim_res.sim.item_count("item.tonic"), 1);
+        }
+        step_gamepad(&mut app, |g| g.cancel = true);
+        {
+            let sim_res = app.world().resource::<SimResource>();
+            assert!(sim_res.sim.active_shop().is_none());
+            assert!(!sim_res.queued_cancel);
+        }
 
         let _ = std::fs::remove_dir_all(&temp_root);
     }

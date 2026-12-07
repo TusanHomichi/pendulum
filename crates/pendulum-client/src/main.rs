@@ -18,7 +18,7 @@ mod settings_store;
 mod ui;
 mod world;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use bevy::prelude::*;
@@ -49,33 +49,77 @@ struct Cli {
     #[arg(long = "pack")]
     packs: Vec<PathBuf>,
 
-    /// Path to the persisted player settings file.
-    #[arg(long, default_value = "settings.json")]
-    settings: PathBuf,
+    /// Path to the persisted player settings file [default: settings.json].
+    #[arg(long)]
+    settings: Option<PathBuf>,
 
-    /// Base pack directory used for ROM import and auto-detection.
-    #[arg(long, default_value = "packs/base")]
-    base_dir: PathBuf,
+    /// Base pack directory used for ROM import and auto-detection [default: packs/base].
+    #[arg(long)]
+    base_dir: Option<PathBuf>,
 
-    /// Fallback sandbox pack directory when no base pack is installed.
-    #[arg(long, default_value = "packs/sandbox")]
-    sandbox_dir: PathBuf,
+    /// Fallback sandbox pack directory when no base pack is installed [default: packs/sandbox].
+    #[arg(long)]
+    sandbox_dir: Option<PathBuf>,
 
-    /// Directory scanned for user-supplied ROM files in the launcher.
-    #[arg(long, default_value = "roms")]
-    rom_dir: PathBuf,
+    /// Directory scanned for user-supplied ROM files in the launcher [default: roms].
+    #[arg(long)]
+    rom_dir: Option<PathBuf>,
 
-    /// Directory scanned by the in-game Mod Manager (`F3`) for content packs.
-    #[arg(long, default_value = "packs")]
-    packs_dir: PathBuf,
+    /// Directory scanned by the in-game Mod Manager (`F3`) for content packs [default: packs].
+    #[arg(long)]
+    packs_dir: Option<PathBuf>,
 
-    /// Directory storing manual JRPG save slots.
-    #[arg(long, default_value = "saves")]
-    save_dir: PathBuf,
+    /// Directory storing manual JRPG save slots [default: saves].
+    #[arg(long)]
+    save_dir: Option<PathBuf>,
 
     /// Enable event-driven live hot-reload (`F5` manual reload, `F6` toggle auto-reload).
     #[arg(long)]
     dev: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ResolvedRuntimePaths {
+    settings: PathBuf,
+    base_dir: PathBuf,
+    sandbox_dir: PathBuf,
+    rom_dir: PathBuf,
+    packs_dir: PathBuf,
+    save_dir: PathBuf,
+}
+
+fn detect_portable_data_root(cwd: &Path, exe_dir: Option<&Path>) -> Option<PathBuf> {
+    if cwd.join("packs/sandbox").is_dir() || cwd.join("packs/base").is_dir() {
+        return None;
+    }
+    exe_dir
+        .filter(|exe| exe.join("packs/sandbox").is_dir() || exe.join("packs/base").is_dir())
+        .map(Path::to_path_buf)
+}
+
+fn resolve_path(
+    explicit: Option<PathBuf>,
+    default_rel: &str,
+    portable_root: Option<&Path>,
+) -> PathBuf {
+    match (explicit, portable_root) {
+        (Some(path), _) => path,
+        (None, Some(root)) => root.join(default_rel),
+        (None, None) => PathBuf::from(default_rel),
+    }
+}
+
+fn resolve_runtime_paths(cli: &Cli, cwd: &Path, exe_dir: Option<&Path>) -> ResolvedRuntimePaths {
+    let portable_root = detect_portable_data_root(cwd, exe_dir);
+    let root = portable_root.as_deref();
+    ResolvedRuntimePaths {
+        settings: resolve_path(cli.settings.clone(), "settings.json", root),
+        base_dir: resolve_path(cli.base_dir.clone(), "packs/base", root),
+        sandbox_dir: resolve_path(cli.sandbox_dir.clone(), "packs/sandbox", root),
+        rom_dir: resolve_path(cli.rom_dir.clone(), "roms", root),
+        packs_dir: resolve_path(cli.packs_dir.clone(), "packs", root),
+        save_dir: resolve_path(cli.save_dir.clone(), "saves", root),
+    }
 }
 
 #[derive(Debug, Subcommand)]
@@ -85,8 +129,9 @@ enum Command {
     /// Extract a user-supplied 4 MiB SNES HiROM into a Pendulum base pack.
     Import {
         rom: PathBuf,
-        #[arg(long, default_value = "packs/base")]
-        out: PathBuf,
+        /// Destination base pack directory [default: packs/base].
+        #[arg(long)]
+        out: Option<PathBuf>,
         #[arg(long)]
         allow_unverified: bool,
     },
@@ -274,6 +319,11 @@ fn main() -> ExitCode {
 }
 
 fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|path| path.parent().map(Path::to_path_buf));
+
     match cli.command {
         Some(Command::Verify { rom }) => {
             let image = RomImage::from_file(&rom)?;
@@ -285,6 +335,8 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             out,
             allow_unverified,
         }) => {
+            let portable_root = detect_portable_data_root(&cwd, exe_dir.as_deref());
+            let out = resolve_path(out, "packs/base", portable_root.as_deref());
             let image = RomImage::from_file(&rom)?;
             let summary = export_base_pack(&image, &out, ExportOptions { allow_unverified })?;
             println!("{}", summary.format_report(&out));
@@ -330,13 +382,14 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         None => {}
     }
 
-    let has_saved_settings = cli.settings.is_file();
-    let mut settings = SettingsState::load_or_default(&cli.settings);
+    let paths = resolve_runtime_paths(&cli, &cwd, exe_dir.as_deref());
+    let has_saved_settings = paths.settings.is_file();
+    let mut settings = SettingsState::load_or_default(&paths.settings);
     let mut boot = mod_manager::boot_with_settings_or_fallback(
         &cli.packs,
-        &cli.packs_dir,
-        &cli.base_dir,
-        &cli.sandbox_dir,
+        &paths.packs_dir,
+        &paths.base_dir,
+        &paths.sandbox_dir,
         &settings.settings.pack_order,
         has_saved_settings,
     )?;
@@ -358,9 +411,9 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     let active_dirs: Vec<PathBuf> = boot.stack.packs().iter().map(|p| p.root.clone()).collect();
     let mut launcher_state = LauncherState::new(
         boot.open_launcher,
-        cli.base_dir.clone(),
-        cli.sandbox_dir.clone(),
-        cli.rom_dir,
+        paths.base_dir.clone(),
+        paths.sandbox_dir.clone(),
+        paths.rom_dir,
     );
     if let Some(notice) = boot.notice {
         if boot.base_corrupt {
@@ -369,8 +422,12 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             launcher_state.status_message = notice;
         }
     }
-    let mod_manager_state =
-        ModManagerState::new(cli.packs_dir, cli.base_dir, cli.sandbox_dir, &active_dirs);
+    let mod_manager_state = ModManagerState::new(
+        paths.packs_dir,
+        paths.base_dir,
+        paths.sandbox_dir,
+        &active_dirs,
+    );
     let hot_reload_state = DevHotReloadState::new(cli.dev);
 
     let present_mode = if settings.settings.graphics.vsync {
@@ -401,7 +458,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     .insert_resource(mod_manager_state)
     .insert_resource(hot_reload_state)
     .insert_resource(TurboState::default())
-    .insert_resource(FieldMenuState::new(cli.save_dir))
+    .insert_resource(FieldMenuState::new(paths.save_dir))
     .insert_resource(ShopUiState::default())
     .insert_resource(SimResource {
         sim: boot.sim,
@@ -412,6 +469,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         queued_cancel: false,
     })
     .add_plugins((
+        input_map::plugin,
         audio::plugin,
         world::plugin,
         ppu_render::plugin,
@@ -816,11 +874,76 @@ mod tests {
     fn dev_and_packs_dir_cli_flags_parse() {
         let default_cli = Cli::try_parse_from(["pendulum"]).expect("default cli");
         assert!(!default_cli.dev);
-        assert_eq!(default_cli.packs_dir, PathBuf::from("packs"));
+        assert_eq!(default_cli.packs_dir, None);
 
         let dev_cli = Cli::try_parse_from(["pendulum", "--dev", "--packs-dir", "custom_packs"])
             .expect("dev cli");
         assert!(dev_cli.dev);
-        assert_eq!(dev_cli.packs_dir, PathBuf::from("custom_packs"));
+        assert_eq!(dev_cli.packs_dir, Some(PathBuf::from("custom_packs")));
+    }
+
+    #[test]
+    fn portable_paths_fall_back_to_executable_dir_when_cwd_has_no_packs() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock after epoch")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "pendulum-portable-paths-test-{}-{nanos}",
+            std::process::id()
+        ));
+        let empty_cwd = root.join("empty_cwd");
+        let populated_cwd = root.join("populated_cwd");
+        let exe_dir = root.join("bundle");
+        let base_only_exe = root.join("base_only_bundle");
+        let empty_exe = root.join("empty_exe");
+        fs::create_dir_all(&empty_cwd).unwrap();
+        fs::create_dir_all(populated_cwd.join("packs/sandbox")).unwrap();
+        fs::create_dir_all(exe_dir.join("packs/sandbox")).unwrap();
+        fs::create_dir_all(base_only_exe.join("packs/base")).unwrap();
+        fs::create_dir_all(&empty_exe).unwrap();
+
+        let default_cli = Cli::try_parse_from(["pendulum"]).expect("default cli");
+        let explicit_cli = Cli::try_parse_from([
+            "pendulum",
+            "--settings",
+            "/tmp/custom.json",
+            "--packs-dir",
+            "/tmp/my_packs",
+        ])
+        .expect("explicit cli");
+
+        // 1. Populated CWD keeps relative defaults even when exe_dir also has packs.
+        let cwd_paths = resolve_runtime_paths(&default_cli, &populated_cwd, Some(&exe_dir));
+        assert_eq!(cwd_paths.settings, PathBuf::from("settings.json"));
+        assert_eq!(cwd_paths.base_dir, PathBuf::from("packs/base"));
+        assert_eq!(cwd_paths.sandbox_dir, PathBuf::from("packs/sandbox"));
+        assert_eq!(cwd_paths.rom_dir, PathBuf::from("roms"));
+        assert_eq!(cwd_paths.packs_dir, PathBuf::from("packs"));
+        assert_eq!(cwd_paths.save_dir, PathBuf::from("saves"));
+
+        // 2. Empty CWD falls back to executable dir for defaults while honoring explicit CLI paths.
+        let portable_paths = resolve_runtime_paths(&default_cli, &empty_cwd, Some(&exe_dir));
+        assert_eq!(portable_paths.settings, exe_dir.join("settings.json"));
+        assert_eq!(portable_paths.base_dir, exe_dir.join("packs/base"));
+        assert_eq!(portable_paths.sandbox_dir, exe_dir.join("packs/sandbox"));
+        assert_eq!(portable_paths.rom_dir, exe_dir.join("roms"));
+        assert_eq!(portable_paths.packs_dir, exe_dir.join("packs"));
+        assert_eq!(portable_paths.save_dir, exe_dir.join("saves"));
+
+        let overridden = resolve_runtime_paths(&explicit_cli, &empty_cwd, Some(&exe_dir));
+        assert_eq!(overridden.settings, PathBuf::from("/tmp/custom.json"));
+        assert_eq!(overridden.packs_dir, PathBuf::from("/tmp/my_packs"));
+        assert_eq!(overridden.sandbox_dir, exe_dir.join("packs/sandbox"));
+
+        // 3. Executable dir with only packs/base also activates portable fallback.
+        let base_paths = resolve_runtime_paths(&default_cli, &empty_cwd, Some(&base_only_exe));
+        assert_eq!(base_paths.base_dir, base_only_exe.join("packs/base"));
+
+        // 4. Empty CWD + empty exe_dir stays CWD-relative.
+        let fallback_cwd = resolve_runtime_paths(&default_cli, &empty_cwd, Some(&empty_exe));
+        assert_eq!(fallback_cwd.sandbox_dir, PathBuf::from("packs/sandbox"));
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

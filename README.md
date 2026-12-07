@@ -40,7 +40,7 @@ cargo run -p pendulum-client -- validate packs/my_story --strict
 cargo run -p pendulum-client -- --dev --pack packs/my_story
 ```
 
-Inside the running client, press `Esc` / `F1` to tune display (`Crisp Raw` / `CRT Subtle` / `CRT Classic` WGSL post-process shader, scaling, aspect ratio, fullscreen, VSync), audio, Wait/Active ATB, text speed, and keybindings; press `F4` to toggle Turbo speed; press `F3` to open the in-game Mod & Load-Order Manager (`--packs-dir` defaults to `packs/`); or launch with `--dev` (`F5` force reload, `F6` toggle auto-reload) for event-driven hot-reload while editing JSON, scripts, maps, or audio.
+Inside the running client, press `Esc` / `F1` to tune display (`Crisp Raw` / `CRT Subtle` / `CRT Classic` WGSL post-process shader, scaling, aspect ratio, fullscreen, VSync), audio, Wait/Active ATB, text speed, and keybindings; press `F4` to toggle Turbo speed; press `F3` to open the in-game Mod & Load-Order Manager (`--packs-dir` defaults to `packs/`); or launch with `--dev` (`F5` force reload, `F6` toggle auto-reload) for event-driven hot-reload while editing JSON, scripts, maps, or audio. Gamepad/handheld controllers work out of the box (D-pad/left stick, face-button confirm/cancel with Nintendo swap and automatic controller glyph detection, shoulder tab switching, `Start` for Settings, `Select` for Launcher, and `R2` for Turbo).
 
 To author or edit pack maps visually in Tiled (`.tmj`):
 
@@ -59,7 +59,7 @@ nix flake check
 
 Tagging `v*` (or triggering [`.github/workflows/release.yml`](.github/workflows/release.yml) manually via `workflow_dispatch`) builds native release binaries across Linux (`x86_64-unknown-linux-gnu` desktop/handhelds and `aarch64-unknown-linux-gnu`), macOS (`aarch64-apple-darwin` and `x86_64-apple-darwin`), and Windows (`x86_64-pc-windows-msvc`), alongside `SHA256SUMS.txt`.
 
-Each portable bundle ships `pendulum`, `pendulum-import`, `packs/sandbox`, `packs/template`, `schemas/`, `docs/`, `README.md`, and `LICENSE`—strictly excluding the dev-only `pendulum-oracle` crate and any user-supplied ROM or extracted `base` pack data. Locally with Nix, `nix build` builds the named workspace package (`pendulum-0.1.0`).
+Each portable bundle ships `pendulum`, `pendulum-import`, `packs/sandbox`, `packs/template`, `schemas/`, `docs/`, `README.md`, and `LICENSE`—strictly excluding the dev-only `pendulum-oracle` crate and any user-supplied ROM or extracted `base` pack data. When launched from outside a source tree (such as double-clicking a release bundle), `pendulum` automatically falls back to resolving `packs/`, `roms/`, `saves/`, and `settings.json` relative to the executable directory unless overridden on the CLI. Locally with Nix, `nix build` builds the named workspace package (`pendulum-0.1.0`).
 
 ## License
 

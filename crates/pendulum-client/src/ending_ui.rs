@@ -3,8 +3,8 @@ use pendulum_core::{ActiveEnding, CREDITS_TICKS_PER_LINE, EndingPhase};
 use pendulum_schema::{FontStyle, InputBindings};
 
 use crate::input_map::{
-    cancel_just_pressed, cancel_or_escape_hint_label, confirm_full_hint_label, confirm_hint_label,
-    confirm_just_pressed, escape_dismiss_just_pressed, settings_just_pressed,
+    GamepadInputState, cancel_just_pressed, cancel_or_escape_hint_label, confirm_full_hint_label,
+    confirm_hint_label, confirm_just_pressed, escape_dismiss_just_pressed, settings_just_pressed,
 };
 use crate::launcher::{LauncherInputSet, LauncherState};
 use crate::menu_state::FieldMenuState;
@@ -164,8 +164,10 @@ pub(crate) fn format_ending_overlay(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn handle_ending_input(
     keys: Res<ButtonInput<KeyCode>>,
+    gamepad: Option<Res<GamepadInputState>>,
     launcher: Res<LauncherState>,
     settings: Res<SettingsState>,
     mod_manager: Option<Res<ModManagerState>>,
@@ -185,9 +187,12 @@ fn handle_ending_input(
     };
     menu.mark_world_input_locked();
 
-    let confirm = confirm_just_pressed(&keys, &settings.settings.input);
+    let gp = gamepad.as_deref();
+    let confirm =
+        confirm_just_pressed(&keys, &settings.settings.input) || gp.is_some_and(|g| g.confirm);
     let cancel = cancel_just_pressed(&keys, &settings.settings.input)
-        || escape_dismiss_just_pressed(&keys, &settings.settings.input);
+        || escape_dismiss_just_pressed(&keys, &settings.settings.input)
+        || gp.is_some_and(|g| g.cancel);
 
     match ending.phase {
         EndingPhase::Epilogue { .. } | EndingPhase::Credits { .. } => {
@@ -226,13 +231,16 @@ fn handle_ending_input(
                 ending_ui.selected_action = 0;
                 return;
             }
-            if settings_just_pressed(&keys, &settings.settings.input) {
+            if settings_just_pressed(&keys, &settings.settings.input)
+                || gp.is_some_and(|g| g.settings)
+            {
                 return;
             }
             if keys.just_pressed(KeyCode::ArrowUp)
                 || keys.just_pressed(KeyCode::KeyW)
                 || keys.just_pressed(KeyCode::ArrowLeft)
                 || keys.just_pressed(KeyCode::KeyA)
+                || gp.is_some_and(|g| g.nav_up || g.nav_left)
             {
                 ending_ui.selected_action =
                     (ending_ui.selected_action + action_count - 1) % action_count;
@@ -240,6 +248,7 @@ fn handle_ending_input(
                 || keys.just_pressed(KeyCode::KeyS)
                 || keys.just_pressed(KeyCode::ArrowRight)
                 || keys.just_pressed(KeyCode::KeyD)
+                || gp.is_some_and(|g| g.nav_down || g.nav_right)
             {
                 ending_ui.selected_action = (ending_ui.selected_action + 1) % action_count;
             }

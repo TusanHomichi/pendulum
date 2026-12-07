@@ -1,6 +1,7 @@
 use bevy::prelude::*;
 
 use crate::ending_ui::EndingInputSet;
+use crate::input_map::GamepadInputState;
 use crate::launcher::LauncherInputSet;
 use crate::mod_manager::ModManagerState;
 use crate::settings_store::SettingsState;
@@ -85,11 +86,13 @@ fn setup_mod_manager_ui(mut commands: Commands) {
 
 fn handle_mod_manager_input(
     keys: Res<ButtonInput<KeyCode>>,
+    gamepad: Option<Res<GamepadInputState>>,
     mut mod_manager: ResMut<ModManagerState>,
     mut sim_res: ResMut<SimResource>,
     mut settings: ResMut<SettingsState>,
 ) {
     mod_manager.begin_input_frame();
+    let gp = gamepad.as_deref();
 
     if keys.just_pressed(KeyCode::F3) {
         mod_manager.open = !mod_manager.open;
@@ -106,34 +109,43 @@ fn handle_mod_manager_input(
 
     mod_manager.mark_input_suppressed();
 
-    if keys.just_pressed(KeyCode::Escape) {
+    if keys.just_pressed(KeyCode::Escape) || gp.is_some_and(|g| g.cancel) {
         mod_manager.open = false;
         return;
     }
 
     let shift = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
-    let up = keys.just_pressed(KeyCode::ArrowUp) || keys.just_pressed(KeyCode::KeyW);
-    let down = keys.just_pressed(KeyCode::ArrowDown) || keys.just_pressed(KeyCode::KeyS);
+    let up = keys.just_pressed(KeyCode::ArrowUp)
+        || keys.just_pressed(KeyCode::KeyW)
+        || gp.is_some_and(|g| g.nav_up);
+    let down = keys.just_pressed(KeyCode::ArrowDown)
+        || keys.just_pressed(KeyCode::KeyS)
+        || gp.is_some_and(|g| g.nav_down);
 
     if (shift && up)
         || keys.just_pressed(KeyCode::BracketLeft)
         || keys.just_pressed(KeyCode::ArrowLeft)
+        || gp.is_some_and(|g| g.nav_left || g.tab_prev)
     {
         mod_manager.move_selected_order(-1);
     } else if (shift && down)
         || keys.just_pressed(KeyCode::BracketRight)
         || keys.just_pressed(KeyCode::ArrowRight)
+        || gp.is_some_and(|g| g.nav_right || g.tab_next)
     {
         mod_manager.move_selected_order(1);
     } else if up {
         mod_manager.move_selection(-1);
     } else if down {
         mod_manager.move_selection(1);
-    } else if keys.just_pressed(KeyCode::Space) || keys.just_pressed(KeyCode::Enter) {
+    } else if keys.just_pressed(KeyCode::Space)
+        || keys.just_pressed(KeyCode::Enter)
+        || gp.is_some_and(|g| g.confirm)
+    {
         mod_manager.toggle_selected();
-    } else if keys.just_pressed(KeyCode::KeyR) {
+    } else if keys.just_pressed(KeyCode::KeyR) || gp.is_some_and(|g| g.rescan) {
         mod_manager.rescan_preserving_draft(&sim_res.mounted_pack_dirs());
-    } else if keys.just_pressed(KeyCode::KeyA) {
+    } else if keys.just_pressed(KeyCode::KeyA) || gp.is_some_and(|g| g.apply) {
         let _ = mod_manager.apply_to_sim(&mut sim_res, &mut settings);
     }
 }

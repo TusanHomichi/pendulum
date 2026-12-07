@@ -7,6 +7,7 @@ use pendulum_core::{ContentStack, WorldSim};
 use pendulum_importer::{ExportOptions, RomImage, export_base_pack};
 use pendulum_schema::PackManifest;
 
+use crate::input_map::GamepadInputState;
 use crate::mod_manager::ModManagerState;
 use crate::settings_store::SettingsState;
 use crate::world::{SimResource, mount_sim};
@@ -391,6 +392,7 @@ fn setup_launcher_ui(mut commands: Commands) {
 
 fn handle_launcher_input(
     keys: Res<ButtonInput<KeyCode>>,
+    gamepad: Option<Res<GamepadInputState>>,
     mut settings: ResMut<SettingsState>,
     mut mod_manager: ResMut<ModManagerState>,
     mut launcher: ResMut<LauncherState>,
@@ -400,7 +402,8 @@ fn handle_launcher_input(
         return;
     }
 
-    if keys.just_pressed(KeyCode::F2) {
+    let gp = gamepad.as_deref();
+    if keys.just_pressed(KeyCode::F2) || gp.is_some_and(|g| g.launcher) {
         launcher.open = !launcher.open;
         if launcher.open {
             launcher.rescan();
@@ -412,18 +415,27 @@ fn handle_launcher_input(
         return;
     }
 
-    if keys.just_pressed(KeyCode::Escape) {
+    if keys.just_pressed(KeyCode::Escape) || gp.is_some_and(|g| g.cancel) {
         launcher.open = false;
         return;
     }
 
-    if keys.just_pressed(KeyCode::ArrowUp) || keys.just_pressed(KeyCode::KeyW) {
+    if keys.just_pressed(KeyCode::ArrowUp)
+        || keys.just_pressed(KeyCode::KeyW)
+        || gp.is_some_and(|g| g.nav_up)
+    {
         launcher.move_selection(-1);
-    } else if keys.just_pressed(KeyCode::ArrowDown) || keys.just_pressed(KeyCode::KeyS) {
+    } else if keys.just_pressed(KeyCode::ArrowDown)
+        || keys.just_pressed(KeyCode::KeyS)
+        || gp.is_some_and(|g| g.nav_down)
+    {
         launcher.move_selection(1);
-    } else if keys.just_pressed(KeyCode::KeyR) {
+    } else if keys.just_pressed(KeyCode::KeyR) || gp.is_some_and(|g| g.rescan) {
         launcher.rescan();
-    } else if keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::Space) {
+    } else if keys.just_pressed(KeyCode::Enter)
+        || keys.just_pressed(KeyCode::Space)
+        || gp.is_some_and(|g| g.confirm)
+    {
         match launcher.activate_selected() {
             Some(LauncherOutcome::SwitchPacks(pack_dirs)) => {
                 if let Err(err) = apply_pack_switch(&pack_dirs, &mut sim_res) {
