@@ -383,37 +383,57 @@ pub(super) fn decompile_slice(
                     out.push(format!("{indent}warp(\"{target_map}\", \"default\")"));
                 }
             }
-            0xCF if ln >= 3 && ev[pos + 1] > 0 => {
+            0xCF if ln >= 3 => {
                 let target = pos + 2 + usize::from(ev[pos + 2]);
                 let item_id = format!("item_{:03}", ev[pos + 1]);
-                if target >= pos + 3 && target <= end && ctx.has_item(&item_id) {
-                    let (then_lines, else_lines, next_pos) =
-                        decompile_two_way_branch(ctx, pos + 3, target, end, state, state.depth + 1);
-                    emit_conditional_block(
-                        &mut out,
-                        &indent,
-                        &format!("has_item(\"{item_id}\")"),
-                        then_lines,
-                        else_lines,
-                    );
-                    pos = next_pos;
+                if target >= pos + 3 && target <= end {
+                    if ev[pos + 1] > 0 && ctx.has_item(&item_id) {
+                        let (then_lines, else_lines, next_pos) = decompile_two_way_branch(
+                            ctx,
+                            pos + 3,
+                            target,
+                            end,
+                            state,
+                            state.depth + 1,
+                        );
+                        emit_conditional_block(
+                            &mut out,
+                            &indent,
+                            &format!("has_item(\"{item_id}\")"),
+                            then_lines,
+                            else_lines,
+                        );
+                        pos = next_pos;
+                    } else {
+                        pos = split_then_else_branch(ev, pos + 3, target, end).2;
+                    }
                     continue;
                 }
             }
-            0xD2 if ln >= 3 && ev[pos + 1] < 7 => {
+            0xD2 if ln >= 3 => {
                 let target = pos + 2 + usize::from(ev[pos + 2]);
                 let char_id = format!("pc_{}", ev[pos + 1]);
-                if target >= pos + 3 && target <= end && ctx.has_character(&char_id) {
-                    let (then_lines, else_lines, next_pos) =
-                        decompile_two_way_branch(ctx, pos + 3, target, end, state, state.depth + 1);
-                    emit_conditional_block(
-                        &mut out,
-                        &indent,
-                        &format!("in_party(\"{char_id}\")"),
-                        then_lines,
-                        else_lines,
-                    );
-                    pos = next_pos;
+                if target >= pos + 3 && target <= end {
+                    if ev[pos + 1] < 7 && ctx.has_character(&char_id) {
+                        let (then_lines, else_lines, next_pos) = decompile_two_way_branch(
+                            ctx,
+                            pos + 3,
+                            target,
+                            end,
+                            state,
+                            state.depth + 1,
+                        );
+                        emit_conditional_block(
+                            &mut out,
+                            &indent,
+                            &format!("in_party(\"{char_id}\")"),
+                            then_lines,
+                            else_lines,
+                        );
+                        pos = next_pos;
+                    } else {
+                        pos = split_then_else_branch(ev, pos + 3, target, end).2;
+                    }
                     continue;
                 }
             }
@@ -424,22 +444,28 @@ pub(super) fn decompile_slice(
                 let rel = usize::from(ev[pos + 4]);
                 let target = pos + 4 + rel;
 
-                if (op_flags & 0x7F) == 0x06
-                    && mask.is_power_of_two()
-                    && target >= pos + 5
-                    && target <= end
-                {
-                    let (then_lines, else_lines, next_pos) =
-                        decompile_two_way_branch(ctx, pos + 5, target, end, state, state.depth + 1);
-                    let flag_name = rom_test_flag_name(var_lo, mask, op_flags);
-                    state.referenced_flags.insert(flag_name.clone());
-                    let cond = if op == 0x15 {
-                        format!("not flag(\"{flag_name}\")")
+                if target >= pos + 5 && target <= end {
+                    if (op_flags & 0x7F) == 0x06 && mask.is_power_of_two() {
+                        let (then_lines, else_lines, next_pos) = decompile_two_way_branch(
+                            ctx,
+                            pos + 5,
+                            target,
+                            end,
+                            state,
+                            state.depth + 1,
+                        );
+                        let flag_name = rom_test_flag_name(var_lo, mask, op_flags);
+                        state.referenced_flags.insert(flag_name.clone());
+                        let cond = if op == 0x15 {
+                            format!("not flag(\"{flag_name}\")")
+                        } else {
+                            format!("flag(\"{flag_name}\")")
+                        };
+                        emit_conditional_block(&mut out, &indent, &cond, then_lines, else_lines);
+                        pos = next_pos;
                     } else {
-                        format!("flag(\"{flag_name}\")")
-                    };
-                    emit_conditional_block(&mut out, &indent, &cond, then_lines, else_lines);
-                    pos = next_pos;
+                        pos = split_then_else_branch(ev, pos + 5, target, end).2;
+                    }
                     continue;
                 }
             }

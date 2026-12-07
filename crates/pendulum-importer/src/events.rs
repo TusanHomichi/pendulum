@@ -957,4 +957,85 @@ mod tests {
         assert!(extracted.referenced_flags.contains("rom_7f0140_b2"));
         ScriptProgram::parse(src).expect("extended decompiled script parses via core");
     }
+
+    #[test]
+    fn skips_unsupported_conditional_branches_without_leaking_body() {
+        let mut rom_bytes = vec![0u8; HIROM_4MB_SIZE];
+        let loc0 = LOCATION_TABLE_OFFSET;
+        rom_bytes[loc0 + 8..loc0 + 10].copy_from_slice(&0u16.to_le_bytes());
+        rom_bytes[loc0 + 10..loc0 + 14].copy_from_slice(&[0, 0, 7, 7]);
+
+        let n_objs = 2u8;
+        let code_base = 1 + usize::from(n_objs) * OBJ_SLOT_TABLE_BYTES;
+        let mut ev = vec![0u8; code_base];
+        ev[0] = n_objs;
+
+        let set_slot = |ev_buf: &mut [u8], obj: usize, slot: usize, abs_idx: usize| {
+            let rel = (abs_idx - 1) as u16;
+            let off = 1 + obj * OBJ_SLOT_TABLE_BYTES + slot * 2;
+            ev_buf[off..off + 2].copy_from_slice(&rel.to_le_bytes());
+        };
+
+        let o0_init = ev.len();
+        ev.extend_from_slice(&[0xB8, 0x00, 0x00, 0xF8, 0x00]);
+        let o0_idle = ev.len();
+        ev.push(0x00);
+
+        let o1_init = ev.len();
+        ev.extend_from_slice(&[0x82, 0x03, 0x8B, 2, 2, 0x00]);
+        let o1_act = ev.len();
+        ev.extend_from_slice(&[
+            // Unsupported item_099 condition with 2-way branch (then=500g, else=600g).
+            0xCF, 0x63, 0x06, // rel_target=6 -> target=pos+8
+            0xCD, 0xF4, 0x01, // give_gold(500)
+            0x10, 0x04, // skip else (3 bytes)
+            0xCD, 0x58, 0x02, // give_gold(600)
+            // Unsupported party pc_5 condition (then=700g).
+            0xD2, 0x05, 0x04, // rel_target=4 -> target=pos+6
+            0xCD, 0xBC, 0x02, // give_gold(700)
+            // Unsupported multi-bit mask flag condition (then=800g).
+            0x16, 0x40, 0x03, 0x86, 0x04, // rel_target=4 -> target=pos+8
+            0xCD, 0x20, 0x03, // give_gold(800)
+            // Unconditional tail that MUST still decompile.
+            0xCD, 0x19, 0x00, // give_gold(25)
+            0x00,
+        ]);
+
+        set_slot(&mut ev, 0, 0, o0_init);
+        for slot in 1..16 {
+            set_slot(&mut ev, 0, slot, o0_idle);
+        }
+        set_slot(&mut ev, 1, 0, o1_init);
+        set_slot(&mut ev, 1, 1, o1_act);
+        for slot in 2..16 {
+            set_slot(&mut ev, 1, slot, o1_init);
+        }
+
+        let lz = wrap_lzss_literals(&ev);
+        rom_bytes[0x37_0000..0x37_0000 + lz.len()].copy_from_slice(&lz);
+        rom_bytes[EVENT_PTR_TABLE_OFFSET..EVENT_PTR_TABLE_OFFSET + 3]
+            .copy_from_slice(&[0x00, 0x00, 0xF7]);
+        let rom = RomImage::from_bytes(rom_bytes).expect("synthetic rom");
+
+        let mut maps = vec![make_empty_map("loc_000", 16, 16)];
+        let valid_items = BTreeSet::from(["item_001".to_string()]);
+        let valid_characters = BTreeSet::from(["pc_0".to_string()]);
+        let ctx = EventContextTables {
+            valid_items: Some(&valid_items),
+            valid_shops: None,
+            valid_enemies: None,
+            valid_characters: Some(&valid_characters),
+        };
+
+        let extracted =
+            extract_location_events_with_context(&rom, &mut maps, &BTreeMap::new(), &ctx)
+                .expect("extract events");
+        let src = &extracted.scripts[0].source;
+        assert!(src.contains("give_gold(25)"), "{src}");
+        assert!(!src.contains("give_gold(500)"), "{src}");
+        assert!(!src.contains("give_gold(600)"), "{src}");
+        assert!(!src.contains("give_gold(700)"), "{src}");
+        assert!(!src.contains("give_gold(800)"), "{src}");
+        ScriptProgram::parse(src).expect("filtered decompiled script parses via core");
+    }
 }
