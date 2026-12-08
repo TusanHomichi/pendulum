@@ -2,7 +2,7 @@
 
 > **Disclaimer & asset policy:** Pendulum is an independent, MIT-licensed clean-room engine project and is **not affiliated with or endorsed by Square Enix**. No copyrighted ROM data, scripts, audio, or artwork are distributed in this repository. All bundled sample packs (`packs/sandbox` and `packs/template`) are 100% original MIT-licensed content.
 
-This guide explains how to scaffold, validate, edit, and run custom mods and standalone Total Conversion campaigns in Pendulum. For crate boundaries and rendering stages, see [ARCHITECTURE.md](ARCHITECTURE.md).
+This guide explains how to scaffold, validate, edit, and run custom addon mods layered atop an extracted *Chrono Trigger* `base` pack as well as standalone Total Conversion campaigns in Pendulum. For crate boundaries and rendering stages, see [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ---
 
