@@ -9,7 +9,8 @@ use pendulum_core::{
     vscode_settings_json,
 };
 use pendulum_schema::{
-    ActorSpawn, EnemyAiAction, EnemyAiCondition, EnemyAiDef, EnemyAiRule, MapDef, MapExit,
+    ActorSpawn, Element, ElementAffinity, EnemyAiAction, EnemyAiCondition, EnemyAiDef, EnemyAiRule,
+    EnemyStatChange, EnemyStatOp, MapDef, MapExit,
 };
 
 fn repo_root() -> PathBuf {
@@ -959,8 +960,28 @@ fn validates_composite_all_of_chance_pct_and_random_choice_enemy_ai_rules() {
                     condition: EnemyAiCondition::OnTechHit {
                         tech_id: "tech.spark_bolt".to_string(),
                     },
-                    action: EnemyAiAction::Wait {
-                        label: "Wait".to_string(),
+                    action: EnemyAiAction::ModifyStats {
+                        label: "Stat Shift".to_string(),
+                        changes: vec![
+                            EnemyStatChange::Defense {
+                                op: EnemyStatOp::Set,
+                                value: 127,
+                            },
+                            EnemyStatChange::ElementAffinity {
+                                element: Element::Fire,
+                                affinity: ElementAffinity::Absorb,
+                            },
+                        ],
+                        target: Default::default(),
+                    },
+                    cooldown_turns: 0,
+                },
+                EnemyAiRule {
+                    condition: EnemyAiCondition::AliveAlliesLessThan { count: 3 },
+                    action: EnemyAiAction::ReviveAlly {
+                        label: "Restore".to_string(),
+                        hp_pct: 100,
+                        revive_all: true,
                     },
                     cooldown_turns: 0,
                 },
@@ -1031,14 +1052,34 @@ fn validates_composite_all_of_chance_pct_and_random_choice_enemy_ai_rules() {
                     cooldown_turns: 0,
                 },
             ],
-            counter_rules: vec![EnemyAiRule {
-                condition: EnemyAiCondition::OnDefeated,
-                action: EnemyAiAction::Sequence {
-                    steps: Vec::new(),
-                    min_alive_allies: 0,
+            counter_rules: vec![
+                EnemyAiRule {
+                    condition: EnemyAiCondition::OnDefeated,
+                    action: EnemyAiAction::Sequence {
+                        steps: Vec::new(),
+                        min_alive_allies: 0,
+                    },
+                    cooldown_turns: 0,
                 },
-                cooldown_turns: 0,
-            }],
+                EnemyAiRule {
+                    condition: EnemyAiCondition::OnDamaged,
+                    action: EnemyAiAction::ModifyStats {
+                        label: "Empty Shift".to_string(),
+                        changes: Vec::new(),
+                        target: Default::default(),
+                    },
+                    cooldown_turns: 0,
+                },
+                EnemyAiRule {
+                    condition: EnemyAiCondition::Always,
+                    action: EnemyAiAction::ReviveAlly {
+                        label: "Invalid Revive".to_string(),
+                        hp_pct: 101,
+                        revive_all: false,
+                    },
+                    cooldown_turns: 0,
+                },
+            ],
         },
     )]);
     fs::write(
@@ -1055,8 +1096,8 @@ fn validates_composite_all_of_chance_pct_and_random_choice_enemy_ai_rules() {
         .collect();
     assert_eq!(
         ai_errors.len(),
-        7,
-        "expected 7 vfs.invalid_enemy_ai errors (ChancePct>100, empty RandomChoice, empty AllOf, nested hp_pct=0, empty EnemyPresent, empty OnTechHit, empty Sequence), got:\n{}",
+        9,
+        "expected 9 vfs.invalid_enemy_ai errors (ChancePct>100, empty RandomChoice, empty AllOf, nested hp_pct=0, empty EnemyPresent, empty OnTechHit, empty Sequence, empty ModifyStats, ReviveAlly hp_pct>100), got:\n{}",
         bad_report.format_human()
     );
 

@@ -8,9 +8,10 @@ pub mod sprite;
 pub use data::{
     AoeGeometry, CharacterDef, CharacterStats, DialogueEntry, DialogueTable, Element,
     ElementAffinity, EndingDef, EnemyAiAction, EnemyAiCondition, EnemyAiDef, EnemyAiRule, EnemyDef,
-    EnemyPhaseTransition, EnemyPhaseTrigger, EnemyTargetPolicy, EraDef, FlagDef, ItemDef, ItemKind,
-    MinigameDef, MinigameKind, Mode7RaceConfig, MultipartRole, RecordEntry, RecordTable, ShopDef,
-    StatusEffect, TechDef, TechKind, TechLearnEntry, TimedReflexConfig,
+    EnemyPhaseTransition, EnemyPhaseTrigger, EnemyStatChange, EnemyStatOp, EnemyTargetPolicy,
+    EraDef, FlagDef, ItemDef, ItemKind, MinigameDef, MinigameKind, Mode7RaceConfig, MultipartRole,
+    RecordEntry, RecordTable, ShopDef, StatusEffect, TechDef, TechKind, TechLearnEntry,
+    TimedReflexConfig,
 };
 pub use map::{
     ActorSpawn, BlendMode, HdmaEffectConfig, HdmaPreset, LandingZone, MapDef, MapExit, MapKind,

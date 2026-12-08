@@ -372,7 +372,7 @@ fn non_zero_item_id(id: u8) -> Option<String> {
     (id != 0).then(|| format!("item_{id:03}"))
 }
 
-fn decode_element_affinity(raw: u8) -> ElementAffinity {
+pub(crate) fn decode_element_affinity(raw: u8) -> ElementAffinity {
     match raw {
         0xFF => ElementAffinity::Immune,
         r if (r & 0x80) != 0 => ElementAffinity::Absorb,

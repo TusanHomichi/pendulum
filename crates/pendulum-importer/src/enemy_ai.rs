@@ -2,11 +2,12 @@ use std::collections::BTreeMap;
 
 use pendulum_schema::{
     AoeGeometry, Element, EnemyAiAction, EnemyAiCondition, EnemyAiDef, EnemyAiRule, EnemyDef,
-    EnemyTargetPolicy, RecordEntry, RecordTable, StatusEffect,
+    EnemyStatChange, EnemyStatOp, EnemyTargetPolicy, RecordEntry, RecordTable, StatusEffect,
 };
 
 use crate::export::ImportError;
 use crate::rom::RomImage;
+use crate::tables::decode_element_affinity;
 
 /// Bank `$0C` pointer table mapping `enemy_000..=enemy_255` to retail AI bytecode.
 pub const ENEMY_AI_PTRS_OFFSET: usize = 0x0C_8B08;
@@ -351,18 +352,14 @@ fn decode_condition_clause(
 fn decode_action_block(rom: &RomImage, buf: &[u8]) -> Vec<EnemyAiAction> {
     let mut actions = Vec::new();
     let mut pos = 0usize;
-    let mut parsed_any_cmd = false;
     while pos < buf.len() {
-        let Some(next_pos) = parse_one_action_cmd(rom, buf, pos, 0, &mut actions) else {
+        let Some((next_pos, maybe_action)) = parse_one_action_cmd(rom, buf, pos, 0) else {
             break;
         };
-        parsed_any_cmd = true;
+        if let Some(action) = maybe_action {
+            actions.push(action);
+        }
         pos = next_pos;
-    }
-    if actions.is_empty() && parsed_any_cmd {
-        actions.push(EnemyAiAction::Wait {
-            label: "Wait".to_string(),
-        });
     }
     actions
 }
@@ -372,8 +369,7 @@ fn parse_one_action_cmd(
     buf: &[u8],
     pos: usize,
     depth: usize,
-    out: &mut Vec<EnemyAiAction>,
-) -> Option<usize> {
+) -> Option<(usize, Option<EnemyAiAction>)> {
     let &op = buf.get(pos)?;
     if op == 0x04 {
         if depth >= MAX_RAND4_DEPTH {
@@ -381,69 +377,112 @@ fn parse_one_action_cmd(
         }
         let mut cursor = pos + 1;
         let mut branches = Vec::with_capacity(4);
+        let mut all_modeled = true;
         for _ in 0..4 {
-            cursor = parse_one_action_cmd(rom, buf, cursor, depth + 1, &mut branches)?;
+            let (next_cursor, maybe_branch) = parse_one_action_cmd(rom, buf, cursor, depth + 1)?;
+            cursor = next_cursor;
+            if let Some(branch) = maybe_branch {
+                branches.push(branch);
+            } else {
+                all_modeled = false;
+            }
         }
-        if branches.len() == 1 || (branches.len() > 1 && branches.iter().all(|a| a == &branches[0]))
-        {
-            out.push(branches.swap_remove(0));
-        } else if branches.len() > 1 {
-            out.push(EnemyAiAction::RandomChoice { choices: branches });
-        }
-        return Some(cursor);
+        let action = if all_modeled {
+            if branches.len() == 1
+                || (branches.len() > 1 && branches.iter().all(|a| a == &branches[0]))
+            {
+                Some(branches.swap_remove(0))
+            } else if branches.len() > 1 {
+                Some(EnemyAiAction::RandomChoice { choices: branches })
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        return Some((cursor, action));
     }
 
     let len = action_cmd_len(op)?;
     let cmd = buf.get(pos..pos + len)?;
-    match op {
-        0x00 => {
-            out.push(EnemyAiAction::Wait {
-                label: "Wait".to_string(),
-            });
-        }
+    let action = match op {
+        0x00 => Some(EnemyAiAction::Wait {
+            label: "Wait".to_string(),
+        }),
         0x01 => {
             let atk_slot = cmd[1];
             let target = decode_party_target(cmd[2]);
-            out.push(EnemyAiAction::Attack {
+            Some(EnemyAiAction::Attack {
                 label: format!("Attack {atk_slot:02X}"),
                 power_pct: if atk_slot == 0 { 100 } else { 115 },
                 element: Element::Physical,
                 target,
                 inflicts_status: Vec::new(),
-            });
+            })
         }
-        0x02 => {
-            out.push(decode_enemy_tech_action(rom, cmd[1], cmd[2]));
-        }
-        0x12 => {
-            out.push(decode_tech_with_stat_shifts(
-                rom,
-                cmd[1],
-                cmd[2],
-                &cmd[5..15],
-                0,
-            ));
-        }
+        0x02 => Some(decode_enemy_tech_action(rom, cmd[1], cmd[2])),
+        0x10 => Some(EnemyAiAction::ReviveAlly {
+            label: format!("Revive {:02X}", cmd[2]),
+            hp_pct: 100,
+            revive_all: true,
+        }),
+        0x0B => decode_stat_modify_action(
+            &cmd[1..3],
+            EnemyStatOp::Set,
+            EnemyTargetPolicy::SelfTarget,
+            "Stat Shift",
+        ),
+        0x0C => decode_stat_modify_action(
+            &cmd[1..3],
+            EnemyStatOp::Add,
+            EnemyTargetPolicy::SelfTarget,
+            "Stat Boost",
+        ),
+        0x11 => decode_stat_modify_action(
+            &cmd[1..9],
+            EnemyStatOp::Set,
+            EnemyTargetPolicy::SelfTarget,
+            "Stat Shift",
+        ),
+        0x13 => decode_stat_modify_action(
+            &cmd[1..9],
+            EnemyStatOp::Add,
+            EnemyTargetPolicy::SelfTarget,
+            "Stat Boost",
+        ),
+        0x14 => decode_stat_modify_action(
+            &cmd[1..9],
+            EnemyStatOp::Sub,
+            EnemyTargetPolicy::SelfTarget,
+            "Stat Drop",
+        ),
+        0x16 => decode_stat_modify_action(
+            &cmd[3..11],
+            EnemyStatOp::Set,
+            EnemyTargetPolicy::SelfTarget,
+            "Stat Shift",
+        ),
+        0x12 => Some(decode_tech_with_stat_shifts(
+            rom,
+            cmd[1],
+            cmd[2],
+            &cmd[5..15],
+            0,
+        )),
         0x15 => {
             let min_alive_allies = if cmd[5] != 0 || cmd[6] != 0 { 2 } else { 0 };
-            out.push(decode_tech_with_stat_shifts(
+            Some(decode_tech_with_stat_shifts(
                 rom,
                 cmd[1],
                 cmd[2],
                 &cmd[7..15],
                 min_alive_allies,
-            ));
+            ))
         }
-        0x0B | 0x0C | 0x11 | 0x13 | 0x14 => {
-            out.push(decode_stat_buff_action(cmd[1], cmd[2]));
-        }
-        0x16 => {
-            out.push(decode_stat_buff_action(cmd[3], cmd[4]));
-        }
-        _ => {}
-    }
+        _ => None,
+    };
 
-    Some(pos + len)
+    Some((pos + len, action))
 }
 
 const fn action_cmd_len(op: u8) -> Option<usize> {
@@ -593,20 +632,81 @@ const fn decode_party_target(code: u8) -> EnemyTargetPolicy {
     }
 }
 
-fn decode_stat_shift_status(stat_off: u8) -> StatusEffect {
-    match stat_off {
-        0x3E..=0x42 => StatusEffect::Barrier,
-        0x37 => StatusEffect::Haste,
-        _ => StatusEffect::Protect,
+fn stat_change_same_target(a: &EnemyStatChange, b: &EnemyStatChange) -> bool {
+    match (a, b) {
+        (EnemyStatChange::Power { .. }, EnemyStatChange::Power { .. })
+        | (EnemyStatChange::Speed { .. }, EnemyStatChange::Speed { .. })
+        | (EnemyStatChange::Magic { .. }, EnemyStatChange::Magic { .. })
+        | (EnemyStatChange::Defense { .. }, EnemyStatChange::Defense { .. })
+        | (EnemyStatChange::MagicDefense { .. }, EnemyStatChange::MagicDefense { .. }) => true,
+        (
+            EnemyStatChange::ElementAffinity { element: ea, .. },
+            EnemyStatChange::ElementAffinity { element: eb, .. },
+        ) => ea == eb,
+        _ => false,
     }
 }
 
-fn decode_stat_buff_action(stat_off: u8, val: u8) -> EnemyAiAction {
-    EnemyAiAction::Buff {
-        label: format!("Guard {val:02X}"),
-        statuses: vec![decode_stat_shift_status(stat_off)],
-        target: EnemyTargetPolicy::SelfTarget,
+fn decode_stat_changes(stat_pairs: &[u8], op: EnemyStatOp) -> Vec<EnemyStatChange> {
+    let mut changes = Vec::new();
+    let (pairs, _) = stat_pairs.as_chunks::<2>();
+    for &[stat_off, val] in pairs {
+        if op != EnemyStatOp::Set && val == 0 {
+            continue;
+        }
+        let value = u16::from(val);
+        let change = match stat_off {
+            0x38 => Some(EnemyStatChange::Speed { op, value }),
+            0x39 => Some(EnemyStatChange::Magic { op, value }),
+            0x3C => Some(EnemyStatChange::MagicDefense { op, value }),
+            0x3D => Some(EnemyStatChange::Power { op, value }),
+            0x3E => Some(EnemyStatChange::Defense { op, value }),
+            0x3F if op == EnemyStatOp::Set => Some(EnemyStatChange::ElementAffinity {
+                element: Element::Lightning,
+                affinity: decode_element_affinity(val),
+            }),
+            0x40 if op == EnemyStatOp::Set => Some(EnemyStatChange::ElementAffinity {
+                element: Element::Shadow,
+                affinity: decode_element_affinity(val),
+            }),
+            0x41 if op == EnemyStatOp::Set => Some(EnemyStatChange::ElementAffinity {
+                element: Element::Water,
+                affinity: decode_element_affinity(val),
+            }),
+            0x42 if op == EnemyStatOp::Set => Some(EnemyStatChange::ElementAffinity {
+                element: Element::Fire,
+                affinity: decode_element_affinity(val),
+            }),
+            _ => None,
+        };
+        let Some(change) = change else {
+            continue;
+        };
+        if op == EnemyStatOp::Set
+            && let Some(existing) = changes
+                .iter_mut()
+                .find(|c| stat_change_same_target(c, &change))
+        {
+            *existing = change;
+        } else {
+            changes.push(change);
+        }
     }
+    changes
+}
+
+fn decode_stat_modify_action(
+    stat_pairs: &[u8],
+    op: EnemyStatOp,
+    target: EnemyTargetPolicy,
+    label: &str,
+) -> Option<EnemyAiAction> {
+    let changes = decode_stat_changes(stat_pairs, op);
+    (!changes.is_empty()).then(|| EnemyAiAction::ModifyStats {
+        label: label.to_string(),
+        changes,
+        target,
+    })
 }
 
 fn decode_tech_with_stat_shifts(
@@ -617,25 +717,15 @@ fn decode_tech_with_stat_shifts(
     min_alive_allies: usize,
 ) -> EnemyAiAction {
     let tech = decode_enemy_tech_action(rom, tech_id, ai_target);
-    let mut statuses = Vec::new();
-    let (pairs, _) = stat_pairs.as_chunks::<2>();
-    for &[stat_off, val] in pairs {
-        if stat_off == 0 && val == 0 {
-            continue;
-        }
-        let status = decode_stat_shift_status(stat_off);
-        if !statuses.contains(&status) {
-            statuses.push(status);
-        }
-    }
-    if statuses.is_empty() && min_alive_allies == 0 {
+    let changes = decode_stat_changes(stat_pairs, EnemyStatOp::Set);
+    if changes.is_empty() && min_alive_allies == 0 {
         return tech;
     }
     let mut steps = vec![tech];
-    if !statuses.is_empty() {
-        steps.push(EnemyAiAction::Buff {
+    if !changes.is_empty() {
+        steps.push(EnemyAiAction::ModifyStats {
             label: format!("Shift {tech_id:02X}"),
-            statuses,
+            changes,
             target: if min_alive_allies > 0 {
                 EnemyTargetPolicy::AllEnemies
             } else {
@@ -661,7 +751,7 @@ const fn decode_ai_buff(code: u8) -> StatusEffect {
 pub(crate) mod tests {
     use super::*;
     use crate::rom::HIROM_4MB_SIZE;
-    use pendulum_schema::CharacterStats;
+    use pendulum_schema::{CharacterStats, ElementAffinity};
 
     fn sample_enemy() -> EnemyDef {
         EnemyDef {
@@ -753,7 +843,7 @@ pub(crate) mod tests {
             0x02, 0x10, 0x05, 0x00, 0x00, 0x00, 0xFE, //
             0xFF, //
             // Section 1 (Counter):
-            // Counter 0: OnElementHit(Lightning=0x80) -> Guard 7F (Barrier) via 0x0B stat 0x3E
+            // Counter 0: OnElementHit(Lightning=0x80) -> Defense Set 0x7F via 0x0B stat 0x3E
             0x15, 0x80, 0x00, 0x00, 0xFE, //
             0x0B, 0x3E, 0x7F, 0x00, 0x00, 0xFE, //
             // Counter 1: OnPhysicalHit(0x04) -> Attack 01 (115%)
@@ -893,9 +983,12 @@ pub(crate) mod tests {
         );
         assert_eq!(
             ai.counter_rules[0].action,
-            EnemyAiAction::Buff {
-                label: "Guard 7F".to_string(),
-                statuses: vec![StatusEffect::Barrier],
+            EnemyAiAction::ModifyStats {
+                label: "Stat Shift".to_string(),
+                changes: vec![EnemyStatChange::Defense {
+                    op: EnemyStatOp::Set,
+                    value: 0x7F,
+                }],
                 target: EnemyTargetPolicy::SelfTarget,
             }
         );
@@ -942,9 +1035,9 @@ pub(crate) mod tests {
             0x02, 0x20, 0x01, 0x00, 0x00, 0x00, // Tech 20 -> 0x01 (AllParty)
             0x12, 0x21, 0x05, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,    // 16-byte Tech 21
             0xFE, //
-            // Turn Rule 1: cond 0x17 prob 0x20 (32/64 => ChancePct 50) -> 0x16 (12-byte buff 0x37 -> Haste)
+            // Turn Rule 1: cond 0x17 prob 0x20 (32/64 => ChancePct 50) -> 0x16 (12-byte 4-stat Set at cmd[3..11])
             0x17, 0x20, 0x00, 0x00, 0xFE, //
-            0x16, 0x00, 0x00, 0x37, 0x55, 0, 0, 0, 0, 0, 0, 0, 0xFE, //
+            0x16, 0x00, 0x00, 0x3E, 0x7F, 0x3C, 0x32, 0x39, 0x1E, 0x38, 0x0C, 0x00, 0xFE, //
             0xFF, //
             // Counter Rule 0: OnElementHit(Fire=0x10) -> Attack 02 (0x04 last attacker -> Rotating), intentionally no trailing 0xFE/0xFF!
             0x15, 0x10, 0x00, 0x00, 0xFE, //
@@ -1103,9 +1196,26 @@ pub(crate) mod tests {
         );
         assert_eq!(
             ai5.turn_rules[1].action,
-            EnemyAiAction::Buff {
-                label: "Guard 55".to_string(),
-                statuses: vec![StatusEffect::Haste],
+            EnemyAiAction::ModifyStats {
+                label: "Stat Shift".to_string(),
+                changes: vec![
+                    EnemyStatChange::Defense {
+                        op: EnemyStatOp::Set,
+                        value: 127,
+                    },
+                    EnemyStatChange::MagicDefense {
+                        op: EnemyStatOp::Set,
+                        value: 50,
+                    },
+                    EnemyStatChange::Magic {
+                        op: EnemyStatOp::Set,
+                        value: 30,
+                    },
+                    EnemyStatChange::Speed {
+                        op: EnemyStatOp::Set,
+                        value: 12,
+                    },
+                ],
                 target: EnemyTargetPolicy::SelfTarget,
             }
         );
@@ -1194,9 +1304,18 @@ pub(crate) mod tests {
                         target: EnemyTargetPolicy::Rotating,
                         inflicts_status: Vec::new(),
                     },
-                    EnemyAiAction::Buff {
+                    EnemyAiAction::ModifyStats {
                         label: "Shift 22".to_string(),
-                        statuses: vec![StatusEffect::Barrier, StatusEffect::Protect],
+                        changes: vec![
+                            EnemyStatChange::Defense {
+                                op: EnemyStatOp::Set,
+                                value: 127,
+                            },
+                            EnemyStatChange::MagicDefense {
+                                op: EnemyStatOp::Set,
+                                value: 50,
+                            },
+                        ],
                         target: EnemyTargetPolicy::SelfTarget,
                     },
                 ],
@@ -1215,9 +1334,18 @@ pub(crate) mod tests {
                         target: EnemyTargetPolicy::LowestHp,
                         inflicts_status: Vec::new(),
                     },
-                    EnemyAiAction::Buff {
+                    EnemyAiAction::ModifyStats {
                         label: "Shift 20".to_string(),
-                        statuses: vec![StatusEffect::Protect, StatusEffect::Barrier],
+                        changes: vec![
+                            EnemyStatChange::Magic {
+                                op: EnemyStatOp::Set,
+                                value: 20,
+                            },
+                            EnemyStatChange::Defense {
+                                op: EnemyStatOp::Set,
+                                value: 24,
+                            },
+                        ],
                         target: EnemyTargetPolicy::AllEnemies,
                     },
                 ],
@@ -1242,6 +1370,184 @@ pub(crate) mod tests {
         assert_eq!(
             ai7.counter_rules[3].condition,
             EnemyAiCondition::OnPhysicalHit
+        );
+    }
+
+    #[test]
+    fn decodes_revive_ally_multi_stat_ops_affinities_and_skips_unmodeled_actions() {
+        let mut bytes = vec![0u8; HIROM_4MB_SIZE];
+        write_synthetic_enemy_tech(&mut bytes, 0x24, 0x12, 0x03, 0, 0, 10, 0x07);
+
+        let stream_008 = [
+            // Turn Rule 0: cond 0x05 allies<3 -> 0x0F text + 0x10 support revive (0xAA)
+            0x05, 0x02, 0x00, 0x00, 0xFE, //
+            0x0F, 0x51, //
+            0x10, 0x01, 0xAA, 0x00, //
+            0xFE, //
+            // Turn Rule 1: cond 0x01 -> 0x11 multi-stat Set (0x3B unmodeled skipped, 0x3E overwritten 150->127, 0x3C=50)
+            0x01, 0x03, 0x00, 0x00, 0xFE, //
+            0x11, 0x3B, 0x01, 0x3E, 0x96, 0x3E, 0x7F, 0x3C, 0x32, 0x63, //
+            0xFE, //
+            // Turn Rule 2: Always -> 0x13 multi-stat Add (0x3D+10, 0x37+0 skipped, 0x3D+5 kept, 0x39+8)
+            0x00, 0x00, 0x00, 0x00, 0xFE, //
+            0x13, 0x3D, 0x0A, 0x37, 0x00, 0x3D, 0x05, 0x39, 0x08, 0x00, //
+            0xFE, //
+            // Turn Rule 3: Always -> standalone 0x0D/0x07/0x0F/0x0B(0x37) only -> skipped (NOT Wait)
+            0x00, 0x00, 0x00, 0x00, 0xFE, //
+            0x0F, 0x41, //
+            0x0D, 0x40, 0x00, //
+            0x0B, 0x37, 0x05, 0x00, 0x00, //
+            0xFE, //
+            // Turn Rule 4: Always -> Rand4 with one unmodeled child (0x0B 0x37) -> skipped cleanly
+            0x00, 0x00, 0x00, 0x00, 0xFE, //
+            0x04, //
+            0x01, 0x00, 0x05, 0x00, //
+            0x0B, 0x37, 0x02, 0x00, 0x00, //
+            0x01, 0x00, 0x05, 0x00, //
+            0x01, 0x01, 0x05, 0x00, //
+            0xFE, //
+            0xFF, //
+            // Counter Rule 0: OnElementHit(Water=0x20) -> 0x14 multi-stat Sub (0x3E-100, 0x3E-20, 0x37-0, 0x3C-30)
+            0x15, 0x20, 0x00, 0x00, 0xFE, //
+            0x14, 0x3E, 0x64, 0x3E, 0x14, 0x37, 0x00, 0x3C, 0x1E, 0x3E, //
+            0xFE, //
+            // Counter Rule 1: OnElementHit(Fire=0x10) -> 0x12 Tech 24 + 4 elemental affinity Set shifts + Power
+            0x15, 0x10, 0x00, 0x00, 0xFE, //
+            0x12, 0x24, 0x05, 0x00, 0x00, //
+            0x3F, 0x84, 0x40, 0x03, 0x41, 0x00, 0x42, 0x40, 0x3D, 0x55, 0x00, //
+            0xFE, //
+            // Counter Rule 2: OnPhysicalHit -> 0x0C single-stat Add (Magic +20)
+            0x15, 0x04, 0x00, 0x00, 0xFE, //
+            0x0C, 0x39, 0x14, 0x9B, //
+            0xFE, //
+            0xFF,
+        ];
+        bytes[0x0C_9100..0x0C_9100 + stream_008.len()].copy_from_slice(&stream_008);
+        bytes[ENEMY_AI_PTRS_OFFSET + 16..ENEMY_AI_PTRS_OFFSET + 18]
+            .copy_from_slice(&0x9100u16.to_le_bytes());
+
+        let rom = RomImage::from_bytes(bytes).expect("synthetic rom");
+        let mut enemies = RecordTable(BTreeMap::from([(
+            "enemy_008".to_string(),
+            RecordEntry::Value(sample_enemy()),
+        )]));
+        let ai_table = extract_enemy_ai(&rom, &mut enemies).expect("extract ai");
+        let RecordEntry::Value(ai8) = &ai_table.0["ai_enemy_008"] else {
+            panic!("ai_enemy_008");
+        };
+
+        assert_eq!(ai8.turn_rules.len(), 3);
+        assert_eq!(
+            ai8.turn_rules[0].action,
+            EnemyAiAction::ReviveAlly {
+                label: "Revive AA".to_string(),
+                hp_pct: 100,
+                revive_all: true,
+            }
+        );
+        assert_eq!(
+            ai8.turn_rules[1].action,
+            EnemyAiAction::ModifyStats {
+                label: "Stat Shift".to_string(),
+                changes: vec![
+                    EnemyStatChange::Defense {
+                        op: EnemyStatOp::Set,
+                        value: 127,
+                    },
+                    EnemyStatChange::MagicDefense {
+                        op: EnemyStatOp::Set,
+                        value: 50,
+                    },
+                ],
+                target: EnemyTargetPolicy::SelfTarget,
+            }
+        );
+        assert_eq!(
+            ai8.turn_rules[2].action,
+            EnemyAiAction::ModifyStats {
+                label: "Stat Boost".to_string(),
+                changes: vec![
+                    EnemyStatChange::Power {
+                        op: EnemyStatOp::Add,
+                        value: 10,
+                    },
+                    EnemyStatChange::Power {
+                        op: EnemyStatOp::Add,
+                        value: 5,
+                    },
+                    EnemyStatChange::Magic {
+                        op: EnemyStatOp::Add,
+                        value: 8,
+                    },
+                ],
+                target: EnemyTargetPolicy::SelfTarget,
+            }
+        );
+
+        assert_eq!(ai8.counter_rules.len(), 3);
+        assert_eq!(
+            ai8.counter_rules[0].action,
+            EnemyAiAction::ModifyStats {
+                label: "Stat Drop".to_string(),
+                changes: vec![
+                    EnemyStatChange::Defense {
+                        op: EnemyStatOp::Sub,
+                        value: 100,
+                    },
+                    EnemyStatChange::Defense {
+                        op: EnemyStatOp::Sub,
+                        value: 20,
+                    },
+                    EnemyStatChange::MagicDefense {
+                        op: EnemyStatOp::Sub,
+                        value: 30,
+                    },
+                ],
+                target: EnemyTargetPolicy::SelfTarget,
+            }
+        );
+        let EnemyAiAction::Sequence { steps, .. } = &ai8.counter_rules[1].action else {
+            panic!("expected Sequence for 0x12 affinity shift");
+        };
+        assert_eq!(
+            steps.get(1),
+            Some(&EnemyAiAction::ModifyStats {
+                label: "Shift 24".to_string(),
+                changes: vec![
+                    EnemyStatChange::ElementAffinity {
+                        element: Element::Lightning,
+                        affinity: ElementAffinity::Absorb,
+                    },
+                    EnemyStatChange::ElementAffinity {
+                        element: Element::Shadow,
+                        affinity: ElementAffinity::Weak,
+                    },
+                    EnemyStatChange::ElementAffinity {
+                        element: Element::Water,
+                        affinity: ElementAffinity::Normal,
+                    },
+                    EnemyStatChange::ElementAffinity {
+                        element: Element::Fire,
+                        affinity: ElementAffinity::Resist,
+                    },
+                    EnemyStatChange::Power {
+                        op: EnemyStatOp::Set,
+                        value: 0x55,
+                    },
+                ],
+                target: EnemyTargetPolicy::SelfTarget,
+            })
+        );
+        assert_eq!(
+            ai8.counter_rules[2].action,
+            EnemyAiAction::ModifyStats {
+                label: "Stat Boost".to_string(),
+                changes: vec![EnemyStatChange::Magic {
+                    op: EnemyStatOp::Add,
+                    value: 20,
+                }],
+                target: EnemyTargetPolicy::SelfTarget,
+            }
         );
     }
 }

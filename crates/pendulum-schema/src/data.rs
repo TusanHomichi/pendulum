@@ -275,6 +275,49 @@ const fn default_revive_hp_pct() -> u8 {
     50
 }
 
+const fn default_revive_ally_hp_pct() -> u8 {
+    100
+}
+
+/// Arithmetic mode used when an enemy AI action mutates a combat stat.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EnemyStatOp {
+    Set,
+    Add,
+    Sub,
+}
+
+/// Runtime enemy battle stat or elemental affinity change applied by an enemy AI action.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "stat", rename_all = "snake_case")]
+pub enum EnemyStatChange {
+    Power {
+        op: EnemyStatOp,
+        value: u16,
+    },
+    Speed {
+        op: EnemyStatOp,
+        value: u16,
+    },
+    Magic {
+        op: EnemyStatOp,
+        value: u16,
+    },
+    Defense {
+        op: EnemyStatOp,
+        value: u16,
+    },
+    MagicDefense {
+        op: EnemyStatOp,
+        value: u16,
+    },
+    ElementAffinity {
+        element: Element,
+        affinity: ElementAffinity,
+    },
+}
+
 /// Predicate evaluated by data-driven enemy turn and counter AI rules.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -352,6 +395,19 @@ pub enum EnemyAiAction {
         statuses: Vec<StatusEffect>,
         #[serde(default)]
         target: EnemyTargetPolicy,
+    },
+    ModifyStats {
+        label: String,
+        changes: Vec<EnemyStatChange>,
+        #[serde(default)]
+        target: EnemyTargetPolicy,
+    },
+    ReviveAlly {
+        label: String,
+        #[serde(default = "default_revive_ally_hp_pct")]
+        hp_pct: u8,
+        #[serde(default = "default_true_bool")]
+        revive_all: bool,
     },
     ReviveMultipartPart {
         label: String,

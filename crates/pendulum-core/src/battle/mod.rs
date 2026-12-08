@@ -3490,4 +3490,244 @@ mod tests {
             BattlePhase::ActionAnim { label, .. } if label == "Solo Rage"
         ));
     }
+
+    #[test]
+    fn enemy_ai_revive_ally_and_modify_stats_affect_combat() {
+        use pendulum_schema::{
+            ElementAffinity, EnemyAiAction, EnemyAiCondition, EnemyAiDef, EnemyAiRule,
+            EnemyStatChange, EnemyStatOp, EnemyTargetPolicy, StatusEffect,
+        };
+
+        let mut db = sandbox_battle_db();
+        db.enemy_ai.insert(
+            "ai.support_and_stats".to_string(),
+            EnemyAiDef {
+                turn_rules: vec![
+                    EnemyAiRule {
+                        condition: EnemyAiCondition::AliveAlliesLessThan { count: 3 },
+                        action: EnemyAiAction::ReviveAlly {
+                            label: "Revive AA".to_string(),
+                            hp_pct: 50,
+                            revive_all: true,
+                        },
+                        cooldown_turns: 0,
+                    },
+                    EnemyAiRule {
+                        condition: EnemyAiCondition::HpBelowPct { pct: 60 },
+                        action: EnemyAiAction::ModifyStats {
+                            label: "Stat Drop".to_string(),
+                            changes: vec![
+                                EnemyStatChange::Defense {
+                                    op: EnemyStatOp::Sub,
+                                    value: 40,
+                                },
+                                EnemyStatChange::ElementAffinity {
+                                    element: Element::Lightning,
+                                    affinity: ElementAffinity::Normal,
+                                },
+                            ],
+                            target: EnemyTargetPolicy::SelfTarget,
+                        },
+                        cooldown_turns: 0,
+                    },
+                    EnemyAiRule {
+                        condition: EnemyAiCondition::Always,
+                        action: EnemyAiAction::ModifyStats {
+                            label: "Stat Shift".to_string(),
+                            changes: vec![
+                                EnemyStatChange::Power {
+                                    op: EnemyStatOp::Add,
+                                    value: 15,
+                                },
+                                EnemyStatChange::Speed {
+                                    op: EnemyStatOp::Set,
+                                    value: 20,
+                                },
+                                EnemyStatChange::Magic {
+                                    op: EnemyStatOp::Add,
+                                    value: 10,
+                                },
+                                EnemyStatChange::Defense {
+                                    op: EnemyStatOp::Set,
+                                    value: 60,
+                                },
+                                EnemyStatChange::MagicDefense {
+                                    op: EnemyStatOp::Set,
+                                    value: 55,
+                                },
+                                EnemyStatChange::ElementAffinity {
+                                    element: Element::Lightning,
+                                    affinity: ElementAffinity::Absorb,
+                                },
+                            ],
+                            target: EnemyTargetPolicy::SelfTarget,
+                        },
+                        cooldown_turns: 0,
+                    },
+                ],
+                counter_rules: Vec::new(),
+            },
+        );
+        db.enemy_ai.insert(
+            "ai.single_revive".to_string(),
+            EnemyAiDef {
+                turn_rules: vec![
+                    EnemyAiRule {
+                        condition: EnemyAiCondition::Always,
+                        action: EnemyAiAction::ReviveAlly {
+                            label: "Single Revive".to_string(),
+                            hp_pct: 100,
+                            revive_all: false,
+                        },
+                        cooldown_turns: 0,
+                    },
+                    EnemyAiRule {
+                        condition: EnemyAiCondition::Always,
+                        action: EnemyAiAction::Wait {
+                            label: "All Alive Wait".to_string(),
+                        },
+                        cooldown_turns: 0,
+                    },
+                ],
+                counter_rules: Vec::new(),
+            },
+        );
+        db.enemies
+            .get_mut("enemy.clockwork_beetle")
+            .unwrap()
+            .ai_script = Some("ai.support_and_stats".to_string());
+
+        let vitals = sandbox_vitals(&db, 4);
+        let mut sfx = Vec::new();
+        let mut battle = BattleState::start(
+            "revive_stats_test",
+            &[
+                "enemy.clockwork_beetle".to_string(),
+                "enemy.sentinel_node".to_string(),
+                "enemy.sentinel_node".to_string(),
+            ],
+            BattleMode::Wait,
+            &["hero.traveler".to_string(), "hero.tinkerer".to_string()],
+            &vitals,
+            &BTreeMap::new(),
+            &[(100 * 16, 100 * 16), (110 * 16, 110 * 16)],
+            Direction::Right,
+            &db.maps["fairground_plaza"],
+            &db,
+        )
+        .expect("start battle");
+
+        // All 3 allies alive -> AliveAlliesLessThan(3) is false and no dead allies anyway; executes Stat Shift.
+        let orig_power = battle.enemies[0].power;
+        let orig_magic = battle.enemies[0].magic;
+        battle.enemies[0].hp = 1000;
+        battle.enemies[0].max_hp = 1000;
+        battle.phase = BattlePhase::Active;
+        battle.enemies[0].atb = ATB_MAX;
+        battle.execute_enemy_turn(0, &db, &mut sfx);
+        assert!(matches!(
+            &battle.phase,
+            BattlePhase::ActionAnim { label, .. } if label == "Stat Shift"
+        ));
+        assert_eq!(battle.enemies[0].power, orig_power + 15);
+        assert_eq!(battle.enemies[0].speed, 20);
+        assert_eq!(battle.enemies[0].magic, orig_magic + 10);
+        assert_eq!(battle.enemies[0].defense, 60);
+        assert_eq!(battle.enemies[0].magic_defense, 55);
+        assert_eq!(
+            battle.enemies[0]
+                .elemental_affinities
+                .get(&Element::Lightning),
+            Some(&ElementAffinity::Absorb)
+        );
+
+        // With Lightning Absorb, spark_bolt heals instead of dealing damage.
+        battle.enemies[0].hp = 700;
+        battle.phase = BattlePhase::Active;
+        battle.party[1].atb = ATB_MAX;
+        battle.execute_party_enemy_action(
+            1,
+            PendingPartyAction::Tech("tech.spark_bolt".to_string()),
+            0,
+            &db,
+            &mut sfx,
+        );
+        assert!(
+            battle.enemies[0].hp > 700,
+            "Absorb affinity applied by ModifyStats must heal from Lightning damage"
+        );
+
+        // With all allies alive, Always -> ReviveAlly is ineligible so rule selection falls through to All Alive Wait.
+        battle.enemies[0].ai_script = Some("ai.single_revive".to_string());
+        battle.phase = BattlePhase::Active;
+        battle.enemies[0].atb = ATB_MAX;
+        battle.execute_enemy_turn(0, &db, &mut sfx);
+        assert!(matches!(
+            &battle.phase,
+            BattlePhase::ActionAnim { label, .. } if label == "All Alive Wait"
+        ));
+        battle.enemies[0].ai_script = Some("ai.support_and_stats".to_string());
+
+        // Defeat both support enemies (leaving Poison, ATB, times_hit on them); ReviveAlly (revive_all=true) revives both to 50%.
+        for ally_idx in [1usize, 2] {
+            battle.enemies[ally_idx].hp = 0;
+            battle.enemies[ally_idx].atb = 900;
+            battle.enemies[ally_idx].times_hit = 4;
+            battle.enemies[ally_idx]
+                .statuses
+                .insert(StatusEffect::Poison, 3);
+        }
+        battle.phase = BattlePhase::Active;
+        battle.enemies[0].atb = ATB_MAX;
+        battle.execute_enemy_turn(0, &db, &mut sfx);
+        assert!(matches!(
+            &battle.phase,
+            BattlePhase::ActionAnim { label, .. } if label == "Revive AA"
+        ));
+        for ally_idx in [1usize, 2] {
+            let expected_hp = (battle.enemies[ally_idx].max_hp / 2).max(1);
+            assert_eq!(battle.enemies[ally_idx].hp, expected_hp);
+            assert_eq!(battle.enemies[ally_idx].atb, 0);
+            assert_eq!(battle.enemies[ally_idx].times_hit, 0);
+            assert!(!battle.enemies[ally_idx].has_status(StatusEffect::Poison));
+        }
+
+        // Drop caster HP below 60% -> Stat Drop subtracts Defense by 40 (60 -> 20) and clears Lightning Absorb to Normal.
+        battle.enemies[0].hp = 500;
+        battle.phase = BattlePhase::Active;
+        battle.enemies[0].atb = ATB_MAX;
+        battle.execute_enemy_turn(0, &db, &mut sfx);
+        assert!(matches!(
+            &battle.phase,
+            BattlePhase::ActionAnim { label, .. } if label == "Stat Drop"
+        ));
+        assert_eq!(battle.enemies[0].defense, 20);
+        assert!(
+            !battle.enemies[0]
+                .elemental_affinities
+                .contains_key(&Element::Lightning)
+        );
+
+        // Lightning now damages the enemy again instead of healing it.
+        battle.phase = BattlePhase::Active;
+        battle.party[1].atb = ATB_MAX;
+        battle.execute_party_enemy_action(
+            1,
+            PendingPartyAction::Tech("tech.spark_bolt".to_string()),
+            0,
+            &db,
+            &mut sfx,
+        );
+        assert!(battle.enemies[0].hp < 500);
+
+        // Check revive_all = false revives only the first dead ally to 100%.
+        battle.enemies[1].hp = 0;
+        battle.enemies[2].hp = 0;
+        battle.enemies[0].ai_script = Some("ai.single_revive".to_string());
+        battle.phase = BattlePhase::Active;
+        battle.enemies[0].atb = ATB_MAX;
+        battle.execute_enemy_turn(0, &db, &mut sfx);
+        assert_eq!(battle.enemies[1].hp, battle.enemies[1].max_hp);
+        assert_eq!(battle.enemies[2].hp, 0);
+    }
 }

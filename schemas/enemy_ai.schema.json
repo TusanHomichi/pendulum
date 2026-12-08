@@ -104,6 +104,17 @@
         "shadow"
       ]
     },
+    "ElementAffinity": {
+      "description": "Target response to a combat element.",
+      "type": "string",
+      "enum": [
+        "normal",
+        "weak",
+        "resist",
+        "immune",
+        "absorb"
+      ]
+    },
     "EnemyAiAction": {
       "description": "Action executed when an enemy AI rule fires.",
       "oneOf": [
@@ -241,6 +252,60 @@
             "kind",
             "label",
             "statuses"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "changes": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/EnemyStatChange"
+              }
+            },
+            "kind": {
+              "type": "string",
+              "const": "modify_stats"
+            },
+            "label": {
+              "type": "string"
+            },
+            "target": {
+              "$ref": "#/$defs/EnemyTargetPolicy",
+              "default": "rotating"
+            }
+          },
+          "required": [
+            "kind",
+            "label",
+            "changes"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "hp_pct": {
+              "type": "integer",
+              "format": "uint8",
+              "default": 100,
+              "maximum": 255,
+              "minimum": 0
+            },
+            "kind": {
+              "type": "string",
+              "const": "revive_ally"
+            },
+            "label": {
+              "type": "string"
+            },
+            "revive_all": {
+              "type": "boolean",
+              "default": true
+            }
+          },
+          "required": [
+            "kind",
+            "label"
           ]
         },
         {
@@ -667,6 +732,155 @@
       "required": [
         "condition",
         "action"
+      ]
+    },
+    "EnemyStatChange": {
+      "description": "Runtime enemy battle stat or elemental affinity change applied by an enemy AI action.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "$ref": "#/$defs/EnemyStatOp"
+            },
+            "stat": {
+              "type": "string",
+              "const": "power"
+            },
+            "value": {
+              "type": "integer",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0
+            }
+          },
+          "required": [
+            "stat",
+            "op",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "$ref": "#/$defs/EnemyStatOp"
+            },
+            "stat": {
+              "type": "string",
+              "const": "speed"
+            },
+            "value": {
+              "type": "integer",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0
+            }
+          },
+          "required": [
+            "stat",
+            "op",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "$ref": "#/$defs/EnemyStatOp"
+            },
+            "stat": {
+              "type": "string",
+              "const": "magic"
+            },
+            "value": {
+              "type": "integer",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0
+            }
+          },
+          "required": [
+            "stat",
+            "op",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "$ref": "#/$defs/EnemyStatOp"
+            },
+            "stat": {
+              "type": "string",
+              "const": "defense"
+            },
+            "value": {
+              "type": "integer",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0
+            }
+          },
+          "required": [
+            "stat",
+            "op",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "$ref": "#/$defs/EnemyStatOp"
+            },
+            "stat": {
+              "type": "string",
+              "const": "magic_defense"
+            },
+            "value": {
+              "type": "integer",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0
+            }
+          },
+          "required": [
+            "stat",
+            "op",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "affinity": {
+              "$ref": "#/$defs/ElementAffinity"
+            },
+            "element": {
+              "$ref": "#/$defs/Element"
+            },
+            "stat": {
+              "type": "string",
+              "const": "element_affinity"
+            }
+          },
+          "required": [
+            "stat",
+            "element",
+            "affinity"
+          ]
+        }
+      ]
+    },
+    "EnemyStatOp": {
+      "description": "Arithmetic mode used when an enemy AI action mutates a combat stat.",
+      "type": "string",
+      "enum": [
+        "set",
+        "add",
+        "sub"
       ]
     },
     "EnemyTargetPolicy": {

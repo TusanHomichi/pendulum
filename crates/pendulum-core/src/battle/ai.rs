@@ -1,6 +1,9 @@
 use std::collections::BTreeMap;
 
-use pendulum_schema::{Element, EnemyAiAction, EnemyAiCondition, EnemyTargetPolicy, MultipartRole};
+use pendulum_schema::{
+    Element, ElementAffinity, EnemyAiAction, EnemyAiCondition, EnemyStatChange, EnemyStatOp,
+    EnemyTargetPolicy, MultipartRole,
+};
 
 use crate::vfs::GameDatabase;
 
@@ -454,6 +457,72 @@ impl BattleState {
                 queued_sfx.push("sfx.tech".to_string());
                 (label.clone(), primary_pos)
             }
+            EnemyAiAction::ModifyStats {
+                label,
+                changes,
+                target,
+            } => {
+                let indices = self.pick_enemy_ally_targets(enemy_idx, *target);
+                let mut primary_pos = (caster_x, caster_y);
+                for (n, e_idx) in indices.into_iter().enumerate() {
+                    let ally = &mut self.enemies[e_idx];
+                    if !ally.is_alive() {
+                        continue;
+                    }
+                    if n == 0 {
+                        primary_pos = (ally.x_subpx, ally.y_subpx);
+                    }
+                    for &change in changes {
+                        apply_enemy_stat_change(ally, change);
+                    }
+                    self.popups.push(DamagePopup {
+                        value: 0,
+                        kind: PopupKind::Status(label.clone()),
+                        x_subpx: ally.x_subpx,
+                        y_subpx: ally.y_subpx,
+                        age_ticks: 0,
+                        max_ticks: POPUP_MAX_TICKS,
+                    });
+                }
+                queued_sfx.push("sfx.tech".to_string());
+                (label.clone(), primary_pos)
+            }
+            EnemyAiAction::ReviveAlly {
+                label,
+                hp_pct,
+                revive_all,
+            } => {
+                let mut primary_pos: Option<(i32, i32)> = None;
+                for idx in 0..self.enemies.len() {
+                    if idx == enemy_idx || self.enemies[idx].is_alive() {
+                        continue;
+                    }
+                    let ally = &mut self.enemies[idx];
+                    let revive_hp = ((u64::from(ally.max_hp) * u64::from(*hp_pct)) / 100)
+                        .max(1)
+                        .min(u64::from(ally.max_hp)) as u32;
+                    ally.hp = revive_hp;
+                    ally.atb = 0;
+                    ally.times_hit = 0;
+                    clear_all_statuses(ally);
+                    primary_pos.get_or_insert((ally.x_subpx, ally.y_subpx));
+                    self.popups.push(DamagePopup {
+                        value: ally.hp,
+                        kind: PopupKind::Heal,
+                        x_subpx: ally.x_subpx,
+                        y_subpx: ally.y_subpx,
+                        age_ticks: 0,
+                        max_ticks: POPUP_MAX_TICKS,
+                    });
+                    if !*revive_all {
+                        break;
+                    }
+                }
+                if primary_pos.is_some() {
+                    queued_sfx.push("sfx.heal".to_string());
+                }
+                (label.clone(), primary_pos.unwrap_or((caster_x, caster_y)))
+            }
             EnemyAiAction::ReviveMultipartPart { label, hp_pct } => {
                 let mut primary_pos = (caster_x, caster_y);
                 if let Some(part_idx) = self.first_dead_multipart_part(enemy_idx) {
@@ -646,6 +715,12 @@ impl BattleState {
         depth: usize,
     ) -> bool {
         match action {
+            EnemyAiAction::ModifyStats { changes, .. } => !changes.is_empty(),
+            EnemyAiAction::ReviveAlly { .. } => self
+                .enemies
+                .iter()
+                .enumerate()
+                .any(|(i, e)| i != enemy_idx && !e.is_alive()),
             EnemyAiAction::ReviveMultipartPart { .. } => {
                 self.first_dead_multipart_part(enemy_idx).is_some()
             }
@@ -764,4 +839,31 @@ fn deterministic_ai_roll(seed_a: u32, seed_b: usize, seed_c: u16, salt: usize) -
     x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
     x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
     ((x ^ (x >> 31)) >> 32) as u32
+}
+
+fn apply_stat_op(stat: &mut u16, op: EnemyStatOp, value: u16) {
+    *stat = match op {
+        EnemyStatOp::Set => value,
+        EnemyStatOp::Add => stat.saturating_add(value),
+        EnemyStatOp::Sub => stat.saturating_sub(value),
+    };
+}
+
+fn apply_enemy_stat_change(target: &mut BattleCombatant, change: EnemyStatChange) {
+    match change {
+        EnemyStatChange::Power { op, value } => apply_stat_op(&mut target.power, op, value),
+        EnemyStatChange::Speed { op, value } => apply_stat_op(&mut target.speed, op, value),
+        EnemyStatChange::Magic { op, value } => apply_stat_op(&mut target.magic, op, value),
+        EnemyStatChange::Defense { op, value } => apply_stat_op(&mut target.defense, op, value),
+        EnemyStatChange::MagicDefense { op, value } => {
+            apply_stat_op(&mut target.magic_defense, op, value);
+        }
+        EnemyStatChange::ElementAffinity { element, affinity } => {
+            if affinity == ElementAffinity::Normal {
+                target.elemental_affinities.remove(&element);
+            } else {
+                target.elemental_affinities.insert(element, affinity);
+            }
+        }
+    }
 }

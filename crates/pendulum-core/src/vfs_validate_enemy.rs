@@ -89,6 +89,22 @@ fn collect_ai_action_errors(
         return;
     }
     match action {
+        EnemyAiAction::ModifyStats { changes, .. } => {
+            if changes.is_empty() {
+                push_ai_error(
+                    errors,
+                    ai_id,
+                    "modify_stats must contain at least one stat change",
+                );
+            }
+        }
+        EnemyAiAction::ReviveAlly { hp_pct, .. } if *hp_pct == 0 || *hp_pct > 100 => {
+            push_ai_error(
+                errors,
+                ai_id,
+                format!("revive_ally hp_pct {hp_pct} must be in 1..=100"),
+            );
+        }
         EnemyAiAction::ReviveMultipartPart { hp_pct, .. } if *hp_pct == 0 || *hp_pct > 100 => {
             push_ai_error(
                 errors,
