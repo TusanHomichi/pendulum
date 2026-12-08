@@ -1,21 +1,36 @@
 # Pendulum
 
-An independent, MIT-licensed, 100% Rust + Bevy clean-room engine reimplementation targeting *Chrono Trigger* (US SNES v1.0)—built to run cleanly on modern hardware and be **modded top to bottom** so creators can tell brand-new stories.
+An unofficial, MIT-licensed, 100% Rust + Bevy clean-room engine reimplementation for *Chrono Trigger* (US SNES v1.0, user-supplied ROM required)—built to run natively on modern hardware and be **modded top to bottom** so creators can remix vanilla or tell brand-new stories.
 
-> **Disclaimer & asset policy:** Pendulum is an independent clean-room project and is **not affiliated with or endorsed by Square Enix**. **No game assets or ROM data are distributed in this repository.** Pendulum ships an original MIT `sandbox` demo pack so you can run and mod the engine immediately. Playing *Chrono Trigger* requires supplying your own legally obtained US SNES v1.0 cartridge dump locally; Pendulum extracts it into the same open content-pack format used by mods.
+> **Disclaimer & asset policy:** Pendulum is an independent clean-room project and is **not affiliated with or endorsed by Square Enix**. **No game assets or ROM data are distributed in this repository or in releases.** Pendulum ships an original MIT `sandbox` demo pack so you can run and mod the engine immediately. Playing *Chrono Trigger* requires supplying your own legally obtained US SNES v1.0 cartridge dump locally; Pendulum verifies and extracts it into the same open content-pack format used by mods.
 
-## Features (Planned & In Progress)
+## Features
 
-- **100% Rust + Bevy 0.20**: Pure Rust workspace—no Python extraction pipeline, no engine FFI boundary.
-- **Vanilla as "Mod #0"**: Open, layered Content Packs (`JSON` tables with auto-generated JSON Schemas, `PNG` sprites/tilesets, readable `.script` event files, and `.spc`/`.ogg` audio).
-- **Lifted 1995 limits**: String IDs everywhere, arbitrary map sizes, named story flags, unlimited party/techs/endings, and both indexed-palette and RGBA artwork.
-- **First-class player options**: 4:3 square pixels, authentic 8:7 SNES CRT aspect, or true widescreen with smart room pillarboxing; integer or sharp-bilinear scaling; optional CRT scanline shader; 60Hz pixel-snapped or smooth high-refresh interpolation; pixel vs. HD font; SPC700 vs. orchestrated audio overrides; full input remapping; and an in-game mod load-order manager.
+- **Play *Chrono Trigger* natively (user ROM required)**: Pure-Rust US SNES v1.0 ROM verifier and importer (`pendulum-import`) extracts characters, enemies, items, shops, techs, maps, tilesets, palettes, sprites, dialogue, decompiled `.script` events, and SPC700 music/SFX into an editable `base` pack, validated by `pendulum validate --strict` (with core simulation behavior cross-checked in CI via synthetic ROM fixtures against a dev-only 65c816 oracle).
+- **100% Rust + Bevy 0.20**: Native builds across Linux (`x86_64` / `aarch64`), macOS (Apple Silicon / Intel), and Windows—no Python extraction pipeline, no engine FFI boundary.
+- **Vanilla as "Mod #0"**: Open, layered Content Packs (`JSON` tables with auto-generated JSON Schemas, `PNG` sprites/tilesets, readable `.script` event files, Tiled `.tmj` round-tripping, and `.spc`/`.ogg`/`.flac`/`.wav` audio) supporting both *Chrono Trigger* addon mods and standalone Total Conversions (`packs/template`).
+- **Lifted 1995 SNES limits**: String IDs everywhere, arbitrary map sizes, named story flags, unlimited party/techs/endings, and both indexed-palette and full RGBA artwork.
+- **Modern display, audio, and controller support**: 4:3 square pixels, authentic 8:7 SNES CRT aspect, or true widescreen with smart room pillarboxing; integer or sharp-bilinear scaling; WGSL CRT post-process shaders (`Crisp Raw` / `CRT Subtle` / `CRT Classic`); 60Hz pixel-snapped or smooth high-refresh interpolation; pixel vs. HD font; SPC700 synthesis or orchestrated audio overrides; Turbo toggle; keyboard + gamepad/handheld controller remapping with automatic button glyphs; and an in-game Mod & Load-Order Manager.
 
 ## Architecture & Roadmap
 
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the crate layout, pack schema, rendering pipeline, and milestone roadmap, and [docs/MODDING.md](docs/MODDING.md) for creating mods, Total Conversions (`packs/template`), `.script` authoring, and validation.
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the crate layout, pack schema, rendering pipeline, and milestone roadmap, and [docs/MODDING.md](docs/MODDING.md) for creating *Chrono Trigger* addon mods, standalone Total Conversions (`packs/template`), `.script` authoring, and validation.
 
 ## Quick Start
+
+### Play Chrono Trigger (Pre-built Release)
+
+1. Download the release archive for your platform from GitHub Releases and extract it.
+2. Verify and extract your own legally obtained US SNES v1.0 ROM (`*.sfc` / `*.smc`) into `packs/base` alongside the binaries (use `pendulum-import.exe` / `pendulum.exe` on Windows):
+
+```sh
+./pendulum-import import <path/to/rom.sfc> --out packs/base
+./pendulum
+```
+
+Launching `./pendulum` without an existing `packs/base` opens the first-launch ROM launcher overlay over the bundled MIT `sandbox` demo pack, where you can import a ROM placed in `roms/`, open the Mod Manager, or launch the `sandbox` demo directly (or pass `--pack packs/sandbox` to skip the launcher).
+
+### Build from Source (Nix / Cargo)
 
 With Nix flakes enabled:
 
@@ -25,14 +40,14 @@ cargo test --workspace
 cargo run -p pendulum-client
 ```
 
-To verify and extract a locally supplied US SNES v1.0 ROM into a gitignored `base` pack:
+To verify and extract a locally supplied US SNES v1.0 ROM into a gitignored `base` pack from source:
 
 ```sh
 cargo run -p pendulum-importer --bin pendulum-import -- verify <path/to/rom.sfc>
 cargo run -p pendulum-importer --bin pendulum-import -- import <path/to/rom.sfc> --out packs/base
 ```
 
-To scaffold, validate, live-reload, or manage a new story mod or Total Conversion pack:
+To scaffold, validate, live-reload, or manage a *Chrono Trigger* addon mod or standalone Total Conversion pack:
 
 ```sh
 cargo run -p pendulum-client -- new-pack packs/my_story --id my_story --name "My Story" --total-conversion
