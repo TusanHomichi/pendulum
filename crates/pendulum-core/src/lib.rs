@@ -12,6 +12,7 @@ pub mod tiled;
 pub mod validate;
 pub mod vfs;
 mod vfs_validate;
+mod vfs_validate_enemy;
 pub mod viewport;
 
 pub use battle::{

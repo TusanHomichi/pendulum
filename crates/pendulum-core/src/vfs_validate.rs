@@ -1,16 +1,20 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use pendulum_schema::{
-    CharacterDef, EndingDef, EnemyAiAction, EnemyAiCondition, EnemyAiDef, EnemyDef,
-    EnemyPhaseTrigger, EraDef, FlagDef, HdmaEffectConfig, ItemDef, MapDef, MinigameDef,
-    MinigameKind, ShopDef, TechDef, TechKind,
+    CharacterDef, EndingDef, EnemyAiDef, EnemyDef, EraDef, FlagDef, HdmaEffectConfig, ItemDef,
+    MapDef, MinigameDef, MinigameKind, ShopDef, TechDef, TechKind,
 };
 
 use crate::script::{ScriptCondition, ScriptOp};
 use crate::sim::can_character_equip;
 use crate::vfs::ContentError;
 
-fn first_error(errors: Vec<ContentError>) -> Result<(), ContentError> {
+pub(crate) use crate::vfs_validate_enemy::{
+    collect_enemy_ai_errors, collect_enemy_phase_cycle_errors, validate_enemy_phases,
+    validate_phase_trigger, validate_single_enemy_ai,
+};
+
+pub(crate) fn first_error(errors: Vec<ContentError>) -> Result<(), ContentError> {
     match errors.into_iter().next() {
         Some(err) => Err(err),
         None => Ok(()),
@@ -286,244 +290,6 @@ pub(crate) fn validate_database_tables(
         }
     }
     Ok(())
-}
-
-const MAX_AI_NESTING_DEPTH: usize = 4;
-
-fn push_ai_error(errors: &mut Vec<ContentError>, ai_id: &str, reason: impl Into<String>) {
-    errors.push(ContentError::InvalidEnemyAi {
-        ai_script: ai_id.to_string(),
-        reason: reason.into(),
-    });
-}
-
-pub(crate) fn collect_enemy_ai_errors(ai_id: &str, ai_def: &EnemyAiDef) -> Vec<ContentError> {
-    let mut errors = Vec::new();
-    for rule in ai_def.turn_rules.iter().chain(ai_def.counter_rules.iter()) {
-        collect_ai_condition_errors(ai_id, &rule.condition, 0, &mut errors);
-        collect_ai_action_errors(ai_id, &rule.action, 0, &mut errors);
-    }
-    errors
-}
-
-fn collect_ai_condition_errors(
-    ai_id: &str,
-    condition: &EnemyAiCondition,
-    depth: usize,
-    errors: &mut Vec<ContentError>,
-) {
-    if depth > MAX_AI_NESTING_DEPTH {
-        push_ai_error(
-            errors,
-            ai_id,
-            "enemy AI condition nesting exceeds maximum depth",
-        );
-        return;
-    }
-    match condition {
-        EnemyAiCondition::TurnModulo { every: 0, .. } => {
-            push_ai_error(errors, ai_id, "turn_modulo.every must be >= 1");
-        }
-        EnemyAiCondition::HpBelowPct { pct } | EnemyAiCondition::HpAtOrAbovePct { pct }
-            if *pct > 100 =>
-        {
-            push_ai_error(errors, ai_id, format!("HP percentage {pct} exceeds 100"));
-        }
-        EnemyAiCondition::ChancePct { pct } if *pct > 100 => {
-            push_ai_error(
-                errors,
-                ai_id,
-                format!("chance percentage {pct} exceeds 100"),
-            );
-        }
-        EnemyAiCondition::AllOf { conditions } => {
-            if conditions.is_empty() {
-                push_ai_error(errors, ai_id, "all_of must contain at least one condition");
-            }
-            for child in conditions {
-                collect_ai_condition_errors(ai_id, child, depth + 1, errors);
-            }
-        }
-        _ => {}
-    }
-}
-
-fn collect_ai_action_errors(
-    ai_id: &str,
-    action: &EnemyAiAction,
-    depth: usize,
-    errors: &mut Vec<ContentError>,
-) {
-    if depth > MAX_AI_NESTING_DEPTH {
-        push_ai_error(
-            errors,
-            ai_id,
-            "enemy AI action nesting exceeds maximum depth",
-        );
-        return;
-    }
-    match action {
-        EnemyAiAction::ReviveMultipartPart { hp_pct, .. } if *hp_pct == 0 || *hp_pct > 100 => {
-            push_ai_error(
-                errors,
-                ai_id,
-                format!("revive_multipart_part hp_pct {hp_pct} must be in 1..=100"),
-            );
-        }
-        EnemyAiAction::RandomChoice { choices } => {
-            if choices.is_empty() {
-                push_ai_error(
-                    errors,
-                    ai_id,
-                    "random_choice must contain at least one action",
-                );
-            }
-            for child in choices {
-                collect_ai_action_errors(ai_id, child, depth + 1, errors);
-            }
-        }
-        _ => {}
-    }
-}
-
-pub(crate) fn validate_single_enemy_ai(
-    ai_id: &str,
-    ai_def: &EnemyAiDef,
-) -> Result<(), ContentError> {
-    first_error(collect_enemy_ai_errors(ai_id, ai_def))
-}
-
-pub(crate) fn validate_phase_trigger(
-    enemy_id: &str,
-    trigger: &EnemyPhaseTrigger,
-) -> Result<(), ContentError> {
-    let err = |reason: String| ContentError::InvalidEnemyPhase {
-        enemy: enemy_id.to_string(),
-        reason,
-    };
-    match trigger {
-        EnemyPhaseTrigger::HpAtOrBelowPct { pct } if !(1..=99).contains(pct) => {
-            Err(err(format!("hp_at_or_below_pct {pct} must be in 1..=99")))
-        }
-        EnemyPhaseTrigger::AfterTurns { turns: 0 } => {
-            Err(err("after_turns must be >= 1".to_string()))
-        }
-        _ => Ok(()),
-    }
-}
-
-pub(crate) fn validate_single_enemy_phase_transitions(
-    enemy_id: &str,
-    enemy: &EnemyDef,
-    enemies: &BTreeMap<String, EnemyDef>,
-) -> Result<(), ContentError> {
-    let err = |reason: String| ContentError::InvalidEnemyPhase {
-        enemy: enemy_id.to_string(),
-        reason,
-    };
-    for tr in &enemy.phase_transitions {
-        if tr.banner.trim().is_empty() {
-            return Err(err("phase transition banner must not be empty".to_string()));
-        }
-        if tr.next_enemy_id == enemy_id {
-            return Err(err(format!(
-                "phase transition next_enemy_id '{enemy_id}' cannot self-loop"
-            )));
-        }
-        if !enemies.contains_key(&tr.next_enemy_id) {
-            return Err(err(format!(
-                "phase transition references missing next_enemy_id '{}'",
-                tr.next_enemy_id
-            )));
-        }
-        for spawn_id in &tr.spawn_enemies {
-            if !enemies.contains_key(spawn_id) {
-                return Err(err(format!(
-                    "phase transition references missing spawn enemy '{spawn_id}'"
-                )));
-            }
-        }
-        validate_phase_trigger(enemy_id, &tr.trigger)?;
-        if let Some(hdma) = &tr.hdma_effect {
-            validate_hdma_config(&format!("enemy:{enemy_id}"), hdma)?;
-        }
-    }
-    Ok(())
-}
-
-pub(crate) fn collect_enemy_phase_cycle_errors(
-    enemies: &BTreeMap<String, EnemyDef>,
-) -> Vec<(String, ContentError)> {
-    #[derive(Clone, Copy, PartialEq, Eq)]
-    enum Visit {
-        Visiting,
-        Visited,
-    }
-    fn dfs_cycle(
-        id: &str,
-        enemies: &BTreeMap<String, EnemyDef>,
-        state: &mut BTreeMap<String, Visit>,
-        reported: &mut BTreeSet<String>,
-        errors: &mut Vec<(String, ContentError)>,
-    ) {
-        match state.get(id).copied() {
-            Some(Visit::Visiting) => {
-                if reported.insert(id.to_string()) {
-                    errors.push((
-                        id.to_string(),
-                        ContentError::InvalidEnemyPhase {
-                            enemy: id.to_string(),
-                            reason: format!(
-                                "phase_transitions graph contains a cycle involving '{id}'"
-                            ),
-                        },
-                    ));
-                }
-                return;
-            }
-            Some(Visit::Visited) => return,
-            None => {}
-        }
-        state.insert(id.to_string(), Visit::Visiting);
-        if let Some(enemy) = enemies.get(id) {
-            for tr in &enemy.phase_transitions {
-                dfs_cycle(&tr.next_enemy_id, enemies, state, reported, errors);
-            }
-        }
-        state.insert(id.to_string(), Visit::Visited);
-    }
-
-    let mut visit_state = BTreeMap::new();
-    let mut reported = BTreeSet::new();
-    let mut errors = Vec::new();
-    for enemy_id in enemies.keys() {
-        dfs_cycle(
-            enemy_id,
-            enemies,
-            &mut visit_state,
-            &mut reported,
-            &mut errors,
-        );
-    }
-    errors
-}
-
-pub(crate) fn validate_enemy_phase_cycles(
-    enemies: &BTreeMap<String, EnemyDef>,
-) -> Result<(), ContentError> {
-    first_error(
-        collect_enemy_phase_cycle_errors(enemies)
-            .into_iter()
-            .map(|(_, err)| err)
-            .collect(),
-    )
-}
-
-fn validate_enemy_phases(enemies: &BTreeMap<String, EnemyDef>) -> Result<(), ContentError> {
-    for (enemy_id, enemy) in enemies {
-        validate_single_enemy_phase_transitions(enemy_id, enemy, enemies)?;
-    }
-    validate_enemy_phase_cycles(enemies)
 }
 
 pub(crate) fn collect_hdma_config_errors(
