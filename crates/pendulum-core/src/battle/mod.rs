@@ -281,6 +281,7 @@ impl BattleState {
                 protected_while_parts_alive: false,
                 phase_index: 0,
                 ai_turns_taken: 0,
+                times_hit: 0,
                 rule_cooldowns: BTreeMap::new(),
                 counter_cooldowns: BTreeMap::new(),
             });
@@ -360,6 +361,7 @@ impl BattleState {
                 protected_while_parts_alive: def.protected_while_parts_alive,
                 phase_index: 0,
                 ai_turns_taken: 0,
+                times_hit: 0,
                 rule_cooldowns: BTreeMap::new(),
                 counter_cooldowns: BTreeMap::new(),
             });
@@ -1231,6 +1233,7 @@ mod tests {
             protected_while_parts_alive: false,
             phase_index: 0,
             ai_turns_taken: 0,
+            times_hit: 0,
             rule_cooldowns: BTreeMap::new(),
             counter_cooldowns: BTreeMap::new(),
         };
@@ -3304,5 +3307,187 @@ mod tests {
             BattlePhase::ActionAnim { label, .. } if label == "Strike"
         ));
         assert!(!battle.enemies[1].has_status(StatusEffect::Haste));
+    }
+
+    #[test]
+    fn enemy_ai_wait_magic_tech_hit_enemy_presence_and_hit_count() {
+        use pendulum_schema::{
+            EnemyAiAction, EnemyAiCondition, EnemyAiDef, EnemyAiRule, EnemyTargetPolicy,
+        };
+
+        let mut db = sandbox_battle_db();
+        db.enemy_ai.insert(
+            "ai.wait_and_presence".to_string(),
+            EnemyAiDef {
+                turn_rules: vec![
+                    EnemyAiRule {
+                        condition: EnemyAiCondition::AllOf {
+                            conditions: vec![
+                                EnemyAiCondition::EnemyPresent {
+                                    enemy_id: "enemy.sentinel_node".to_string(),
+                                },
+                                EnemyAiCondition::TimesHitAtLeast { count: 2 },
+                            ],
+                        },
+                        action: EnemyAiAction::Attack {
+                            label: "Partner Vengeance".to_string(),
+                            power_pct: 120,
+                            element: Element::Physical,
+                            target: EnemyTargetPolicy::Rotating,
+                            inflicts_status: Vec::new(),
+                        },
+                        cooldown_turns: 0,
+                    },
+                    EnemyAiRule {
+                        condition: EnemyAiCondition::EnemyAbsent {
+                            enemy_id: "enemy.sentinel_node".to_string(),
+                        },
+                        action: EnemyAiAction::Attack {
+                            label: "Solo Rage".to_string(),
+                            power_pct: 120,
+                            element: Element::Physical,
+                            target: EnemyTargetPolicy::Rotating,
+                            inflicts_status: Vec::new(),
+                        },
+                        cooldown_turns: 0,
+                    },
+                    EnemyAiRule {
+                        condition: EnemyAiCondition::Always,
+                        action: EnemyAiAction::Wait {
+                            label: "Wait".to_string(),
+                        },
+                        cooldown_turns: 0,
+                    },
+                ],
+                counter_rules: vec![
+                    EnemyAiRule {
+                        condition: EnemyAiCondition::OnTechHit {
+                            tech_id: "tech.chrono_slash".to_string(),
+                        },
+                        action: EnemyAiAction::Attack {
+                            label: "Tech Riposte".to_string(),
+                            power_pct: 130,
+                            element: Element::Physical,
+                            target: EnemyTargetPolicy::Rotating,
+                            inflicts_status: Vec::new(),
+                        },
+                        cooldown_turns: 0,
+                    },
+                    EnemyAiRule {
+                        condition: EnemyAiCondition::OnMagicHit,
+                        action: EnemyAiAction::Wait {
+                            label: "Wait".to_string(),
+                        },
+                        cooldown_turns: 0,
+                    },
+                    EnemyAiRule {
+                        condition: EnemyAiCondition::OnDamaged,
+                        action: EnemyAiAction::Attack {
+                            label: "Physical Riposte".to_string(),
+                            power_pct: 100,
+                            element: Element::Physical,
+                            target: EnemyTargetPolicy::Rotating,
+                            inflicts_status: Vec::new(),
+                        },
+                        cooldown_turns: 0,
+                    },
+                ],
+            },
+        );
+        db.enemies
+            .get_mut("enemy.clockwork_beetle")
+            .unwrap()
+            .ai_script = Some("ai.wait_and_presence".to_string());
+
+        let vitals = sandbox_vitals(&db, 4);
+        let mut sfx = Vec::new();
+        let mut battle = BattleState::start(
+            "wait_presence_test",
+            &[
+                "enemy.clockwork_beetle".to_string(),
+                "enemy.sentinel_node".to_string(),
+            ],
+            BattleMode::Wait,
+            &["hero.traveler".to_string(), "hero.tinkerer".to_string()],
+            &vitals,
+            &BTreeMap::new(),
+            &[(100 * 16, 100 * 16), (110 * 16, 110 * 16)],
+            Direction::Right,
+            &db.maps["fairground_plaza"],
+            &db,
+        )
+        .expect("start battle");
+        battle.enemies[0].hp = 999;
+
+        // Before 2 hits while partner lives, Always -> Wait executes silently without dealing Strike damage.
+        let party_hp_initial = battle.party[0].hp;
+        battle.phase = BattlePhase::Active;
+        battle.enemies[0].atb = ATB_MAX;
+        battle.execute_enemy_turn(0, &db, &mut sfx);
+        assert!(matches!(
+            &battle.phase,
+            BattlePhase::ActionAnim { label, .. } if label == "Wait"
+        ));
+        assert_eq!(battle.party[0].hp, party_hp_initial);
+
+        // Magic tech hit (spark_bolt, Element::Lightning) matches OnMagicHit -> Wait,
+        // blocking OnDamaged -> Physical Riposte and incrementing times_hit to 1.
+        battle.phase = BattlePhase::Active;
+        battle.party[1].atb = ATB_MAX;
+        let party_hp_sum_before_magic: u32 = battle.party.iter().map(|p| p.hp).sum();
+        battle.execute_party_enemy_action(
+            1,
+            PendingPartyAction::Tech("tech.spark_bolt".to_string()),
+            0,
+            &db,
+            &mut sfx,
+        );
+        assert_eq!(battle.enemies[0].times_hit, 1);
+        assert_eq!(
+            battle.party.iter().map(|p| p.hp).sum::<u32>(),
+            party_hp_sum_before_magic
+        );
+
+        // Physical attack skips OnMagicHit and fires OnDamaged -> Physical Riposte, bumping times_hit to 2.
+        battle.phase = BattlePhase::Active;
+        battle.party[0].atb = ATB_MAX;
+        battle.execute_party_enemy_action(0, PendingPartyAction::Attack, 0, &db, &mut sfx);
+        assert_eq!(battle.enemies[0].times_hit, 2);
+        assert!(
+            battle.party.iter().map(|p| p.hp).sum::<u32>() < party_hp_sum_before_magic,
+            "physical attack must bypass OnMagicHit Wait and trigger OnDamaged counter"
+        );
+
+        // With partner alive and times_hit == 2, turn evaluates Partner Vengeance.
+        battle.phase = BattlePhase::Active;
+        battle.enemies[0].atb = ATB_MAX;
+        battle.execute_enemy_turn(0, &db, &mut sfx);
+        assert!(matches!(
+            &battle.phase,
+            BattlePhase::ActionAnim { label, .. } if label == "Partner Vengeance"
+        ));
+
+        // OnTechHit matches the named tech (chrono_slash) -> Tech Riposte.
+        battle.phase = BattlePhase::Active;
+        battle.party[0].atb = ATB_MAX;
+        let hp_sum_before_tech: u32 = battle.party.iter().map(|p| p.hp).sum();
+        battle.execute_party_enemy_action(
+            0,
+            PendingPartyAction::Tech("tech.chrono_slash".to_string()),
+            0,
+            &db,
+            &mut sfx,
+        );
+        assert!(battle.party.iter().map(|p| p.hp).sum::<u32>() < hp_sum_before_tech);
+
+        // Defeating partner satisfies EnemyAbsent -> Solo Rage on next turn.
+        battle.enemies[1].hp = 0;
+        battle.phase = BattlePhase::Active;
+        battle.enemies[0].atb = ATB_MAX;
+        battle.execute_enemy_turn(0, &db, &mut sfx);
+        assert!(matches!(
+            &battle.phase,
+            BattlePhase::ActionAnim { label, .. } if label == "Solo Rage"
+        ));
     }
 }

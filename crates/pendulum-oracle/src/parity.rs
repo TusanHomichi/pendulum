@@ -389,6 +389,7 @@ fn evaluate_core_battle_math(case: &BattleMathCase) -> (u8, u32) {
         protected_while_parts_alive: case.core_protected,
         phase_index: 0,
         ai_turns_taken: 0,
+        times_hit: 0,
         rule_cooldowns: BTreeMap::new(),
         counter_cooldowns: BTreeMap::new(),
     };

@@ -53,6 +53,15 @@ fn collect_ai_condition_errors(
                 format!("chance percentage {pct} exceeds 100"),
             );
         }
+        EnemyAiCondition::EnemyPresent { enemy_id }
+        | EnemyAiCondition::EnemyAbsent { enemy_id }
+            if enemy_id.trim().is_empty() =>
+        {
+            push_ai_error(errors, ai_id, "enemy_id must not be empty");
+        }
+        EnemyAiCondition::OnTechHit { tech_id } if tech_id.trim().is_empty() => {
+            push_ai_error(errors, ai_id, "on_tech_hit.tech_id must not be empty");
+        }
         EnemyAiCondition::AllOf { conditions } => {
             if conditions.is_empty() {
                 push_ai_error(errors, ai_id, "all_of must contain at least one condition");

@@ -269,6 +269,22 @@
         {
           "type": "object",
           "properties": {
+            "kind": {
+              "type": "string",
+              "const": "wait"
+            },
+            "label": {
+              "type": "string",
+              "default": "Wait"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
             "choices": {
               "type": "array",
               "items": {
@@ -450,6 +466,57 @@
         {
           "type": "object",
           "properties": {
+            "enemy_id": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "enemy_present"
+            }
+          },
+          "required": [
+            "kind",
+            "enemy_id"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "enemy_id": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "enemy_absent"
+            }
+          },
+          "required": [
+            "kind",
+            "enemy_id"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "count": {
+              "type": "integer",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0
+            },
+            "kind": {
+              "type": "string",
+              "const": "times_hit_at_least"
+            }
+          },
+          "required": [
+            "kind",
+            "count"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
             "kind": {
               "type": "string",
               "const": "multipart_parts_alive"
@@ -511,6 +578,34 @@
           },
           "required": [
             "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "on_magic_hit"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "on_tech_hit"
+            },
+            "tech_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "tech_id"
           ]
         },
         {

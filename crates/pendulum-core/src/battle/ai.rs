@@ -16,9 +16,10 @@ use super::types::{
 const MAX_AI_NESTING_DEPTH: usize = 4;
 
 #[derive(Clone, Copy)]
-enum CounterEvent {
-    Damaged(Element),
-    Defeated(Element),
+struct CounterEvent<'a> {
+    element: Element,
+    tech_id: Option<&'a str>,
+    defeated: bool,
 }
 
 impl BattleState {
@@ -213,6 +214,7 @@ impl BattleState {
         &mut self,
         enemy_idx: usize,
         hit_element: Element,
+        hit_tech_id: Option<&str>,
         defeated: bool,
         db: &GameDatabase,
         queued_sfx: &mut Vec<String>,
@@ -234,10 +236,10 @@ impl BattleState {
         else {
             return;
         };
-        let event = if defeated {
-            CounterEvent::Defeated(hit_element)
-        } else {
-            CounterEvent::Damaged(hit_element)
+        let event = CounterEvent {
+            element: hit_element,
+            tech_id: hit_tech_id,
+            defeated,
         };
         let chosen = ai_def
             .counter_rules
@@ -474,6 +476,7 @@ impl BattleState {
                 }
                 (label.clone(), primary_pos)
             }
+            EnemyAiAction::Wait { label } => (label.clone(), (caster_x, caster_y)),
             EnemyAiAction::RandomChoice { choices } => {
                 let eligible: Vec<usize> = choices
                     .iter()
@@ -528,7 +531,7 @@ impl BattleState {
         &self,
         enemy_idx: usize,
         condition: &EnemyAiCondition,
-        counter_event: Option<CounterEvent>,
+        counter_event: Option<CounterEvent<'_>>,
         salt: usize,
         depth: usize,
     ) -> bool {
@@ -573,6 +576,15 @@ impl BattleState {
             EnemyAiCondition::AliveAlliesLessThan { count } => {
                 self.enemies.iter().filter(|e| e.is_alive()).count() < *count
             }
+            EnemyAiCondition::EnemyPresent { enemy_id } => self
+                .enemies
+                .iter()
+                .any(|e| e.is_alive() && e.def_id == *enemy_id),
+            EnemyAiCondition::EnemyAbsent { enemy_id } => !self
+                .enemies
+                .iter()
+                .any(|e| e.is_alive() && e.def_id == *enemy_id),
+            EnemyAiCondition::TimesHitAtLeast { count } => enemy.times_hit >= *count,
             EnemyAiCondition::MultipartPartsAlive { min } => {
                 let alive_parts = enemy
                     .multipart_group
@@ -607,20 +619,19 @@ impl BattleState {
                 has_dead_part && !any_alive_part
             }
             EnemyAiCondition::OnDamaged => counter_event.is_some(),
-            EnemyAiCondition::OnDefeated => {
-                matches!(counter_event, Some(CounterEvent::Defeated(_)))
+            EnemyAiCondition::OnDefeated => counter_event.is_some_and(|ev| ev.defeated),
+            EnemyAiCondition::OnPhysicalHit => {
+                counter_event.is_some_and(|ev| ev.element == Element::Physical)
             }
-            EnemyAiCondition::OnPhysicalHit => matches!(
-                counter_event,
-                Some(
-                    CounterEvent::Damaged(Element::Physical)
-                        | CounterEvent::Defeated(Element::Physical)
-                )
-            ),
-            EnemyAiCondition::OnElementHit { element } => matches!(
-                counter_event,
-                Some(CounterEvent::Damaged(e) | CounterEvent::Defeated(e)) if e == *element
-            ),
+            EnemyAiCondition::OnMagicHit => {
+                counter_event.is_some_and(|ev| ev.element != Element::Physical)
+            }
+            EnemyAiCondition::OnTechHit { tech_id } => {
+                counter_event.is_some_and(|ev| ev.tech_id == Some(tech_id.as_str()))
+            }
+            EnemyAiCondition::OnElementHit { element } => {
+                counter_event.is_some_and(|ev| ev.element == *element)
+            }
         }
     }
 

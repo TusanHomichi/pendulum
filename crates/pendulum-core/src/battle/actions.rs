@@ -330,7 +330,7 @@ impl BattleState {
         let caster_px = self.party[party_idx].pos_px();
         let caster_power = self.party[party_idx].power;
 
-        let (label, hit_element, hits) = match action {
+        let (label, hit_element, hit_tech_id, hits) = match action {
             PendingPartyAction::Attack => {
                 let blind_miss =
                     is_blind_miss(&self.party[party_idx], Element::Physical, self.turn_counter);
@@ -349,10 +349,14 @@ impl BattleState {
                     &mut self.popups,
                     queued_sfx,
                 );
+                if connected {
+                    target.times_hit = target.times_hit.saturating_add(1);
+                }
                 queued_sfx.push("sfx.attack".to_string());
                 (
                     "Attack".to_string(),
                     Element::Physical,
+                    None,
                     vec![(target_idx, connected, was_alive)],
                 )
             }
@@ -417,10 +421,13 @@ impl BattleState {
                         &mut self.popups,
                         queued_sfx,
                     );
+                    if connected {
+                        target.times_hit = target.times_hit.saturating_add(1);
+                    }
                     hits.push((idx, connected, was_alive));
                 }
                 queued_sfx.push("sfx.tech".to_string());
-                (tech_name, element, hits)
+                (tech_name, element, Some(tech_id), hits)
             }
             PendingPartyAction::Item(_) => return,
         };
@@ -434,7 +441,14 @@ impl BattleState {
                 continue;
             };
             let defeated = !enemy.is_alive();
-            self.trigger_enemy_counter(idx, hit_element, defeated, db, queued_sfx);
+            self.trigger_enemy_counter(
+                idx,
+                hit_element,
+                hit_tech_id.as_deref(),
+                defeated,
+                db,
+                queued_sfx,
+            );
         }
         self.finish_party_action(party_idx, actor_name, label, primary_pos);
     }

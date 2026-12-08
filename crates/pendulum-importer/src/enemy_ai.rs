@@ -30,19 +30,6 @@ const ENEMY_TECH_TARGETING_STRIDE: usize = 2;
 
 const MAX_RAND4_DEPTH: usize = 4;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum CondTier {
-    DefaultAlways = 0,
-    StateGated = 1,
-    Direct = 2,
-    Specific = 3,
-}
-
-struct DecodedCondition {
-    condition: Option<EnemyAiCondition>,
-    tier: CondTier,
-}
-
 /// Extracts enemy turn and counter AI scripts (`data/enemy_ai.json`) and links
 /// [`EnemyDef::ai_script`] for every enemy with a valid retail Bank `$0C` AI script.
 pub fn extract_enemy_ai(
@@ -105,13 +92,10 @@ pub fn extract_enemy_ai(
 
 fn parse_enemy_ai_stream(rom: &RomImage, bytes: &[u8], max_hp: u32) -> Option<EnemyAiDef> {
     let mut turn_rules = Vec::new();
-    let mut counter_specific = Vec::new();
-    let mut counter_direct = Vec::new();
-    let mut counter_state_gated = Vec::new();
+    let mut counter_rules = Vec::new();
 
     let mut section = 0usize;
     let mut pos = 0usize;
-    let mut state_turn_ord = 0usize;
 
     while pos < bytes.len() && section < 2 {
         if bytes[pos] == 0xFF {
@@ -145,128 +129,78 @@ fn parse_enemy_ai_stream(rom: &RomImage, bytes: &[u8], max_hp: u32) -> Option<En
             pos += 1;
         }
 
+        let Some(condition) = decode_condition_block(cond_bytes, section == 1, max_hp) else {
+            continue;
+        };
         let actions = decode_action_block(rom, act_bytes);
         if actions.is_empty() {
             continue;
         }
 
-        let decoded = decode_condition_block(cond_bytes, section == 1, max_hp);
-
         if section == 0 {
             if turn_rules.len() >= ENEMY_AI_MAX_RULES {
                 continue;
             }
-            if decoded.tier == CondTier::StateGated {
-                let periodic = EnemyAiCondition::TurnModulo {
-                    every: 4,
-                    offset: (state_turn_ord % 4) as u16,
-                };
-                let gated_cond = match decoded.condition {
-                    Some(EnemyAiCondition::AllOf { mut conditions }) => {
-                        conditions.push(periodic);
-                        EnemyAiCondition::AllOf { conditions }
-                    }
-                    Some(base) if !matches!(base, EnemyAiCondition::Always) => {
-                        EnemyAiCondition::AllOf {
-                            conditions: vec![base, periodic],
-                        }
-                    }
-                    _ => periodic,
-                };
+            if actions.len() == 1 || actions.iter().all(|a| a == &actions[0]) {
                 turn_rules.push(EnemyAiRule {
-                    condition: gated_cond,
+                    condition,
                     action: actions[0].clone(),
-                    cooldown_turns: 2,
+                    cooldown_turns: 0,
                 });
-                state_turn_ord += 1;
-            } else {
-                let condition = decoded.condition.unwrap_or(EnemyAiCondition::Always);
-                if actions.len() == 1 || actions.iter().all(|a| a == &actions[0]) {
+            } else if matches!(condition, EnemyAiCondition::Always) {
+                let slots = actions
+                    .len()
+                    .min(ENEMY_AI_MAX_RULES.saturating_sub(turn_rules.len()));
+                if slots == 1 {
                     turn_rules.push(EnemyAiRule {
-                        condition,
+                        condition: EnemyAiCondition::Always,
                         action: actions[0].clone(),
                         cooldown_turns: 0,
                     });
-                } else if matches!(condition, EnemyAiCondition::Always) {
-                    let slots = actions
-                        .len()
-                        .min(ENEMY_AI_MAX_RULES.saturating_sub(turn_rules.len()));
-                    if slots == 1 {
-                        turn_rules.push(EnemyAiRule {
-                            condition: EnemyAiCondition::Always,
-                            action: actions[0].clone(),
-                            cooldown_turns: 0,
-                        });
-                    } else {
-                        for (offset, action) in actions.into_iter().take(slots).enumerate() {
-                            turn_rules.push(EnemyAiRule {
-                                condition: EnemyAiCondition::TurnModulo {
-                                    every: slots as u16,
-                                    offset: offset as u16,
-                                },
-                                action,
-                                cooldown_turns: 0,
-                            });
-                        }
-                    }
                 } else {
-                    let distinct = dedup_preserving_order(actions);
-                    let remaining = ENEMY_AI_MAX_RULES.saturating_sub(turn_rules.len());
-                    let count = distinct.len().min(remaining);
-                    let cooldown = if count > 1 {
-                        (count - 1).clamp(1, 10) as u16
-                    } else {
-                        0
-                    };
-                    for action in distinct.into_iter().take(count) {
+                    for (offset, action) in actions.into_iter().take(slots).enumerate() {
                         turn_rules.push(EnemyAiRule {
-                            condition: condition.clone(),
+                            condition: EnemyAiCondition::TurnModulo {
+                                every: slots as u16,
+                                offset: offset as u16,
+                            },
                             action,
-                            cooldown_turns: cooldown,
+                            cooldown_turns: 0,
                         });
                     }
                 }
+            } else {
+                let distinct = dedup_preserving_order(actions);
+                let remaining = ENEMY_AI_MAX_RULES.saturating_sub(turn_rules.len());
+                let count = distinct.len().min(remaining);
+                let cooldown = if count > 1 {
+                    (count - 1).clamp(1, 10) as u16
+                } else {
+                    0
+                };
+                for action in distinct.into_iter().take(count) {
+                    turn_rules.push(EnemyAiRule {
+                        condition: condition.clone(),
+                        action,
+                        cooldown_turns: cooldown,
+                    });
+                }
             }
-        } else {
+        } else if counter_rules.len() < ENEMY_AI_MAX_RULES {
             let distinct = dedup_preserving_order(actions);
             let Some(action) = distinct.into_iter().next() else {
                 continue;
             };
-            let condition = decoded.condition.unwrap_or(EnemyAiCondition::OnDamaged);
-            match decoded.tier {
-                CondTier::Specific => {
-                    counter_specific.push(EnemyAiRule {
-                        condition,
-                        action,
-                        cooldown_turns: 0,
-                    });
-                }
-                CondTier::Direct | CondTier::DefaultAlways => {
-                    counter_direct.push(EnemyAiRule {
-                        condition,
-                        action,
-                        cooldown_turns: 0,
-                    });
-                }
-                CondTier::StateGated => {
-                    counter_state_gated.push(EnemyAiRule {
-                        condition,
-                        action,
-                        cooldown_turns: 2,
-                    });
-                }
-            }
+            counter_rules.push(EnemyAiRule {
+                condition,
+                action,
+                cooldown_turns: 0,
+            });
         }
     }
 
-    let mut counter_rules = Vec::with_capacity(
-        counter_specific.len() + counter_direct.len() + counter_state_gated.len(),
-    );
-    counter_rules.extend(counter_specific);
-    counter_rules.extend(counter_direct);
-    counter_rules.extend(counter_state_gated);
-    counter_rules.truncate(ENEMY_AI_MAX_RULES);
     turn_rules.truncate(ENEMY_AI_MAX_RULES);
+    counter_rules.truncate(ENEMY_AI_MAX_RULES);
 
     if turn_rules.is_empty() && counter_rules.is_empty() {
         None
@@ -288,19 +222,18 @@ fn dedup_preserving_order(actions: Vec<EnemyAiAction>) -> Vec<EnemyAiAction> {
     unique
 }
 
-fn decode_condition_block(cond_bytes: &[u8], in_counters: bool, max_hp: u32) -> DecodedCondition {
+fn decode_condition_block(
+    cond_bytes: &[u8],
+    in_counters: bool,
+    max_hp: u32,
+) -> Option<EnemyAiCondition> {
     let (clauses, _) = cond_bytes.as_chunks::<4>();
-    let mut has_state_gated = false;
-    let mut modeled: Vec<(EnemyAiCondition, CondTier)> = Vec::with_capacity(clauses.len());
+    let mut modeled: Vec<EnemyAiCondition> = Vec::with_capacity(clauses.len());
 
     for &chunk in clauses {
-        let (cond, tier) = decode_condition_clause(chunk, in_counters, max_hp);
-        if tier == CondTier::StateGated {
-            has_state_gated = true;
-            continue;
-        }
-        if !modeled.iter().any(|(existing, _)| existing == &cond) {
-            modeled.push((cond, tier));
+        let cond = decode_condition_clause(chunk, in_counters, max_hp)?;
+        if !modeled.contains(&cond) {
+            modeled.push(cond);
         }
     }
 
@@ -308,47 +241,21 @@ fn decode_condition_block(cond_bytes: &[u8], in_counters: bool, max_hp: u32) -> 
         if in_counters {
             if modeled
                 .iter()
-                .any(|(c, t)| *t == CondTier::Specific || !matches!(c, EnemyAiCondition::OnDamaged))
+                .any(|c| !matches!(c, EnemyAiCondition::OnDamaged))
             {
-                modeled.retain(|(c, _)| !matches!(c, EnemyAiCondition::OnDamaged));
+                modeled.retain(|c| !matches!(c, EnemyAiCondition::OnDamaged));
             }
         } else {
-            modeled.retain(|(c, _)| !matches!(c, EnemyAiCondition::Always));
+            modeled.retain(|c| !matches!(c, EnemyAiCondition::Always));
         }
     }
 
     match modeled.len() {
-        0 => DecodedCondition {
-            condition: None,
-            tier: CondTier::StateGated,
-        },
-        1 => {
-            let (cond, tier) = modeled.swap_remove(0);
-            DecodedCondition {
-                condition: Some(cond),
-                tier: if has_state_gated {
-                    CondTier::StateGated
-                } else {
-                    tier
-                },
-            }
-        }
-        _ => {
-            let max_tier = modeled
-                .iter()
-                .map(|(_, tier)| *tier)
-                .max()
-                .unwrap_or(CondTier::Specific);
-            let conditions = modeled.into_iter().map(|(c, _)| c).collect();
-            DecodedCondition {
-                condition: Some(EnemyAiCondition::AllOf { conditions }),
-                tier: if has_state_gated {
-                    CondTier::StateGated
-                } else {
-                    max_tier
-                },
-            }
-        }
+        0 => None,
+        1 => Some(modeled.swap_remove(0)),
+        _ => Some(EnemyAiCondition::AllOf {
+            conditions: modeled,
+        }),
     }
 }
 
@@ -356,103 +263,106 @@ fn decode_condition_clause(
     [op, p1, p2, p3]: [u8; 4],
     in_counters: bool,
     max_hp: u32,
-) -> (EnemyAiCondition, CondTier) {
+) -> Option<EnemyAiCondition> {
     match op {
-        0x00 => {
-            if in_counters {
-                (EnemyAiCondition::OnDamaged, CondTier::Direct)
+        0x00 => Some(if in_counters {
+            EnemyAiCondition::OnDamaged
+        } else {
+            EnemyAiCondition::Always
+        }),
+        0x01 => Some(EnemyAiCondition::HpBelowPct { pct: 50 }),
+        0x04 => {
+            let enemy_id = format!("enemy_{p2:03}");
+            Some(if p3 != 0 {
+                EnemyAiCondition::EnemyPresent { enemy_id }
             } else {
-                (EnemyAiCondition::Always, CondTier::DefaultAlways)
-            }
+                EnemyAiCondition::EnemyAbsent { enemy_id }
+            })
         }
-        0x01 => (EnemyAiCondition::HpBelowPct { pct: 50 }, CondTier::Specific),
-        0x05 => (
-            EnemyAiCondition::AliveAlliesLessThan {
-                count: usize::from(p1).saturating_add(1).max(1),
-            },
-            CondTier::Specific,
-        ),
+        0x05 => Some(EnemyAiCondition::AliveAlliesLessThan {
+            count: usize::from(p1).saturating_add(1).max(1),
+        }),
+        0x07 => Some(EnemyAiCondition::TimesHitAtLeast {
+            count: u16::from(p1),
+        }),
         0x08 => {
             let threshold = u32::from(u16::from_le_bytes([p2, p3]));
             let pct = threshold
                 .saturating_mul(100)
                 .checked_div(max_hp)
                 .map_or(50, |v| v.clamp(1, 99) as u8);
-            (EnemyAiCondition::HpBelowPct { pct }, CondTier::Specific)
+            Some(EnemyAiCondition::HpBelowPct { pct })
         }
-        0x11 => (EnemyAiCondition::OnPhysicalHit, CondTier::Specific),
-        0x12 => {
-            if p1 == 0 && p2 == 1 {
-                (EnemyAiCondition::OnPhysicalHit, CondTier::Specific)
-            } else {
-                (EnemyAiCondition::OnDamaged, CondTier::Direct)
-            }
-        }
-        0x13 => (EnemyAiCondition::OnDamaged, CondTier::Direct),
-        0x20 => (EnemyAiCondition::OnDefeated, CondTier::Specific),
+        0x11 => Some(EnemyAiCondition::OnMagicHit),
+        0x12 => match (p1, p2) {
+            (0x00, 0x01) => Some(EnemyAiCondition::OnPhysicalHit),
+            (0x00, 0x02) => Some(EnemyAiCondition::OnMagicHit),
+            (0x00, 3..=116) | (0x01, 1..=255) => Some(EnemyAiCondition::OnTechHit {
+                tech_id: format!("tech_{p2:03}"),
+            }),
+            _ => None,
+        },
         0x15 => {
             if (p1 & 0x80) != 0 {
-                (
-                    EnemyAiCondition::OnElementHit {
-                        element: Element::Lightning,
-                    },
-                    CondTier::Specific,
-                )
+                Some(EnemyAiCondition::OnElementHit {
+                    element: Element::Lightning,
+                })
             } else if (p1 & 0x40) != 0 {
-                (
-                    EnemyAiCondition::OnElementHit {
-                        element: Element::Shadow,
-                    },
-                    CondTier::Specific,
-                )
+                Some(EnemyAiCondition::OnElementHit {
+                    element: Element::Shadow,
+                })
             } else if (p1 & 0x20) != 0 {
-                (
-                    EnemyAiCondition::OnElementHit {
-                        element: Element::Water,
-                    },
-                    CondTier::Specific,
-                )
+                Some(EnemyAiCondition::OnElementHit {
+                    element: Element::Water,
+                })
             } else if (p1 & 0x10) != 0 {
-                (
-                    EnemyAiCondition::OnElementHit {
-                        element: Element::Fire,
-                    },
-                    CondTier::Specific,
-                )
+                Some(EnemyAiCondition::OnElementHit {
+                    element: Element::Fire,
+                })
             } else if (p1 & 0x04) != 0 {
-                (EnemyAiCondition::OnPhysicalHit, CondTier::Specific)
+                Some(EnemyAiCondition::OnPhysicalHit)
+            } else if (p1 & 0x02) != 0 {
+                Some(EnemyAiCondition::OnMagicHit)
             } else {
-                (EnemyAiCondition::OnDamaged, CondTier::Direct)
+                None
             }
         }
         0x17 => {
             if p1 >= 0x40 {
-                if in_counters {
-                    (EnemyAiCondition::OnDamaged, CondTier::Direct)
+                Some(if in_counters {
+                    EnemyAiCondition::OnDamaged
                 } else {
-                    (EnemyAiCondition::Always, CondTier::DefaultAlways)
-                }
+                    EnemyAiCondition::Always
+                })
             } else {
                 let pct = if p1 == 0 {
                     0
                 } else {
                     ((u16::from(p1) * 100 + 32) / 64).clamp(1, 99) as u8
                 };
-                (EnemyAiCondition::ChancePct { pct }, CondTier::Specific)
+                Some(EnemyAiCondition::ChancePct { pct })
             }
         }
-        _ => (EnemyAiCondition::OnDamaged, CondTier::StateGated),
+        0x20 => Some(EnemyAiCondition::OnDefeated),
+        _ => None,
     }
 }
 
 fn decode_action_block(rom: &RomImage, buf: &[u8]) -> Vec<EnemyAiAction> {
     let mut actions = Vec::new();
     let mut pos = 0usize;
+    let mut parsed_any_cmd = false;
     while pos < buf.len() {
         let Some(next_pos) = parse_one_action_cmd(rom, buf, pos, 0, &mut actions) else {
             break;
         };
+        parsed_any_cmd = true;
         pos = next_pos;
+    }
+    if actions.is_empty() && parsed_any_cmd {
+        actions.push(EnemyAiAction::Wait {
+            label: "Wait".to_string(),
+        });
     }
     actions
 }
@@ -486,6 +396,11 @@ fn parse_one_action_cmd(
     let len = action_cmd_len(op)?;
     let cmd = buf.get(pos..pos + len)?;
     match op {
+        0x00 => {
+            out.push(EnemyAiAction::Wait {
+                label: "Wait".to_string(),
+            });
+        }
         0x01 => {
             let atk_slot = cmd[1];
             let target = decode_party_target(cmd[2]);
@@ -865,7 +780,7 @@ pub(crate) mod tests {
         ]));
 
         let ai_table = extract_enemy_ai(&rom, &mut enemies).expect("extract ai");
-        assert_eq!(ai_table.0.len(), 1);
+        assert_eq!(ai_table.0.len(), 2);
 
         let RecordEntry::Value(e2) = &enemies.0["enemy_002"] else {
             panic!("enemy_002");
@@ -878,12 +793,31 @@ pub(crate) mod tests {
         let RecordEntry::Value(e4) = &enemies.0["enemy_004"] else {
             panic!("enemy_004");
         };
-        assert_eq!(e4.ai_script, None);
+        assert_eq!(e4.ai_script.as_deref(), Some("ai_enemy_004"));
+        let RecordEntry::Value(ai4) = &ai_table.0["ai_enemy_004"] else {
+            panic!("ai_enemy_004");
+        };
+        assert_eq!(ai4.turn_rules.len(), 1);
+        assert_eq!(ai4.turn_rules[0].condition, EnemyAiCondition::Always);
+        assert_eq!(
+            ai4.turn_rules[0].action,
+            EnemyAiAction::Wait {
+                label: "Wait".to_string(),
+            }
+        );
+        assert_eq!(ai4.counter_rules.len(), 1);
+        assert_eq!(ai4.counter_rules[0].condition, EnemyAiCondition::OnDamaged);
+        assert_eq!(
+            ai4.counter_rules[0].action,
+            EnemyAiAction::Wait {
+                label: "Wait".to_string(),
+            }
+        );
 
         let RecordEntry::Value(ai) = &ai_table.0["ai_enemy_002"] else {
             panic!("ai_enemy_002");
         };
-        assert_eq!(ai.turn_rules.len(), 4);
+        assert_eq!(ai.turn_rules.len(), 5);
         assert_eq!(
             ai.turn_rules[0].condition,
             EnemyAiCondition::HpBelowPct { pct: 50 }
@@ -914,12 +848,25 @@ pub(crate) mod tests {
         assert_eq!(
             ai.turn_rules[2].condition,
             EnemyAiCondition::TurnModulo {
-                every: 2,
+                every: 3,
                 offset: 0,
             }
         );
         assert_eq!(
             ai.turn_rules[2].action,
+            EnemyAiAction::Wait {
+                label: "Wait".to_string(),
+            }
+        );
+        assert_eq!(
+            ai.turn_rules[3].condition,
+            EnemyAiCondition::TurnModulo {
+                every: 3,
+                offset: 1,
+            }
+        );
+        assert_eq!(
+            ai.turn_rules[3].action,
             EnemyAiAction::Attack {
                 label: "Attack 00".to_string(),
                 power_pct: 100,
@@ -929,15 +876,15 @@ pub(crate) mod tests {
             }
         );
         assert_eq!(
-            ai.turn_rules[3].condition,
+            ai.turn_rules[4].condition,
             EnemyAiCondition::TurnModulo {
-                every: 2,
-                offset: 1,
+                every: 3,
+                offset: 2,
             }
         );
-        assert_eq!(ai.turn_rules[3].action, ai.turn_rules[1].action);
+        assert_eq!(ai.turn_rules[4].action, ai.turn_rules[1].action);
 
-        assert_eq!(ai.counter_rules.len(), 2);
+        assert_eq!(ai.counter_rules.len(), 3);
         assert_eq!(
             ai.counter_rules[0].condition,
             EnemyAiCondition::OnElementHit {
@@ -964,6 +911,13 @@ pub(crate) mod tests {
                 element: Element::Physical,
                 target: EnemyTargetPolicy::Rotating,
                 inflicts_status: Vec::new(),
+            }
+        );
+        assert_eq!(ai.counter_rules[2].condition, EnemyAiCondition::OnDamaged);
+        assert_eq!(
+            ai.counter_rules[2].action,
+            EnemyAiAction::Wait {
+                label: "Wait".to_string(),
             }
         );
     }
@@ -1007,14 +961,23 @@ pub(crate) mod tests {
             0x17, 0x40, 0x00, 0x00, 0xFE, //
             0x01, 0x00, 0x06, 0x00, //
             0xFF, //
-            // Counter Rule 0 (first in ROM, multi-clause: OnElementHit(Lightning) AND unmodeled state guard 0x0B)
+            // Counter Rule 0: multi-clause OnElementHit(Lightning) AND unsupported 0x0B -> must be skipped (never broadened!)
             0x15, 0x80, 0x00, 0x00, //
             0x0B, 0x03, 0x3E, 0x96, 0xFE, //
             0x0C, 0x3E, 0x20, 0x9F, 0xFE, //
-            // Counter Rule 1 (second in ROM, multi-clause: HpBelowPct(50) AND OnElementHit(Shadow) -> AllOf)
+            // Counter Rule 1: multi-clause HpBelowPct(50) AND OnElementHit(Shadow) -> AllOf
             0x01, 0x03, 0x00, 0x00, //
             0x15, 0x40, 0x00, 0x00, 0xFE, //
             0x02, 0x22, 0x08, 0x00, 0x00, 0x00, 0xFE, //
+            // Counter Rule 2: 0x11 OnMagicHit -> Wait (preserves magic counter & Wait blocking)
+            0x11, 0x00, 0x00, 0x00, 0xFE, //
+            0x00, 0x00, 0x06, 0x00, 0xFE, //
+            // Counter Rule 3: 0x12 (0x01, 0xB1) -> OnTechHit { tech_id: "tech_177" }
+            0x12, 0x01, 0xB1, 0x00, 0xFE, //
+            0x01, 0x01, 0x06, 0x00, 0xFE, //
+            // Counter Rule 4: 0x12 (0x00, 0x02) -> OnMagicHit & 0x15 (0x02) -> OnMagicHit tested via 0x15(0x02)
+            0x15, 0x02, 0x00, 0x00, 0xFE, //
+            0x01, 0x00, 0x06, 0x00, 0xFE, //
             0xFF,
         ];
         bytes[0x0C_0000 + ptr_006..0x0C_0000 + ptr_006 + stream_006.len()]
@@ -1043,13 +1006,23 @@ pub(crate) mod tests {
             0x15, 0x20, 0x08, 0x00, 0x00, //
             0x12, 0x06, 0x39, 0x14, 0x3E, 0x18, 0x00, 0x00, 0x00, 0x00, 0x00, //
             0xFE, //
+            // Turn Rule 4: cond 0x04 EnemyPresent (enemy_058, p3=1) AND cond 0x07 TimesHitAtLeast(2) -> AllOf
+            0x04, 0x00, 0x3A, 0x01, //
+            0x07, 0x02, 0x00, 0x00, 0xFE, //
+            0x01, 0x00, 0x06, 0x00, 0xFE, //
+            // Turn Rule 5: unsupported standalone cond 0x18 (skipped cleanly, never broadened)
+            0x18, 0x63, 0x03, 0x37, 0xFE, //
+            0x01, 0x01, 0x06, 0x00, 0xFE, //
             0xFF, //
-            // Section 1: Counter 0 (direct OnDamaged) precedes Counter 1 (specific 0x20 OnDefeated),
-            // confirming OnDefeated sorts first with cooldown_turns 0.
+            // Section 1: preserves exact retail rule order: Counter 0 (OnDamaged), Counter 1 (OnDefeated), Counter 2 (0x12 0,2 -> OnMagicHit), Counter 3 (0x12 0,1 -> OnPhysicalHit)
             0x00, 0x00, 0x00, 0x00, 0xFE, //
             0x01, 0x00, 0x06, 0x00, 0xFE, //
             0x20, 0x00, 0x00, 0x00, 0xFE, //
             0x02, 0x22, 0x01, 0x00, 0x00, 0x00, 0xFE, //
+            0x12, 0x00, 0x02, 0x00, 0xFE, //
+            0x01, 0x01, 0x06, 0x00, 0xFE, //
+            0x12, 0x00, 0x01, 0x00, 0xFE, //
+            0x01, 0x02, 0x06, 0x00, 0xFE, //
             0xFF,
         ];
         bytes[0x0C_0000 + ptr_007..0x0C_0000 + ptr_007 + stream_007.len()]
@@ -1088,7 +1061,7 @@ pub(crate) mod tests {
         let EnemyAiAction::RandomChoice { choices } = &ai5.turn_rules[0].action else {
             panic!("expected RandomChoice for Rand4 opcode 0x04");
         };
-        assert_eq!(choices.len(), 3);
+        assert_eq!(choices.len(), 4);
         assert_eq!(
             choices[0],
             EnemyAiAction::Attack {
@@ -1099,8 +1072,14 @@ pub(crate) mod tests {
                 inflicts_status: Vec::new(),
             }
         );
+        assert_eq!(
+            choices[1],
+            EnemyAiAction::Wait {
+                label: "Wait".to_string(),
+            }
+        );
         assert!(matches!(
-            &choices[1],
+            &choices[2],
             EnemyAiAction::Skill {
                 element: Element::Water,
                 power: 24,
@@ -1109,7 +1088,7 @@ pub(crate) mod tests {
             }
         ));
         assert!(matches!(
-            &choices[2],
+            &choices[3],
             EnemyAiAction::Skill {
                 element: Element::Shadow,
                 power: 45,
@@ -1154,8 +1133,8 @@ pub(crate) mod tests {
         };
         assert_eq!(ai6.turn_rules.len(), 1);
         assert_eq!(ai6.turn_rules[0].condition, EnemyAiCondition::Always);
-        assert_eq!(ai6.counter_rules.len(), 2);
-        // Specific multi-clause counter (HpBelowPct(50) && OnElementHit(Shadow)) precedes state-gated counter.
+        // Unsupported multi-clause counter (0x15 + 0x0B) is skipped rather than broadened.
+        assert_eq!(ai6.counter_rules.len(), 4);
         assert_eq!(
             ai6.counter_rules[0].condition,
             EnemyAiCondition::AllOf {
@@ -1175,19 +1154,25 @@ pub(crate) mod tests {
                 ..
             }
         ));
-        // State-gated rule preserves its Lightning predicate instead of widening to OnDamaged.
+        assert_eq!(ai6.counter_rules[1].condition, EnemyAiCondition::OnMagicHit);
         assert_eq!(
-            ai6.counter_rules[1].condition,
-            EnemyAiCondition::OnElementHit {
-                element: Element::Lightning,
+            ai6.counter_rules[1].action,
+            EnemyAiAction::Wait {
+                label: "Wait".to_string(),
             }
         );
-        assert_eq!(ai6.counter_rules[1].cooldown_turns, 2);
+        assert_eq!(
+            ai6.counter_rules[2].condition,
+            EnemyAiCondition::OnTechHit {
+                tech_id: "tech_177".to_string(),
+            }
+        );
+        assert_eq!(ai6.counter_rules[3].condition, EnemyAiCondition::OnMagicHit);
 
         let RecordEntry::Value(ai7) = &ai_table.0["ai_enemy_007"] else {
             panic!("ai_enemy_007");
         };
-        assert_eq!(ai7.turn_rules.len(), 4);
+        assert_eq!(ai7.turn_rules.len(), 5);
         assert_eq!(ai7.turn_rules[0].condition, EnemyAiCondition::Always);
         assert!(matches!(
             &ai7.turn_rules[0].action,
@@ -1239,9 +1224,24 @@ pub(crate) mod tests {
                 min_alive_allies: 2,
             }
         );
-        assert_eq!(ai7.counter_rules.len(), 2);
-        assert_eq!(ai7.counter_rules[0].condition, EnemyAiCondition::OnDefeated);
-        assert_eq!(ai7.counter_rules[0].cooldown_turns, 0);
-        assert_eq!(ai7.counter_rules[1].condition, EnemyAiCondition::OnDamaged);
+        assert_eq!(
+            ai7.turn_rules[4].condition,
+            EnemyAiCondition::AllOf {
+                conditions: vec![
+                    EnemyAiCondition::EnemyPresent {
+                        enemy_id: "enemy_058".to_string(),
+                    },
+                    EnemyAiCondition::TimesHitAtLeast { count: 2 },
+                ],
+            }
+        );
+        assert_eq!(ai7.counter_rules.len(), 4);
+        assert_eq!(ai7.counter_rules[0].condition, EnemyAiCondition::OnDamaged);
+        assert_eq!(ai7.counter_rules[1].condition, EnemyAiCondition::OnDefeated);
+        assert_eq!(ai7.counter_rules[2].condition, EnemyAiCondition::OnMagicHit);
+        assert_eq!(
+            ai7.counter_rules[3].condition,
+            EnemyAiCondition::OnPhysicalHit
+        );
     }
 }

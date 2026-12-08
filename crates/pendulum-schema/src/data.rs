@@ -263,6 +263,10 @@ fn default_attack_label() -> String {
     "Strike".to_string()
 }
 
+fn default_wait_label() -> String {
+    "Wait".to_string()
+}
+
 const fn default_power_pct() -> u16 {
     100
 }
@@ -282,11 +286,16 @@ pub enum EnemyAiCondition {
     ChancePct { pct: u8 },
     AllOf { conditions: Vec<EnemyAiCondition> },
     AliveAlliesLessThan { count: usize },
+    EnemyPresent { enemy_id: String },
+    EnemyAbsent { enemy_id: String },
+    TimesHitAtLeast { count: u16 },
     MultipartPartsAlive { min: usize },
     MultipartPartsDead,
     OnDamaged,
     OnDefeated,
     OnPhysicalHit,
+    OnMagicHit,
+    OnTechHit { tech_id: String },
     OnElementHit { element: Element },
 }
 
@@ -348,6 +357,10 @@ pub enum EnemyAiAction {
         label: String,
         #[serde(default = "default_revive_hp_pct")]
         hp_pct: u8,
+    },
+    Wait {
+        #[serde(default = "default_wait_label")]
+        label: String,
     },
     RandomChoice {
         choices: Vec<EnemyAiAction>,

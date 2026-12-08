@@ -920,24 +920,51 @@ fn validates_composite_all_of_chance_pct_and_random_choice_enemy_ai_rules() {
     let valid_ai = BTreeMap::from([(
         "ai.valid_combo".to_string(),
         EnemyAiDef {
-            turn_rules: vec![EnemyAiRule {
-                condition: EnemyAiCondition::AllOf {
-                    conditions: vec![
-                        EnemyAiCondition::HpBelowPct { pct: 50 },
-                        EnemyAiCondition::ChancePct { pct: 50 },
-                    ],
+            turn_rules: vec![
+                EnemyAiRule {
+                    condition: EnemyAiCondition::AllOf {
+                        conditions: vec![
+                            EnemyAiCondition::HpBelowPct { pct: 50 },
+                            EnemyAiCondition::ChancePct { pct: 50 },
+                            EnemyAiCondition::EnemyPresent {
+                                enemy_id: "enemy.clockwork_beetle".to_string(),
+                            },
+                            EnemyAiCondition::TimesHitAtLeast { count: 2 },
+                        ],
+                    },
+                    action: EnemyAiAction::RandomChoice {
+                        choices: vec![
+                            EnemyAiAction::Attack {
+                                label: "Strike".to_string(),
+                                power_pct: 100,
+                                element: pendulum_schema::Element::Physical,
+                                target: Default::default(),
+                                inflicts_status: Vec::new(),
+                            },
+                            EnemyAiAction::Wait {
+                                label: "Wait".to_string(),
+                            },
+                        ],
+                    },
+                    cooldown_turns: 0,
                 },
-                action: EnemyAiAction::RandomChoice {
-                    choices: vec![EnemyAiAction::Attack {
-                        label: "Strike".to_string(),
-                        power_pct: 100,
-                        element: pendulum_schema::Element::Physical,
-                        target: Default::default(),
-                        inflicts_status: Vec::new(),
-                    }],
+                EnemyAiRule {
+                    condition: EnemyAiCondition::OnMagicHit,
+                    action: EnemyAiAction::Wait {
+                        label: "Wait".to_string(),
+                    },
+                    cooldown_turns: 0,
                 },
-                cooldown_turns: 0,
-            }],
+                EnemyAiRule {
+                    condition: EnemyAiCondition::OnTechHit {
+                        tech_id: "tech.spark_bolt".to_string(),
+                    },
+                    action: EnemyAiAction::Wait {
+                        label: "Wait".to_string(),
+                    },
+                    cooldown_turns: 0,
+                },
+            ],
             counter_rules: vec![EnemyAiRule {
                 condition: EnemyAiCondition::OnDefeated,
                 action: EnemyAiAction::Sequence {
@@ -985,6 +1012,24 @@ fn validates_composite_all_of_chance_pct_and_random_choice_enemy_ai_rules() {
                     },
                     cooldown_turns: 0,
                 },
+                EnemyAiRule {
+                    condition: EnemyAiCondition::EnemyPresent {
+                        enemy_id: " ".to_string(),
+                    },
+                    action: EnemyAiAction::Wait {
+                        label: "Wait".to_string(),
+                    },
+                    cooldown_turns: 0,
+                },
+                EnemyAiRule {
+                    condition: EnemyAiCondition::OnTechHit {
+                        tech_id: String::new(),
+                    },
+                    action: EnemyAiAction::Wait {
+                        label: "Wait".to_string(),
+                    },
+                    cooldown_turns: 0,
+                },
             ],
             counter_rules: vec![EnemyAiRule {
                 condition: EnemyAiCondition::OnDefeated,
@@ -1010,8 +1055,8 @@ fn validates_composite_all_of_chance_pct_and_random_choice_enemy_ai_rules() {
         .collect();
     assert_eq!(
         ai_errors.len(),
-        5,
-        "expected 5 vfs.invalid_enemy_ai errors (ChancePct>100, empty RandomChoice, empty AllOf, nested hp_pct=0, empty Sequence), got:\n{}",
+        7,
+        "expected 7 vfs.invalid_enemy_ai errors (ChancePct>100, empty RandomChoice, empty AllOf, nested hp_pct=0, empty EnemyPresent, empty OnTechHit, empty Sequence), got:\n{}",
         bad_report.format_human()
     );
 
