@@ -6,7 +6,7 @@ An unofficial, MIT-licensed, 100% Rust + Bevy clean-room engine reimplementation
 
 ## Features
 
-- **Play *Chrono Trigger* natively (user ROM required)**: Pure-Rust US SNES v1.0 ROM verifier and importer (`pendulum-import`) extracts maps, tilesets, palettes, sprites, dialogue, decompiled `.script` events, items, shops, techs, battles, enemy AI, overworld/eras, endings, and SPC700 music/SFX into an editable `base` pack—verified against a dev-only 65c816 parity oracle.
+- **Play *Chrono Trigger* natively (user ROM required)**: Pure-Rust US SNES v1.0 ROM verifier and importer (`pendulum-import`) extracts characters, enemies, items, shops, techs, maps, tilesets, palettes, sprites, dialogue, decompiled `.script` events, and SPC700 music/SFX into an editable `base` pack, validated by `pendulum validate --strict` (with core simulation behavior cross-checked in CI via synthetic ROM fixtures against a dev-only 65c816 oracle).
 - **100% Rust + Bevy 0.20**: Native builds across Linux (`x86_64` / `aarch64`), macOS (Apple Silicon / Intel), and Windows—no Python extraction pipeline, no engine FFI boundary.
 - **Vanilla as "Mod #0"**: Open, layered Content Packs (`JSON` tables with auto-generated JSON Schemas, `PNG` sprites/tilesets, readable `.script` event files, Tiled `.tmj` round-tripping, and `.spc`/`.ogg`/`.flac`/`.wav` audio) supporting both *Chrono Trigger* addon mods and standalone Total Conversions (`packs/template`).
 - **Lifted 1995 SNES limits**: String IDs everywhere, arbitrary map sizes, named story flags, unlimited party/techs/endings, and both indexed-palette and full RGBA artwork.
