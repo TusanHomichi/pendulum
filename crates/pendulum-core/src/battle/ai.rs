@@ -13,6 +13,8 @@ use super::types::{
     PopupKind,
 };
 
+const MAX_AI_NESTING_DEPTH: usize = 4;
+
 impl BattleState {
     /// Returns true if `enemy_idx` is a multi-part `Core` currently shielded by a living `Part`.
     pub(super) fn is_core_protected(&self, enemy_idx: usize) -> bool {
@@ -156,7 +158,13 @@ impl BattleState {
                         .copied()
                         .unwrap_or(0);
                     (cd == 0
-                        && self.eval_ai_condition(enemy_idx, &rule.condition, None)
+                        && self.eval_ai_condition_depth(
+                            enemy_idx,
+                            &rule.condition,
+                            None,
+                            rule_idx,
+                            0,
+                        )
                         && self.is_ai_action_eligible(enemy_idx, &rule.action))
                     .then_some((rule_idx, rule.cooldown_turns, rule.action.clone()))
                 })
@@ -226,7 +234,13 @@ impl BattleState {
                     .copied()
                     .unwrap_or(0);
                 (cd == 0
-                    && self.eval_ai_condition(enemy_idx, &rule.condition, Some(hit_element))
+                    && self.eval_ai_condition_depth(
+                        enemy_idx,
+                        &rule.condition,
+                        Some(hit_element),
+                        idx,
+                        0,
+                    )
                     && self.is_ai_action_eligible(enemy_idx, &rule.action))
                 .then_some((idx, rule.cooldown_turns, rule.action.clone()))
             });
@@ -246,6 +260,16 @@ impl BattleState {
         enemy_idx: usize,
         action: &EnemyAiAction,
         queued_sfx: &mut Vec<String>,
+    ) -> (String, (i32, i32)) {
+        self.execute_enemy_ai_action_depth(enemy_idx, action, queued_sfx, 0)
+    }
+
+    fn execute_enemy_ai_action_depth(
+        &mut self,
+        enemy_idx: usize,
+        action: &EnemyAiAction,
+        queued_sfx: &mut Vec<String>,
+        depth: usize,
     ) -> (String, (i32, i32)) {
         let caster_x = self.enemies[enemy_idx].x_subpx;
         let caster_y = self.enemies[enemy_idx].y_subpx;
@@ -433,15 +457,47 @@ impl BattleState {
                 }
                 (label.clone(), primary_pos)
             }
+            EnemyAiAction::RandomChoice { choices } => {
+                let eligible: Vec<usize> = choices
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, choice)| {
+                        self.is_ai_action_eligible_depth(enemy_idx, choice, depth + 1)
+                            .then_some(i)
+                    })
+                    .collect();
+                if depth < MAX_AI_NESTING_DEPTH && !eligible.is_empty() {
+                    let roll = deterministic_ai_roll(
+                        self.turn_counter,
+                        enemy_idx,
+                        self.enemies[enemy_idx].ai_turns_taken,
+                        depth,
+                    );
+                    let picked = eligible[(roll as usize) % eligible.len()];
+                    self.execute_enemy_ai_action_depth(
+                        enemy_idx,
+                        &choices[picked],
+                        queued_sfx,
+                        depth + 1,
+                    )
+                } else {
+                    ("Strike".to_string(), (caster_x, caster_y))
+                }
+            }
         }
     }
 
-    fn eval_ai_condition(
+    fn eval_ai_condition_depth(
         &self,
         enemy_idx: usize,
         condition: &EnemyAiCondition,
         hit_element: Option<Element>,
+        salt: usize,
+        depth: usize,
     ) -> bool {
+        if depth > MAX_AI_NESTING_DEPTH {
+            return false;
+        }
         let enemy = &self.enemies[enemy_idx];
         match condition {
             EnemyAiCondition::Always => true,
@@ -453,6 +509,29 @@ impl BattleState {
             }
             EnemyAiCondition::TurnModulo { every, offset } => {
                 *every > 0 && (enemy.ai_turns_taken % *every) == (*offset % *every)
+            }
+            EnemyAiCondition::ChancePct { pct } => {
+                *pct >= 100
+                    || (*pct > 0
+                        && (deterministic_ai_roll(
+                            self.turn_counter,
+                            enemy_idx,
+                            enemy.ai_turns_taken,
+                            salt,
+                        ) % 100)
+                            < u32::from(*pct))
+            }
+            EnemyAiCondition::AllOf { conditions } => {
+                !conditions.is_empty()
+                    && conditions.iter().enumerate().all(|(i, child)| {
+                        self.eval_ai_condition_depth(
+                            enemy_idx,
+                            child,
+                            hit_element,
+                            salt.wrapping_mul(31).wrapping_add(i + 1),
+                            depth + 1,
+                        )
+                    })
             }
             EnemyAiCondition::AliveAlliesLessThan { count } => {
                 self.enemies.iter().filter(|e| e.is_alive()).count() < *count
@@ -497,6 +576,15 @@ impl BattleState {
     }
 
     fn is_ai_action_eligible(&self, enemy_idx: usize, action: &EnemyAiAction) -> bool {
+        self.is_ai_action_eligible_depth(enemy_idx, action, 0)
+    }
+
+    fn is_ai_action_eligible_depth(
+        &self,
+        enemy_idx: usize,
+        action: &EnemyAiAction,
+        depth: usize,
+    ) -> bool {
         match action {
             EnemyAiAction::ReviveMultipartPart { .. } => {
                 self.first_dead_multipart_part(enemy_idx).is_some()
@@ -505,6 +593,12 @@ impl BattleState {
                 .pick_enemy_ally_targets(enemy_idx, *target)
                 .into_iter()
                 .any(|i| self.enemies[i].is_alive() && self.enemies[i].hp < self.enemies[i].max_hp),
+            EnemyAiAction::RandomChoice { choices } => {
+                depth < MAX_AI_NESTING_DEPTH
+                    && choices.iter().any(|choice| {
+                        self.is_ai_action_eligible_depth(enemy_idx, choice, depth + 1)
+                    })
+            }
             _ => true,
         }
     }
@@ -574,4 +668,14 @@ fn decrement_cooldowns(cooldowns: &mut BTreeMap<usize, u16>) {
         *turns = turns.saturating_sub(1);
         *turns > 0
     });
+}
+
+fn deterministic_ai_roll(seed_a: u32, seed_b: usize, seed_c: u16, salt: usize) -> u32 {
+    let mut x = u64::from(seed_a)
+        ^ (seed_b as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        ^ u64::from(seed_c).wrapping_mul(0xBF58_476D_1CE4_E5B9)
+        ^ (salt as u64).wrapping_mul(0x94D0_49BB_1331_11EB);
+    x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    ((x ^ (x >> 31)) >> 32) as u32
 }

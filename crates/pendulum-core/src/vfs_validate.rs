@@ -288,36 +288,102 @@ pub(crate) fn validate_database_tables(
     Ok(())
 }
 
+const MAX_AI_NESTING_DEPTH: usize = 4;
+
+fn push_ai_error(errors: &mut Vec<ContentError>, ai_id: &str, reason: impl Into<String>) {
+    errors.push(ContentError::InvalidEnemyAi {
+        ai_script: ai_id.to_string(),
+        reason: reason.into(),
+    });
+}
+
 pub(crate) fn collect_enemy_ai_errors(ai_id: &str, ai_def: &EnemyAiDef) -> Vec<ContentError> {
     let mut errors = Vec::new();
     for rule in ai_def.turn_rules.iter().chain(ai_def.counter_rules.iter()) {
-        match rule.condition {
-            EnemyAiCondition::TurnModulo { every: 0, .. } => {
-                errors.push(ContentError::InvalidEnemyAi {
-                    ai_script: ai_id.to_string(),
-                    reason: "turn_modulo.every must be >= 1".to_string(),
-                });
-            }
-            EnemyAiCondition::HpBelowPct { pct } | EnemyAiCondition::HpAtOrAbovePct { pct }
-                if pct > 100 =>
-            {
-                errors.push(ContentError::InvalidEnemyAi {
-                    ai_script: ai_id.to_string(),
-                    reason: format!("HP percentage {pct} exceeds 100"),
-                });
-            }
-            _ => {}
-        }
-        if let EnemyAiAction::ReviveMultipartPart { hp_pct, .. } = rule.action
-            && (hp_pct == 0 || hp_pct > 100)
-        {
-            errors.push(ContentError::InvalidEnemyAi {
-                ai_script: ai_id.to_string(),
-                reason: format!("revive_multipart_part hp_pct {hp_pct} must be in 1..=100"),
-            });
-        }
+        collect_ai_condition_errors(ai_id, &rule.condition, 0, &mut errors);
+        collect_ai_action_errors(ai_id, &rule.action, 0, &mut errors);
     }
     errors
+}
+
+fn collect_ai_condition_errors(
+    ai_id: &str,
+    condition: &EnemyAiCondition,
+    depth: usize,
+    errors: &mut Vec<ContentError>,
+) {
+    if depth > MAX_AI_NESTING_DEPTH {
+        push_ai_error(
+            errors,
+            ai_id,
+            "enemy AI condition nesting exceeds maximum depth",
+        );
+        return;
+    }
+    match condition {
+        EnemyAiCondition::TurnModulo { every: 0, .. } => {
+            push_ai_error(errors, ai_id, "turn_modulo.every must be >= 1");
+        }
+        EnemyAiCondition::HpBelowPct { pct } | EnemyAiCondition::HpAtOrAbovePct { pct }
+            if *pct > 100 =>
+        {
+            push_ai_error(errors, ai_id, format!("HP percentage {pct} exceeds 100"));
+        }
+        EnemyAiCondition::ChancePct { pct } if *pct > 100 => {
+            push_ai_error(
+                errors,
+                ai_id,
+                format!("chance percentage {pct} exceeds 100"),
+            );
+        }
+        EnemyAiCondition::AllOf { conditions } => {
+            if conditions.is_empty() {
+                push_ai_error(errors, ai_id, "all_of must contain at least one condition");
+            }
+            for child in conditions {
+                collect_ai_condition_errors(ai_id, child, depth + 1, errors);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn collect_ai_action_errors(
+    ai_id: &str,
+    action: &EnemyAiAction,
+    depth: usize,
+    errors: &mut Vec<ContentError>,
+) {
+    if depth > MAX_AI_NESTING_DEPTH {
+        push_ai_error(
+            errors,
+            ai_id,
+            "enemy AI action nesting exceeds maximum depth",
+        );
+        return;
+    }
+    match action {
+        EnemyAiAction::ReviveMultipartPart { hp_pct, .. } if *hp_pct == 0 || *hp_pct > 100 => {
+            push_ai_error(
+                errors,
+                ai_id,
+                format!("revive_multipart_part hp_pct {hp_pct} must be in 1..=100"),
+            );
+        }
+        EnemyAiAction::RandomChoice { choices } => {
+            if choices.is_empty() {
+                push_ai_error(
+                    errors,
+                    ai_id,
+                    "random_choice must contain at least one action",
+                );
+            }
+            for child in choices {
+                collect_ai_action_errors(ai_id, child, depth + 1, errors);
+            }
+        }
+        _ => {}
+    }
 }
 
 pub(crate) fn validate_single_enemy_ai(

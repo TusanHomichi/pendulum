@@ -3051,4 +3051,145 @@ mod tests {
                 .any(|t| t == "tech.chrono_slash")
         );
     }
+
+    #[test]
+    fn enemy_ai_all_of_chance_pct_and_random_choice_evaluate_deterministically() {
+        use pendulum_schema::{EnemyAiAction, EnemyAiCondition, EnemyAiDef, EnemyAiRule};
+
+        let mut db = sandbox_battle_db();
+        db.enemy_ai.insert(
+            "ai.composite_test".to_string(),
+            EnemyAiDef {
+                turn_rules: vec![
+                    EnemyAiRule {
+                        condition: EnemyAiCondition::AllOf {
+                            conditions: vec![
+                                EnemyAiCondition::HpBelowPct { pct: 50 },
+                                EnemyAiCondition::ChancePct { pct: 100 },
+                            ],
+                        },
+                        action: EnemyAiAction::Attack {
+                            label: "Desperate Strike".to_string(),
+                            power_pct: 120,
+                            element: Element::Physical,
+                            target: Default::default(),
+                            inflicts_status: Vec::new(),
+                        },
+                        cooldown_turns: 0,
+                    },
+                    EnemyAiRule {
+                        condition: EnemyAiCondition::ChancePct { pct: 0 },
+                        action: EnemyAiAction::Attack {
+                            label: "Impossible Move".to_string(),
+                            power_pct: 100,
+                            element: Element::Physical,
+                            target: Default::default(),
+                            inflicts_status: Vec::new(),
+                        },
+                        cooldown_turns: 0,
+                    },
+                    EnemyAiRule {
+                        condition: EnemyAiCondition::ChancePct { pct: 50 },
+                        action: EnemyAiAction::Attack {
+                            label: "Coin Flip".to_string(),
+                            power_pct: 100,
+                            element: Element::Physical,
+                            target: Default::default(),
+                            inflicts_status: Vec::new(),
+                        },
+                        cooldown_turns: 0,
+                    },
+                    EnemyAiRule {
+                        condition: EnemyAiCondition::Always,
+                        action: EnemyAiAction::RandomChoice {
+                            choices: vec![
+                                EnemyAiAction::Attack {
+                                    label: "Choice A".to_string(),
+                                    power_pct: 100,
+                                    element: Element::Physical,
+                                    target: Default::default(),
+                                    inflicts_status: Vec::new(),
+                                },
+                                EnemyAiAction::Attack {
+                                    label: "Choice B".to_string(),
+                                    power_pct: 110,
+                                    element: Element::Physical,
+                                    target: Default::default(),
+                                    inflicts_status: Vec::new(),
+                                },
+                                EnemyAiAction::Attack {
+                                    label: "Choice C".to_string(),
+                                    power_pct: 115,
+                                    element: Element::Physical,
+                                    target: Default::default(),
+                                    inflicts_status: Vec::new(),
+                                },
+                            ],
+                        },
+                        cooldown_turns: 0,
+                    },
+                ],
+                counter_rules: Vec::new(),
+            },
+        );
+        db.enemies
+            .get_mut("enemy.clockwork_beetle")
+            .unwrap()
+            .ai_script = Some("ai.composite_test".to_string());
+
+        let vitals = sandbox_vitals(&db, 0);
+        let mut sfx = Vec::new();
+        let mut battle = BattleState::start(
+            "composite_ai_test",
+            &["enemy.clockwork_beetle".to_string()],
+            BattleMode::Wait,
+            &["hero.traveler".to_string()],
+            &vitals,
+            &BTreeMap::new(),
+            &[(100 * 16, 100 * 16)],
+            Direction::Right,
+            &db.maps["fairground_plaza"],
+            &db,
+        )
+        .expect("start battle");
+
+        let mut coin_flip_hits = 0usize;
+        let mut choice_labels = std::collections::BTreeSet::new();
+        for _ in 0..24 {
+            battle.phase = BattlePhase::Active;
+            battle.enemies[0].atb = ATB_MAX;
+            battle.execute_enemy_turn(0, &db, &mut sfx);
+            let BattlePhase::ActionAnim { label, .. } = &battle.phase else {
+                panic!("expected ActionAnim");
+            };
+            assert_ne!(
+                label, "Desperate Strike",
+                "HP >= 50% must not trigger AllOf"
+            );
+            assert_ne!(label, "Impossible Move", "ChancePct(0) must never fire");
+            if label == "Coin Flip" {
+                coin_flip_hits += 1;
+            } else {
+                choice_labels.insert(label.clone());
+            }
+        }
+        assert!(
+            coin_flip_hits > 0 && coin_flip_hits < 24,
+            "ChancePct(50) should fire on a strict subset of turns, got {coin_flip_hits}/24"
+        );
+        assert!(
+            choice_labels.len() >= 2,
+            "RandomChoice should select across distinct choices, saw {choice_labels:?}"
+        );
+
+        // Dropping enemy HP below 50% satisfies both clauses of AllOf.
+        battle.phase = BattlePhase::Active;
+        battle.enemies[0].hp = 1;
+        battle.enemies[0].atb = ATB_MAX;
+        battle.execute_enemy_turn(0, &db, &mut sfx);
+        assert!(matches!(
+            &battle.phase,
+            BattlePhase::ActionAnim { label, .. } if label == "Desperate Strike"
+        ));
+    }
 }

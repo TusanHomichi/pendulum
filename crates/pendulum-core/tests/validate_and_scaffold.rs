@@ -900,3 +900,100 @@ fn rejects_out_of_bounds_move_actor_and_move_player_destinations() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn validates_composite_all_of_chance_pct_and_random_choice_enemy_ai_rules() {
+    let dir = temp_dir("composite-enemy-ai");
+    scaffold_pack(
+        &dir,
+        &ScaffoldOptions {
+            id: "composite_ai_pack".to_string(),
+            name: "Composite AI Pack".to_string(),
+            author: "Tester".to_string(),
+            total_conversion: true,
+            dependency: None,
+            schemas_rel_path: None,
+        },
+    )
+    .expect("scaffold baseline pack");
+
+    let valid_ai = BTreeMap::from([(
+        "ai.valid_combo".to_string(),
+        EnemyAiDef {
+            turn_rules: vec![EnemyAiRule {
+                condition: EnemyAiCondition::AllOf {
+                    conditions: vec![
+                        EnemyAiCondition::HpBelowPct { pct: 50 },
+                        EnemyAiCondition::ChancePct { pct: 50 },
+                    ],
+                },
+                action: EnemyAiAction::RandomChoice {
+                    choices: vec![EnemyAiAction::Attack {
+                        label: "Strike".to_string(),
+                        power_pct: 100,
+                        element: pendulum_schema::Element::Physical,
+                        target: Default::default(),
+                        inflicts_status: Vec::new(),
+                    }],
+                },
+                cooldown_turns: 0,
+            }],
+            counter_rules: Vec::new(),
+        },
+    )]);
+    fs::write(
+        dir.join("data/enemy_ai.json"),
+        serde_json::to_string_pretty(&valid_ai).unwrap(),
+    )
+    .unwrap();
+    let ok_report = validate_packs([&dir]);
+    assert!(ok_report.is_ok(), "{}", ok_report.format_human());
+
+    let invalid_ai = BTreeMap::from([(
+        "ai.broken_combo".to_string(),
+        EnemyAiDef {
+            turn_rules: vec![
+                EnemyAiRule {
+                    condition: EnemyAiCondition::ChancePct { pct: 101 },
+                    action: EnemyAiAction::RandomChoice {
+                        choices: Vec::new(),
+                    },
+                    cooldown_turns: 0,
+                },
+                EnemyAiRule {
+                    condition: EnemyAiCondition::AllOf {
+                        conditions: Vec::new(),
+                    },
+                    action: EnemyAiAction::RandomChoice {
+                        choices: vec![EnemyAiAction::ReviveMultipartPart {
+                            label: "Nested".to_string(),
+                            hp_pct: 0,
+                        }],
+                    },
+                    cooldown_turns: 0,
+                },
+            ],
+            counter_rules: Vec::new(),
+        },
+    )]);
+    fs::write(
+        dir.join("data/enemy_ai.json"),
+        serde_json::to_string_pretty(&invalid_ai).unwrap(),
+    )
+    .unwrap();
+    let bad_report = validate_packs([&dir]);
+    assert!(!bad_report.is_ok());
+    let ai_errors: Vec<_> = bad_report
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == DiagnosticSeverity::Error && d.code == "vfs.invalid_enemy_ai")
+        .collect();
+    assert_eq!(
+        ai_errors.len(),
+        4,
+        "expected 4 vfs.invalid_enemy_ai errors (ChancePct>100, empty RandomChoice, empty AllOf, nested hp_pct=0), got:\n{}",
+        bad_report.format_human()
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}

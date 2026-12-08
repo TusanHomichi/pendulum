@@ -265,6 +265,25 @@
             "kind",
             "label"
           ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "choices": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/EnemyAiAction"
+              }
+            },
+            "kind": {
+              "type": "string",
+              "const": "random_choice"
+            }
+          },
+          "required": [
+            "kind",
+            "choices"
+          ]
         }
       ]
     },
@@ -345,6 +364,44 @@
             "kind",
             "every",
             "offset"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "chance_pct"
+            },
+            "pct": {
+              "type": "integer",
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0
+            }
+          },
+          "required": [
+            "kind",
+            "pct"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "conditions": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/EnemyAiCondition"
+              }
+            },
+            "kind": {
+              "type": "string",
+              "const": "all_of"
+            }
+          },
+          "required": [
+            "kind",
+            "conditions"
           ]
         },
         {

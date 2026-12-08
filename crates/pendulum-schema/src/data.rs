@@ -279,6 +279,8 @@ pub enum EnemyAiCondition {
     HpBelowPct { pct: u8 },
     HpAtOrAbovePct { pct: u8 },
     TurnModulo { every: u16, offset: u16 },
+    ChancePct { pct: u8 },
+    AllOf { conditions: Vec<EnemyAiCondition> },
     AliveAlliesLessThan { count: usize },
     MultipartPartsAlive { min: usize },
     MultipartPartsDead,
@@ -345,6 +347,9 @@ pub enum EnemyAiAction {
         label: String,
         #[serde(default = "default_revive_hp_pct")]
         hp_pct: u8,
+    },
+    RandomChoice {
+        choices: Vec<EnemyAiAction>,
     },
 }
 
