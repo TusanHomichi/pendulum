@@ -388,7 +388,8 @@ fn decode_condition_clause(
                 (EnemyAiCondition::OnDamaged, CondTier::Direct)
             }
         }
-        0x13 | 0x20 => (EnemyAiCondition::OnDamaged, CondTier::Direct),
+        0x13 => (EnemyAiCondition::OnDamaged, CondTier::Direct),
+        0x20 => (EnemyAiCondition::OnDefeated, CondTier::Specific),
         0x15 => {
             if (p1 & 0x80) != 0 {
                 (
@@ -496,8 +497,27 @@ fn parse_one_action_cmd(
                 inflicts_status: Vec::new(),
             });
         }
-        0x02 | 0x12 | 0x15 => {
+        0x02 => {
             out.push(decode_enemy_tech_action(rom, cmd[1], cmd[2]));
+        }
+        0x12 => {
+            out.push(decode_tech_with_stat_shifts(
+                rom,
+                cmd[1],
+                cmd[2],
+                &cmd[5..15],
+                0,
+            ));
+        }
+        0x15 => {
+            let min_alive_allies = if cmd[5] != 0 || cmd[6] != 0 { 2 } else { 0 };
+            out.push(decode_tech_with_stat_shifts(
+                rom,
+                cmd[1],
+                cmd[2],
+                &cmd[7..15],
+                min_alive_allies,
+            ));
         }
         0x0B | 0x0C | 0x11 | 0x13 | 0x14 => {
             out.push(decode_stat_buff_action(cmd[1], cmd[2]));
@@ -658,16 +678,59 @@ const fn decode_party_target(code: u8) -> EnemyTargetPolicy {
     }
 }
 
-fn decode_stat_buff_action(stat_off: u8, val: u8) -> EnemyAiAction {
-    let status = match stat_off {
-        0x3E => StatusEffect::Barrier,
+fn decode_stat_shift_status(stat_off: u8) -> StatusEffect {
+    match stat_off {
+        0x3E..=0x42 => StatusEffect::Barrier,
         0x37 => StatusEffect::Haste,
         _ => StatusEffect::Protect,
-    };
+    }
+}
+
+fn decode_stat_buff_action(stat_off: u8, val: u8) -> EnemyAiAction {
     EnemyAiAction::Buff {
         label: format!("Guard {val:02X}"),
-        statuses: vec![status],
+        statuses: vec![decode_stat_shift_status(stat_off)],
         target: EnemyTargetPolicy::SelfTarget,
+    }
+}
+
+fn decode_tech_with_stat_shifts(
+    rom: &RomImage,
+    tech_id: u8,
+    ai_target: u8,
+    stat_pairs: &[u8],
+    min_alive_allies: usize,
+) -> EnemyAiAction {
+    let tech = decode_enemy_tech_action(rom, tech_id, ai_target);
+    let mut statuses = Vec::new();
+    let (pairs, _) = stat_pairs.as_chunks::<2>();
+    for &[stat_off, val] in pairs {
+        if stat_off == 0 && val == 0 {
+            continue;
+        }
+        let status = decode_stat_shift_status(stat_off);
+        if !statuses.contains(&status) {
+            statuses.push(status);
+        }
+    }
+    if statuses.is_empty() && min_alive_allies == 0 {
+        return tech;
+    }
+    let mut steps = vec![tech];
+    if !statuses.is_empty() {
+        steps.push(EnemyAiAction::Buff {
+            label: format!("Shift {tech_id:02X}"),
+            statuses,
+            target: if min_alive_allies > 0 {
+                EnemyTargetPolicy::AllEnemies
+            } else {
+                EnemyTargetPolicy::SelfTarget
+            },
+        });
+    }
+    EnemyAiAction::Sequence {
+        steps,
+        min_alive_allies,
     }
 }
 
@@ -970,7 +1033,24 @@ pub(crate) mod tests {
             // Turn Rule 1: cond 0x17 prob 0x00 -> ChancePct { pct: 0 }
             0x17, 0x00, 0x00, 0x00, 0xFE, //
             0x01, 0x00, 0x06, 0x00, 0xFE, //
-            0xFF, 0xFF,
+            // Turn Rule 2: cond 0x01 HP<50% -> 0x12 Tech 22 + stat shifts (0x3E Barrier, 0x3C Protect)
+            0x01, 0x03, 0x00, 0x00, 0xFE, //
+            0x12, 0x22, 0x05, 0x00, 0x00, //
+            0x3E, 0x7F, 0x3C, 0x32, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, //
+            0xFE, //
+            // Turn Rule 3: cond 0x05 allies -> 0x15 partner (0x12, 0x06) + Tech 20 + shifts (0x39 Protect, 0x3E Barrier)
+            0x05, 0x02, 0x00, 0x00, 0xFE, //
+            0x15, 0x20, 0x08, 0x00, 0x00, //
+            0x12, 0x06, 0x39, 0x14, 0x3E, 0x18, 0x00, 0x00, 0x00, 0x00, 0x00, //
+            0xFE, //
+            0xFF, //
+            // Section 1: Counter 0 (direct OnDamaged) precedes Counter 1 (specific 0x20 OnDefeated),
+            // confirming OnDefeated sorts first with cooldown_turns 0.
+            0x00, 0x00, 0x00, 0x00, 0xFE, //
+            0x01, 0x00, 0x06, 0x00, 0xFE, //
+            0x20, 0x00, 0x00, 0x00, 0xFE, //
+            0x02, 0x22, 0x01, 0x00, 0x00, 0x00, 0xFE, //
+            0xFF,
         ];
         bytes[0x0C_0000 + ptr_007..0x0C_0000 + ptr_007 + stream_007.len()]
             .copy_from_slice(&stream_007);
@@ -1107,7 +1187,7 @@ pub(crate) mod tests {
         let RecordEntry::Value(ai7) = &ai_table.0["ai_enemy_007"] else {
             panic!("ai_enemy_007");
         };
-        assert_eq!(ai7.turn_rules.len(), 2);
+        assert_eq!(ai7.turn_rules.len(), 4);
         assert_eq!(ai7.turn_rules[0].condition, EnemyAiCondition::Always);
         assert!(matches!(
             &ai7.turn_rules[0].action,
@@ -1117,5 +1197,51 @@ pub(crate) mod tests {
             ai7.turn_rules[1].condition,
             EnemyAiCondition::ChancePct { pct: 0 }
         );
+        assert_eq!(
+            ai7.turn_rules[2].action,
+            EnemyAiAction::Sequence {
+                steps: vec![
+                    EnemyAiAction::Skill {
+                        label: "Tech 22".to_string(),
+                        power: 30,
+                        element: Element::Fire,
+                        aoe: AoeGeometry::Single,
+                        target: EnemyTargetPolicy::Rotating,
+                        inflicts_status: Vec::new(),
+                    },
+                    EnemyAiAction::Buff {
+                        label: "Shift 22".to_string(),
+                        statuses: vec![StatusEffect::Barrier, StatusEffect::Protect],
+                        target: EnemyTargetPolicy::SelfTarget,
+                    },
+                ],
+                min_alive_allies: 0,
+            }
+        );
+        assert_eq!(
+            ai7.turn_rules[3].action,
+            EnemyAiAction::Sequence {
+                steps: vec![
+                    EnemyAiAction::Skill {
+                        label: "Tech 20".to_string(),
+                        power: 24,
+                        element: Element::Water,
+                        aoe: AoeGeometry::Single,
+                        target: EnemyTargetPolicy::LowestHp,
+                        inflicts_status: Vec::new(),
+                    },
+                    EnemyAiAction::Buff {
+                        label: "Shift 20".to_string(),
+                        statuses: vec![StatusEffect::Protect, StatusEffect::Barrier],
+                        target: EnemyTargetPolicy::AllEnemies,
+                    },
+                ],
+                min_alive_allies: 2,
+            }
+        );
+        assert_eq!(ai7.counter_rules.len(), 2);
+        assert_eq!(ai7.counter_rules[0].condition, EnemyAiCondition::OnDefeated);
+        assert_eq!(ai7.counter_rules[0].cooldown_turns, 0);
+        assert_eq!(ai7.counter_rules[1].condition, EnemyAiCondition::OnDamaged);
     }
 }

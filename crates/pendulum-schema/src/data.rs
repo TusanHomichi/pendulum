@@ -285,6 +285,7 @@ pub enum EnemyAiCondition {
     MultipartPartsAlive { min: usize },
     MultipartPartsDead,
     OnDamaged,
+    OnDefeated,
     OnPhysicalHit,
     OnElementHit { element: Element },
 }
@@ -350,6 +351,11 @@ pub enum EnemyAiAction {
     },
     RandomChoice {
         choices: Vec<EnemyAiAction>,
+    },
+    Sequence {
+        steps: Vec<EnemyAiAction>,
+        #[serde(default)]
+        min_alive_allies: usize,
     },
 }
 

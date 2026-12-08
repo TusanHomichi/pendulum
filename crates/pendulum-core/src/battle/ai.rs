@@ -15,6 +15,12 @@ use super::types::{
 
 const MAX_AI_NESTING_DEPTH: usize = 4;
 
+#[derive(Clone, Copy)]
+enum CounterEvent {
+    Damaged(Element),
+    Defeated(Element),
+}
+
 impl BattleState {
     /// Returns true if `enemy_idx` is a multi-part `Core` currently shielded by a living `Part`.
     pub(super) fn is_core_protected(&self, enemy_idx: usize) -> bool {
@@ -202,18 +208,23 @@ impl BattleState {
         };
     }
 
-    /// Evaluates enemy `counter_rules` immediately after surviving a party offensive hit.
+    /// Evaluates enemy `counter_rules` after a connected party offensive hit or lethal defeat.
     pub(super) fn trigger_enemy_counter(
         &mut self,
         enemy_idx: usize,
         hit_element: Element,
+        defeated: bool,
         db: &GameDatabase,
         queued_sfx: &mut Vec<String>,
     ) {
         let Some(enemy) = self.enemies.get(enemy_idx) else {
             return;
         };
-        if !enemy.is_alive() || enemy.is_incapacitated() || enemy.is_confused() {
+        if defeated {
+            if enemy.is_alive() {
+                return;
+            }
+        } else if !enemy.is_alive() || enemy.is_incapacitated() || enemy.is_confused() {
             return;
         }
         let Some(ai_def) = enemy
@@ -222,6 +233,11 @@ impl BattleState {
             .and_then(|id| db.enemy_ai.get(id))
         else {
             return;
+        };
+        let event = if defeated {
+            CounterEvent::Defeated(hit_element)
+        } else {
+            CounterEvent::Damaged(hit_element)
         };
         let chosen = ai_def
             .counter_rules
@@ -234,10 +250,11 @@ impl BattleState {
                     .copied()
                     .unwrap_or(0);
                 (cd == 0
+                    && (!defeated || condition_requires_on_defeated(&rule.condition, 0))
                     && self.eval_ai_condition_depth(
                         enemy_idx,
                         &rule.condition,
-                        Some(hit_element),
+                        Some(event),
                         idx,
                         0,
                     )
@@ -484,6 +501,26 @@ impl BattleState {
                     ("Strike".to_string(), (caster_x, caster_y))
                 }
             }
+            EnemyAiAction::Sequence { steps, .. } => {
+                if depth >= MAX_AI_NESTING_DEPTH {
+                    return ("Strike".to_string(), (caster_x, caster_y));
+                }
+                let mut primary: Option<(String, (i32, i32))> = None;
+                for step in steps {
+                    if self.is_ai_action_eligible_depth(enemy_idx, step, depth + 1) {
+                        let res = self.execute_enemy_ai_action_depth(
+                            enemy_idx,
+                            step,
+                            queued_sfx,
+                            depth + 1,
+                        );
+                        if primary.is_none() {
+                            primary = Some(res);
+                        }
+                    }
+                }
+                primary.unwrap_or_else(|| ("Strike".to_string(), (caster_x, caster_y)))
+            }
         }
     }
 
@@ -491,7 +528,7 @@ impl BattleState {
         &self,
         enemy_idx: usize,
         condition: &EnemyAiCondition,
-        hit_element: Option<Element>,
+        counter_event: Option<CounterEvent>,
         salt: usize,
         depth: usize,
     ) -> bool {
@@ -527,7 +564,7 @@ impl BattleState {
                         self.eval_ai_condition_depth(
                             enemy_idx,
                             child,
-                            hit_element,
+                            counter_event,
                             salt.wrapping_mul(31).wrapping_add(i + 1),
                             depth + 1,
                         )
@@ -569,9 +606,21 @@ impl BattleState {
                 });
                 has_dead_part && !any_alive_part
             }
-            EnemyAiCondition::OnDamaged => hit_element.is_some(),
-            EnemyAiCondition::OnPhysicalHit => hit_element == Some(Element::Physical),
-            EnemyAiCondition::OnElementHit { element } => hit_element == Some(*element),
+            EnemyAiCondition::OnDamaged => counter_event.is_some(),
+            EnemyAiCondition::OnDefeated => {
+                matches!(counter_event, Some(CounterEvent::Defeated(_)))
+            }
+            EnemyAiCondition::OnPhysicalHit => matches!(
+                counter_event,
+                Some(
+                    CounterEvent::Damaged(Element::Physical)
+                        | CounterEvent::Defeated(Element::Physical)
+                )
+            ),
+            EnemyAiCondition::OnElementHit { element } => matches!(
+                counter_event,
+                Some(CounterEvent::Damaged(e) | CounterEvent::Defeated(e)) if e == *element
+            ),
         }
     }
 
@@ -598,6 +647,19 @@ impl BattleState {
                     && choices.iter().any(|choice| {
                         self.is_ai_action_eligible_depth(enemy_idx, choice, depth + 1)
                     })
+            }
+            EnemyAiAction::Sequence {
+                steps,
+                min_alive_allies,
+            } => {
+                depth < MAX_AI_NESTING_DEPTH
+                    && !steps.is_empty()
+                    && (*min_alive_allies == 0
+                        || self.enemies.iter().filter(|e| e.is_alive()).count()
+                            >= *min_alive_allies)
+                    && steps
+                        .iter()
+                        .any(|step| self.is_ai_action_eligible_depth(enemy_idx, step, depth + 1))
             }
             _ => true,
         }
@@ -668,6 +730,19 @@ fn decrement_cooldowns(cooldowns: &mut BTreeMap<usize, u16>) {
         *turns = turns.saturating_sub(1);
         *turns > 0
     });
+}
+
+fn condition_requires_on_defeated(condition: &EnemyAiCondition, depth: usize) -> bool {
+    if depth > MAX_AI_NESTING_DEPTH {
+        return false;
+    }
+    match condition {
+        EnemyAiCondition::OnDefeated => true,
+        EnemyAiCondition::AllOf { conditions } => conditions
+            .iter()
+            .any(|child| condition_requires_on_defeated(child, depth + 1)),
+        _ => false,
+    }
 }
 
 fn deterministic_ai_roll(seed_a: u32, seed_b: usize, seed_c: u16, salt: usize) -> u32 {

@@ -3192,4 +3192,117 @@ mod tests {
             BattlePhase::ActionAnim { label, .. } if label == "Desperate Strike"
         ));
     }
+
+    #[test]
+    fn enemy_ai_on_defeated_final_attack_and_sequence_partner_rules() {
+        use pendulum_schema::{
+            EnemyAiAction, EnemyAiCondition, EnemyAiDef, EnemyAiRule, EnemyTargetPolicy,
+            StatusEffect,
+        };
+
+        let mut db = sandbox_battle_db();
+        db.enemy_ai.insert(
+            "ai.death_and_partner".to_string(),
+            EnemyAiDef {
+                turn_rules: vec![EnemyAiRule {
+                    condition: EnemyAiCondition::Always,
+                    action: EnemyAiAction::Sequence {
+                        steps: vec![
+                            EnemyAiAction::Attack {
+                                label: "Twin Tech".to_string(),
+                                power_pct: 100,
+                                element: Element::Physical,
+                                target: EnemyTargetPolicy::Rotating,
+                                inflicts_status: Vec::new(),
+                            },
+                            EnemyAiAction::Buff {
+                                label: "Team Haste".to_string(),
+                                statuses: vec![StatusEffect::Haste],
+                                target: EnemyTargetPolicy::AllEnemies,
+                            },
+                        ],
+                        min_alive_allies: 2,
+                    },
+                    cooldown_turns: 0,
+                }],
+                counter_rules: vec![EnemyAiRule {
+                    condition: EnemyAiCondition::OnDefeated,
+                    action: EnemyAiAction::Attack {
+                        label: "Final Strike".to_string(),
+                        power_pct: 150,
+                        element: Element::Physical,
+                        target: EnemyTargetPolicy::Rotating,
+                        inflicts_status: Vec::new(),
+                    },
+                    cooldown_turns: 0,
+                }],
+            },
+        );
+        db.enemies
+            .get_mut("enemy.clockwork_beetle")
+            .unwrap()
+            .ai_script = Some("ai.death_and_partner".to_string());
+
+        let vitals = sandbox_vitals(&db, 0);
+        let mut sfx = Vec::new();
+        let mut battle = BattleState::start(
+            "death_partner_test",
+            &[
+                "enemy.clockwork_beetle".to_string(),
+                "enemy.clockwork_beetle".to_string(),
+            ],
+            BattleMode::Wait,
+            &["hero.traveler".to_string()],
+            &vitals,
+            &BTreeMap::new(),
+            &[(100 * 16, 100 * 16)],
+            Direction::Right,
+            &db.maps["fairground_plaza"],
+            &db,
+        )
+        .expect("start battle");
+
+        // With 2 alive enemies, Sequence executes Twin Tech AND grants Haste to both allies.
+        battle.phase = BattlePhase::Active;
+        battle.enemies[0].atb = ATB_MAX;
+        battle.execute_enemy_turn(0, &db, &mut sfx);
+        assert!(matches!(
+            &battle.phase,
+            BattlePhase::ActionAnim { label, .. } if label == "Twin Tech"
+        ));
+        assert!(battle.enemies[0].has_status(StatusEffect::Haste));
+        assert!(battle.enemies[1].has_status(StatusEffect::Haste));
+
+        // Non-lethal hit on enemy 0 must NOT trigger OnDefeated Final Strike.
+        battle.phase = BattlePhase::Active;
+        battle.enemies[0].hp = 999;
+        let hp_before_nonlethal = battle.party[0].hp;
+        battle.party[0].atb = ATB_MAX;
+        battle.execute_party_enemy_action(0, PendingPartyAction::Attack, 0, &db, &mut sfx);
+        assert!(battle.enemies[0].is_alive());
+        assert_eq!(battle.party[0].hp, hp_before_nonlethal);
+
+        // Lethal hit defeating enemy 0 DOES trigger OnDefeated Final Strike.
+        battle.phase = BattlePhase::Active;
+        battle.enemies[0].hp = 1;
+        let hp_before_lethal = battle.party[0].hp;
+        battle.party[0].atb = ATB_MAX;
+        battle.execute_party_enemy_action(0, PendingPartyAction::Attack, 0, &db, &mut sfx);
+        assert!(!battle.enemies[0].is_alive());
+        assert!(
+            battle.party[0].hp < hp_before_lethal,
+            "OnDefeated Final Strike must damage party upon enemy defeat"
+        );
+
+        // Now only enemy 1 remains alive, so min_alive_allies=2 blocks Twin Tech -> fallback Strike.
+        battle.enemies[1].statuses.remove(&StatusEffect::Haste);
+        battle.phase = BattlePhase::Active;
+        battle.enemies[1].atb = ATB_MAX;
+        battle.execute_enemy_turn(1, &db, &mut sfx);
+        assert!(matches!(
+            &battle.phase,
+            BattlePhase::ActionAnim { label, .. } if label == "Strike"
+        ));
+        assert!(!battle.enemies[1].has_status(StatusEffect::Haste));
+    }
 }

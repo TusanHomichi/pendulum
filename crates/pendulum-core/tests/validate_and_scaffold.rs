@@ -938,7 +938,20 @@ fn validates_composite_all_of_chance_pct_and_random_choice_enemy_ai_rules() {
                 },
                 cooldown_turns: 0,
             }],
-            counter_rules: Vec::new(),
+            counter_rules: vec![EnemyAiRule {
+                condition: EnemyAiCondition::OnDefeated,
+                action: EnemyAiAction::Sequence {
+                    steps: vec![EnemyAiAction::Attack {
+                        label: "Parting Shot".to_string(),
+                        power_pct: 100,
+                        element: pendulum_schema::Element::Physical,
+                        target: Default::default(),
+                        inflicts_status: Vec::new(),
+                    }],
+                    min_alive_allies: 2,
+                },
+                cooldown_turns: 0,
+            }],
         },
     )]);
     fs::write(
@@ -973,7 +986,14 @@ fn validates_composite_all_of_chance_pct_and_random_choice_enemy_ai_rules() {
                     cooldown_turns: 0,
                 },
             ],
-            counter_rules: Vec::new(),
+            counter_rules: vec![EnemyAiRule {
+                condition: EnemyAiCondition::OnDefeated,
+                action: EnemyAiAction::Sequence {
+                    steps: Vec::new(),
+                    min_alive_allies: 0,
+                },
+                cooldown_turns: 0,
+            }],
         },
     )]);
     fs::write(
@@ -990,8 +1010,8 @@ fn validates_composite_all_of_chance_pct_and_random_choice_enemy_ai_rules() {
         .collect();
     assert_eq!(
         ai_errors.len(),
-        4,
-        "expected 4 vfs.invalid_enemy_ai errors (ChancePct>100, empty RandomChoice, empty AllOf, nested hp_pct=0), got:\n{}",
+        5,
+        "expected 5 vfs.invalid_enemy_ai errors (ChancePct>100, empty RandomChoice, empty AllOf, nested hp_pct=0, empty Sequence), got:\n{}",
         bad_report.format_human()
     );
 

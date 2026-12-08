@@ -99,6 +99,14 @@ fn collect_ai_action_errors(
                 collect_ai_action_errors(ai_id, child, depth + 1, errors);
             }
         }
+        EnemyAiAction::Sequence { steps, .. } => {
+            if steps.is_empty() {
+                push_ai_error(errors, ai_id, "sequence must contain at least one action");
+            }
+            for child in steps {
+                collect_ai_action_errors(ai_id, child, depth + 1, errors);
+            }
+        }
         _ => {}
     }
 }

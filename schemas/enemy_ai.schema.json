@@ -284,6 +284,31 @@
             "kind",
             "choices"
           ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "sequence"
+            },
+            "min_alive_allies": {
+              "type": "integer",
+              "format": "uint",
+              "default": 0,
+              "minimum": 0
+            },
+            "steps": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/EnemyAiAction"
+              }
+            }
+          },
+          "required": [
+            "kind",
+            "steps"
+          ]
         }
       ]
     },
@@ -458,6 +483,18 @@
             "kind": {
               "type": "string",
               "const": "on_damaged"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "on_defeated"
             }
           },
           "required": [
