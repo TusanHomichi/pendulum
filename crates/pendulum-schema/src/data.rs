@@ -263,6 +263,14 @@ fn default_attack_label() -> String {
     "Strike".to_string()
 }
 
+fn default_wait_label() -> String {
+    "Wait".to_string()
+}
+
+fn default_flee_label() -> String {
+    "Flee".to_string()
+}
+
 const fn default_power_pct() -> u16 {
     100
 }
@@ -271,19 +279,71 @@ const fn default_revive_hp_pct() -> u8 {
     50
 }
 
+const fn default_revive_ally_hp_pct() -> u8 {
+    100
+}
+
+/// Arithmetic mode used when an enemy AI action mutates a combat stat.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EnemyStatOp {
+    Set,
+    Add,
+    Sub,
+}
+
+/// Runtime enemy battle stat or elemental affinity change applied by an enemy AI action.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "stat", rename_all = "snake_case")]
+pub enum EnemyStatChange {
+    Power {
+        op: EnemyStatOp,
+        value: u16,
+    },
+    Speed {
+        op: EnemyStatOp,
+        value: u16,
+    },
+    Magic {
+        op: EnemyStatOp,
+        value: u16,
+    },
+    Defense {
+        op: EnemyStatOp,
+        value: u16,
+    },
+    MagicDefense {
+        op: EnemyStatOp,
+        value: u16,
+    },
+    ElementAffinity {
+        element: Element,
+        affinity: ElementAffinity,
+    },
+}
+
 /// Predicate evaluated by data-driven enemy turn and counter AI rules.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum EnemyAiCondition {
     Always,
+    HpBelow { hp: u32 },
     HpBelowPct { pct: u8 },
     HpAtOrAbovePct { pct: u8 },
     TurnModulo { every: u16, offset: u16 },
+    ChancePct { pct: u8 },
+    AllOf { conditions: Vec<EnemyAiCondition> },
     AliveAlliesLessThan { count: usize },
+    EnemyPresent { enemy_id: String },
+    EnemyAbsent { enemy_id: String },
+    TimesHitAtLeast { count: u16 },
     MultipartPartsAlive { min: usize },
     MultipartPartsDead,
     OnDamaged,
+    OnDefeated,
     OnPhysicalHit,
+    OnMagicHit,
+    OnTechHit { tech_id: String },
     OnElementHit { element: Element },
 }
 
@@ -341,10 +401,44 @@ pub enum EnemyAiAction {
         #[serde(default)]
         target: EnemyTargetPolicy,
     },
+    ModifyStats {
+        label: String,
+        changes: Vec<EnemyStatChange>,
+        #[serde(default)]
+        target: EnemyTargetPolicy,
+    },
+    ReviveAlly {
+        label: String,
+        #[serde(default = "default_revive_ally_hp_pct")]
+        hp_pct: u8,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fixed_hp: Option<u32>,
+        #[serde(default = "default_true_bool")]
+        revive_all: bool,
+    },
     ReviveMultipartPart {
         label: String,
         #[serde(default = "default_revive_hp_pct")]
         hp_pct: u8,
+    },
+    Wait {
+        #[serde(default = "default_wait_label")]
+        label: String,
+    },
+    Flee {
+        #[serde(default = "default_flee_label")]
+        label: String,
+    },
+    RandomChoice {
+        choices: Vec<EnemyAiAction>,
+    },
+    Cycle {
+        steps: Vec<EnemyAiAction>,
+    },
+    Sequence {
+        steps: Vec<EnemyAiAction>,
+        #[serde(default)]
+        min_alive_allies: usize,
     },
 }
 

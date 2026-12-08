@@ -129,8 +129,10 @@ impl BattleState {
             enemy.phase_index = enemy.phase_index.saturating_add(1);
             enemy.atb = 0;
             enemy.ai_turns_taken = 0;
+            enemy.times_hit = 0;
             enemy.rule_cooldowns.clear();
             enemy.counter_cooldowns.clear();
+            enemy.ai_cycle_cursors.clear();
             if transition.clear_statuses || !was_alive {
                 clear_all_statuses(enemy);
             }
@@ -213,8 +215,10 @@ impl BattleState {
                 protected_while_parts_alive: add_def.protected_while_parts_alive,
                 phase_index: 0,
                 ai_turns_taken: 0,
+                times_hit: 0,
                 rule_cooldowns: BTreeMap::new(),
                 counter_cooldowns: BTreeMap::new(),
+                ai_cycle_cursors: BTreeMap::new(),
             });
         }
 

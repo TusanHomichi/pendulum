@@ -281,8 +281,10 @@ impl BattleState {
                 protected_while_parts_alive: false,
                 phase_index: 0,
                 ai_turns_taken: 0,
+                times_hit: 0,
                 rule_cooldowns: BTreeMap::new(),
                 counter_cooldowns: BTreeMap::new(),
+                ai_cycle_cursors: BTreeMap::new(),
             });
         }
 
@@ -360,8 +362,10 @@ impl BattleState {
                 protected_while_parts_alive: def.protected_while_parts_alive,
                 phase_index: 0,
                 ai_turns_taken: 0,
+                times_hit: 0,
                 rule_cooldowns: BTreeMap::new(),
                 counter_cooldowns: BTreeMap::new(),
+                ai_cycle_cursors: BTreeMap::new(),
             });
         }
 
@@ -1231,8 +1235,10 @@ mod tests {
             protected_while_parts_alive: false,
             phase_index: 0,
             ai_turns_taken: 0,
+            times_hit: 0,
             rule_cooldowns: BTreeMap::new(),
             counter_cooldowns: BTreeMap::new(),
+            ai_cycle_cursors: BTreeMap::new(),
         };
         let targets = vec![
             dummy(100, 100, true),
@@ -3050,5 +3056,1004 @@ mod tests {
                 .iter()
                 .any(|t| t == "tech.chrono_slash")
         );
+    }
+
+    #[test]
+    fn enemy_ai_all_of_chance_pct_and_random_choice_evaluate_deterministically() {
+        use pendulum_schema::{EnemyAiAction, EnemyAiCondition, EnemyAiDef, EnemyAiRule};
+
+        let mut db = sandbox_battle_db();
+        db.enemy_ai.insert(
+            "ai.composite_test".to_string(),
+            EnemyAiDef {
+                turn_rules: vec![
+                    EnemyAiRule {
+                        condition: EnemyAiCondition::AllOf {
+                            conditions: vec![
+                                EnemyAiCondition::HpBelowPct { pct: 50 },
+                                EnemyAiCondition::ChancePct { pct: 100 },
+                            ],
+                        },
+                        action: EnemyAiAction::Attack {
+                            label: "Desperate Strike".to_string(),
+                            power_pct: 120,
+                            element: Element::Physical,
+                            target: Default::default(),
+                            inflicts_status: Vec::new(),
+                        },
+                        cooldown_turns: 0,
+                    },
+                    EnemyAiRule {
+                        condition: EnemyAiCondition::ChancePct { pct: 0 },
+                        action: EnemyAiAction::Attack {
+                            label: "Impossible Move".to_string(),
+                            power_pct: 100,
+                            element: Element::Physical,
+                            target: Default::default(),
+                            inflicts_status: Vec::new(),
+                        },
+                        cooldown_turns: 0,
+                    },
+                    EnemyAiRule {
+                        condition: EnemyAiCondition::ChancePct { pct: 50 },
+                        action: EnemyAiAction::Attack {
+                            label: "Coin Flip".to_string(),
+                            power_pct: 100,
+                            element: Element::Physical,
+                            target: Default::default(),
+                            inflicts_status: Vec::new(),
+                        },
+                        cooldown_turns: 0,
+                    },
+                    EnemyAiRule {
+                        condition: EnemyAiCondition::Always,
+                        action: EnemyAiAction::RandomChoice {
+                            choices: vec![
+                                EnemyAiAction::Attack {
+                                    label: "Choice A".to_string(),
+                                    power_pct: 100,
+                                    element: Element::Physical,
+                                    target: Default::default(),
+                                    inflicts_status: Vec::new(),
+                                },
+                                EnemyAiAction::Attack {
+                                    label: "Choice B".to_string(),
+                                    power_pct: 110,
+                                    element: Element::Physical,
+                                    target: Default::default(),
+                                    inflicts_status: Vec::new(),
+                                },
+                                EnemyAiAction::Attack {
+                                    label: "Choice C".to_string(),
+                                    power_pct: 115,
+                                    element: Element::Physical,
+                                    target: Default::default(),
+                                    inflicts_status: Vec::new(),
+                                },
+                            ],
+                        },
+                        cooldown_turns: 0,
+                    },
+                ],
+                counter_rules: Vec::new(),
+            },
+        );
+        db.enemies
+            .get_mut("enemy.clockwork_beetle")
+            .unwrap()
+            .ai_script = Some("ai.composite_test".to_string());
+
+        let vitals = sandbox_vitals(&db, 0);
+        let mut sfx = Vec::new();
+        let mut battle = BattleState::start(
+            "composite_ai_test",
+            &["enemy.clockwork_beetle".to_string()],
+            BattleMode::Wait,
+            &["hero.traveler".to_string()],
+            &vitals,
+            &BTreeMap::new(),
+            &[(100 * 16, 100 * 16)],
+            Direction::Right,
+            &db.maps["fairground_plaza"],
+            &db,
+        )
+        .expect("start battle");
+
+        let mut coin_flip_hits = 0usize;
+        let mut choice_labels = std::collections::BTreeSet::new();
+        for _ in 0..24 {
+            battle.phase = BattlePhase::Active;
+            battle.enemies[0].atb = ATB_MAX;
+            battle.execute_enemy_turn(0, &db, &mut sfx);
+            let BattlePhase::ActionAnim { label, .. } = &battle.phase else {
+                panic!("expected ActionAnim");
+            };
+            assert_ne!(
+                label, "Desperate Strike",
+                "HP >= 50% must not trigger AllOf"
+            );
+            assert_ne!(label, "Impossible Move", "ChancePct(0) must never fire");
+            if label == "Coin Flip" {
+                coin_flip_hits += 1;
+            } else {
+                choice_labels.insert(label.clone());
+            }
+        }
+        assert!(
+            coin_flip_hits > 0 && coin_flip_hits < 24,
+            "ChancePct(50) should fire on a strict subset of turns, got {coin_flip_hits}/24"
+        );
+        assert!(
+            choice_labels.len() >= 2,
+            "RandomChoice should select across distinct choices, saw {choice_labels:?}"
+        );
+
+        // Dropping enemy HP below 50% satisfies both clauses of AllOf.
+        battle.phase = BattlePhase::Active;
+        battle.enemies[0].hp = 1;
+        battle.enemies[0].atb = ATB_MAX;
+        battle.execute_enemy_turn(0, &db, &mut sfx);
+        assert!(matches!(
+            &battle.phase,
+            BattlePhase::ActionAnim { label, .. } if label == "Desperate Strike"
+        ));
+    }
+
+    #[test]
+    fn enemy_ai_on_defeated_final_attack_and_sequence_partner_rules() {
+        use pendulum_schema::{
+            EnemyAiAction, EnemyAiCondition, EnemyAiDef, EnemyAiRule, EnemyTargetPolicy,
+            StatusEffect,
+        };
+
+        let mut db = sandbox_battle_db();
+        db.enemy_ai.insert(
+            "ai.death_and_partner".to_string(),
+            EnemyAiDef {
+                turn_rules: vec![EnemyAiRule {
+                    condition: EnemyAiCondition::Always,
+                    action: EnemyAiAction::Sequence {
+                        steps: vec![
+                            EnemyAiAction::Attack {
+                                label: "Twin Tech".to_string(),
+                                power_pct: 100,
+                                element: Element::Physical,
+                                target: EnemyTargetPolicy::Rotating,
+                                inflicts_status: Vec::new(),
+                            },
+                            EnemyAiAction::Buff {
+                                label: "Team Haste".to_string(),
+                                statuses: vec![StatusEffect::Haste],
+                                target: EnemyTargetPolicy::AllEnemies,
+                            },
+                        ],
+                        min_alive_allies: 2,
+                    },
+                    cooldown_turns: 0,
+                }],
+                counter_rules: vec![EnemyAiRule {
+                    condition: EnemyAiCondition::OnDefeated,
+                    action: EnemyAiAction::Attack {
+                        label: "Final Strike".to_string(),
+                        power_pct: 150,
+                        element: Element::Physical,
+                        target: EnemyTargetPolicy::Rotating,
+                        inflicts_status: Vec::new(),
+                    },
+                    cooldown_turns: 0,
+                }],
+            },
+        );
+        db.enemies
+            .get_mut("enemy.clockwork_beetle")
+            .unwrap()
+            .ai_script = Some("ai.death_and_partner".to_string());
+
+        let vitals = sandbox_vitals(&db, 0);
+        let mut sfx = Vec::new();
+        let mut battle = BattleState::start(
+            "death_partner_test",
+            &[
+                "enemy.clockwork_beetle".to_string(),
+                "enemy.clockwork_beetle".to_string(),
+            ],
+            BattleMode::Wait,
+            &["hero.traveler".to_string()],
+            &vitals,
+            &BTreeMap::new(),
+            &[(100 * 16, 100 * 16)],
+            Direction::Right,
+            &db.maps["fairground_plaza"],
+            &db,
+        )
+        .expect("start battle");
+
+        // With 2 alive enemies, Sequence executes Twin Tech AND grants Haste to both allies.
+        battle.phase = BattlePhase::Active;
+        battle.enemies[0].atb = ATB_MAX;
+        battle.execute_enemy_turn(0, &db, &mut sfx);
+        assert!(matches!(
+            &battle.phase,
+            BattlePhase::ActionAnim { label, .. } if label == "Twin Tech"
+        ));
+        assert!(battle.enemies[0].has_status(StatusEffect::Haste));
+        assert!(battle.enemies[1].has_status(StatusEffect::Haste));
+
+        // Non-lethal hit on enemy 0 must NOT trigger OnDefeated Final Strike.
+        battle.phase = BattlePhase::Active;
+        battle.enemies[0].hp = 999;
+        let hp_before_nonlethal = battle.party[0].hp;
+        battle.party[0].atb = ATB_MAX;
+        battle.execute_party_enemy_action(0, PendingPartyAction::Attack, 0, &db, &mut sfx);
+        assert!(battle.enemies[0].is_alive());
+        assert_eq!(battle.party[0].hp, hp_before_nonlethal);
+
+        // Lethal hit defeating enemy 0 DOES trigger OnDefeated Final Strike.
+        battle.phase = BattlePhase::Active;
+        battle.enemies[0].hp = 1;
+        let hp_before_lethal = battle.party[0].hp;
+        battle.party[0].atb = ATB_MAX;
+        battle.execute_party_enemy_action(0, PendingPartyAction::Attack, 0, &db, &mut sfx);
+        assert!(!battle.enemies[0].is_alive());
+        assert!(
+            battle.party[0].hp < hp_before_lethal,
+            "OnDefeated Final Strike must damage party upon enemy defeat"
+        );
+
+        // Now only enemy 1 remains alive, so min_alive_allies=2 blocks Twin Tech -> fallback Strike.
+        battle.enemies[1].statuses.remove(&StatusEffect::Haste);
+        battle.phase = BattlePhase::Active;
+        battle.enemies[1].atb = ATB_MAX;
+        battle.execute_enemy_turn(1, &db, &mut sfx);
+        assert!(matches!(
+            &battle.phase,
+            BattlePhase::ActionAnim { label, .. } if label == "Strike"
+        ));
+        assert!(!battle.enemies[1].has_status(StatusEffect::Haste));
+    }
+
+    #[test]
+    fn enemy_ai_wait_magic_tech_hit_enemy_presence_and_hit_count() {
+        use pendulum_schema::{
+            EnemyAiAction, EnemyAiCondition, EnemyAiDef, EnemyAiRule, EnemyTargetPolicy,
+        };
+
+        let mut db = sandbox_battle_db();
+        db.enemy_ai.insert(
+            "ai.wait_and_presence".to_string(),
+            EnemyAiDef {
+                turn_rules: vec![
+                    EnemyAiRule {
+                        condition: EnemyAiCondition::AllOf {
+                            conditions: vec![
+                                EnemyAiCondition::EnemyPresent {
+                                    enemy_id: "enemy.sentinel_node".to_string(),
+                                },
+                                EnemyAiCondition::TimesHitAtLeast { count: 2 },
+                            ],
+                        },
+                        action: EnemyAiAction::Attack {
+                            label: "Partner Vengeance".to_string(),
+                            power_pct: 120,
+                            element: Element::Physical,
+                            target: EnemyTargetPolicy::Rotating,
+                            inflicts_status: Vec::new(),
+                        },
+                        cooldown_turns: 0,
+                    },
+                    EnemyAiRule {
+                        condition: EnemyAiCondition::EnemyAbsent {
+                            enemy_id: "enemy.sentinel_node".to_string(),
+                        },
+                        action: EnemyAiAction::Attack {
+                            label: "Solo Rage".to_string(),
+                            power_pct: 120,
+                            element: Element::Physical,
+                            target: EnemyTargetPolicy::Rotating,
+                            inflicts_status: Vec::new(),
+                        },
+                        cooldown_turns: 0,
+                    },
+                    EnemyAiRule {
+                        condition: EnemyAiCondition::Always,
+                        action: EnemyAiAction::Wait {
+                            label: "Wait".to_string(),
+                        },
+                        cooldown_turns: 0,
+                    },
+                ],
+                counter_rules: vec![
+                    EnemyAiRule {
+                        condition: EnemyAiCondition::OnTechHit {
+                            tech_id: "tech.chrono_slash".to_string(),
+                        },
+                        action: EnemyAiAction::Attack {
+                            label: "Tech Riposte".to_string(),
+                            power_pct: 130,
+                            element: Element::Physical,
+                            target: EnemyTargetPolicy::Rotating,
+                            inflicts_status: Vec::new(),
+                        },
+                        cooldown_turns: 0,
+                    },
+                    EnemyAiRule {
+                        condition: EnemyAiCondition::OnMagicHit,
+                        action: EnemyAiAction::Wait {
+                            label: "Wait".to_string(),
+                        },
+                        cooldown_turns: 0,
+                    },
+                    EnemyAiRule {
+                        condition: EnemyAiCondition::OnDamaged,
+                        action: EnemyAiAction::Attack {
+                            label: "Physical Riposte".to_string(),
+                            power_pct: 100,
+                            element: Element::Physical,
+                            target: EnemyTargetPolicy::Rotating,
+                            inflicts_status: Vec::new(),
+                        },
+                        cooldown_turns: 0,
+                    },
+                ],
+            },
+        );
+        db.enemies
+            .get_mut("enemy.clockwork_beetle")
+            .unwrap()
+            .ai_script = Some("ai.wait_and_presence".to_string());
+
+        let vitals = sandbox_vitals(&db, 4);
+        let mut sfx = Vec::new();
+        let mut battle = BattleState::start(
+            "wait_presence_test",
+            &[
+                "enemy.clockwork_beetle".to_string(),
+                "enemy.sentinel_node".to_string(),
+            ],
+            BattleMode::Wait,
+            &["hero.traveler".to_string(), "hero.tinkerer".to_string()],
+            &vitals,
+            &BTreeMap::new(),
+            &[(100 * 16, 100 * 16), (110 * 16, 110 * 16)],
+            Direction::Right,
+            &db.maps["fairground_plaza"],
+            &db,
+        )
+        .expect("start battle");
+        battle.enemies[0].hp = 999;
+
+        // Before 2 hits while partner lives, Always -> Wait executes silently without dealing Strike damage.
+        let party_hp_initial = battle.party[0].hp;
+        battle.phase = BattlePhase::Active;
+        battle.enemies[0].atb = ATB_MAX;
+        battle.execute_enemy_turn(0, &db, &mut sfx);
+        assert!(matches!(
+            &battle.phase,
+            BattlePhase::ActionAnim { label, .. } if label == "Wait"
+        ));
+        assert_eq!(battle.party[0].hp, party_hp_initial);
+
+        // Magic tech hit (spark_bolt, Element::Lightning) matches OnMagicHit -> Wait,
+        // blocking OnDamaged -> Physical Riposte and incrementing times_hit to 1.
+        battle.phase = BattlePhase::Active;
+        battle.party[1].atb = ATB_MAX;
+        let party_hp_sum_before_magic: u32 = battle.party.iter().map(|p| p.hp).sum();
+        battle.execute_party_enemy_action(
+            1,
+            PendingPartyAction::Tech("tech.spark_bolt".to_string()),
+            0,
+            &db,
+            &mut sfx,
+        );
+        assert_eq!(battle.enemies[0].times_hit, 1);
+        assert_eq!(
+            battle.party.iter().map(|p| p.hp).sum::<u32>(),
+            party_hp_sum_before_magic
+        );
+
+        // Physical attack skips OnMagicHit and fires OnDamaged -> Physical Riposte, bumping times_hit to 2.
+        battle.phase = BattlePhase::Active;
+        battle.party[0].atb = ATB_MAX;
+        battle.execute_party_enemy_action(0, PendingPartyAction::Attack, 0, &db, &mut sfx);
+        assert_eq!(battle.enemies[0].times_hit, 2);
+        assert!(
+            battle.party.iter().map(|p| p.hp).sum::<u32>() < party_hp_sum_before_magic,
+            "physical attack must bypass OnMagicHit Wait and trigger OnDamaged counter"
+        );
+
+        // With partner alive and times_hit == 2, turn evaluates Partner Vengeance.
+        battle.phase = BattlePhase::Active;
+        battle.enemies[0].atb = ATB_MAX;
+        battle.execute_enemy_turn(0, &db, &mut sfx);
+        assert!(matches!(
+            &battle.phase,
+            BattlePhase::ActionAnim { label, .. } if label == "Partner Vengeance"
+        ));
+
+        // OnTechHit matches the named tech (chrono_slash) -> Tech Riposte.
+        battle.phase = BattlePhase::Active;
+        battle.party[0].atb = ATB_MAX;
+        let hp_sum_before_tech: u32 = battle.party.iter().map(|p| p.hp).sum();
+        battle.execute_party_enemy_action(
+            0,
+            PendingPartyAction::Tech("tech.chrono_slash".to_string()),
+            0,
+            &db,
+            &mut sfx,
+        );
+        assert!(battle.party.iter().map(|p| p.hp).sum::<u32>() < hp_sum_before_tech);
+
+        // Defeating partner satisfies EnemyAbsent -> Solo Rage on next turn.
+        battle.enemies[1].hp = 0;
+        battle.phase = BattlePhase::Active;
+        battle.enemies[0].atb = ATB_MAX;
+        battle.execute_enemy_turn(0, &db, &mut sfx);
+        assert!(matches!(
+            &battle.phase,
+            BattlePhase::ActionAnim { label, .. } if label == "Solo Rage"
+        ));
+    }
+
+    #[test]
+    fn enemy_ai_revive_ally_and_modify_stats_affect_combat() {
+        use pendulum_schema::{
+            ElementAffinity, EnemyAiAction, EnemyAiCondition, EnemyAiDef, EnemyAiRule,
+            EnemyStatChange, EnemyStatOp, EnemyTargetPolicy, StatusEffect,
+        };
+
+        let mut db = sandbox_battle_db();
+        db.enemy_ai.insert(
+            "ai.support_and_stats".to_string(),
+            EnemyAiDef {
+                turn_rules: vec![
+                    EnemyAiRule {
+                        condition: EnemyAiCondition::AliveAlliesLessThan { count: 3 },
+                        action: EnemyAiAction::ReviveAlly {
+                            label: "Revive AA".to_string(),
+                            hp_pct: 50,
+                            fixed_hp: None,
+                            revive_all: true,
+                        },
+                        cooldown_turns: 0,
+                    },
+                    EnemyAiRule {
+                        condition: EnemyAiCondition::HpBelowPct { pct: 60 },
+                        action: EnemyAiAction::ModifyStats {
+                            label: "Stat Drop".to_string(),
+                            changes: vec![
+                                EnemyStatChange::Defense {
+                                    op: EnemyStatOp::Sub,
+                                    value: 40,
+                                },
+                                EnemyStatChange::ElementAffinity {
+                                    element: Element::Lightning,
+                                    affinity: ElementAffinity::Normal,
+                                },
+                            ],
+                            target: EnemyTargetPolicy::SelfTarget,
+                        },
+                        cooldown_turns: 0,
+                    },
+                    EnemyAiRule {
+                        condition: EnemyAiCondition::Always,
+                        action: EnemyAiAction::ModifyStats {
+                            label: "Stat Shift".to_string(),
+                            changes: vec![
+                                EnemyStatChange::Power {
+                                    op: EnemyStatOp::Add,
+                                    value: 15,
+                                },
+                                EnemyStatChange::Speed {
+                                    op: EnemyStatOp::Set,
+                                    value: 20,
+                                },
+                                EnemyStatChange::Magic {
+                                    op: EnemyStatOp::Add,
+                                    value: 10,
+                                },
+                                EnemyStatChange::Defense {
+                                    op: EnemyStatOp::Set,
+                                    value: 60,
+                                },
+                                EnemyStatChange::MagicDefense {
+                                    op: EnemyStatOp::Set,
+                                    value: 55,
+                                },
+                                EnemyStatChange::ElementAffinity {
+                                    element: Element::Lightning,
+                                    affinity: ElementAffinity::Absorb,
+                                },
+                            ],
+                            target: EnemyTargetPolicy::SelfTarget,
+                        },
+                        cooldown_turns: 0,
+                    },
+                ],
+                counter_rules: Vec::new(),
+            },
+        );
+        db.enemy_ai.insert(
+            "ai.single_revive".to_string(),
+            EnemyAiDef {
+                turn_rules: vec![
+                    EnemyAiRule {
+                        condition: EnemyAiCondition::Always,
+                        action: EnemyAiAction::ReviveAlly {
+                            label: "Single Revive".to_string(),
+                            hp_pct: 100,
+                            fixed_hp: None,
+                            revive_all: false,
+                        },
+                        cooldown_turns: 0,
+                    },
+                    EnemyAiRule {
+                        condition: EnemyAiCondition::Always,
+                        action: EnemyAiAction::Wait {
+                            label: "All Alive Wait".to_string(),
+                        },
+                        cooldown_turns: 0,
+                    },
+                ],
+                counter_rules: Vec::new(),
+            },
+        );
+        db.enemies
+            .get_mut("enemy.clockwork_beetle")
+            .unwrap()
+            .ai_script = Some("ai.support_and_stats".to_string());
+
+        let vitals = sandbox_vitals(&db, 4);
+        let mut sfx = Vec::new();
+        let mut battle = BattleState::start(
+            "revive_stats_test",
+            &[
+                "enemy.clockwork_beetle".to_string(),
+                "enemy.sentinel_node".to_string(),
+                "enemy.sentinel_node".to_string(),
+            ],
+            BattleMode::Wait,
+            &["hero.traveler".to_string(), "hero.tinkerer".to_string()],
+            &vitals,
+            &BTreeMap::new(),
+            &[(100 * 16, 100 * 16), (110 * 16, 110 * 16)],
+            Direction::Right,
+            &db.maps["fairground_plaza"],
+            &db,
+        )
+        .expect("start battle");
+
+        // All 3 allies alive -> AliveAlliesLessThan(3) is false and no dead allies anyway; executes Stat Shift.
+        let orig_power = battle.enemies[0].power;
+        let orig_magic = battle.enemies[0].magic;
+        battle.enemies[0].hp = 1000;
+        battle.enemies[0].max_hp = 1000;
+        battle.phase = BattlePhase::Active;
+        battle.enemies[0].atb = ATB_MAX;
+        battle.execute_enemy_turn(0, &db, &mut sfx);
+        assert!(matches!(
+            &battle.phase,
+            BattlePhase::ActionAnim { label, .. } if label == "Stat Shift"
+        ));
+        assert_eq!(battle.enemies[0].power, orig_power + 15);
+        assert_eq!(battle.enemies[0].speed, 20);
+        assert_eq!(battle.enemies[0].magic, orig_magic + 10);
+        assert_eq!(battle.enemies[0].defense, 60);
+        assert_eq!(battle.enemies[0].magic_defense, 55);
+        assert_eq!(
+            battle.enemies[0]
+                .elemental_affinities
+                .get(&Element::Lightning),
+            Some(&ElementAffinity::Absorb)
+        );
+
+        // With Lightning Absorb, spark_bolt heals instead of dealing damage.
+        battle.enemies[0].hp = 700;
+        battle.phase = BattlePhase::Active;
+        battle.party[1].atb = ATB_MAX;
+        battle.execute_party_enemy_action(
+            1,
+            PendingPartyAction::Tech("tech.spark_bolt".to_string()),
+            0,
+            &db,
+            &mut sfx,
+        );
+        assert!(
+            battle.enemies[0].hp > 700,
+            "Absorb affinity applied by ModifyStats must heal from Lightning damage"
+        );
+
+        // With all allies alive, Always -> ReviveAlly is ineligible so rule selection falls through to All Alive Wait.
+        battle.enemies[0].ai_script = Some("ai.single_revive".to_string());
+        battle.phase = BattlePhase::Active;
+        battle.enemies[0].atb = ATB_MAX;
+        battle.execute_enemy_turn(0, &db, &mut sfx);
+        assert!(matches!(
+            &battle.phase,
+            BattlePhase::ActionAnim { label, .. } if label == "All Alive Wait"
+        ));
+        battle.enemies[0].ai_script = Some("ai.support_and_stats".to_string());
+
+        // Defeat both support enemies (leaving Poison, ATB, times_hit on them); ReviveAlly (revive_all=true) revives both to 50%.
+        for ally_idx in [1usize, 2] {
+            battle.enemies[ally_idx].hp = 0;
+            battle.enemies[ally_idx].atb = 900;
+            battle.enemies[ally_idx].times_hit = 4;
+            battle.enemies[ally_idx]
+                .statuses
+                .insert(StatusEffect::Poison, 3);
+        }
+        battle.phase = BattlePhase::Active;
+        battle.enemies[0].atb = ATB_MAX;
+        battle.execute_enemy_turn(0, &db, &mut sfx);
+        assert!(matches!(
+            &battle.phase,
+            BattlePhase::ActionAnim { label, .. } if label == "Revive AA"
+        ));
+        for ally_idx in [1usize, 2] {
+            let expected_hp = (battle.enemies[ally_idx].max_hp / 2).max(1);
+            assert_eq!(battle.enemies[ally_idx].hp, expected_hp);
+            assert_eq!(battle.enemies[ally_idx].atb, 0);
+            assert_eq!(battle.enemies[ally_idx].times_hit, 0);
+            assert!(!battle.enemies[ally_idx].has_status(StatusEffect::Poison));
+        }
+
+        // Drop caster HP below 60% -> Stat Drop subtracts Defense by 40 (60 -> 20) and clears Lightning Absorb to Normal.
+        battle.enemies[0].hp = 500;
+        battle.phase = BattlePhase::Active;
+        battle.enemies[0].atb = ATB_MAX;
+        battle.execute_enemy_turn(0, &db, &mut sfx);
+        assert!(matches!(
+            &battle.phase,
+            BattlePhase::ActionAnim { label, .. } if label == "Stat Drop"
+        ));
+        assert_eq!(battle.enemies[0].defense, 20);
+        assert!(
+            !battle.enemies[0]
+                .elemental_affinities
+                .contains_key(&Element::Lightning)
+        );
+
+        // Lightning now damages the enemy again instead of healing it.
+        battle.phase = BattlePhase::Active;
+        battle.party[1].atb = ATB_MAX;
+        battle.execute_party_enemy_action(
+            1,
+            PendingPartyAction::Tech("tech.spark_bolt".to_string()),
+            0,
+            &db,
+            &mut sfx,
+        );
+        assert!(battle.enemies[0].hp < 500);
+
+        // Check revive_all = false revives only the first dead ally to 100%.
+        battle.enemies[1].hp = 0;
+        battle.enemies[2].hp = 0;
+        battle.enemies[0].ai_script = Some("ai.single_revive".to_string());
+        battle.phase = BattlePhase::Active;
+        battle.enemies[0].atb = ATB_MAX;
+        battle.execute_enemy_turn(0, &db, &mut sfx);
+        assert_eq!(battle.enemies[1].hp, battle.enemies[1].max_hp);
+        assert_eq!(battle.enemies[2].hp, 0);
+    }
+
+    #[test]
+    fn enemy_ai_hp_below_exact_and_rand4_keeps_ineligible_branches_in_pool() {
+        use pendulum_schema::{
+            EnemyAiAction, EnemyAiCondition, EnemyAiDef, EnemyAiRule, EnemyTargetPolicy,
+        };
+
+        let mut db = sandbox_battle_db();
+        db.enemy_ai.insert(
+            "ai.exact_hp_and_rand4".to_string(),
+            EnemyAiDef {
+                turn_rules: vec![
+                    EnemyAiRule {
+                        condition: EnemyAiCondition::HpBelow { hp: 250 },
+                        action: EnemyAiAction::Attack {
+                            label: "Threshold Strike".to_string(),
+                            power_pct: 120,
+                            element: Element::Physical,
+                            target: EnemyTargetPolicy::Rotating,
+                            inflicts_status: Vec::new(),
+                        },
+                        cooldown_turns: 0,
+                    },
+                    EnemyAiRule {
+                        condition: EnemyAiCondition::Always,
+                        action: EnemyAiAction::RandomChoice {
+                            choices: vec![
+                                EnemyAiAction::Attack {
+                                    label: "Slot Zero Attack".to_string(),
+                                    power_pct: 100,
+                                    element: Element::Physical,
+                                    target: EnemyTargetPolicy::Rotating,
+                                    inflicts_status: Vec::new(),
+                                },
+                                EnemyAiAction::Heal {
+                                    label: "Mend Full".to_string(),
+                                    power: 40,
+                                    target: EnemyTargetPolicy::SelfTarget,
+                                },
+                                EnemyAiAction::Heal {
+                                    label: "Mend Full".to_string(),
+                                    power: 40,
+                                    target: EnemyTargetPolicy::SelfTarget,
+                                },
+                                EnemyAiAction::Heal {
+                                    label: "Mend Full".to_string(),
+                                    power: 40,
+                                    target: EnemyTargetPolicy::SelfTarget,
+                                },
+                            ],
+                        },
+                        cooldown_turns: 0,
+                    },
+                ],
+                counter_rules: Vec::new(),
+            },
+        );
+        db.enemies
+            .get_mut("enemy.clockwork_beetle")
+            .unwrap()
+            .ai_script = Some("ai.exact_hp_and_rand4".to_string());
+
+        let vitals = sandbox_vitals(&db, 0);
+        let mut sfx = Vec::new();
+        let mut battle = BattleState::start(
+            "exact_hp_rand4_test",
+            &["enemy.clockwork_beetle".to_string()],
+            BattleMode::Wait,
+            &["hero.traveler".to_string()],
+            &vitals,
+            &BTreeMap::new(),
+            &[(100 * 16, 100 * 16)],
+            Direction::Right,
+            &db.maps["fairground_plaza"],
+            &db,
+        )
+        .expect("start battle");
+
+        // At full HP (1001), 3 of 4 Rand4 Heal slots are ineligible, so rolling across all 4 slots must yield both Wait no-ops and Slot Zero Attack.
+        battle.enemies[0].max_hp = 1001;
+        battle.enemies[0].hp = 1001;
+        let mut waits = 0usize;
+        let mut attacks = 0usize;
+        for _ in 0..16 {
+            battle.phase = BattlePhase::Active;
+            battle.enemies[0].atb = ATB_MAX;
+            battle.execute_enemy_turn(0, &db, &mut sfx);
+            match &battle.phase {
+                BattlePhase::ActionAnim { label, .. } if label == "Wait" => waits += 1,
+                BattlePhase::ActionAnim { label, .. } if label == "Slot Zero Attack" => {
+                    attacks += 1;
+                }
+                other => panic!("unexpected action {other:?}"),
+            }
+        }
+        assert!(
+            waits > 0 && attacks > 0,
+            "expected both Wait no-ops for ineligible Heal rolls and Attacks for slot 0, got waits={waits}, attacks={attacks}"
+        );
+
+        // At hp = 250 on max_hp = 1001 (above strict < 250), Threshold Strike must NOT fire.
+        battle.enemies[0].hp = 250;
+        battle.phase = BattlePhase::Active;
+        battle.enemies[0].atb = ATB_MAX;
+        battle.execute_enemy_turn(0, &db, &mut sfx);
+        assert!(matches!(
+            &battle.phase,
+            BattlePhase::ActionAnim { label, .. } if label != "Threshold Strike"
+        ));
+
+        // Dropping strictly below 250 (hp = 249, still > 24% floor) MUST trigger exact HpBelow { hp: 250 }.
+        battle.enemies[0].hp = 249;
+        battle.phase = BattlePhase::Active;
+        battle.enemies[0].atb = ATB_MAX;
+        battle.execute_enemy_turn(0, &db, &mut sfx);
+        assert!(matches!(
+            &battle.phase,
+            BattlePhase::ActionAnim { label, .. } if label == "Threshold Strike"
+        ));
+    }
+
+    #[test]
+    fn enemy_ai_counter_cycle_and_revive_ally_fixed_one_hp() {
+        use pendulum_schema::{
+            EnemyAiAction, EnemyAiCondition, EnemyAiDef, EnemyAiRule, EnemyStatChange, EnemyStatOp,
+            EnemyTargetPolicy,
+        };
+
+        let mut db = sandbox_battle_db();
+        db.enemy_ai.insert(
+            "ai.cycle_and_one_hp".to_string(),
+            EnemyAiDef {
+                turn_rules: vec![EnemyAiRule {
+                    condition: EnemyAiCondition::Always,
+                    action: EnemyAiAction::ReviveAlly {
+                        label: "Revive One HP".to_string(),
+                        hp_pct: 1,
+                        fixed_hp: Some(1),
+                        revive_all: true,
+                    },
+                    cooldown_turns: 0,
+                }],
+                counter_rules: vec![EnemyAiRule {
+                    condition: EnemyAiCondition::OnDamaged,
+                    action: EnemyAiAction::Cycle {
+                        steps: vec![
+                            EnemyAiAction::ModifyStats {
+                                label: "Phase A".to_string(),
+                                changes: vec![EnemyStatChange::Defense {
+                                    op: EnemyStatOp::Set,
+                                    value: 80,
+                                }],
+                                target: EnemyTargetPolicy::SelfTarget,
+                            },
+                            EnemyAiAction::ModifyStats {
+                                label: "Phase B".to_string(),
+                                changes: vec![EnemyStatChange::Defense {
+                                    op: EnemyStatOp::Set,
+                                    value: 120,
+                                }],
+                                target: EnemyTargetPolicy::SelfTarget,
+                            },
+                        ],
+                    },
+                    cooldown_turns: 0,
+                }],
+            },
+        );
+        db.enemies
+            .get_mut("enemy.clockwork_beetle")
+            .unwrap()
+            .ai_script = Some("ai.cycle_and_one_hp".to_string());
+
+        let vitals = sandbox_vitals(&db, 0);
+        let mut sfx = Vec::new();
+        let mut battle = BattleState::start(
+            "cycle_one_hp_test",
+            &[
+                "enemy.clockwork_beetle".to_string(),
+                "enemy.sentinel_node".to_string(),
+            ],
+            BattleMode::Wait,
+            &["hero.traveler".to_string()],
+            &vitals,
+            &BTreeMap::new(),
+            &[(100 * 16, 100 * 16)],
+            Direction::Right,
+            &db.maps["fairground_plaza"],
+            &db,
+        )
+        .expect("start battle");
+
+        // Consecutive counter hits cycle Phase A (def=80) -> Phase B (def=120) -> wraps to Phase A (def=80).
+        battle.enemies[0].hp = 999;
+        for expected_def in [80u16, 120, 80] {
+            battle.phase = BattlePhase::Active;
+            battle.party[0].atb = ATB_MAX;
+            battle.execute_party_enemy_action(0, PendingPartyAction::Attack, 0, &db, &mut sfx);
+            assert_eq!(battle.enemies[0].defense, expected_def);
+        }
+
+        // Fixed 1 HP revive restores dead ally with max_hp=1000 to exact 1 HP.
+        battle.enemies[1].max_hp = 1000;
+        battle.enemies[1].hp = 0;
+        battle.phase = BattlePhase::Active;
+        battle.enemies[0].atb = ATB_MAX;
+        battle.execute_enemy_turn(0, &db, &mut sfx);
+        assert_eq!(battle.enemies[1].hp, 1);
+    }
+
+    #[test]
+    fn enemy_ai_flee_clears_rewards_and_revive_stat_sequence_runs_together() {
+        use pendulum_schema::{
+            EnemyAiAction, EnemyAiCondition, EnemyAiDef, EnemyAiRule, EnemyStatChange, EnemyStatOp,
+            EnemyTargetPolicy, StatusEffect,
+        };
+
+        let mut db = sandbox_battle_db();
+        db.enemy_ai.insert(
+            "ai.revive_and_shift".to_string(),
+            EnemyAiDef {
+                turn_rules: vec![EnemyAiRule {
+                    condition: EnemyAiCondition::Always,
+                    action: EnemyAiAction::Sequence {
+                        steps: vec![
+                            EnemyAiAction::ReviveAlly {
+                                label: "Revive 00".to_string(),
+                                hp_pct: 50,
+                                fixed_hp: None,
+                                revive_all: true,
+                            },
+                            EnemyAiAction::ModifyStats {
+                                label: "Shift 00".to_string(),
+                                changes: vec![EnemyStatChange::Defense {
+                                    op: EnemyStatOp::Set,
+                                    value: 140,
+                                }],
+                                target: EnemyTargetPolicy::SelfTarget,
+                            },
+                        ],
+                        min_alive_allies: 0,
+                    },
+                    cooldown_turns: 0,
+                }],
+                counter_rules: Vec::new(),
+            },
+        );
+        db.enemy_ai.insert(
+            "ai.run_away".to_string(),
+            EnemyAiDef {
+                turn_rules: vec![EnemyAiRule {
+                    condition: EnemyAiCondition::Always,
+                    action: EnemyAiAction::Flee {
+                        label: "Flee".to_string(),
+                    },
+                    cooldown_turns: 0,
+                }],
+                counter_rules: Vec::new(),
+            },
+        );
+        db.enemies
+            .get_mut("enemy.clockwork_beetle")
+            .unwrap()
+            .ai_script = Some("ai.revive_and_shift".to_string());
+        db.enemies.get_mut("enemy.sentinel_node").unwrap().ai_script =
+            Some("ai.run_away".to_string());
+
+        let vitals = sandbox_vitals(&db, 0);
+        let mut sfx = Vec::new();
+        let mut battle = BattleState::start(
+            "flee_revive_seq_test",
+            &[
+                "enemy.clockwork_beetle".to_string(),
+                "enemy.sentinel_node".to_string(),
+            ],
+            BattleMode::Wait,
+            &["hero.traveler".to_string()],
+            &vitals,
+            &BTreeMap::new(),
+            &[(100 * 16, 100 * 16)],
+            Direction::Right,
+            &db.maps["fairground_plaza"],
+            &db,
+        )
+        .expect("start battle");
+
+        // When ally is dead, Sequence runs BOTH ReviveAlly (50%) and ModifyStats (Defense=140).
+        battle.enemies[1].hp = 0;
+        battle.phase = BattlePhase::Active;
+        battle.enemies[0].atb = ATB_MAX;
+        battle.execute_enemy_turn(0, &db, &mut sfx);
+        assert_eq!(battle.enemies[1].hp, (battle.enemies[1].max_hp / 2).max(1));
+        assert_eq!(battle.enemies[0].defense, 140);
+
+        // When all allies live, ReviveAlly is skipped inside Sequence, and ModifyStats STILL applies.
+        battle.enemies[0].defense = 10;
+        battle.phase = BattlePhase::Active;
+        battle.enemies[0].atb = ATB_MAX;
+        battle.execute_enemy_turn(0, &db, &mut sfx);
+        assert_eq!(battle.enemies[0].defense, 140);
+
+        // Sentinel executes Flee: defeated with statuses/ATB cleared and yields 0 rewards.
+        battle.enemies[1].statuses.insert(StatusEffect::Poison, 2);
+        battle.enemies[1].drop_item = Some("item.tonic".to_string());
+        battle.phase = BattlePhase::Active;
+        battle.enemies[1].atb = ATB_MAX;
+        battle.execute_enemy_turn(1, &db, &mut sfx);
+        assert!(!battle.enemies[1].is_alive());
+        assert_eq!(battle.enemies[1].atb, 0);
+        assert!(battle.enemies[1].statuses.is_empty());
+
+        // Non-fleeing enemy keeps its rewards; fleeing enemy adds nothing.
+        let expected_exp = battle.enemies[0].exp_reward;
+        let expected_gold = battle.enemies[0].gold_reward;
+        let expected_tp = battle.enemies[0].tp_reward;
+        let rewards = battle.compute_rewards(&db);
+        assert_eq!(rewards.exp, expected_exp);
+        assert_eq!(rewards.gold, expected_gold);
+        assert_eq!(rewards.tech_points, expected_tp);
+        assert_eq!(rewards.items, Vec::<String>::new());
     }
 }

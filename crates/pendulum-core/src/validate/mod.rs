@@ -197,7 +197,7 @@ where
     validate_characters(&characters, &techs, &items, &mut diags);
     validate_techs(&techs, &characters, &mut diags);
     validate_enemies(&enemies, &enemy_ai, &items, &mut diags);
-    validate_enemy_ai(&enemy_ai, &mut diags);
+    validate_enemy_ai(&enemy_ai, &enemies, &techs, &mut diags);
     validate_shops(&shops, &items, &mut diags);
     validate_maps(&maps, &eras, &palettes, &scripts, &mut diags);
     validate_eras(&eras, &maps, &mut diags);

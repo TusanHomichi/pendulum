@@ -1,6 +1,9 @@
 use std::collections::BTreeMap;
 
-use pendulum_schema::{Element, EnemyAiAction, EnemyAiCondition, EnemyTargetPolicy, MultipartRole};
+use pendulum_schema::{
+    Element, ElementAffinity, EnemyAiAction, EnemyAiCondition, EnemyStatChange, EnemyStatOp,
+    EnemyTargetPolicy, MultipartRole,
+};
 
 use crate::vfs::GameDatabase;
 
@@ -12,6 +15,15 @@ use super::types::{
     ACTION_ANIM_TICKS, BattleCombatant, BattlePhase, CombatantSide, DamagePopup, POPUP_MAX_TICKS,
     PopupKind,
 };
+
+const MAX_AI_NESTING_DEPTH: usize = 4;
+
+#[derive(Clone, Copy)]
+struct CounterEvent<'a> {
+    element: Element,
+    tech_id: Option<&'a str>,
+    defeated: bool,
+}
 
 impl BattleState {
     /// Returns true if `enemy_idx` is a multi-part `Core` currently shielded by a living `Part`.
@@ -156,7 +168,13 @@ impl BattleState {
                         .copied()
                         .unwrap_or(0);
                     (cd == 0
-                        && self.eval_ai_condition(enemy_idx, &rule.condition, None)
+                        && self.eval_ai_condition_depth(
+                            enemy_idx,
+                            &rule.condition,
+                            None,
+                            rule_idx,
+                            0,
+                        )
                         && self.is_ai_action_eligible(enemy_idx, &rule.action))
                     .then_some((rule_idx, rule.cooldown_turns, rule.action.clone()))
                 })
@@ -171,7 +189,7 @@ impl BattleState {
                     .rule_cooldowns
                     .insert(rule_idx, cooldown);
             }
-            self.execute_enemy_ai_action(enemy_idx, &action, queued_sfx)
+            self.execute_enemy_ai_action(enemy_idx, &action, rule_idx, queued_sfx)
         } else {
             let fallback = EnemyAiAction::Attack {
                 label: "Strike".to_string(),
@@ -180,7 +198,7 @@ impl BattleState {
                 target: EnemyTargetPolicy::Rotating,
                 inflicts_status: Vec::new(),
             };
-            self.execute_enemy_ai_action(enemy_idx, &fallback, queued_sfx)
+            self.execute_enemy_ai_action(enemy_idx, &fallback, usize::MAX, queued_sfx)
         };
 
         self.enemies[enemy_idx].ai_turns_taken =
@@ -194,18 +212,24 @@ impl BattleState {
         };
     }
 
-    /// Evaluates enemy `counter_rules` immediately after surviving a party offensive hit.
+    /// Evaluates enemy `counter_rules` after a connected party offensive hit or lethal defeat.
     pub(super) fn trigger_enemy_counter(
         &mut self,
         enemy_idx: usize,
         hit_element: Element,
+        hit_tech_id: Option<&str>,
+        defeated: bool,
         db: &GameDatabase,
         queued_sfx: &mut Vec<String>,
     ) {
         let Some(enemy) = self.enemies.get(enemy_idx) else {
             return;
         };
-        if !enemy.is_alive() || enemy.is_incapacitated() || enemy.is_confused() {
+        if defeated {
+            if enemy.is_alive() {
+                return;
+            }
+        } else if !enemy.is_alive() || enemy.is_incapacitated() || enemy.is_confused() {
             return;
         }
         let Some(ai_def) = enemy
@@ -214,6 +238,11 @@ impl BattleState {
             .and_then(|id| db.enemy_ai.get(id))
         else {
             return;
+        };
+        let event = CounterEvent {
+            element: hit_element,
+            tech_id: hit_tech_id,
+            defeated,
         };
         let chosen = ai_def
             .counter_rules
@@ -226,7 +255,14 @@ impl BattleState {
                     .copied()
                     .unwrap_or(0);
                 (cd == 0
-                    && self.eval_ai_condition(enemy_idx, &rule.condition, Some(hit_element))
+                    && (!defeated || condition_requires_on_defeated(&rule.condition, 0))
+                    && self.eval_ai_condition_depth(
+                        enemy_idx,
+                        &rule.condition,
+                        Some(event),
+                        idx,
+                        0,
+                    )
                     && self.is_ai_action_eligible(enemy_idx, &rule.action))
                 .then_some((idx, rule.cooldown_turns, rule.action.clone()))
             });
@@ -237,7 +273,12 @@ impl BattleState {
                     .counter_cooldowns
                     .insert(rule_idx, cooldown);
             }
-            self.execute_enemy_ai_action(enemy_idx, &action, queued_sfx);
+            self.execute_enemy_ai_action(
+                enemy_idx,
+                &action,
+                0x1_0000usize.saturating_add(rule_idx),
+                queued_sfx,
+            );
         }
     }
 
@@ -245,7 +286,19 @@ impl BattleState {
         &mut self,
         enemy_idx: usize,
         action: &EnemyAiAction,
+        cursor_key: usize,
         queued_sfx: &mut Vec<String>,
+    ) -> (String, (i32, i32)) {
+        self.execute_enemy_ai_action_depth(enemy_idx, action, cursor_key, queued_sfx, 0)
+    }
+
+    fn execute_enemy_ai_action_depth(
+        &mut self,
+        enemy_idx: usize,
+        action: &EnemyAiAction,
+        cursor_key: usize,
+        queued_sfx: &mut Vec<String>,
+        depth: usize,
     ) -> (String, (i32, i32)) {
         let caster_x = self.enemies[enemy_idx].x_subpx;
         let caster_y = self.enemies[enemy_idx].y_subpx;
@@ -411,6 +464,78 @@ impl BattleState {
                 queued_sfx.push("sfx.tech".to_string());
                 (label.clone(), primary_pos)
             }
+            EnemyAiAction::ModifyStats {
+                label,
+                changes,
+                target,
+            } => {
+                let indices = self.pick_enemy_ally_targets(enemy_idx, *target);
+                let mut primary_pos = (caster_x, caster_y);
+                for (n, e_idx) in indices.into_iter().enumerate() {
+                    let ally = &mut self.enemies[e_idx];
+                    if !ally.is_alive() {
+                        continue;
+                    }
+                    if n == 0 {
+                        primary_pos = (ally.x_subpx, ally.y_subpx);
+                    }
+                    for &change in changes {
+                        apply_enemy_stat_change(ally, change);
+                    }
+                    self.popups.push(DamagePopup {
+                        value: 0,
+                        kind: PopupKind::Status(label.clone()),
+                        x_subpx: ally.x_subpx,
+                        y_subpx: ally.y_subpx,
+                        age_ticks: 0,
+                        max_ticks: POPUP_MAX_TICKS,
+                    });
+                }
+                queued_sfx.push("sfx.tech".to_string());
+                (label.clone(), primary_pos)
+            }
+            EnemyAiAction::ReviveAlly {
+                label,
+                hp_pct,
+                fixed_hp,
+                revive_all,
+            } => {
+                let mut primary_pos: Option<(i32, i32)> = None;
+                for idx in 0..self.enemies.len() {
+                    if idx == enemy_idx || self.enemies[idx].is_alive() {
+                        continue;
+                    }
+                    let ally = &mut self.enemies[idx];
+                    let revive_hp = if let Some(hp) = fixed_hp {
+                        (*hp).max(1).min(ally.max_hp)
+                    } else {
+                        ((u64::from(ally.max_hp) * u64::from(*hp_pct)) / 100)
+                            .max(1)
+                            .min(u64::from(ally.max_hp)) as u32
+                    };
+                    ally.hp = revive_hp;
+                    ally.atb = 0;
+                    ally.times_hit = 0;
+                    ally.ai_cycle_cursors.clear();
+                    clear_all_statuses(ally);
+                    primary_pos.get_or_insert((ally.x_subpx, ally.y_subpx));
+                    self.popups.push(DamagePopup {
+                        value: ally.hp,
+                        kind: PopupKind::Heal,
+                        x_subpx: ally.x_subpx,
+                        y_subpx: ally.y_subpx,
+                        age_ticks: 0,
+                        max_ticks: POPUP_MAX_TICKS,
+                    });
+                    if !*revive_all {
+                        break;
+                    }
+                }
+                if primary_pos.is_some() {
+                    queued_sfx.push("sfx.heal".to_string());
+                }
+                (label.clone(), primary_pos.unwrap_or((caster_x, caster_y)))
+            }
             EnemyAiAction::ReviveMultipartPart { label, hp_pct } => {
                 let mut primary_pos = (caster_x, caster_y);
                 if let Some(part_idx) = self.first_dead_multipart_part(enemy_idx) {
@@ -433,18 +558,116 @@ impl BattleState {
                 }
                 (label.clone(), primary_pos)
             }
+            EnemyAiAction::Wait { label } => (label.clone(), (caster_x, caster_y)),
+            EnemyAiAction::Flee { label } => {
+                let enemy = &mut self.enemies[enemy_idx];
+                enemy.hp = 0;
+                enemy.atb = 0;
+                enemy.exp_reward = 0;
+                enemy.gold_reward = 0;
+                enemy.tp_reward = 0;
+                enemy.drop_item = None;
+                clear_all_statuses(enemy);
+                self.collapse_orphaned_multipart_parts();
+                self.popups.push(DamagePopup {
+                    value: 0,
+                    kind: PopupKind::Status(label.clone()),
+                    x_subpx: caster_x,
+                    y_subpx: caster_y,
+                    age_ticks: 0,
+                    max_ticks: POPUP_MAX_TICKS,
+                });
+                queued_sfx.push("sfx.cursor".to_string());
+                (label.clone(), (caster_x, caster_y))
+            }
+            EnemyAiAction::RandomChoice { choices } => {
+                if depth < MAX_AI_NESTING_DEPTH && !choices.is_empty() {
+                    let roll = deterministic_ai_roll(
+                        self.turn_counter,
+                        enemy_idx,
+                        self.enemies[enemy_idx].ai_turns_taken,
+                        depth,
+                    );
+                    let choice_idx = (roll as usize) % choices.len();
+                    let picked = &choices[choice_idx];
+                    if self.is_ai_action_eligible_depth(enemy_idx, picked, depth + 1) {
+                        self.execute_enemy_ai_action_depth(
+                            enemy_idx,
+                            picked,
+                            cursor_key.wrapping_mul(31).wrapping_add(choice_idx + 1),
+                            queued_sfx,
+                            depth + 1,
+                        )
+                    } else {
+                        ("Wait".to_string(), (caster_x, caster_y))
+                    }
+                } else {
+                    ("Wait".to_string(), (caster_x, caster_y))
+                }
+            }
+            EnemyAiAction::Cycle { steps } => {
+                if depth < MAX_AI_NESTING_DEPTH && !steps.is_empty() {
+                    let cursor = self.enemies[enemy_idx]
+                        .ai_cycle_cursors
+                        .entry(cursor_key)
+                        .or_insert(0);
+                    let step_idx = *cursor % steps.len();
+                    *cursor = (*cursor).wrapping_add(1);
+                    let step = &steps[step_idx];
+                    if self.is_ai_action_eligible_depth(enemy_idx, step, depth + 1) {
+                        self.execute_enemy_ai_action_depth(
+                            enemy_idx,
+                            step,
+                            cursor_key.wrapping_mul(31).wrapping_add(step_idx + 1),
+                            queued_sfx,
+                            depth + 1,
+                        )
+                    } else {
+                        ("Wait".to_string(), (caster_x, caster_y))
+                    }
+                } else {
+                    ("Wait".to_string(), (caster_x, caster_y))
+                }
+            }
+            EnemyAiAction::Sequence { steps, .. } => {
+                if depth >= MAX_AI_NESTING_DEPTH {
+                    return ("Strike".to_string(), (caster_x, caster_y));
+                }
+                let mut primary: Option<(String, (i32, i32))> = None;
+                for (step_idx, step) in steps.iter().enumerate() {
+                    if self.is_ai_action_eligible_depth(enemy_idx, step, depth + 1) {
+                        let res = self.execute_enemy_ai_action_depth(
+                            enemy_idx,
+                            step,
+                            cursor_key.wrapping_mul(31).wrapping_add(step_idx + 1),
+                            queued_sfx,
+                            depth + 1,
+                        );
+                        if primary.is_none() {
+                            primary = Some(res);
+                        }
+                    }
+                }
+                primary.unwrap_or_else(|| ("Strike".to_string(), (caster_x, caster_y)))
+            }
         }
     }
 
-    fn eval_ai_condition(
+    fn eval_ai_condition_depth(
         &self,
         enemy_idx: usize,
         condition: &EnemyAiCondition,
-        hit_element: Option<Element>,
+        counter_event: Option<CounterEvent<'_>>,
+        salt: usize,
+        depth: usize,
     ) -> bool {
+        if depth > MAX_AI_NESTING_DEPTH {
+            return false;
+        }
         let enemy = &self.enemies[enemy_idx];
         match condition {
             EnemyAiCondition::Always => true,
+            EnemyAiCondition::HpBelow { hp } => enemy.hp < *hp,
             EnemyAiCondition::HpBelowPct { pct } => {
                 enemy.hp.saturating_mul(100) < enemy.max_hp.saturating_mul(u32::from(*pct))
             }
@@ -454,9 +677,41 @@ impl BattleState {
             EnemyAiCondition::TurnModulo { every, offset } => {
                 *every > 0 && (enemy.ai_turns_taken % *every) == (*offset % *every)
             }
+            EnemyAiCondition::ChancePct { pct } => {
+                *pct >= 100
+                    || (*pct > 0
+                        && (deterministic_ai_roll(
+                            self.turn_counter,
+                            enemy_idx,
+                            enemy.ai_turns_taken,
+                            salt,
+                        ) % 100)
+                            < u32::from(*pct))
+            }
+            EnemyAiCondition::AllOf { conditions } => {
+                !conditions.is_empty()
+                    && conditions.iter().enumerate().all(|(i, child)| {
+                        self.eval_ai_condition_depth(
+                            enemy_idx,
+                            child,
+                            counter_event,
+                            salt.wrapping_mul(31).wrapping_add(i + 1),
+                            depth + 1,
+                        )
+                    })
+            }
             EnemyAiCondition::AliveAlliesLessThan { count } => {
                 self.enemies.iter().filter(|e| e.is_alive()).count() < *count
             }
+            EnemyAiCondition::EnemyPresent { enemy_id } => self
+                .enemies
+                .iter()
+                .any(|e| e.is_alive() && e.def_id == *enemy_id),
+            EnemyAiCondition::EnemyAbsent { enemy_id } => !self
+                .enemies
+                .iter()
+                .any(|e| e.is_alive() && e.def_id == *enemy_id),
+            EnemyAiCondition::TimesHitAtLeast { count } => enemy.times_hit >= *count,
             EnemyAiCondition::MultipartPartsAlive { min } => {
                 let alive_parts = enemy
                     .multipart_group
@@ -490,14 +745,40 @@ impl BattleState {
                 });
                 has_dead_part && !any_alive_part
             }
-            EnemyAiCondition::OnDamaged => hit_element.is_some(),
-            EnemyAiCondition::OnPhysicalHit => hit_element == Some(Element::Physical),
-            EnemyAiCondition::OnElementHit { element } => hit_element == Some(*element),
+            EnemyAiCondition::OnDamaged => counter_event.is_some(),
+            EnemyAiCondition::OnDefeated => counter_event.is_some_and(|ev| ev.defeated),
+            EnemyAiCondition::OnPhysicalHit => {
+                counter_event.is_some_and(|ev| ev.element == Element::Physical)
+            }
+            EnemyAiCondition::OnMagicHit => {
+                counter_event.is_some_and(|ev| ev.element != Element::Physical)
+            }
+            EnemyAiCondition::OnTechHit { tech_id } => {
+                counter_event.is_some_and(|ev| ev.tech_id == Some(tech_id.as_str()))
+            }
+            EnemyAiCondition::OnElementHit { element } => {
+                counter_event.is_some_and(|ev| ev.element == *element)
+            }
         }
     }
 
     fn is_ai_action_eligible(&self, enemy_idx: usize, action: &EnemyAiAction) -> bool {
+        self.is_ai_action_eligible_depth(enemy_idx, action, 0)
+    }
+
+    fn is_ai_action_eligible_depth(
+        &self,
+        enemy_idx: usize,
+        action: &EnemyAiAction,
+        depth: usize,
+    ) -> bool {
         match action {
+            EnemyAiAction::ModifyStats { changes, .. } => !changes.is_empty(),
+            EnemyAiAction::ReviveAlly { .. } => self
+                .enemies
+                .iter()
+                .enumerate()
+                .any(|(i, e)| i != enemy_idx && !e.is_alive()),
             EnemyAiAction::ReviveMultipartPart { .. } => {
                 self.first_dead_multipart_part(enemy_idx).is_some()
             }
@@ -505,6 +786,23 @@ impl BattleState {
                 .pick_enemy_ally_targets(enemy_idx, *target)
                 .into_iter()
                 .any(|i| self.enemies[i].is_alive() && self.enemies[i].hp < self.enemies[i].max_hp),
+            EnemyAiAction::RandomChoice { choices } => {
+                depth < MAX_AI_NESTING_DEPTH && !choices.is_empty()
+            }
+            EnemyAiAction::Cycle { steps } => depth < MAX_AI_NESTING_DEPTH && !steps.is_empty(),
+            EnemyAiAction::Sequence {
+                steps,
+                min_alive_allies,
+            } => {
+                depth < MAX_AI_NESTING_DEPTH
+                    && !steps.is_empty()
+                    && (*min_alive_allies == 0
+                        || self.enemies.iter().filter(|e| e.is_alive()).count()
+                            >= *min_alive_allies)
+                    && steps
+                        .iter()
+                        .any(|step| self.is_ai_action_eligible_depth(enemy_idx, step, depth + 1))
+            }
             _ => true,
         }
     }
@@ -574,4 +872,54 @@ fn decrement_cooldowns(cooldowns: &mut BTreeMap<usize, u16>) {
         *turns = turns.saturating_sub(1);
         *turns > 0
     });
+}
+
+fn condition_requires_on_defeated(condition: &EnemyAiCondition, depth: usize) -> bool {
+    if depth > MAX_AI_NESTING_DEPTH {
+        return false;
+    }
+    match condition {
+        EnemyAiCondition::OnDefeated => true,
+        EnemyAiCondition::AllOf { conditions } => conditions
+            .iter()
+            .any(|child| condition_requires_on_defeated(child, depth + 1)),
+        _ => false,
+    }
+}
+
+fn deterministic_ai_roll(seed_a: u32, seed_b: usize, seed_c: u16, salt: usize) -> u32 {
+    let mut x = u64::from(seed_a)
+        ^ (seed_b as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        ^ u64::from(seed_c).wrapping_mul(0xBF58_476D_1CE4_E5B9)
+        ^ (salt as u64).wrapping_mul(0x94D0_49BB_1331_11EB);
+    x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    ((x ^ (x >> 31)) >> 32) as u32
+}
+
+fn apply_stat_op(stat: &mut u16, op: EnemyStatOp, value: u16) {
+    *stat = match op {
+        EnemyStatOp::Set => value,
+        EnemyStatOp::Add => stat.saturating_add(value),
+        EnemyStatOp::Sub => stat.saturating_sub(value),
+    };
+}
+
+fn apply_enemy_stat_change(target: &mut BattleCombatant, change: EnemyStatChange) {
+    match change {
+        EnemyStatChange::Power { op, value } => apply_stat_op(&mut target.power, op, value),
+        EnemyStatChange::Speed { op, value } => apply_stat_op(&mut target.speed, op, value),
+        EnemyStatChange::Magic { op, value } => apply_stat_op(&mut target.magic, op, value),
+        EnemyStatChange::Defense { op, value } => apply_stat_op(&mut target.defense, op, value),
+        EnemyStatChange::MagicDefense { op, value } => {
+            apply_stat_op(&mut target.magic_defense, op, value);
+        }
+        EnemyStatChange::ElementAffinity { element, affinity } => {
+            if affinity == ElementAffinity::Normal {
+                target.elemental_affinities.remove(&element);
+            } else {
+                target.elemental_affinities.insert(element, affinity);
+            }
+        }
+    }
 }

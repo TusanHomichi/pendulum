@@ -330,13 +330,14 @@ impl BattleState {
         let caster_px = self.party[party_idx].pos_px();
         let caster_power = self.party[party_idx].power;
 
-        let (label, hit_element, hits) = match action {
+        let (label, hit_element, hit_tech_id, hits) = match action {
             PendingPartyAction::Attack => {
                 let blind_miss =
                     is_blind_miss(&self.party[party_idx], Element::Physical, self.turn_counter);
                 self.party[party_idx].atb = 0;
                 let core_protected = self.is_core_protected(target_idx);
                 let target = &mut self.enemies[target_idx];
+                let was_alive = target.is_alive();
                 let raw = physical_attack_raw_damage(caster_power, target.defense);
                 let connected = apply_offensive_hit(
                     target,
@@ -348,11 +349,15 @@ impl BattleState {
                     &mut self.popups,
                     queued_sfx,
                 );
+                if connected {
+                    target.times_hit = target.times_hit.saturating_add(1);
+                }
                 queued_sfx.push("sfx.attack".to_string());
                 (
                     "Attack".to_string(),
                     Element::Physical,
-                    vec![(target_idx, connected)],
+                    None,
+                    vec![(target_idx, connected, was_alive)],
                 )
             }
             PendingPartyAction::Tech(tech_id) => {
@@ -403,6 +408,7 @@ impl BattleState {
                 for idx in hit_indices {
                     let core_protected = self.is_core_protected(idx);
                     let target = &mut self.enemies[idx];
+                    let was_alive = target.is_alive();
                     let def = (u32::from(target.defense) + u32::from(target.magic_defense)) / 2;
                     let raw = raw_base.saturating_sub(def).max(2);
                     let connected = apply_offensive_hit(
@@ -415,19 +421,34 @@ impl BattleState {
                         &mut self.popups,
                         queued_sfx,
                     );
-                    hits.push((idx, connected));
+                    if connected {
+                        target.times_hit = target.times_hit.saturating_add(1);
+                    }
+                    hits.push((idx, connected, was_alive));
                 }
                 queued_sfx.push("sfx.tech".to_string());
-                (tech_name, element, hits)
+                (tech_name, element, Some(tech_id), hits)
             }
             PendingPartyAction::Item(_) => return,
         };
 
         self.collapse_orphaned_multipart_parts();
-        for (idx, connected) in hits {
-            if connected && self.enemies.get(idx).is_some_and(BattleCombatant::is_alive) {
-                self.trigger_enemy_counter(idx, hit_element, db, queued_sfx);
+        for (idx, connected, was_alive) in hits {
+            if !connected || !was_alive {
+                continue;
             }
+            let Some(enemy) = self.enemies.get(idx) else {
+                continue;
+            };
+            let defeated = !enemy.is_alive();
+            self.trigger_enemy_counter(
+                idx,
+                hit_element,
+                hit_tech_id.as_deref(),
+                defeated,
+                db,
+                queued_sfx,
+            );
         }
         self.finish_party_action(party_idx, actor_name, label, primary_pos);
     }

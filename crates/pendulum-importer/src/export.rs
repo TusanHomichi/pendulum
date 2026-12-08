@@ -409,7 +409,7 @@ mod tests {
     use crate::campaign::{
         ENDINGS_TABLE_OFFSET, MINIGAME_TABLE_OFFSET, tests::write_synthetic_bank06_overworld,
     };
-    use crate::enemy_ai::ENEMY_AI_PTRS_OFFSET;
+    use crate::enemy_ai::{ENEMY_AI_PTRS_OFFSET, tests::write_synthetic_enemy_tech};
     use crate::maps::{
         EXITS_TABLE_END_SENTINEL, LOCATION_COUNT, LOCATION_EXITS_OFFSET, LOCATION_TABLE_OFFSET,
         MAP_PTRS_OFFSET, OVERWORLD_LOC_BASE,
@@ -857,14 +857,19 @@ mod tests {
         // Learnable tech TP threshold for pc_0 slot 1 -> tech_002 = 15 TP.
         bytes[0x0C_261A + 2..0x0C_261A + 4].copy_from_slice(&15u16.to_le_bytes());
 
-        // Enemy 000 elemental affinities + AI pointer & turn/counter bytecode.
+        // Enemy 000 elemental affinities + retail Bank $0C AI pointer & turn/counter bytecode.
         bytes[0x0C_4700 + 16..0x0C_4700 + 20].copy_from_slice(&[0x05, 0xFF, 0x28, 0x80]);
+        write_synthetic_enemy_tech(&mut bytes, 0x7F, 0x0C, 0x03, 0, 0, 5, 0x00);
         bytes[ENEMY_AI_PTRS_OFFSET..ENEMY_AI_PTRS_OFFSET + 2]
             .copy_from_slice(&0x9800u16.to_le_bytes());
         let ai_stream = [
-            0x01, 50, 0, 2, 0x03, 5, 0x03, // Turn rule: HpBelowPct(50) -> Heal Self
-            0xFE, // Counter rules separator
-            0x08, 0, 0, 0, 0x01, 120, 0x00, // Counter rule: OnPhysicalHit -> Attack 120%
+            // Section 0 (Turn): HpBelowPct(50) -> Heal Self (tech 0x7F)
+            0x01, 0x03, 0x00, 0x00, 0xFE, //
+            0x02, 0x7F, 0x03, 0x00, 0x00, 0x00, 0xFE, //
+            0xFF, //
+            // Section 1 (Counter): OnPhysicalHit -> Attack 01 (115%)
+            0x15, 0x04, 0x00, 0x00, 0xFE, //
+            0x01, 0x01, 0x06, 0x00, 0xFE, //
             0xFF,
         ];
         bytes[0x0C_9800..0x0C_9800 + ai_stream.len()].copy_from_slice(&ai_stream);
@@ -983,6 +988,8 @@ mod tests {
             Some(ElementAffinity::Weak)
         );
         assert!(db.enemy_ai.contains_key("ai_enemy_000"));
+        assert_eq!(db.enemy_ai["ai_enemy_000"].turn_rules.len(), 1);
+        assert_eq!(db.enemy_ai["ai_enemy_000"].counter_rules.len(), 1);
         assert!(db.eras.contains_key("era_00"));
         assert!(matches!(
             db.minigames["minigame_00"].kind,

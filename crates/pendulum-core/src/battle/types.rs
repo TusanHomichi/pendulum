@@ -197,8 +197,10 @@ pub struct BattleCombatant {
     pub protected_while_parts_alive: bool,
     pub phase_index: u8,
     pub ai_turns_taken: u16,
+    pub times_hit: u16,
     pub rule_cooldowns: BTreeMap<usize, u16>,
     pub counter_cooldowns: BTreeMap<usize, u16>,
+    pub ai_cycle_cursors: BTreeMap<usize, usize>,
 }
 
 impl BattleCombatant {

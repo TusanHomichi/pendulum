@@ -9,7 +9,8 @@ use pendulum_core::{
     vscode_settings_json,
 };
 use pendulum_schema::{
-    ActorSpawn, EnemyAiAction, EnemyAiCondition, EnemyAiDef, EnemyAiRule, MapDef, MapExit,
+    ActorSpawn, Element, ElementAffinity, EnemyAiAction, EnemyAiCondition, EnemyAiDef, EnemyAiRule,
+    EnemyStatChange, EnemyStatOp, MapDef, MapExit,
 };
 
 fn repo_root() -> PathBuf {
@@ -897,6 +898,276 @@ fn rejects_out_of_bounds_move_actor_and_move_player_destinations() {
     assert_eq!(oob_errors[0].column, Some(23));
     assert_eq!(oob_errors[1].line, Some(3));
     assert_eq!(oob_errors[1].column, Some(18));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn validates_composite_all_of_chance_pct_and_random_choice_enemy_ai_rules() {
+    let dir = temp_dir("composite-enemy-ai");
+    scaffold_pack(
+        &dir,
+        &ScaffoldOptions {
+            id: "composite_ai_pack".to_string(),
+            name: "Composite AI Pack".to_string(),
+            author: "Tester".to_string(),
+            total_conversion: true,
+            dependency: None,
+            schemas_rel_path: None,
+        },
+    )
+    .expect("scaffold baseline pack");
+
+    fs::write(
+        dir.join("data/enemies.json"),
+        r#"{
+  "enemy.clockwork_beetle": {
+    "name": "Clockwork Beetle",
+    "sprite": "sprites/voyager",
+    "stats": { "hp": 40, "mp": 0, "power": 10, "speed": 10, "magic": 5, "defense": 6, "magic_defense": 6 },
+    "exp": 10,
+    "gold": 12,
+    "tech_points": 2
+  }
+}"#,
+    )
+    .unwrap();
+
+    let valid_ai = BTreeMap::from([(
+        "ai.valid_combo".to_string(),
+        EnemyAiDef {
+            turn_rules: vec![
+                EnemyAiRule {
+                    condition: EnemyAiCondition::AllOf {
+                        conditions: vec![
+                            EnemyAiCondition::HpBelow { hp: 250 },
+                            EnemyAiCondition::HpBelowPct { pct: 50 },
+                            EnemyAiCondition::ChancePct { pct: 50 },
+                            EnemyAiCondition::EnemyPresent {
+                                enemy_id: "enemy.clockwork_beetle".to_string(),
+                            },
+                            EnemyAiCondition::TimesHitAtLeast { count: 2 },
+                        ],
+                    },
+                    action: EnemyAiAction::RandomChoice {
+                        choices: vec![
+                            EnemyAiAction::Attack {
+                                label: "Strike".to_string(),
+                                power_pct: 100,
+                                element: pendulum_schema::Element::Physical,
+                                target: Default::default(),
+                                inflicts_status: Vec::new(),
+                            },
+                            EnemyAiAction::Wait {
+                                label: "Wait".to_string(),
+                            },
+                        ],
+                    },
+                    cooldown_turns: 0,
+                },
+                EnemyAiRule {
+                    condition: EnemyAiCondition::OnMagicHit,
+                    action: EnemyAiAction::Wait {
+                        label: "Wait".to_string(),
+                    },
+                    cooldown_turns: 0,
+                },
+                EnemyAiRule {
+                    condition: EnemyAiCondition::OnTechHit {
+                        tech_id: "tech.ember_arc".to_string(),
+                    },
+                    action: EnemyAiAction::ModifyStats {
+                        label: "Stat Shift".to_string(),
+                        changes: vec![
+                            EnemyStatChange::Defense {
+                                op: EnemyStatOp::Set,
+                                value: 127,
+                            },
+                            EnemyStatChange::ElementAffinity {
+                                element: Element::Fire,
+                                affinity: ElementAffinity::Absorb,
+                            },
+                        ],
+                        target: Default::default(),
+                    },
+                    cooldown_turns: 0,
+                },
+                EnemyAiRule {
+                    condition: EnemyAiCondition::AliveAlliesLessThan { count: 3 },
+                    action: EnemyAiAction::ReviveAlly {
+                        label: "Restore".to_string(),
+                        hp_pct: 100,
+                        fixed_hp: None,
+                        revive_all: true,
+                    },
+                    cooldown_turns: 0,
+                },
+                EnemyAiRule {
+                    condition: EnemyAiCondition::Always,
+                    action: EnemyAiAction::Cycle {
+                        steps: vec![
+                            EnemyAiAction::Wait {
+                                label: "Wait".to_string(),
+                            },
+                            EnemyAiAction::ReviveAlly {
+                                label: "Restore One HP".to_string(),
+                                hp_pct: 1,
+                                fixed_hp: Some(1),
+                                revive_all: true,
+                            },
+                            EnemyAiAction::Flee {
+                                label: "Flee".to_string(),
+                            },
+                        ],
+                    },
+                    cooldown_turns: 0,
+                },
+            ],
+            counter_rules: vec![EnemyAiRule {
+                condition: EnemyAiCondition::OnDefeated,
+                action: EnemyAiAction::Sequence {
+                    steps: vec![EnemyAiAction::Attack {
+                        label: "Parting Shot".to_string(),
+                        power_pct: 100,
+                        element: pendulum_schema::Element::Physical,
+                        target: Default::default(),
+                        inflicts_status: Vec::new(),
+                    }],
+                    min_alive_allies: 2,
+                },
+                cooldown_turns: 0,
+            }],
+        },
+    )]);
+    fs::write(
+        dir.join("data/enemy_ai.json"),
+        serde_json::to_string_pretty(&valid_ai).unwrap(),
+    )
+    .unwrap();
+    let ok_report = validate_packs([&dir]);
+    assert!(ok_report.is_ok(), "{}", ok_report.format_human());
+
+    let invalid_ai = BTreeMap::from([(
+        "ai.broken_combo".to_string(),
+        EnemyAiDef {
+            turn_rules: vec![
+                EnemyAiRule {
+                    condition: EnemyAiCondition::ChancePct { pct: 101 },
+                    action: EnemyAiAction::RandomChoice {
+                        choices: Vec::new(),
+                    },
+                    cooldown_turns: 0,
+                },
+                EnemyAiRule {
+                    condition: EnemyAiCondition::AllOf {
+                        conditions: Vec::new(),
+                    },
+                    action: EnemyAiAction::RandomChoice {
+                        choices: vec![EnemyAiAction::ReviveMultipartPart {
+                            label: "Nested".to_string(),
+                            hp_pct: 0,
+                        }],
+                    },
+                    cooldown_turns: 0,
+                },
+                EnemyAiRule {
+                    condition: EnemyAiCondition::EnemyPresent {
+                        enemy_id: " ".to_string(),
+                    },
+                    action: EnemyAiAction::Wait {
+                        label: "Wait".to_string(),
+                    },
+                    cooldown_turns: 0,
+                },
+                EnemyAiRule {
+                    condition: EnemyAiCondition::OnTechHit {
+                        tech_id: String::new(),
+                    },
+                    action: EnemyAiAction::Wait {
+                        label: "Wait".to_string(),
+                    },
+                    cooldown_turns: 0,
+                },
+            ],
+            counter_rules: vec![
+                EnemyAiRule {
+                    condition: EnemyAiCondition::OnDefeated,
+                    action: EnemyAiAction::Sequence {
+                        steps: Vec::new(),
+                        min_alive_allies: 0,
+                    },
+                    cooldown_turns: 0,
+                },
+                EnemyAiRule {
+                    condition: EnemyAiCondition::OnDamaged,
+                    action: EnemyAiAction::ModifyStats {
+                        label: "Empty Shift".to_string(),
+                        changes: Vec::new(),
+                        target: Default::default(),
+                    },
+                    cooldown_turns: 0,
+                },
+                EnemyAiRule {
+                    condition: EnemyAiCondition::Always,
+                    action: EnemyAiAction::ReviveAlly {
+                        label: "Invalid Revive".to_string(),
+                        hp_pct: 101,
+                        fixed_hp: Some(0),
+                        revive_all: false,
+                    },
+                    cooldown_turns: 0,
+                },
+                EnemyAiRule {
+                    condition: EnemyAiCondition::Always,
+                    action: EnemyAiAction::Cycle { steps: Vec::new() },
+                    cooldown_turns: 0,
+                },
+                EnemyAiRule {
+                    condition: EnemyAiCondition::HpBelow { hp: 0 },
+                    action: EnemyAiAction::Wait {
+                        label: "Wait".to_string(),
+                    },
+                    cooldown_turns: 0,
+                },
+                EnemyAiRule {
+                    condition: EnemyAiCondition::EnemyAbsent {
+                        enemy_id: "enemy.typo".to_string(),
+                    },
+                    action: EnemyAiAction::Wait {
+                        label: "Wait".to_string(),
+                    },
+                    cooldown_turns: 0,
+                },
+                EnemyAiRule {
+                    condition: EnemyAiCondition::OnTechHit {
+                        tech_id: "tech.typo".to_string(),
+                    },
+                    action: EnemyAiAction::Wait {
+                        label: "Wait".to_string(),
+                    },
+                    cooldown_turns: 0,
+                },
+            ],
+        },
+    )]);
+    fs::write(
+        dir.join("data/enemy_ai.json"),
+        serde_json::to_string_pretty(&invalid_ai).unwrap(),
+    )
+    .unwrap();
+    let bad_report = validate_packs([&dir]);
+    assert!(!bad_report.is_ok());
+    let ai_errors: Vec<_> = bad_report
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == DiagnosticSeverity::Error && d.code == "vfs.invalid_enemy_ai")
+        .collect();
+    assert_eq!(
+        ai_errors.len(),
+        14,
+        "expected 14 vfs.invalid_enemy_ai errors (ChancePct>100, empty RandomChoice, empty AllOf, nested hp_pct=0, empty EnemyPresent, empty OnTechHit, empty Sequence, empty ModifyStats, ReviveAlly hp_pct>100 + fixed_hp=0, empty Cycle, HpBelow hp=0, missing EnemyAbsent, missing OnTechHit), got:\n{}",
+        bad_report.format_human()
+    );
 
     let _ = fs::remove_dir_all(&dir);
 }

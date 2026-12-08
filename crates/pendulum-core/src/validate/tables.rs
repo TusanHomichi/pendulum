@@ -308,9 +308,25 @@ pub(super) fn validate_enemies(
     }
 }
 
-pub(super) fn validate_enemy_ai(enemy_ai: &LoadedTable<EnemyAiDef>, diags: &mut Vec<Diagnostic>) {
+pub(super) fn validate_enemy_ai(
+    enemy_ai: &LoadedTable<EnemyAiDef>,
+    enemies: &LoadedTable<EnemyDef>,
+    techs: &LoadedTable<TechDef>,
+    diags: &mut Vec<Diagnostic>,
+) {
+    let known_enemies: Option<BTreeSet<&str>> = enemies
+        .ok
+        .then(|| enemies.entries.keys().map(String::as_str).collect());
+    let known_techs: Option<BTreeSet<&str>> = techs
+        .ok
+        .then(|| techs.entries.keys().map(String::as_str).collect());
     for (ai_id, rec) in &enemy_ai.entries {
-        for err in collect_enemy_ai_errors(ai_id, &rec.value) {
+        for err in collect_enemy_ai_errors(
+            ai_id,
+            &rec.value,
+            known_enemies.as_ref(),
+            known_techs.as_ref(),
+        ) {
             diags.push(diag_at_json_key(
                 "vfs.invalid_enemy_ai",
                 err.to_string(),
