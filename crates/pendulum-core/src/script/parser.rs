@@ -9,10 +9,13 @@ use super::stmt::{
 };
 use super::{
     ScriptChoiceOption, ScriptCondition, ScriptHandlerKind, ScriptOp, ScriptProgram, ScriptSpan,
-    SpannedHandlerTarget, SpannedOpKind, SpannedScriptOp,
+    SpannedHandlerTarget, SpannedOpKind, SpannedScriptOp, VarCompareOp,
 };
 
-const KNOWN_CONDITIONS: &[&str] = &["flag", "has_item", "in_party", "has_gold", "era"];
+const KNOWN_CONDITIONS: &[&str] = &[
+    "flag", "var", "var_cmp", "has_item", "in_party", "has_gold", "era",
+];
+const KNOWN_VAR_OPS: &[&str] = &["==", "!=", "<", ">", "<=", ">=", "&", "|"];
 
 #[derive(Debug, Default)]
 pub(crate) struct ParsedScriptOutput {
@@ -468,6 +471,20 @@ fn parse_condition(
             expect_argc(ctx, line, fn_name, &args, 1)?;
             ScriptCondition::Flag(unquote(ctx, line, args[0])?)
         }
+        "var" => {
+            expect_argc(ctx, line, fn_name, &args, 3)?;
+            let name = unquote(ctx, line, args[0])?;
+            let op = parse_var_cmp_op(ctx, line, args[1])?;
+            let value = parse_u16(ctx, line, "variable value", args[2])?;
+            ScriptCondition::Var { name, op, value }
+        }
+        "var_cmp" => {
+            expect_argc(ctx, line, fn_name, &args, 3)?;
+            let lhs = unquote(ctx, line, args[0])?;
+            let op = parse_var_cmp_op(ctx, line, args[1])?;
+            let rhs = unquote(ctx, line, args[2])?;
+            ScriptCondition::VarCmp { lhs, op, rhs }
+        }
         "has_item" => {
             expect_argc_range(ctx, line, fn_name, &args, 1, 2)?;
             let item_id = unquote(ctx, line, args[0])?;
@@ -510,7 +527,7 @@ fn parse_condition(
                 slice_span(line, fn_name),
                 line.raw,
                 format!(
-                    "unsupported `if` condition `{fn_name}`; expected `flag`, `has_item`, `in_party`, `has_gold`, or `era`"
+                    "unsupported `if` condition `{fn_name}`; expected `flag`, `var`, `var_cmp`, `has_item`, `in_party`, `has_gold`, or `era`"
                 ),
                 suggestion,
             );
@@ -518,6 +535,28 @@ fn parse_condition(
         }
     };
     Some((cond, arg_spans))
+}
+
+fn parse_var_cmp_op(
+    ctx: &mut ParserCtx<'_>,
+    line: SourceLine<'_>,
+    token: &str,
+) -> Option<VarCompareOp> {
+    let raw = unquote(ctx, line, token)?;
+    VarCompareOp::from_symbol(&raw).or_else(|| {
+        let suggestion = suggest_closest(&raw, KNOWN_VAR_OPS.iter().copied())
+            .map(|m| format!("did you mean `\"{m}\"`?"));
+        ctx.push_error(
+            "script.syntax",
+            slice_span(line, token),
+            line.raw,
+            format!(
+                "unsupported comparison operator `{raw}`; expected one of `==`, `!=`, `<`, `>`, `<=`, `>=`, `&`, `|`"
+            ),
+            suggestion,
+        );
+        None
+    })
 }
 
 fn parse_choice_block(

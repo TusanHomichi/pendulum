@@ -151,6 +151,8 @@ handler custom_slot("target_id") { ... }
 
 - `if [not] <condition> { ... } [else { ... }]`
   - `flag("flag_id")`
+  - `var("var_id", "==|!=|<|>|<=|>=|&||", value)`
+  - `var_cmp("lhs_var", "==|!=|<|>|<=|>=|&||", "rhs_var")`
   - `has_item("item_id"[, min_count])`
   - `in_party("character_id")`
   - `has_gold(amount)`
@@ -161,7 +163,7 @@ handler custom_slot("target_id") { ... }
 
 | Category | Commands |
 | --- | --- |
-| **Dialogue & Flags** | `say("dialogue_id")`, `set_flag("flag_id", true\|false)` |
+| **Dialogue, Flags & Vars** | `say("dialogue_id")`, `set_flag("flag_id", true\|false)`, `set_var("var_id", value)`, `add_var("var_id", delta)`, `sub_var("var_id", delta)`, `copy_var("dst_var", "src_var")`, `set_bits("var_id", mask)`, `clear_bits("var_id", mask)` |
 | **Inventory & Gold** | `give_item("item_id", count)`, `take_item("item_id", count)`, `give_gold(amount)`, `take_gold(amount)` |
 | **Party & Healing** | `add_party("character_id")`, `remove_party("character_id")`, `set_party_leader("character_id")`, `heal_party()` |
 | **Movement & Actors** | `move_actor("actor_id", x, y[, speed_subpx])`, `move_player(x, y[, speed_subpx])`, `face_actor("actor_id", "up\|down\|left\|right")`, `face_player("up\|down\|left\|right")`, `set_actor_visible("actor_id", true\|false)` |

@@ -281,6 +281,7 @@ impl WorldSim {
             player_y_subpx: tile_center_subpx(tile_y, tile_px),
             facing,
             flags,
+            vars: BTreeMap::new(),
             inventory,
             party,
             roster,

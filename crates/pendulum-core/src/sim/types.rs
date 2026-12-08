@@ -379,6 +379,8 @@ pub struct SaveData {
     pub player_y_subpx: i32,
     pub facing: Direction,
     pub flags: BTreeMap<String, bool>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub vars: BTreeMap<String, u16>,
     pub inventory: BTreeMap<String, u16>,
     #[serde(default)]
     pub party: Vec<String>,

@@ -9,6 +9,12 @@ pub(super) const KNOWN_COMMANDS: &[&str] = &[
     "say",
     "choice",
     "set_flag",
+    "set_var",
+    "add_var",
+    "sub_var",
+    "copy_var",
+    "set_bits",
+    "clear_bits",
     "give_item",
     "take_item",
     "give_gold",
@@ -61,6 +67,48 @@ pub(super) fn parse_statement(
             ScriptOp::SetFlag {
                 flag: unquote(ctx, line, args[0])?,
                 value: parse_bool(ctx, line, args[1])?,
+            }
+        }
+        "set_var" => {
+            expect_argc(ctx, line, name, &args, 2)?;
+            ScriptOp::SetVar {
+                name: unquote(ctx, line, args[0])?,
+                value: parse_u16(ctx, line, "variable value", args[1])?,
+            }
+        }
+        "add_var" => {
+            expect_argc(ctx, line, name, &args, 2)?;
+            ScriptOp::AddVar {
+                name: unquote(ctx, line, args[0])?,
+                delta: parse_u16(ctx, line, "variable delta", args[1])?,
+            }
+        }
+        "sub_var" => {
+            expect_argc(ctx, line, name, &args, 2)?;
+            ScriptOp::SubVar {
+                name: unquote(ctx, line, args[0])?,
+                delta: parse_u16(ctx, line, "variable delta", args[1])?,
+            }
+        }
+        "copy_var" => {
+            expect_argc(ctx, line, name, &args, 2)?;
+            ScriptOp::CopyVar {
+                dst: unquote(ctx, line, args[0])?,
+                src: unquote(ctx, line, args[1])?,
+            }
+        }
+        "set_bits" => {
+            expect_argc(ctx, line, name, &args, 2)?;
+            ScriptOp::SetBits {
+                name: unquote(ctx, line, args[0])?,
+                mask: parse_u16(ctx, line, "bit mask", args[1])?,
+            }
+        }
+        "clear_bits" => {
+            expect_argc(ctx, line, name, &args, 2)?;
+            ScriptOp::ClearBits {
+                name: unquote(ctx, line, args[0])?,
+                mask: parse_u16(ctx, line, "bit mask", args[1])?,
             }
         }
         "give_item" => {

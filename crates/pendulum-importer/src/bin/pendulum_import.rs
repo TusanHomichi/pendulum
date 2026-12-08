@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
-use pendulum_importer::{ExportOptions, RomImage, export_base_pack};
+use pendulum_importer::{ExportOptions, RomImage, audit_location_events, export_base_pack};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -25,6 +25,8 @@ enum Command {
         #[arg(long)]
         allow_unverified: bool,
     },
+    /// Report strictly numeric event-bytecode coverage and jump-alignment statistics for a ROM.
+    AuditEvents { rom: PathBuf },
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -42,6 +44,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let image = RomImage::from_file(&rom)?;
             let summary = export_base_pack(&image, &out, ExportOptions { allow_unverified })?;
             println!("{}", summary.format_report(&out));
+        }
+        Command::AuditEvents { rom } => {
+            let image = RomImage::from_file(&rom)?;
+            let summary = audit_location_events(&image)?;
+            println!("{}", summary.format_report());
         }
     }
     Ok(())

@@ -1,14 +1,20 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use pendulum_schema::{ActorSpawn, DialogueEntry, MapDef, RecordEntry, RecordTable};
+use pendulum_schema::{
+    ActorSpawn, DialogueEntry, MapDef, MapKind, MapSpawn, RecordEntry, RecordTable,
+};
 
+use crate::events_init::decompile_actor_init_setup;
+use crate::events_mem::op_len;
 use crate::events_ops::{
     ActorTarget, DecompileCtx, DecompileState, LocInfo, MAX_INLINED_CALLS_PER_HANDLER,
-    OBJ_SLOT_TABLE_BYTES, decompile_slice, fn_range, obj_slot, op_len,
+    OBJ_SLOT_TABLE_BYTES, WarpTargetInfo, decompile_slice, decompile_slice_with_stop, fn_range,
+    obj_slot,
 };
 use crate::export::ImportError;
 use crate::maps::{
     INDOOR_LOCATION_COUNT, LOCATION_STRIDE, LOCATION_TABLE_OFFSET, location_metatile_bounds,
+    location_metatile_origin,
 };
 use crate::rom::RomImage;
 use crate::text::EVENT_PTR_TABLE_OFFSET;
@@ -17,7 +23,7 @@ use crate::tilesets::decompress_snes_ptr;
 #[cfg(test)]
 use crate::campaign::OVERWORLD_MAP_COUNT;
 #[cfg(test)]
-use crate::events_ops::{rom_set_flag_name, rom_test_flag_name};
+use crate::events_mem::{rom_set_flag_name, rom_test_flag_name};
 
 /// One decompiled `.script` source file keyed by map ID.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,6 +53,7 @@ pub struct ExtractedEvents {
 #[derive(Debug, Default)]
 struct InitProbe {
     is_pc: bool,
+    pc_id: Option<usize>,
     npc_id: Option<usize>,
     enemy_id: Option<usize>,
     pos: Option<(u16, u16)>,
@@ -79,11 +86,39 @@ pub fn extract_location_events_with_context(
             })
         })
         .collect();
-    let valid_maps: BTreeSet<String> = maps.iter().map(|m| m.id.clone()).collect();
+    let mut warp_targets: BTreeMap<String, WarpTargetInfo> = BTreeMap::new();
+    for map in maps.iter() {
+        let (tx0, ty0, is_overworld) = if let Some(loc_id) = map
+            .id
+            .strip_prefix("loc_")
+            .and_then(|s| s.parse::<usize>().ok())
+            .filter(|&id| id < INDOOR_LOCATION_COUNT)
+        {
+            let rec = rom.slice(
+                LOCATION_TABLE_OFFSET + loc_id * LOCATION_STRIDE,
+                LOCATION_STRIDE,
+            )?;
+            let (ox, oy) = location_metatile_origin(rec);
+            (ox, oy, false)
+        } else {
+            (0, 0, map.kind == MapKind::Overworld)
+        };
+        warp_targets.insert(
+            map.id.clone(),
+            WarpTargetInfo {
+                width: map.width,
+                height: map.height,
+                tx0,
+                ty0,
+                is_overworld,
+            },
+        );
+    }
 
     let mut ev_cache: BTreeMap<usize, Option<Vec<u8>>> = BTreeMap::new();
     let mut npc_indices = BTreeSet::new();
     let mut referenced_flags = BTreeSet::new();
+    let mut extra_spawns: BTreeMap<String, BTreeMap<String, MapSpawn>> = BTreeMap::new();
     let mut scripts = Vec::new();
     let mut actor_spawns = 0usize;
 
@@ -143,7 +178,9 @@ pub fn extract_location_events_with_context(
 
         let mut probes: Vec<Option<InitProbe>> = Vec::with_capacity(n_objs);
         let mut pc_objs = BTreeSet::new();
+        let mut pc_obj_by_char = BTreeMap::new();
         let mut guaranteed_actors = BTreeSet::new();
+        let mut map_enemies = Vec::new();
         for obj_idx in 0..n_objs {
             let f_init = obj_slot(ev, obj_idx, 0);
             let probe = fn_range(ev, &fn_starts, f_init)
@@ -151,155 +188,238 @@ pub fn extract_location_events_with_context(
             if let Some(p) = &probe {
                 if p.is_pc {
                     pc_objs.insert(obj_idx);
-                } else if p.pos.is_some() && (p.npc_id.is_some() || p.enemy_id.is_some()) {
-                    guaranteed_actors.insert(obj_idx);
+                    if let Some(pc_id) = p.pc_id {
+                        pc_obj_by_char.entry(pc_id).or_insert(obj_idx);
+                    }
+                } else {
+                    if let Some(eid) = p.enemy_id {
+                        let enemy_id = format!("enemy_{eid:03}");
+                        if context
+                            .valid_enemies
+                            .is_none_or(|valid| valid.contains(&enemy_id))
+                            && !map_enemies.contains(&enemy_id)
+                        {
+                            map_enemies.push(enemy_id);
+                        }
+                    }
+                    if p.pos.is_some() && (p.npc_id.is_some() || p.enemy_id.is_some()) {
+                        guaranteed_actors.insert(obj_idx);
+                    }
                 }
             }
             probes.push(probe);
         }
 
-        let ctx = DecompileCtx {
+        let mut handler_blocks: BTreeMap<(&'static str, String), Vec<String>> = BTreeMap::new();
+        let mut spawned_obj_indices: Vec<(usize, String)> = Vec::new();
+
+        {
+            let ctx = DecompileCtx {
+                map_id: &map.id,
+                ev,
+                bounds,
+                n_objs,
+                fn_starts: &fn_starts,
+                pc_objs: &pc_objs,
+                pc_obj_by_char: &pc_obj_by_char,
+                guaranteed_actors: &guaranteed_actors,
+                map_enemies: &map_enemies,
+                valid_dialogue: &valid_dialogue,
+                warp_targets: &warp_targets,
+                valid_items: context.valid_items,
+                valid_shops: context.valid_shops,
+                valid_enemies: context.valid_enemies,
+                valid_characters: context.valid_characters,
+            };
+
+            // Objects `0..n_objs`: NPCs, enemies, and interactive trigger zones.
+            for (obj_idx, probe_opt) in probes.iter().enumerate() {
+                let Some(probe) = probe_opt else {
+                    continue;
+                };
+                if probe.is_pc {
+                    continue;
+                }
+                let Some((tile_x, tile_y)) = probe.pos else {
+                    continue;
+                };
+
+                let f_init = obj_slot(ev, obj_idx, 0);
+                let f_act = obj_slot(ev, obj_idx, 1);
+                let f_touch = obj_slot(ev, obj_idx, 2);
+
+                let actor_id = format!("obj_{obj_idx:02}");
+                let actor_enemy = probe.enemy_id.map(|eid| format!("enemy_{eid:03}"));
+                let mut act_body = Vec::new();
+                if f_act != f_init
+                    && let Some((a_start, a_end)) = fn_range(ev, &fn_starts, f_act)
+                {
+                    let mut remaining_calls = MAX_INLINED_CALLS_PER_HANDLER;
+                    let mut call_stack = BTreeSet::from([(obj_idx, a_start)]);
+                    let mut act_state = DecompileState {
+                        root_obj_idx: Some(obj_idx),
+                        actor_target: ActorTarget::Actor(&actor_id),
+                        str_table: default_str_table,
+                        indent_depth: 0,
+                        branch_depth: 0,
+                        call_depth: 0,
+                        remaining_calls: &mut remaining_calls,
+                        call_stack: &mut call_stack,
+                        referenced_flags: &mut referenced_flags,
+                        extra_spawns: &mut extra_spawns,
+                        current_actor_enemy: actor_enemy.as_deref(),
+                    };
+                    act_body = decompile_slice(&ctx, a_start, a_end, &mut act_state);
+                }
+
+                let mut touch_body = Vec::new();
+                if f_touch != f_init
+                    && let Some((t_start, t_end)) = fn_range(ev, &fn_starts, f_touch)
+                {
+                    let mut remaining_calls = MAX_INLINED_CALLS_PER_HANDLER;
+                    let mut call_stack = BTreeSet::from([(obj_idx, t_start)]);
+                    let mut touch_state = DecompileState {
+                        root_obj_idx: Some(obj_idx),
+                        actor_target: ActorTarget::Actor(&actor_id),
+                        str_table: default_str_table,
+                        indent_depth: 0,
+                        branch_depth: 0,
+                        call_depth: 0,
+                        remaining_calls: &mut remaining_calls,
+                        call_stack: &mut call_stack,
+                        referenced_flags: &mut referenced_flags,
+                        extra_spawns: &mut extra_spawns,
+                        current_actor_enemy: actor_enemy.as_deref(),
+                    };
+                    touch_body = decompile_slice(&ctx, t_start, t_end, &mut touch_state);
+                }
+
+                let spawn = if let Some(npc_id) = probe.npc_id {
+                    npc_indices.insert(npc_id);
+                    ActorSpawn {
+                        id: actor_id.clone(),
+                        name: format!("NPC {npc_id:03}"),
+                        sprite: format!("npc_{npc_id:03}"),
+                        tile_x,
+                        tile_y,
+                        solid: probe.solid.unwrap_or(true),
+                        tint: [235, 195, 95, 255],
+                    }
+                } else if let Some(enemy_id) = probe.enemy_id {
+                    ActorSpawn {
+                        id: actor_id.clone(),
+                        name: format!("Enemy {enemy_id:03}"),
+                        sprite: format!("enemy_{enemy_id:03}"),
+                        tile_x,
+                        tile_y,
+                        solid: probe.solid.unwrap_or(true),
+                        tint: [225, 115, 110, 255],
+                    }
+                } else if !act_body.is_empty() || !touch_body.is_empty() {
+                    ActorSpawn {
+                        id: actor_id.clone(),
+                        name: format!("Trigger {obj_idx:02}"),
+                        sprite: "trigger".to_string(),
+                        tile_x,
+                        tile_y,
+                        solid: false,
+                        tint: [120, 210, 250, 120],
+                    }
+                } else {
+                    continue;
+                };
+
+                map.actors.push(spawn);
+                actor_spawns += 1;
+                spawned_obj_indices.push((obj_idx, actor_id.clone()));
+
+                if !act_body.is_empty() {
+                    handler_blocks.insert(("activate", actor_id.clone()), act_body);
+                }
+                if !touch_body.is_empty() {
+                    handler_blocks.insert(("touch", actor_id), touch_body);
+                }
+            }
+        }
+
+        // Now that all spawned actors (including trigger zones) are finalized, include them in
+        // `guaranteed_actors` for `init("<map_id>")` so conditional init & `obj_00` can target them.
+        for &(obj_idx, _) in &spawned_obj_indices {
+            guaranteed_actors.insert(obj_idx);
+        }
+
+        let init_ctx = DecompileCtx {
+            map_id: &map.id,
             ev,
             bounds,
             n_objs,
             fn_starts: &fn_starts,
             pc_objs: &pc_objs,
+            pc_obj_by_char: &pc_obj_by_char,
             guaranteed_actors: &guaranteed_actors,
+            map_enemies: &map_enemies,
             valid_dialogue: &valid_dialogue,
-            valid_maps: &valid_maps,
+            warp_targets: &warp_targets,
             valid_items: context.valid_items,
             valid_shops: context.valid_shops,
             valid_enemies: context.valid_enemies,
             valid_characters: context.valid_characters,
         };
 
-        let mut handler_blocks: BTreeMap<(&'static str, String), Vec<String>> = BTreeMap::new();
+        let mut init_body = Vec::new();
+        for (obj_idx, actor_id) in &spawned_obj_indices {
+            if *obj_idx == 0 {
+                continue;
+            }
+            let f_init = obj_slot(ev, *obj_idx, 0);
+            if let Some((i_start, i_end)) = fn_range(ev, &fn_starts, f_init) {
+                init_body.extend(decompile_actor_init_setup(
+                    &init_ctx,
+                    *obj_idx,
+                    actor_id,
+                    i_start,
+                    i_end,
+                    &mut referenced_flags,
+                ));
+            }
+        }
 
-        // Map controller init handler (`obj_00`, slot `0`): safe music / string-table setup only.
+        // Map controller init handler (`obj_00`, slot `0`): full startup setup + story-gated post-init cutscene.
         if let Some((start, end)) = fn_range(ev, &fn_starts, obj_slot(ev, 0, 0)) {
-            let mut init_calls_left = 0usize;
-            let mut init_call_stack = BTreeSet::new();
+            let mut init_calls_left = MAX_INLINED_CALLS_PER_HANDLER;
+            let mut init_call_stack = BTreeSet::from([(0, start)]);
             let mut init_state = DecompileState {
-                root_obj_idx: 0,
+                root_obj_idx: None,
                 actor_target: ActorTarget::None,
                 str_table: default_str_table,
-                is_init_only: true,
                 indent_depth: 0,
                 branch_depth: 0,
                 call_depth: 0,
                 remaining_calls: &mut init_calls_left,
                 call_stack: &mut init_call_stack,
                 referenced_flags: &mut referenced_flags,
+                extra_spawns: &mut extra_spawns,
+                current_actor_enemy: None,
             };
-            let body = decompile_slice(&ctx, start, end, &mut init_state);
-            if !body.is_empty() {
-                handler_blocks.insert(("init", map.id.clone()), body);
+            let (pre_lines, stop_pos) =
+                decompile_slice_with_stop(&init_ctx, start, end, &mut init_state);
+            init_body.extend(pre_lines);
+
+            if stop_pos < end && ev[stop_pos] == 0x00 {
+                let mut post_start = stop_pos + 1;
+                while post_start < end && ev[post_start] == 0x00 {
+                    post_start += 1;
+                }
+                if post_start < end && matches!(ev[post_start], 0x18 | 0x16) {
+                    let (post_lines, _) =
+                        decompile_slice_with_stop(&init_ctx, post_start, end, &mut init_state);
+                    init_body.extend(post_lines);
+                }
             }
         }
 
-        // Objects `0..n_objs`: NPCs, enemies, and interactive trigger zones.
-        for (obj_idx, probe_opt) in probes.iter().enumerate() {
-            let Some(probe) = probe_opt else {
-                continue;
-            };
-            if probe.is_pc {
-                continue;
-            }
-            let Some((tile_x, tile_y)) = probe.pos else {
-                continue;
-            };
-
-            let f_init = obj_slot(ev, obj_idx, 0);
-            let f_act = obj_slot(ev, obj_idx, 1);
-            let f_touch = obj_slot(ev, obj_idx, 2);
-
-            let actor_id = format!("obj_{obj_idx:02}");
-            let mut act_body = Vec::new();
-            if f_act != f_init
-                && let Some((a_start, a_end)) = fn_range(ev, &fn_starts, f_act)
-            {
-                let mut remaining_calls = MAX_INLINED_CALLS_PER_HANDLER;
-                let mut call_stack = BTreeSet::from([(obj_idx, a_start)]);
-                let mut act_state = DecompileState {
-                    root_obj_idx: obj_idx,
-                    actor_target: ActorTarget::Actor(&actor_id),
-                    str_table: default_str_table,
-                    is_init_only: false,
-                    indent_depth: 0,
-                    branch_depth: 0,
-                    call_depth: 0,
-                    remaining_calls: &mut remaining_calls,
-                    call_stack: &mut call_stack,
-                    referenced_flags: &mut referenced_flags,
-                };
-                act_body = decompile_slice(&ctx, a_start, a_end, &mut act_state);
-            }
-
-            let mut touch_body = Vec::new();
-            if f_touch != f_init
-                && let Some((t_start, t_end)) = fn_range(ev, &fn_starts, f_touch)
-            {
-                let mut remaining_calls = MAX_INLINED_CALLS_PER_HANDLER;
-                let mut call_stack = BTreeSet::from([(obj_idx, t_start)]);
-                let mut touch_state = DecompileState {
-                    root_obj_idx: obj_idx,
-                    actor_target: ActorTarget::Actor(&actor_id),
-                    str_table: default_str_table,
-                    is_init_only: false,
-                    indent_depth: 0,
-                    branch_depth: 0,
-                    call_depth: 0,
-                    remaining_calls: &mut remaining_calls,
-                    call_stack: &mut call_stack,
-                    referenced_flags: &mut referenced_flags,
-                };
-                touch_body = decompile_slice(&ctx, t_start, t_end, &mut touch_state);
-            }
-
-            let spawn = if let Some(npc_id) = probe.npc_id {
-                npc_indices.insert(npc_id);
-                ActorSpawn {
-                    id: actor_id.clone(),
-                    name: format!("NPC {npc_id:03}"),
-                    sprite: format!("npc_{npc_id:03}"),
-                    tile_x,
-                    tile_y,
-                    solid: probe.solid.unwrap_or(true),
-                    tint: [235, 195, 95, 255],
-                }
-            } else if let Some(enemy_id) = probe.enemy_id {
-                ActorSpawn {
-                    id: actor_id.clone(),
-                    name: format!("Enemy {enemy_id:03}"),
-                    sprite: format!("enemy_{enemy_id:03}"),
-                    tile_x,
-                    tile_y,
-                    solid: probe.solid.unwrap_or(true),
-                    tint: [225, 115, 110, 255],
-                }
-            } else if !act_body.is_empty() || !touch_body.is_empty() {
-                ActorSpawn {
-                    id: actor_id.clone(),
-                    name: format!("Trigger {obj_idx:02}"),
-                    sprite: "trigger".to_string(),
-                    tile_x,
-                    tile_y,
-                    solid: false,
-                    tint: [120, 210, 250, 120],
-                }
-            } else {
-                continue;
-            };
-
-            map.actors.push(spawn);
-            actor_spawns += 1;
-
-            if !act_body.is_empty() {
-                handler_blocks.insert(("activate", actor_id.clone()), act_body);
-            }
-            if !touch_body.is_empty() {
-                handler_blocks.insert(("touch", actor_id), touch_body);
-            }
+        if !init_body.is_empty() {
+            handler_blocks.insert(("init", map.id.clone()), init_body);
         }
 
         if !handler_blocks.is_empty() {
@@ -312,6 +432,16 @@ pub fn extract_location_events_with_context(
         }
     }
 
+    for map in maps.iter_mut() {
+        if let Some(new_spawns) = extra_spawns.remove(&map.id) {
+            for (sid, spawn) in new_spawns {
+                if !map.spawns.iter().any(|existing| existing.id == sid) {
+                    map.spawns.push(spawn);
+                }
+            }
+        }
+    }
+
     Ok(ExtractedEvents {
         scripts,
         npc_indices: npc_indices.into_iter().collect(),
@@ -320,7 +450,7 @@ pub fn extract_location_events_with_context(
     })
 }
 
-fn collect_fn_starts(ev: &[u8], n_objs: usize) -> Vec<usize> {
+pub(crate) fn collect_fn_starts(ev: &[u8], n_objs: usize) -> Vec<usize> {
     let base = 1 + n_objs * OBJ_SLOT_TABLE_BYTES;
     let mut set = BTreeSet::new();
     for obj in 0..n_objs {
@@ -377,8 +507,46 @@ fn probe_object_init(ev: &[u8], start: usize, end: usize, bounds: LocInfo) -> In
         let op = ev[pos];
         let ln = op_len(ev, pos, end).min(end - pos).max(1);
         match op {
-            0x57 | 0x5C | 0x62 | 0x68 | 0x6A | 0x6C | 0x6D | 0x80 => {
+            0x57 => {
                 probe.is_pc = true;
+                probe.pc_id = Some(0);
+                break;
+            }
+            0x5C => {
+                probe.is_pc = true;
+                probe.pc_id = Some(1);
+                break;
+            }
+            0x62 => {
+                probe.is_pc = true;
+                probe.pc_id = Some(2);
+                break;
+            }
+            0x68 => {
+                probe.is_pc = true;
+                probe.pc_id = Some(3);
+                break;
+            }
+            0x6A => {
+                probe.is_pc = true;
+                probe.pc_id = Some(4);
+                break;
+            }
+            0x6C => {
+                probe.is_pc = true;
+                probe.pc_id = Some(5);
+                break;
+            }
+            0x6D => {
+                probe.is_pc = true;
+                probe.pc_id = Some(6);
+                break;
+            }
+            0x80 => {
+                probe.is_pc = true;
+                if ln >= 2 && ev[pos + 1] < 7 {
+                    probe.pc_id = Some(usize::from(ev[pos + 1]));
+                }
                 break;
             }
             0x82 if ln >= 2 && probe.npc_id.is_none() => {
@@ -626,7 +794,15 @@ mod tests {
         assert!(
             extracted.scripts[0]
                 .source
-                .contains("warp(\"loc_001\", \"default\")")
+                .contains("warp(\"loc_001\", \"ev_4_4_up\")"),
+            "{}",
+            extracted.scripts[0].source
+        );
+        assert!(
+            maps[1]
+                .spawns
+                .iter()
+                .any(|s| s.id == "ev_4_4_up" && (s.tile_x, s.tile_y) == (4, 4) && s.facing == "up")
         );
         assert!(extracted.scripts[0].source.contains("else {"));
     }
@@ -882,7 +1058,7 @@ mod tests {
         let loc1 = LOCATION_TABLE_OFFSET + LOCATION_STRIDE;
         rom_bytes[loc1 + 8..loc1 + 10].copy_from_slice(&1u16.to_le_bytes());
 
-        let n_objs = 2u8;
+        let n_objs = 3u8;
         let code_base = 1 + usize::from(n_objs) * OBJ_SLOT_TABLE_BYTES;
         let mut ev = vec![0u8; code_base];
         ev[0] = n_objs;
@@ -908,17 +1084,23 @@ mod tests {
             0xC8, 0x02, // open_shop("shop_02") (present in valid_shops -> kept)
             0xC8, 0x09, // open_shop("shop_09") (missing from valid_shops -> skipped)
             0xD3, 0x00, // set_party_leader("pc_0")
-            0xD8, 0x04, 0x01, // start_battle("enc_04_01", "enemy_004")
-            0xD8, 0x63, 0x00, // enemy_099 missing -> skipped
+            0xD8, 0x04, 0x20, // start_battle using map enemy actor (enemy_004)
             0x97, 3, 4, // move_player(6, 8)
             0xA7, 0x01, // face_player("down")
             0xE6, 0, 0, 0, 0, // camera_reset(30)
             0xB5, 18, // wait(18)
-            0x15, 0x40, 0x04, 0x86, 0x04, // if not flag("rom_7f0140_b2")
+            0x16, 0x40, 0x00, 0x80, 0x04, // if var("rom_7f0140", "==", 0)
             0xCD, 0x0A, 0x00, // give_gold(10)
-            0xDC, 0x01, 0x00, 0x00, 0x00, // portal_effect(45) + warp("loc_001", "default")
+            0x15, 0x04, 0x06, 0x00, 0x04, // if var_cmp("rom_7f02_04", "==", "rom_7f02_06")
+            0xCD, 0x14, 0x00, // give_gold(20)
+            0xDC, 0x01, 0x02, 0x02,
+            0x03, // portal_effect(45) + warp("loc_001", "ev_4_6_down")
             0x00,
         ]);
+
+        // obj_02: spawned enemy_004 on loc_000 (supplied to 0xD8 map battle).
+        let o2_init = ev.len();
+        ev.extend_from_slice(&[0x83, 0x04, 0x00, 0x8B, 4, 4, 0x00]);
 
         set_slot(&mut ev, 0, 0, o0_init);
         for slot in 1..16 {
@@ -928,6 +1110,9 @@ mod tests {
         set_slot(&mut ev, 1, 1, o1_act);
         for slot in 2..16 {
             set_slot(&mut ev, 1, slot, o1_init);
+        }
+        for slot in 0..16 {
+            set_slot(&mut ev, 2, slot, o2_init);
         }
 
         let lz = wrap_lzss_literals(&ev);
@@ -962,18 +1147,23 @@ mod tests {
         assert!(!src.contains("shop_09"), "{src}");
         assert!(src.contains("set_party_leader(\"pc_0\")"), "{src}");
         assert!(
-            src.contains("start_battle(\"enc_04_01\", \"enemy_004\")"),
+            src.contains("start_battle(\"enc_loc_000_04_20\", \"enemy_004\")"),
             "{src}"
         );
-        assert!(!src.contains("enemy_099"), "{src}");
         assert!(src.contains("move_player(6, 8)"), "{src}");
         assert!(src.contains("face_player(\"down\")"), "{src}");
         assert!(src.contains("camera_reset(30)"), "{src}");
         assert!(src.contains("wait(18)"), "{src}");
-        assert!(src.contains("if not flag(\"rom_7f0140_b2\") {"), "{src}");
+        assert!(src.contains("if var(\"rom_7f0140\", \"==\", 0) {"), "{src}");
+        assert!(
+            src.contains("if var_cmp(\"rom_7f02_04\", \"==\", \"rom_7f02_06\") {"),
+            "{src}"
+        );
         assert!(src.contains("portal_effect(45)"), "{src}");
-        assert!(src.contains("warp(\"loc_001\", \"default\")"), "{src}");
-        assert!(extracted.referenced_flags.contains("rom_7f0140_b2"));
+        assert!(src.contains("warp(\"loc_001\", \"ev_4_6_down\")"), "{src}");
+        assert!(maps[1].spawns.iter().any(|s| s.id == "ev_4_6_down"
+            && (s.tile_x, s.tile_y) == (4, 6)
+            && s.facing == "down"));
         ScriptProgram::parse(src).expect("extended decompiled script parses via core");
     }
 
@@ -1012,9 +1202,15 @@ mod tests {
             // Unsupported party pc_5 condition (then=700g).
             0xD2, 0x05, 0x04, // rel_target=4 -> target=pos+6
             0xCD, 0xBC, 0x02, // give_gold(700)
-            // Unsupported multi-bit mask flag condition (then=800g).
+            // Supported multi-bit mask condition (then=800g) MUST decode via var().
             0x16, 0x40, 0x03, 0x86, 0x04, // rel_target=4 -> target=pos+8
             0xCD, 0x20, 0x03, // give_gold(800)
+            // Unsupported 0x1A condition (then=900g) MUST skip body cleanly.
+            0x1A, 0x01, 0x04, // rel_target=4 -> target=pos+6
+            0xCD, 0x84, 0x03, // give_gold(900)
+            // Unsupported invalid compare operator nibble (then=950g) MUST skip body cleanly.
+            0x16, 0x40, 0x01, 0x0F, 0x04, // invalid cmp op 0x0F -> skip
+            0xCD, 0xB6, 0x03, // give_gold(950)
             // Unconditional tail that MUST still decompile.
             0xCD, 0x19, 0x00, // give_gold(25)
             0x00,
@@ -1051,10 +1247,13 @@ mod tests {
                 .expect("extract events");
         let src = &extracted.scripts[0].source;
         assert!(src.contains("give_gold(25)"), "{src}");
+        assert!(src.contains("if var(\"rom_7f0140\", \"&\", 3) {"), "{src}");
+        assert!(src.contains("give_gold(800)"), "{src}");
         assert!(!src.contains("give_gold(500)"), "{src}");
         assert!(!src.contains("give_gold(600)"), "{src}");
         assert!(!src.contains("give_gold(700)"), "{src}");
-        assert!(!src.contains("give_gold(800)"), "{src}");
+        assert!(!src.contains("give_gold(900)"), "{src}");
+        assert!(!src.contains("give_gold(950)"), "{src}");
         ScriptProgram::parse(src).expect("filtered decompiled script parses via core");
     }
 
@@ -1234,10 +1433,9 @@ mod tests {
             .copy_from_slice(&[0x00, 0x00, 0xF7]);
         let rom = RomImage::from_bytes(rom_bytes).expect("synthetic rom");
 
-        let mut maps = vec![
-            make_empty_map("loc_000", 16, 16),
-            make_empty_map("ow_00", 192, 128),
-        ];
+        let mut ow_map = make_empty_map("ow_00", 192, 128);
+        ow_map.kind = MapKind::Overworld;
+        let mut maps = vec![make_empty_map("loc_000", 16, 16), ow_map];
         let extracted =
             extract_location_events(&rom, &mut maps, &BTreeMap::new()).expect("extract events");
 
@@ -1245,7 +1443,13 @@ mod tests {
         assert_eq!((maps[0].actors[0].tile_x, maps[0].actors[0].tile_y), (4, 2));
         let src = &extracted.scripts[0].source;
         assert!(src.contains("move_actor(\"obj_01\", 8, 6)"), "{src}");
-        assert!(src.contains("warp(\"ow_00\", \"default\")"), "{src}");
+        assert!(src.contains("warp(\"ow_00\", \"ev_4_4_up\")"), "{src}");
+        assert!(
+            maps[1]
+                .spawns
+                .iter()
+                .any(|s| s.id == "ev_4_4_up" && (s.tile_x, s.tile_y) == (4, 4) && s.facing == "up")
+        );
         if OVERWORLD_MAP_COUNT > 0 {
             ScriptProgram::parse(src).expect("uncropped script parses");
         }
@@ -1468,5 +1672,401 @@ mod tests {
         assert!(!src.contains("65535"), "{src}");
         assert!(extracted.referenced_flags.contains("rom_7f0020_b2"));
         ScriptProgram::parse(src).expect("inlined cross-object script parses cleanly");
+    }
+
+    #[test]
+    fn decompiles_storyline_and_memory_opcodes_and_runs_in_world_sim() {
+        use pendulum_core::{GameDatabase, InputFrame, WorldSim};
+        use pendulum_schema::{CharacterDef, CharacterStats};
+
+        let mut rom_bytes = vec![0u8; HIROM_4MB_SIZE];
+        let loc0 = LOCATION_TABLE_OFFSET;
+        rom_bytes[loc0 + 8..loc0 + 10].copy_from_slice(&0u16.to_le_bytes());
+        rom_bytes[loc0 + 10..loc0 + 14].copy_from_slice(&[0, 0, 7, 7]);
+
+        let n_objs = 2u8;
+        let code_base = 1 + usize::from(n_objs) * OBJ_SLOT_TABLE_BYTES;
+        let mut ev = vec![0u8; code_base];
+        ev[0] = n_objs;
+
+        let set_slot = |ev_buf: &mut [u8], obj: usize, slot: usize, abs_idx: usize| {
+            let rel = (abs_idx - 1) as u16;
+            let off = 1 + obj * OBJ_SLOT_TABLE_BYTES + slot * 2;
+            ev_buf[off..off + 2].copy_from_slice(&rel.to_le_bytes());
+        };
+
+        let o0_init = ev.len();
+        ev.extend_from_slice(&[0xB8, 0x00, 0x00, 0xF8, 0x00]);
+        let o0_idle = ev.len();
+        ev.push(0x00);
+
+        let o1_init = ev.len();
+        ev.extend_from_slice(&[0x82, 0x03, 0x8B, 2, 1, 0x00]); // tile (4, 2)
+        let o1_act = ev.len();
+        // When storyline < 10:
+        //   set storyline = 10 (0x5A 0x0A)
+        //   set local 0x04 = 5 (0x4F 0x05 0x04)
+        //   add local 0x04 += 2 (0x5B 0x02 0x04) -> 7
+        //   inc local 0x04 (0x71 0x04) -> 8
+        //   dec local 0x04 (0x73 0x04) -> 7
+        //   set_bits local 0x06 |= bit 0 + bit 2 (0x63 0x00 0x06, 0x63 0x02 0x06 -> 5)
+        //   clear_bits local 0x06 &= !bit 0 (0x64 0x00 0x06 -> 4)
+        //   copy local 0x04 -> global 0x7F0040 (0x58 0x04 0x40 0x00) -> sets bits 0,1,2 on rom_7f0040!
+        //   set global 0x7F0050 = 18 (0x56 0x12 0x50 0x00)
+        //   24-bit global set: 0x4A 0x51 0x01 0x7F 0x09 -> rom_7f0151 = 9
+        //   set local 0x08 = 1 (0x75 0x08), reset local 0x0A = 0 (0x77 0x0A)
+        //   give_gold(100)
+        // Else (on second activation, storyline >= 10):
+        //   if local 0x04 == 7 (0x12 0x04 0x07 0x00 rel) -> give_gold(250)
+        let then_body: Vec<u8> = vec![
+            0x5A, 0x0A, // set_var("rom_7f0000", 10)
+            0x4F, 0x05, 0x04, // set_var("rom_7f02_04", 5)
+            0x5B, 0x02, 0x04, // add_var("rom_7f02_04", 2) -> 7
+            0x71, 0x04, // add_var("rom_7f02_04", 1) -> 8
+            0x73, 0x04, // sub_var("rom_7f02_04", 1) -> 7
+            0x63, 0x00, 0x06, // set_bits("rom_7f02_06", 1)
+            0x63, 0x02, 0x06, // set_bits("rom_7f02_06", 4) -> 5
+            0x64, 0x00, 0x06, // clear_bits("rom_7f02_06", 1) -> 4
+            0x58, 0x04, 0x40, 0x00, // copy_var("rom_7f0040", "rom_7f02_04")
+            0x56, 0x12, 0x50, 0x00, // set_var("rom_7f0050", 18)
+            0x4A, 0x51, 0x01, 0x7F, 0x09, // set_var("rom_7f0151", 9)
+            0x75, 0x08, // set_var("rom_7f02_08", 1)
+            0x77, 0x0A, // set_var("rom_7f02_0a", 0)
+            0xCD, 0x64, 0x00, // give_gold(100)
+        ];
+        let else_body: Vec<u8> = vec![
+            0x12, 0x04, 0x07, 0x00, 0x04, // if var("rom_7f02_04", "==", 7)
+            0xCD, 0xFA, 0x00, // give_gold(250)
+        ];
+        ev.extend_from_slice(&[0x18, 0x0A, (1 + then_body.len() + 2) as u8]);
+        ev.extend_from_slice(&then_body);
+        ev.extend_from_slice(&[0x10, (1 + else_body.len()) as u8]);
+        ev.extend_from_slice(&else_body);
+        ev.push(0x00);
+
+        set_slot(&mut ev, 0, 0, o0_init);
+        for slot in 1..16 {
+            set_slot(&mut ev, 0, slot, o0_idle);
+        }
+        set_slot(&mut ev, 1, 0, o1_init);
+        set_slot(&mut ev, 1, 1, o1_act);
+        for slot in 2..16 {
+            set_slot(&mut ev, 1, slot, o1_init);
+        }
+
+        let lz = wrap_lzss_literals(&ev);
+        rom_bytes[0x37_0000..0x37_0000 + lz.len()].copy_from_slice(&lz);
+        rom_bytes[EVENT_PTR_TABLE_OFFSET..EVENT_PTR_TABLE_OFFSET + 3]
+            .copy_from_slice(&[0x00, 0x00, 0xF7]);
+        let rom = RomImage::from_bytes(rom_bytes).expect("synthetic rom");
+
+        let mut maps = vec![make_empty_map("loc_000", 16, 16)];
+        let extracted =
+            extract_location_events(&rom, &mut maps, &BTreeMap::new()).expect("extract events");
+        let src = &extracted.scripts[0].source;
+        assert!(src.contains("if var(\"rom_7f0000\", \"<\", 10) {"), "{src}");
+        assert!(src.contains("set_var(\"rom_7f0000\", 10)"), "{src}");
+        assert!(
+            src.contains("copy_var(\"rom_7f0040\", \"rom_7f02_04\")"),
+            "{src}"
+        );
+        assert!(src.contains("set_var(\"rom_7f0151\", 9)"), "{src}");
+
+        let prog = ScriptProgram::parse(src).expect("memory script parses");
+        let mut characters = BTreeMap::new();
+        characters.insert(
+            "pc_0".to_string(),
+            CharacterDef {
+                name: "Lead".to_string(),
+                sprite: "pc_0".to_string(),
+                level: 1,
+                base_stats: CharacterStats {
+                    hp: 50,
+                    mp: 10,
+                    power: 8,
+                    speed: 8,
+                    magic: 5,
+                    defense: 5,
+                    magic_defense: 5,
+                },
+                starting_techs: Vec::new(),
+                learnable_techs: Vec::new(),
+                starting_equipment: Vec::new(),
+            },
+        );
+        let mut scripts = BTreeMap::new();
+        scripts.insert("loc_000".to_string(), prog);
+        let mut map_map = BTreeMap::new();
+        for m in maps {
+            map_map.insert(m.id.clone(), m);
+        }
+        let db = GameDatabase {
+            pack_ids: vec!["synthetic".to_string()],
+            entry_map: "loc_000".to_string(),
+            entry_spawn: Some("default".to_string()),
+            characters,
+            enemies: BTreeMap::new(),
+            enemy_ai: BTreeMap::new(),
+            techs: BTreeMap::new(),
+            items: BTreeMap::new(),
+            shops: BTreeMap::new(),
+            eras: BTreeMap::new(),
+            minigames: BTreeMap::new(),
+            endings: BTreeMap::new(),
+            flags: BTreeMap::new(),
+            dialogue: BTreeMap::new(),
+            maps: map_map,
+            scripts,
+            palettes: BTreeMap::new(),
+            sprite_anims: BTreeMap::new(),
+        };
+
+        let mut sim = WorldSim::new(db).expect("boot memory sim");
+        for _ in 0..8 {
+            sim.tick(InputFrame {
+                move_x: 1,
+                ..InputFrame::default()
+            });
+        }
+        // First activation: storyline < 10 -> advances storyline, computes vars, adds 100g.
+        sim.tick(InputFrame {
+            confirm_pressed: true,
+            ..InputFrame::default()
+        });
+        assert_eq!(sim.var("rom_7f0000"), 10);
+        assert_eq!(sim.var("rom_7f02_04"), 7);
+        assert_eq!(sim.var("rom_7f02_06"), 4);
+        assert_eq!(sim.var("rom_7f0040"), 7);
+        assert_eq!(sim.var("rom_7f0050"), 18);
+        assert_eq!(sim.var("rom_7f0151"), 9);
+        assert_eq!(sim.var("rom_7f02_08"), 1);
+        assert_eq!(sim.var("rom_7f02_0a"), 0);
+        assert!(sim.flag("rom_7f0040_b0"));
+        assert!(sim.flag("rom_7f0040_b1"));
+        assert!(sim.flag("rom_7f0040_b2"));
+        assert!(!sim.flag("rom_7f0040_b3"));
+        assert_eq!(sim.gold(), 100);
+
+        // Second activation: storyline == 10 (>= 10) -> takes else branch and checks local == 7 (+250g).
+        sim.tick(InputFrame {
+            confirm_pressed: true,
+            ..InputFrame::default()
+        });
+        assert_eq!(sim.gold(), 350);
+    }
+
+    #[test]
+    fn decompiles_conditional_actor_init_obj00_cutscene_and_pc_subroutines_in_world_sim() {
+        use pendulum_core::{Direction, GameDatabase, InputFrame, WorldSim};
+        use pendulum_schema::{CharacterDef, CharacterStats};
+
+        let mut rom_bytes = vec![0u8; HIROM_4MB_SIZE];
+        let loc0 = LOCATION_TABLE_OFFSET;
+        rom_bytes[loc0 + 8..loc0 + 10].copy_from_slice(&0u16.to_le_bytes());
+        rom_bytes[loc0 + 10..loc0 + 14].copy_from_slice(&[0, 0, 7, 7]);
+
+        // Objects:
+        // obj_00: map init (pre-0x00 play_music + post-0x00 storyline-gated cutscene calling PC slot 3 + 0xD9 move_player + advance storyline)
+        // obj_01: PC 0 (0x57) with slot 3 subroutine (0xE8 sfx + 0x1D face right)
+        // obj_02: NPC 3 with early-return guard `if storyline < 16 { return }` before spawning at (5, 2)
+        // obj_03: NPC 4 at (2, 1) facing left (`0x1B`), conditionally removed via `0x0A` when flag `rom_7f0020_b0` is set,
+        //         and whose activate handler advances storyline to 16, sets the flag, hides itself via `0x0A 0x06`,
+        //         and warps back to loc_000 at metatile (1, 1) -> tile (2, 2) facing up.
+        let n_objs = 4u8;
+        let code_base = 1 + usize::from(n_objs) * OBJ_SLOT_TABLE_BYTES;
+        let mut ev = vec![0u8; code_base];
+        ev[0] = n_objs;
+
+        let set_slot = |ev_buf: &mut [u8], obj: usize, slot: usize, abs_idx: usize| {
+            let rel = (abs_idx - 1) as u16;
+            let off = 1 + obj * OBJ_SLOT_TABLE_BYTES + slot * 2;
+            ev_buf[off..off + 2].copy_from_slice(&rel.to_le_bytes());
+        };
+
+        // obj_00 init:
+        //   B8 00 00 F8
+        //   EA 1E
+        //   00            <-- end of pre-init
+        //   18 05 0D      <-- if storyline < 5 { 5A 05; 05 00 03; D9 01 01 00 00 00 00 } (2+3+7=12 => rel=13)
+        //   5A 05         <-- storyline = 5
+        //   05 00 03      <-- call PC 0 slot 3
+        //   D9 01 01 00 00 00 00 <-- move_player(2, 2)
+        //   00
+        let o0_init = ev.len();
+        ev.extend_from_slice(&[
+            0xB8, 0x00, 0x00, 0xF8, // str table
+            0xEA, 0x1E, // play_music("track_1e")
+            0x00, // end of startup phase; post-return cutscene follows
+            0x18, 0x05, 0x0D, // if storyline < 5 (rel = 1 + 2 + 3 + 7 = 13)
+            0x5A, 0x05, // set_var("rom_7f0000", 5)
+            0x05, 0x00, 0x03, // call PC 0 (obj_01) slot 3
+            0xD9, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, // move_player(2, 2)
+            0x00,
+        ]);
+        let o0_idle = ev.len();
+        ev.push(0x00);
+
+        // obj_01: PC 0
+        let o1_init = ev.len();
+        ev.extend_from_slice(&[0x57, 0x00]);
+        let o1_slot3 = ev.len();
+        ev.extend_from_slice(&[
+            0xE8, 0x07, // play_sfx("sfx_07")
+            0x1D, // face_player("right")
+            0x00,
+        ]);
+
+        // obj_02: NPC 3 gated by `if storyline < 16 { 0x00 }` before spawn!
+        let o2_init = ev.len();
+        ev.extend_from_slice(&[
+            0x18, 0x10, 0x02, // if storyline < 16 { return } (rel = 1 + 1 = 2)
+            0x00, // early return -> hidden!
+            0x82, 0x03, 0x8B, 5, 2, 0x00,
+        ]);
+
+        // obj_03: NPC 4 at metatile (2, 1) -> tile (4, 2), facing left (0x1B), removed when rom_7f0020_b0 set.
+        let o3_init = ev.len();
+        ev.extend_from_slice(&[
+            0x82, 0x04, 0x8B, 2, 1, 0x1B, // face left
+            0x16, 0x20, 0x01, 0x06, 0x03, // if flag("rom_7f0020_b0") { 0x0A 0x06 }
+            0x0A, 0x06, // remove obj_03 (3 << 1 = 6)
+            0x00,
+        ]);
+        let o3_act = ev.len();
+        ev.extend_from_slice(&[
+            0x5A, 0x10, // set_var("rom_7f0000", 16)
+            0x65, 0x00, 0x20, // set_flag("rom_7f0020_b0", true)
+            0x0A, 0x06, // set_actor_visible("obj_03", false)
+            0xE0, 0x00, 0x00, 0x01, 0x01, // warp("loc_000", "ev_2_2_up") -> re-runs init!
+            0x00,
+        ]);
+
+        set_slot(&mut ev, 0, 0, o0_init);
+        for slot in 1..16 {
+            set_slot(&mut ev, 0, slot, o0_idle);
+        }
+        for slot in 0..16 {
+            set_slot(&mut ev, 1, slot, o1_init);
+        }
+        set_slot(&mut ev, 1, 3, o1_slot3);
+        for slot in 0..16 {
+            set_slot(&mut ev, 2, slot, o2_init);
+            set_slot(&mut ev, 3, slot, o3_init);
+        }
+        set_slot(&mut ev, 3, 1, o3_act);
+
+        let lz = wrap_lzss_literals(&ev);
+        rom_bytes[0x37_0000..0x37_0000 + lz.len()].copy_from_slice(&lz);
+        rom_bytes[EVENT_PTR_TABLE_OFFSET..EVENT_PTR_TABLE_OFFSET + 3]
+            .copy_from_slice(&[0x00, 0x00, 0xF7]);
+        let rom = RomImage::from_bytes(rom_bytes).expect("synthetic rom");
+
+        let mut maps = vec![make_empty_map("loc_000", 16, 16)];
+        let extracted =
+            extract_location_events(&rom, &mut maps, &BTreeMap::new()).expect("extract events");
+        let src = &extracted.scripts[0].source;
+        assert!(src.contains("handler init(\"loc_000\") {"), "{src}");
+        assert!(src.contains("play_music(\"track_1e\")"), "{src}");
+        assert!(src.contains("if var(\"rom_7f0000\", \"<\", 5) {"), "{src}");
+        assert!(src.contains("set_var(\"rom_7f0000\", 5)"), "{src}");
+        assert!(src.contains("play_sfx(\"sfx_07\")"), "{src}");
+        assert!(src.contains("face_player(\"right\")"), "{src}");
+        assert!(src.contains("move_player(2, 2)"), "{src}");
+        assert!(src.contains("face_actor(\"obj_03\", \"left\")"), "{src}");
+        assert!(
+            src.contains("set_actor_visible(\"obj_02\", false)"),
+            "{src}"
+        );
+        assert!(
+            src.contains("set_actor_visible(\"obj_03\", false)"),
+            "{src}"
+        );
+        assert!(src.contains("warp(\"loc_000\", \"ev_2_2_up\")"), "{src}");
+        assert!(!src.contains("obj_00"), "{src}");
+
+        let prog = ScriptProgram::parse(src).expect("conditional init script parses");
+        let mut characters = BTreeMap::new();
+        characters.insert(
+            "pc_0".to_string(),
+            CharacterDef {
+                name: "Lead".to_string(),
+                sprite: "pc_0".to_string(),
+                level: 1,
+                base_stats: CharacterStats {
+                    hp: 50,
+                    mp: 10,
+                    power: 8,
+                    speed: 8,
+                    magic: 5,
+                    defense: 5,
+                    magic_defense: 5,
+                },
+                starting_techs: Vec::new(),
+                learnable_techs: Vec::new(),
+                starting_equipment: Vec::new(),
+            },
+        );
+        let mut scripts = BTreeMap::new();
+        scripts.insert("loc_000".to_string(), prog);
+        let mut map_map = BTreeMap::new();
+        for m in maps {
+            map_map.insert(m.id.clone(), m);
+        }
+        let db = GameDatabase {
+            pack_ids: vec!["synthetic".to_string()],
+            entry_map: "loc_000".to_string(),
+            entry_spawn: Some("default".to_string()),
+            characters,
+            enemies: BTreeMap::new(),
+            enemy_ai: BTreeMap::new(),
+            techs: BTreeMap::new(),
+            items: BTreeMap::new(),
+            shops: BTreeMap::new(),
+            eras: BTreeMap::new(),
+            minigames: BTreeMap::new(),
+            endings: BTreeMap::new(),
+            flags: BTreeMap::new(),
+            dialogue: BTreeMap::new(),
+            maps: map_map,
+            scripts,
+            palettes: BTreeMap::new(),
+            sprite_anims: BTreeMap::new(),
+        };
+
+        let mut sim = WorldSim::new(db).expect("boot conditional init sim");
+        let actor_by_id = |s: &WorldSim, id: &str| {
+            s.actors()
+                .iter()
+                .find(|a| a.id == id)
+                .unwrap_or_else(|| panic!("missing actor {id}"))
+                .clone()
+        };
+        // Map init ran obj_00's post-return cutscene (storyline -> 5) and hid obj_02 (storyline < 16).
+        assert_eq!(sim.var("rom_7f0000"), 5);
+        assert_eq!(sim.active_music(), Some("track_1e"));
+        assert!(!actor_by_id(&sim, "obj_02").visible);
+        let obj03_before = actor_by_id(&sim, "obj_03");
+        assert!(obj03_before.visible);
+        assert_eq!(obj03_before.facing, Direction::Left);
+
+        // Walk right toward obj_03 at (4, 2) and activate it -> sets storyline=16, flag=true, hides obj_03,
+        // and warps back to loc_000 at ev_2_2_up, which re-runs init!
+        for _ in 0..8 {
+            sim.tick(InputFrame {
+                move_x: 1,
+                ..InputFrame::default()
+            });
+        }
+        sim.tick(InputFrame {
+            confirm_pressed: true,
+            ..InputFrame::default()
+        });
+        assert_eq!(sim.var("rom_7f0000"), 16);
+        assert!(sim.flag("rom_7f0020_b0"));
+        assert_eq!(sim.facing(), Direction::Up);
+        // After map re-entry init: obj_02 is now visible (storyline >= 16), obj_03 remains hidden (flag set),
+        // and obj_00's `< 5` intro cutscene did NOT overwrite storyline back to 5.
+        assert!(actor_by_id(&sim, "obj_02").visible);
+        assert!(!actor_by_id(&sim, "obj_03").visible);
     }
 }

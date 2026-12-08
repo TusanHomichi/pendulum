@@ -2,6 +2,9 @@ pub mod audio;
 pub mod campaign;
 pub mod enemy_ai;
 pub mod events;
+pub mod events_audit;
+mod events_init;
+mod events_mem;
 mod events_ops;
 pub mod export;
 pub mod graphics;
@@ -30,6 +33,7 @@ pub use events::{
     EventContextTables, ExtractedEvents, ExtractedScript, extract_location_events,
     extract_location_events_with_context,
 };
+pub use events_audit::{EventAuditSummary, audit_location_events, is_decoded_event_opcode};
 pub use export::{ExportOptions, ExportSummary, ImportError, export_base_pack};
 pub use graphics::{
     GraphicsError, LOCATION_PALETTE_COUNT, LOCATION_PALETTES_OFFSET, SPRITE_PALETTE_COUNT,

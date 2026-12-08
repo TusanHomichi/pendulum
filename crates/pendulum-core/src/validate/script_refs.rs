@@ -40,6 +40,23 @@ pub(super) fn collect_set_flags_from_ops(ops: &[SpannedScriptOp], out: &mut BTre
             SpannedOpKind::Leaf(ScriptOp::SetFlag { flag, .. }) => {
                 out.insert(flag.clone());
             }
+            SpannedOpKind::Leaf(
+                ScriptOp::SetVar { name, .. }
+                | ScriptOp::AddVar { name, .. }
+                | ScriptOp::SubVar { name, .. }
+                | ScriptOp::CopyVar { dst: name, .. }
+                | ScriptOp::SetBits { name, .. }
+                | ScriptOp::ClearBits { name, .. },
+            ) => {
+                if let Some(hex_off) = name.strip_prefix("rom_7f")
+                    && hex_off.len() == 4
+                    && hex_off.bytes().all(|b| b.is_ascii_hexdigit())
+                {
+                    for bit in 0..8 {
+                        out.insert(format!("{name}_b{bit}"));
+                    }
+                }
+            }
             SpannedOpKind::Leaf(_) => {}
             SpannedOpKind::If {
                 then_ops, else_ops, ..
@@ -358,7 +375,9 @@ fn check_op(ctx: &CheckCtx<'_>, op: &SpannedScriptOp, diags: &mut Vec<Diagnostic
                 ScriptCondition::Era(era_id) => {
                     check_era(ctx, span_for(0), era_id, diags);
                 }
-                ScriptCondition::HasGold(_) => {}
+                ScriptCondition::Var { .. }
+                | ScriptCondition::VarCmp { .. }
+                | ScriptCondition::HasGold(_) => {}
             }
             for sub in then_ops {
                 check_op(ctx, sub, diags);

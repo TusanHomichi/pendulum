@@ -41,7 +41,7 @@ pub use scaffold::{
 };
 pub use script::{
     ScriptChoiceOption, ScriptCondition, ScriptError, ScriptHandlerKind, ScriptOp, ScriptProgram,
-    ScriptSpan,
+    ScriptSpan, VarCompareOp,
 };
 pub use sim::{
     ActiveChoice, ActiveDialogue, ActiveEnding, ActiveMinigame, ActiveMode7Race, ActiveShop,

@@ -572,6 +572,7 @@ impl WorldSim {
             player_y_subpx,
             facing: self.facing,
             flags: self.flags.clone(),
+            vars: self.vars.clone(),
             inventory: self.inventory.clone(),
             party: self.party.clone(),
             roster: self.roster.clone(),
@@ -588,6 +589,8 @@ impl WorldSim {
     pub fn restore_save(&mut self, save: &SaveData) -> Result<(), SimError> {
         validate_save_for_db(save, &self.db)?;
         self.flags = save.flags.clone();
+        self.vars = save.vars.clone();
+        self.reconcile_rom_flags_and_vars();
         self.parked_vehicles = save.parked_vehicles.clone();
         self.current_era = None;
         self.enter_map_with_era(&save.map_id, None, save.current_era.clone())?;
@@ -601,6 +604,8 @@ impl WorldSim {
         self.capture_suppressed_exits_at_player();
         self.facing = save.facing;
         self.flags = save.flags.clone();
+        self.vars = save.vars.clone();
+        self.reconcile_rom_flags_and_vars();
         let mut party = Vec::new();
         for id in &save.party {
             if !party.contains(id) && party.len() < MAX_PARTY_SIZE {

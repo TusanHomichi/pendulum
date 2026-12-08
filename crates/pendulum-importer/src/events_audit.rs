@@ -1,0 +1,373 @@
+use std::collections::BTreeSet;
+
+use crate::events::collect_fn_starts;
+use crate::events_mem::op_len;
+use crate::events_ops::OBJ_SLOT_TABLE_BYTES;
+use crate::export::ImportError;
+use crate::maps::{INDOOR_LOCATION_COUNT, LOCATION_STRIDE, LOCATION_TABLE_OFFSET};
+use crate::rom::RomImage;
+use crate::text::EVENT_PTR_TABLE_OFFSET;
+use crate::tilesets::decompress_snes_ptr;
+
+/// Strictly numeric clean-room coverage and boundary-alignment report for ROM event scripts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EventAuditSummary {
+    pub locations_bound: usize,
+    pub unique_event_scripts: usize,
+    pub total_objects: usize,
+    pub total_handlers: usize,
+    pub total_instructions: usize,
+    pub decoded_instructions: usize,
+    pub skipped_instructions: usize,
+    pub jump_targets_checked: usize,
+    pub jump_targets_aligned: usize,
+    pub jump_targets_misaligned: usize,
+    pub opcode_counts: [usize; 256],
+    pub skipped_opcode_counts: [usize; 256],
+    pub misaligned_by_opcode: [usize; 256],
+    pub opcodes_in_misaligned_spans: [usize; 256],
+}
+
+impl Default for EventAuditSummary {
+    fn default() -> Self {
+        Self {
+            locations_bound: 0,
+            unique_event_scripts: 0,
+            total_objects: 0,
+            total_handlers: 0,
+            total_instructions: 0,
+            decoded_instructions: 0,
+            skipped_instructions: 0,
+            jump_targets_checked: 0,
+            jump_targets_aligned: 0,
+            jump_targets_misaligned: 0,
+            opcode_counts: [0; 256],
+            skipped_opcode_counts: [0; 256],
+            misaligned_by_opcode: [0; 256],
+            opcodes_in_misaligned_spans: [0; 256],
+        }
+    }
+}
+
+impl EventAuditSummary {
+    /// Percentage of scanned instructions currently modeled by the event decompiler.
+    pub fn decoded_pct(&self) -> f64 {
+        if self.total_instructions == 0 {
+            0.0
+        } else {
+            (self.decoded_instructions as f64 * 100.0) / self.total_instructions as f64
+        }
+    }
+
+    /// Top `limit` skipped opcodes sorted by descending count (`(opcode, count)`).
+    pub fn top_skipped_opcodes(&self, limit: usize) -> Vec<(u8, usize)> {
+        let mut entries: Vec<(u8, usize)> = self
+            .skipped_opcode_counts
+            .iter()
+            .enumerate()
+            .filter_map(|(op, &cnt)| (cnt > 0).then_some((op as u8, cnt)))
+            .collect();
+        entries.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        entries.truncate(limit);
+        entries
+    }
+
+    /// Formats strictly numeric coverage and jump-alignment statistics.
+    pub fn format_report(&self) -> String {
+        let mut lines = vec![
+            "Event bytecode audit:".to_string(),
+            format!(
+                "  locations_bound={} unique_scripts={} objects={} handlers={}",
+                self.locations_bound,
+                self.unique_event_scripts,
+                self.total_objects,
+                self.total_handlers
+            ),
+            format!(
+                "  instructions: total={} decoded={} ({:.1}%) skipped={}",
+                self.total_instructions,
+                self.decoded_instructions,
+                self.decoded_pct(),
+                self.skipped_instructions
+            ),
+            format!(
+                "  jump_alignment: checked={} aligned={} misaligned={}",
+                self.jump_targets_checked, self.jump_targets_aligned, self.jump_targets_misaligned
+            ),
+        ];
+
+        let top_skipped = self.top_skipped_opcodes(25);
+        if !top_skipped.is_empty() {
+            lines.push("  top_skipped_opcodes:".to_string());
+            for (op, cnt) in top_skipped {
+                lines.push(format!("    0x{op:02X}: {cnt}"));
+            }
+        }
+
+        let mut bad_jumps: Vec<(u8, usize)> = self
+            .misaligned_by_opcode
+            .iter()
+            .enumerate()
+            .filter_map(|(op, &cnt)| (cnt > 0).then_some((op as u8, cnt)))
+            .collect();
+        bad_jumps.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        if !bad_jumps.is_empty() {
+            lines.push("  misaligned_jump_opcodes:".to_string());
+            for (op, cnt) in bad_jumps {
+                lines.push(format!("    0x{op:02X}: {cnt}"));
+            }
+            let mut span_ops: Vec<(u8, usize)> = self
+                .opcodes_in_misaligned_spans
+                .iter()
+                .enumerate()
+                .filter_map(|(op, &cnt)| (cnt > 0).then_some((op as u8, cnt)))
+                .collect();
+            span_ops.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            span_ops.truncate(15);
+            lines.push("  opcodes_in_misaligned_spans:".to_string());
+            for (op, cnt) in span_ops {
+                lines.push(format!("    0x{op:02X}: {cnt}"));
+            }
+        }
+
+        lines.join("\n")
+    }
+}
+
+/// Returns whether `opcode` is currently modeled by the clean-room event decompiler.
+pub const fn is_decoded_event_opcode(opcode: u8) -> bool {
+    matches!(
+        opcode,
+        0x00 | 0x02..=0x07
+            | 0x0A
+            | 0x0F
+            | 0x10
+            | 0x12..=0x18
+            | 0x1B
+            | 0x1D
+            | 0x48
+            | 0x4A
+            | 0x4C
+            | 0x4F..=0x51
+            | 0x53
+            | 0x56..=0x58
+            | 0x5A..=0x5C
+            | 0x5F
+            | 0x60
+            | 0x62..=0x66
+            | 0x68
+            | 0x6A
+            | 0x6C
+            | 0x6D
+            | 0x71
+            | 0x73
+            | 0x75
+            | 0x77
+            | 0x7C
+            | 0x7D
+            | 0x80
+            | 0x82
+            | 0x83
+            | 0x84
+            | 0x8B
+            | 0x8D
+            | 0x90
+            | 0x91
+            | 0x92
+            | 0x96
+            | 0x97
+            | 0xA0
+            | 0xA6
+            | 0xA7
+            | 0xAD
+            | 0xB5
+            | 0xB6
+            | 0xB8
+            | 0xBB
+            | 0xC0..=0xC4
+            | 0xC8..=0xCA
+            | 0xCC
+            | 0xCD
+            | 0xCF..=0xD4
+            | 0xD6
+            | 0xD8..=0xD9
+            | 0xDC..=0xE2
+            | 0xE6..=0xE8
+            | 0xEA
+            | 0xEC
+            | 0xF0..=0xF2
+            | 0xF4
+            | 0xF8
+    )
+}
+
+/// Scans all location event bytecode blobs in `rom` and computes strictly numeric coverage metrics.
+pub fn audit_location_events(rom: &RomImage) -> Result<EventAuditSummary, ImportError> {
+    let mut summary = EventAuditSummary::default();
+    let mut seen_events = BTreeSet::new();
+
+    for loc_id in 0..INDOOR_LOCATION_COUNT {
+        let rec = rom.slice(
+            LOCATION_TABLE_OFFSET + loc_id * LOCATION_STRIDE,
+            LOCATION_STRIDE,
+        )?;
+        let ev_id = usize::from(u16::from_le_bytes([rec[8], rec[9]]));
+        let ptr_off = EVENT_PTR_TABLE_OFFSET + ev_id * 3;
+        if ptr_off + 3 > rom.bytes().len() {
+            continue;
+        }
+        let ptr24 = rom.read_u24(ptr_off)?;
+        let Some(ev) = decompress_snes_ptr(rom, ptr24)?.filter(|bytes| {
+            !bytes.is_empty() && bytes.len() > usize::from(bytes[0]) * OBJ_SLOT_TABLE_BYTES
+        }) else {
+            continue;
+        };
+        summary.locations_bound += 1;
+        if !seen_events.insert(ev_id) {
+            continue;
+        }
+
+        let n_objs = usize::from(ev[0]);
+        if n_objs == 0 {
+            continue;
+        }
+        summary.unique_event_scripts += 1;
+        summary.total_objects += n_objs;
+
+        let fn_starts = collect_fn_starts(&ev, n_objs);
+        for (i, &start) in fn_starts.iter().enumerate() {
+            let end = fn_starts.get(i + 1).copied().unwrap_or(ev.len());
+            if start >= end {
+                continue;
+            }
+            summary.total_handlers += 1;
+            audit_fn_slice(&ev, start, end, &mut summary);
+        }
+    }
+
+    Ok(summary)
+}
+
+fn audit_fn_slice(ev: &[u8], start: usize, end: usize, summary: &mut EventAuditSummary) {
+    let mut boundaries = BTreeSet::new();
+    let mut pos = start;
+    while pos < end {
+        boundaries.insert(pos);
+        let ln = op_len(ev, pos, end).min(end - pos).max(1);
+        pos += ln;
+    }
+    boundaries.insert(end);
+
+    pos = start;
+    while pos < end {
+        let op = ev[pos];
+        let ln = op_len(ev, pos, end).min(end - pos).max(1);
+        let idx = usize::from(op);
+        summary.total_instructions += 1;
+        summary.opcode_counts[idx] += 1;
+        if is_decoded_event_opcode(op) {
+            summary.decoded_instructions += 1;
+        } else {
+            summary.skipped_instructions += 1;
+            summary.skipped_opcode_counts[idx] += 1;
+        }
+
+        if let Some(target) = jump_target(ev, pos, ln, start, end) {
+            summary.jump_targets_checked += 1;
+            if boundaries.contains(&target) {
+                summary.jump_targets_aligned += 1;
+            } else {
+                summary.jump_targets_misaligned += 1;
+                summary.misaligned_by_opcode[idx] += 1;
+                let (lo, hi) = if target >= pos {
+                    (pos + ln, target)
+                } else {
+                    (target, pos)
+                };
+                let mut cur = lo;
+                while cur < hi && cur < end {
+                    let span_op = ev[cur];
+                    summary.opcodes_in_misaligned_spans[usize::from(span_op)] += 1;
+                    let sln = op_len(ev, cur, end).min(end - cur).max(1);
+                    cur += sln;
+                }
+            }
+        }
+
+        pos += ln;
+    }
+}
+
+fn jump_target(ev: &[u8], pos: usize, ln: usize, start: usize, end: usize) -> Option<usize> {
+    let op = ev[pos];
+    match op {
+        0x10 if ln == 2 => Some(pos + 1 + usize::from(ev[pos + 1])),
+        0x11 if ln == 2 => {
+            let back = usize::from(ev[pos + 1]);
+            (pos + 1 >= back && pos + 1 - back >= start).then(|| pos + 1 - back)
+        }
+        0x12 | 0x14 | 0x15 | 0x16 if ln == 5 => Some(pos + 4 + usize::from(ev[pos + 4])),
+        0x13 if ln == 6 => Some(pos + 5 + usize::from(ev[pos + 5])),
+        0x18 | 0x1A | 0xCF | 0xD2 if ln == 3 => Some(pos + 2 + usize::from(ev[pos + 2])),
+        _ => None,
+    }
+    .filter(|&target| target >= start && target <= end)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rom::HIROM_4MB_SIZE;
+    use crate::tilesets::tests::wrap_lzss_literals;
+
+    #[test]
+    fn audits_synthetic_event_coverage_and_jump_alignment() {
+        let mut rom_bytes = vec![0u8; HIROM_4MB_SIZE];
+        let loc0 = LOCATION_TABLE_OFFSET;
+        rom_bytes[loc0 + 8..loc0 + 10].copy_from_slice(&0u16.to_le_bytes());
+
+        let code_base = 1 + OBJ_SLOT_TABLE_BYTES;
+        let mut ev = vec![0u8; code_base];
+        ev[0] = 1;
+        let fn0 = ev.len();
+        // 0x16 (5B, jumps +2 over 1B 0x00? rel=2 -> pos+4+2 = pos+6), 0xB9 (1B skipped), 0x00 (1B decoded)
+        ev.extend_from_slice(&[0x16, 0x00, 0x01, 0x06, 0x02, 0xB9, 0x00]);
+        let rel = (fn0 - 1) as u16;
+        for slot in 0..16 {
+            let off = 1 + slot * 2;
+            ev[off..off + 2].copy_from_slice(&rel.to_le_bytes());
+        }
+
+        let lz = wrap_lzss_literals(&ev);
+        rom_bytes[0x37_0000..0x37_0000 + lz.len()].copy_from_slice(&lz);
+        rom_bytes[EVENT_PTR_TABLE_OFFSET..EVENT_PTR_TABLE_OFFSET + 3]
+            .copy_from_slice(&[0x00, 0x00, 0xF7]);
+
+        let rom = RomImage::from_bytes(rom_bytes).expect("synthetic rom");
+        let summary = audit_location_events(&rom).expect("audit");
+        assert_eq!(summary.unique_event_scripts, 1);
+        assert_eq!(summary.total_instructions, 3);
+        assert_eq!(summary.decoded_instructions, 2);
+        assert_eq!(summary.skipped_instructions, 1);
+        assert_eq!(summary.jump_targets_checked, 1);
+        assert_eq!(summary.jump_targets_aligned, 1);
+        assert_eq!(summary.jump_targets_misaligned, 0);
+        assert_eq!(summary.top_skipped_opcodes(5), vec![(0xB9, 1)]);
+    }
+
+    #[test]
+    fn op_len_keeps_0x13_0x60_and_0xcb_jumps_aligned() {
+        let ev = [
+            0x13, 0x06, 0x10, 0x00, 0x00, 0x07, // 6B: jumps +7 from pos+5 -> pos+12 (0x00)
+            0x60, 0x01, 0x00, 0x06, // 4B
+            0xCB, 0x02, // 2B
+            0x00, // pos=12 (jump target!)
+        ];
+        let mut summary = EventAuditSummary::default();
+        audit_fn_slice(&ev, 0, ev.len(), &mut summary);
+        assert_eq!(summary.total_instructions, 4);
+        assert_eq!(summary.jump_targets_checked, 1);
+        assert_eq!(summary.jump_targets_aligned, 1);
+        assert_eq!(summary.jump_targets_misaligned, 0);
+    }
+}

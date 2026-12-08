@@ -613,3 +613,55 @@ fn reports_unclosed_blocks_at_opening_line_and_handles_utf8_indents() {
     assert_eq!(utf8_diags[0].span_len, 5);
     assert!(utf8_diags[0].format_human().contains("line 2:22"));
 }
+
+#[test]
+fn parses_var_conditions_and_mutations_and_rejects_bad_operator() {
+    let src = r#"
+        handler init("room") {
+            if var("rom_7f0000", "<", 6) {
+                set_var("rom_7f0000", 6)
+                add_var("counter", 2)
+                sub_var("counter", 1)
+                copy_var("copy", "counter")
+                set_bits("mask", 12)
+                clear_bits("mask", 4)
+            } else {
+                if not var_cmp("counter", ">=", "copy") {
+                    set_var("counter", 0)
+                }
+            }
+        }
+    "#;
+    let prog = ScriptProgram::parse(src).expect("parse var script");
+    let ops = prog
+        .handler(&ScriptHandlerKind::Init, "room")
+        .expect("init handler");
+    assert_eq!(ops.len(), 1);
+    assert!(matches!(
+        &ops[0],
+        ScriptOp::If {
+            condition: ScriptCondition::Var {
+                name,
+                op: VarCompareOp::Lt,
+                value: 6
+            },
+            negated: false,
+            ..
+        } if name == "rom_7f0000"
+    ));
+
+    let bad_op = r#"
+        handler init("room") {
+            if var("rom_7f0000", "===", 6) {
+                wait(1)
+            }
+        }
+    "#;
+    let (parsed, diags) = parse_with_diagnostics(bad_op, None);
+    assert!(parsed.is_none());
+    assert!(
+        diags
+            .iter()
+            .any(|d| d.message.contains("unsupported comparison operator"))
+    );
+}

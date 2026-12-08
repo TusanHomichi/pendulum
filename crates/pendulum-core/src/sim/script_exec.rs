@@ -281,6 +281,8 @@ impl WorldSim {
     fn eval_condition(&self, condition: &ScriptCondition) -> bool {
         match condition {
             ScriptCondition::Flag(flag) => self.flag(flag),
+            ScriptCondition::Var { name, op, value } => op.eval(self.var(name), *value),
+            ScriptCondition::VarCmp { lhs, op, rhs } => op.eval(self.var(lhs), self.var(rhs)),
             ScriptCondition::HasItem { item_id, min_count } => {
                 self.item_count(item_id) >= *min_count
             }
@@ -326,7 +328,30 @@ impl WorldSim {
                     return;
                 }
                 ScriptOp::SetFlag { flag, value } => {
-                    self.flags.insert(flag, value);
+                    self.set_flag_value(&flag, value);
+                }
+                ScriptOp::SetVar { name, value } => {
+                    self.set_var_value(&name, value);
+                }
+                ScriptOp::AddVar { name, delta } => {
+                    let next = self.var(&name).saturating_add(delta);
+                    self.set_var_value(&name, next);
+                }
+                ScriptOp::SubVar { name, delta } => {
+                    let next = self.var(&name).saturating_sub(delta);
+                    self.set_var_value(&name, next);
+                }
+                ScriptOp::CopyVar { dst, src } => {
+                    let val = self.var(&src);
+                    self.set_var_value(&dst, val);
+                }
+                ScriptOp::SetBits { name, mask } => {
+                    let next = self.var(&name) | mask;
+                    self.set_var_value(&name, next);
+                }
+                ScriptOp::ClearBits { name, mask } => {
+                    let next = self.var(&name) & !mask;
+                    self.set_var_value(&name, next);
                 }
                 ScriptOp::GiveItem { item_id, count } => {
                     add_inventory(&mut self.inventory, &item_id, count);
