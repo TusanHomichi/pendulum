@@ -598,6 +598,7 @@ impl WorldSim {
         self.player_y_subpx = save.player_y_subpx;
         self.prev_player_x_subpx = save.player_x_subpx;
         self.prev_player_y_subpx = save.player_y_subpx;
+        self.capture_suppressed_exits_at_player();
         self.facing = save.facing;
         self.flags = save.flags.clone();
         let mut party = Vec::new();
