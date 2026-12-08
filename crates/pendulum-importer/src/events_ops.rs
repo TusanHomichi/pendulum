@@ -2,6 +2,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use pendulum_schema::DialogueEntry;
 
+use crate::campaign::OVERWORLD_MAP_COUNT;
+use crate::maps::OVERWORLD_LOC_BASE;
+
 const MAX_BRANCH_DEPTH: usize = 8;
 
 /// Base instruction lengths (`1..=18`) for all 256 SNES location-event opcodes.
@@ -388,7 +391,14 @@ pub(super) fn decompile_slice(
             }
             0xDC..=0xE2 if ln >= 5 => {
                 let dst_word = u16::from_le_bytes([ev[pos + 1], ev[pos + 2]]);
-                let target_map = format!("loc_{:03}", dst_word & 0x01FF);
+                let target_loc = usize::from(dst_word & 0x01FF);
+                let target_map = if (OVERWORLD_LOC_BASE..OVERWORLD_LOC_BASE + OVERWORLD_MAP_COUNT)
+                    .contains(&target_loc)
+                {
+                    format!("ow_{:02}", target_loc - OVERWORLD_LOC_BASE)
+                } else {
+                    format!("loc_{target_loc:03}")
+                };
                 if ctx.valid_maps.contains(&target_map) {
                     if matches!(op, 0xDC | 0xDD) {
                         out.push(format!("{indent}portal_effect(45)"));

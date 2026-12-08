@@ -4,15 +4,18 @@ use pendulum_schema::{ActorSpawn, DialogueEntry, MapDef, RecordEntry, RecordTabl
 
 use crate::events_ops::{DecompileCtx, DecompileState, LocInfo, decompile_slice, op_len};
 use crate::export::ImportError;
-use crate::maps::{LOCATION_COUNT, LOCATION_TABLE_OFFSET};
+use crate::maps::{
+    INDOOR_LOCATION_COUNT, LOCATION_STRIDE, LOCATION_TABLE_OFFSET, location_metatile_bounds,
+};
 use crate::rom::RomImage;
 use crate::text::EVENT_PTR_TABLE_OFFSET;
 use crate::tilesets::decompress_snes_ptr;
 
 #[cfg(test)]
+use crate::campaign::OVERWORLD_MAP_COUNT;
+#[cfg(test)]
 use crate::events_ops::{rom_set_flag_name, rom_test_flag_name};
 
-const LOCATION_STRIDE: usize = 14;
 const OBJ_SLOT_TABLE_BYTES: usize = 32;
 
 /// One decompiled `.script` source file keyed by map ID.
@@ -77,31 +80,6 @@ pub fn extract_location_events_with_context(
         .collect();
     let valid_maps: BTreeSet<String> = maps.iter().map(|m| m.id.clone()).collect();
 
-    let mut loc_meta: BTreeMap<usize, LocInfo> = BTreeMap::new();
-    for loc_id in 0..LOCATION_COUNT {
-        let rec = rom.slice(
-            LOCATION_TABLE_OFFSET + loc_id * LOCATION_STRIDE,
-            LOCATION_STRIDE,
-        )?;
-        let ev_id = usize::from(u16::from_le_bytes([rec[8], rec[9]]));
-        let x0 = usize::from(rec[10]);
-        let y0 = usize::from(rec[11]);
-        let x1 = usize::from(rec[12]);
-        let y1 = usize::from(rec[13]);
-        loc_meta.insert(
-            loc_id,
-            LocInfo {
-                ev_id,
-                x0,
-                y0,
-                x1,
-                y1,
-                width: (x1.saturating_sub(x0) + 1) * 2,
-                height: (y1.saturating_sub(y0) + 1) * 2,
-            },
-        );
-    }
-
     let mut ev_cache: BTreeMap<usize, Option<Vec<u8>>> = BTreeMap::new();
     let mut npc_indices = BTreeSet::new();
     let mut referenced_flags = BTreeSet::new();
@@ -113,11 +91,25 @@ pub fn extract_location_events_with_context(
             .id
             .strip_prefix("loc_")
             .and_then(|s| s.parse::<usize>().ok())
+            .filter(|&id| id < INDOOR_LOCATION_COUNT)
         else {
             continue;
         };
-        let Some(mut bounds) = loc_meta.get(&loc_id).copied() else {
+        let rec = rom.slice(
+            LOCATION_TABLE_OFFSET + loc_id * LOCATION_STRIDE,
+            LOCATION_STRIDE,
+        )?;
+        let Some((x0, y0, x1, y1)) = location_metatile_bounds(rec, 256, 256) else {
             continue;
+        };
+        let mut bounds = LocInfo {
+            ev_id: usize::from(u16::from_le_bytes([rec[8], rec[9]])),
+            x0,
+            y0,
+            x1,
+            y1,
+            width: 0,
+            height: 0,
         };
         bounds.clamp_to_map(map.width, map.height);
 
@@ -1164,5 +1156,70 @@ mod tests {
         assert_eq!(odd.metatile_to_tile(3, 0), None);
         assert_eq!(odd.fixed8_to_tile(0x00, 2, 0x80, 2), Some((4, 5)));
         assert_eq!(odd.fixed8_to_tile(0x80, 2, 0x00, 2), None);
+    }
+
+    #[test]
+    fn decompiles_uncropped_high_bit_location_and_overworld_warps() {
+        let mut rom_bytes = vec![0u8; HIROM_4MB_SIZE];
+        let loc0 = LOCATION_TABLE_OFFSET;
+        rom_bytes[loc0 + 8..loc0 + 10].copy_from_slice(&0u16.to_le_bytes());
+        rom_bytes[loc0 + 10..loc0 + 14].copy_from_slice(&[0x80, 0, 0, 0]);
+
+        let n_objs = 2u8;
+        let code_base = 1 + usize::from(n_objs) * OBJ_SLOT_TABLE_BYTES;
+        let mut ev = vec![0u8; code_base];
+        ev[0] = n_objs;
+
+        let set_slot = |ev_buf: &mut [u8], obj: usize, slot: usize, abs_idx: usize| {
+            let rel = (abs_idx - 1) as u16;
+            let off = 1 + obj * OBJ_SLOT_TABLE_BYTES + slot * 2;
+            ev_buf[off..off + 2].copy_from_slice(&rel.to_le_bytes());
+        };
+
+        let o0_init = ev.len();
+        ev.extend_from_slice(&[0xB8, 0x00, 0x00, 0xF8, 0x00]);
+        let o0_idle = ev.len();
+        ev.push(0x00);
+
+        let o1_init = ev.len();
+        ev.extend_from_slice(&[0x82, 0x03, 0x8B, 2, 1, 0x00]);
+        let o1_act = ev.len();
+        ev.extend_from_slice(&[
+            0x92, 4, 3, // move_actor("obj_01", 8, 6)
+            0xE0, 0xF0, 0x01, 0x04, 0x04, // warp("ow_00", "default")
+            0x00,
+        ]);
+
+        set_slot(&mut ev, 0, 0, o0_init);
+        for slot in 1..16 {
+            set_slot(&mut ev, 0, slot, o0_idle);
+        }
+        set_slot(&mut ev, 1, 0, o1_init);
+        set_slot(&mut ev, 1, 1, o1_act);
+        for slot in 2..16 {
+            set_slot(&mut ev, 1, slot, o1_init);
+        }
+
+        let lz = wrap_lzss_literals(&ev);
+        rom_bytes[0x37_0000..0x37_0000 + lz.len()].copy_from_slice(&lz);
+        rom_bytes[EVENT_PTR_TABLE_OFFSET..EVENT_PTR_TABLE_OFFSET + 3]
+            .copy_from_slice(&[0x00, 0x00, 0xF7]);
+        let rom = RomImage::from_bytes(rom_bytes).expect("synthetic rom");
+
+        let mut maps = vec![
+            make_empty_map("loc_000", 16, 16),
+            make_empty_map("ow_00", 192, 128),
+        ];
+        let extracted =
+            extract_location_events(&rom, &mut maps, &BTreeMap::new()).expect("extract events");
+
+        assert_eq!(maps[0].actors.len(), 1);
+        assert_eq!((maps[0].actors[0].tile_x, maps[0].actors[0].tile_y), (4, 2));
+        let src = &extracted.scripts[0].source;
+        assert!(src.contains("move_actor(\"obj_01\", 8, 6)"), "{src}");
+        assert!(src.contains("warp(\"ow_00\", \"default\")"), "{src}");
+        if OVERWORLD_MAP_COUNT > 0 {
+            ScriptProgram::parse(src).expect("uncropped script parses");
+        }
     }
 }

@@ -8,9 +8,13 @@ use crate::tilesets::{L3_TILESET_COUNT, L12_TILESET_COUNT, TileAssembly, decompr
 
 /// Verified US v1.0 file offset of the 512-entry location metadata table (14 bytes each).
 pub const LOCATION_TABLE_OFFSET: usize = 0x36_0000;
+/// Base location ID (`0x1F0`) where indoor scene slots end and overworld eras begin.
+pub const OVERWORLD_LOC_BASE: usize = 0x01F0;
+/// Number of indoor location slots (`0..0x1F0`).
+pub const INDOOR_LOCATION_COUNT: usize = OVERWORLD_LOC_BASE;
 /// Number of location entries.
 pub const LOCATION_COUNT: usize = 512;
-const LOCATION_STRIDE: usize = 14;
+pub(crate) const LOCATION_STRIDE: usize = 14;
 
 /// Verified US v1.0 file offset of 3-byte HiROM pointers to LZSS-compressed maps.
 pub const MAP_PTRS_OFFSET: usize = 0x36_1E00;
@@ -19,7 +23,7 @@ pub const MAP_COUNT: usize = 201;
 
 /// Verified US v1.0 file offset of the location exits pointer table (`513` u16 offsets).
 pub const LOCATION_EXITS_OFFSET: usize = 0x25_0000;
-const EXITS_TABLE_END_SENTINEL: u16 = 0x0402;
+pub(crate) const EXITS_TABLE_END_SENTINEL: u16 = 0x0402;
 
 /// Decompressed binary map payload containing metatile indices and per-tile solidity.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -117,6 +121,106 @@ struct LocBounds {
     y1: usize,
 }
 
+/// Decodes a 14-byte location record's inclusive `(x0, y0, x1, y1)` metatile bounds.
+///
+/// Records with bit 7 set on `rec[10]` disable sub-region cropping and span `(0, 0)..(max_w - 1, max_h - 1)`.
+pub(crate) fn location_metatile_bounds(
+    rec: &[u8],
+    max_w: usize,
+    max_h: usize,
+) -> Option<(usize, usize, usize, usize)> {
+    if max_w == 0 || max_h == 0 || rec.len() < LOCATION_STRIDE {
+        return None;
+    }
+    if rec[10] >= 0x80 {
+        return Some((0, 0, max_w - 1, max_h - 1));
+    }
+    let x0 = usize::from(rec[10]);
+    let y0 = usize::from(rec[11]);
+    let x1 = usize::from(rec[12]).min(max_w - 1);
+    let y1 = usize::from(rec[13]).min(max_h - 1);
+    (x0 <= x1 && y0 <= y1).then_some((x0, y0, x1, y1))
+}
+
+/// Returns the `(x0, y0)` metatile origin of a location record (`(0, 0)` when uncropped).
+pub(crate) fn location_metatile_origin(rec: &[u8]) -> (usize, usize) {
+    if rec.len() < LOCATION_STRIDE || rec[10] >= 0x80 {
+        (0, 0)
+    } else {
+        (usize::from(rec[10]), usize::from(rec[11]))
+    }
+}
+
+/// Reconstructs the inclusive `(x0, y0, x1, y1)` metatile bounds for an already-sized indoor `MapDef`.
+pub(crate) fn indoor_metatile_bounds_for_map(
+    rec: &[u8],
+    map: &MapDef,
+) -> Option<(usize, usize, usize, usize)> {
+    let (ox, oy) = location_metatile_origin(rec);
+    location_metatile_bounds(
+        rec,
+        ox + usize::from(map.width).div_ceil(2),
+        oy + usize::from(map.height).div_ceil(2),
+    )
+}
+
+/// Decodes the 2-bit spawn facing stored in an exit's destination word (`bits 9..=10`).
+pub(crate) fn decode_exit_facing(dst_word: u16) -> &'static str {
+    match (dst_word >> 9) & 3 {
+        0 => "up",
+        1 => "down",
+        2 => "left",
+        _ => "right",
+    }
+}
+
+/// Reads the 7-byte exit trigger records belonging to `loc_id` from `LOCATION_EXITS_OFFSET`.
+pub(crate) fn read_location_exit_records(
+    rom: &RomImage,
+    loc_id: usize,
+) -> Result<Option<&[[u8; 7]]>, ImportError> {
+    let start = usize::from(rom.read_u16(LOCATION_EXITS_OFFSET + loc_id * 2)?);
+    let end = usize::from(rom.read_u16(LOCATION_EXITS_OFFSET + (loc_id + 1) * 2)?);
+    if end <= start || !(end - start).is_multiple_of(7) {
+        return Ok(None);
+    }
+    let table_off = LOCATION_EXITS_OFFSET + start;
+    if table_off + (end - start) > rom.bytes().len() {
+        return Ok(None);
+    }
+    let records = rom.slice(table_off, end - start)?;
+    Ok(Some(records.as_chunks::<7>().0))
+}
+
+/// Converts and clamps an indoor 7-byte exit strip to `(tile_x, tile_y, width, height)` within `map_w x map_h`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn clamped_indoor_exit_rect(
+    src_x: usize,
+    src_y: usize,
+    flags: u8,
+    x0: usize,
+    y0: usize,
+    x1: usize,
+    y1: usize,
+    map_w: u16,
+    map_h: u16,
+) -> Option<(u16, u16, u16, u16)> {
+    if src_x < x0 || src_x > x1 || src_y < y0 || src_y > y1 {
+        return None;
+    }
+    let tx = ((src_x - x0) * 2) as u16;
+    let ty = ((src_y - y0) * 2) as u16;
+    let len_8 = (u16::from(flags & 0x7F) + 1) * 2;
+    let (raw_w, raw_h) = if (flags & 0x80) != 0 {
+        (2, len_8)
+    } else {
+        (len_8, 2)
+    };
+    let width = raw_w.min(map_w.saturating_sub(tx));
+    let height = raw_h.min(map_h.saturating_sub(ty));
+    (width > 0 && height > 0).then_some((tx, ty, width, height))
+}
+
 /// Extracts all valid location maps (`loc_000`..) with BG1/BG2/BG3 layers, collision, spawns, and exits.
 pub fn extract_maps(
     rom: &RomImage,
@@ -133,7 +237,7 @@ pub fn extract_maps(
     let mut maps: Vec<MapDef> = Vec::new();
     let mut loc_meta: BTreeMap<usize, LocBounds> = BTreeMap::new();
 
-    for loc_id in 0..LOCATION_COUNT {
+    for loc_id in 0..INDOOR_LOCATION_COUNT {
         let rec = rom.slice(
             LOCATION_TABLE_OFFSET + loc_id * LOCATION_STRIDE,
             LOCATION_STRIDE,
@@ -147,13 +251,9 @@ pub fn extract_maps(
             continue;
         };
 
-        let x0 = usize::from(rec[10]);
-        let y0 = usize::from(rec[11]);
-        let x1 = usize::from(rec[12]).min(raw.l1_w.saturating_sub(1));
-        let y1 = usize::from(rec[13]).min(raw.l1_h.saturating_sub(1));
-        if x0 > x1 || y0 > y1 {
+        let Some((x0, y0, x1, y1)) = location_metatile_bounds(rec, raw.l1_w, raw.l1_h) else {
             continue;
-        }
+        };
 
         let meta_w = x1 - x0 + 1;
         let meta_h = y1 - y0 + 1;
@@ -387,25 +487,28 @@ fn attach_location_exits(
             x1,
             y1,
         } = src_bounds;
-        let start = usize::from(rom.read_u16(LOCATION_EXITS_OFFSET + loc_id * 2)?);
-        let end = usize::from(rom.read_u16(LOCATION_EXITS_OFFSET + (loc_id + 1) * 2)?);
-        if end <= start || !(end - start).is_multiple_of(7) {
+        let Some(records) = read_location_exit_records(rom, loc_id)? else {
             continue;
-        }
-        let table_off = LOCATION_EXITS_OFFSET + start;
-        if table_off + (end - start) > rom.bytes().len() {
-            continue;
-        }
-        let records = rom.slice(table_off, end - start)?;
+        };
 
-        for (e_idx, rec) in records.as_chunks::<7>().0.iter().enumerate() {
+        for (e_idx, rec) in records.iter().enumerate() {
             let src_x = usize::from(rec[0]);
             let src_y = usize::from(rec[1]);
-            if src_x < x0 || src_x > x1 || src_y < y0 || src_y > y1 {
-                continue;
-            }
-
             let flags = rec[2];
+            let Some((tile_x, tile_y, width, height)) = clamped_indoor_exit_rect(
+                src_x,
+                src_y,
+                flags,
+                x0,
+                y0,
+                x1,
+                y1,
+                maps[src_idx].width,
+                maps[src_idx].height,
+            ) else {
+                continue;
+            };
+
             let dst_word = u16::from_le_bytes([rec[3], rec[4]]);
             let target_loc = usize::from(dst_word & 0x01FF);
             let Some(&dst_bounds) = loc_meta.get(&target_loc) else {
@@ -415,12 +518,7 @@ fn attach_location_exits(
             let tx0 = dst_bounds.x0;
             let ty0 = dst_bounds.y0;
 
-            let facing = match (dst_word >> 9) & 3 {
-                0 => "up",
-                1 => "down",
-                2 => "left",
-                _ => "right",
-            };
+            let facing = decode_exit_facing(dst_word);
             let dst_x = usize::from(rec[5]);
             let dst_y = usize::from(rec[6]);
 
@@ -439,17 +537,10 @@ fn attach_location_exits(
                 facing: facing.to_string(),
             });
 
-            let len_8 = (u16::from(flags & 0x7F) + 1) * 2;
-            let (width, height) = if (flags & 0x80) != 0 {
-                (2, len_8)
-            } else {
-                (len_8, 2)
-            };
-
             maps[src_idx].exits.push(MapExit {
                 id: format!("exit_{e_idx:02}"),
-                tile_x: ((src_x - x0) * 2) as u16,
-                tile_y: ((src_y - y0) * 2) as u16,
+                tile_x,
+                tile_y,
                 width,
                 height,
                 target_map: format!("loc_{target_loc:03}"),
@@ -572,5 +663,60 @@ mod tests {
             && s.tile_x == 2
             && s.tile_y == 4
             && s.facing == "right"));
+    }
+
+    #[test]
+    fn extracts_uncropped_high_bit_location_and_clamps_edge_exits() {
+        let mut bytes = vec![0u8; HIROM_4MB_SIZE];
+        let asm = TileAssembly {
+            metatiles: vec![[0, 0, 0, 0], [1, 1, 1, 1]],
+        };
+
+        let mut raw_map = vec![0u8; 6 + 256 * 2];
+        raw_map[0] = 0x00;
+        raw_map[1] = 0x00;
+        raw_map[6 + 16 + 1] = 1;
+        raw_map.extend_from_slice(&[0x80, 0x00, 0x01, 0x00]);
+        let lz_map = wrap_lzss_literals(&raw_map);
+        bytes[0x2A_0000..0x2A_0000 + lz_map.len()].copy_from_slice(&lz_map);
+        bytes[MAP_PTRS_OFFSET + 3..MAP_PTRS_OFFSET + 6].copy_from_slice(&[0x00, 0x00, 0xEA]);
+
+        let loc0 = LOCATION_TABLE_OFFSET;
+        bytes[loc0 + 4..loc0 + 6].copy_from_slice(&1u16.to_le_bytes());
+        bytes[loc0 + 10..loc0 + 14].copy_from_slice(&[0, 0, 15, 15]);
+
+        let loc1 = LOCATION_TABLE_OFFSET + LOCATION_STRIDE;
+        bytes[loc1 + 4..loc1 + 6].copy_from_slice(&1u16.to_le_bytes());
+        bytes[loc1 + 10..loc1 + 14].copy_from_slice(&[0x80, 0, 0, 0]);
+
+        bytes[LOCATION_EXITS_OFFSET..LOCATION_EXITS_OFFSET + 2]
+            .copy_from_slice(&EXITS_TABLE_END_SENTINEL.to_le_bytes());
+        bytes[LOCATION_EXITS_OFFSET + 2..LOCATION_EXITS_OFFSET + 4]
+            .copy_from_slice(&EXITS_TABLE_END_SENTINEL.to_le_bytes());
+        for loc in 2..=LOCATION_COUNT {
+            bytes[LOCATION_EXITS_OFFSET + loc * 2..LOCATION_EXITS_OFFSET + loc * 2 + 2]
+                .copy_from_slice(&(EXITS_TABLE_END_SENTINEL + 7).to_le_bytes());
+        }
+        let rec_off = LOCATION_EXITS_OFFSET + usize::from(EXITS_TABLE_END_SENTINEL);
+        bytes[rec_off] = 15;
+        bytes[rec_off + 1] = 15;
+        bytes[rec_off + 2] = 0x02; // horizontal strip of 3 metatiles (6 tiles -> clamps to 2)
+        bytes[rec_off + 3..rec_off + 5].copy_from_slice(&(1u16 << 9).to_le_bytes());
+        bytes[rec_off + 5] = 1;
+        bytes[rec_off + 6] = 1;
+
+        let rom = RomImage::from_bytes(bytes).expect("synthetic rom");
+        let l12 = vec![Some(asm)];
+        let maps = extract_maps(&rom, &l12, &[]).expect("extract maps");
+        assert_eq!(maps.len(), 2);
+
+        let m1 = &maps[1];
+        assert_eq!(m1.id, "loc_001");
+        assert_eq!((m1.width, m1.height), (32, 32));
+        assert_eq!(m1.exits.len(), 1);
+        assert_eq!((m1.exits[0].tile_x, m1.exits[0].tile_y), (30, 30));
+        assert_eq!((m1.exits[0].width, m1.exits[0].height), (2, 2));
+        assert!(m1.exits[0].tile_x + m1.exits[0].width <= m1.width);
+        assert!(m1.exits[0].tile_y + m1.exits[0].height <= m1.height);
     }
 }

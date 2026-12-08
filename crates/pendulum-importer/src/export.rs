@@ -153,8 +153,7 @@ pub fn export_base_pack(
         &sprites.sheets,
     )?);
     let mut maps = extract_maps(rom, &l12_assemblies, &l3_assemblies)?;
-    let valid_loc_maps: BTreeSet<String> = maps.iter().map(|m| m.id.clone()).collect();
-    let overworld = extract_overworld_and_eras(rom, &valid_loc_maps)?;
+    let overworld = extract_overworld_and_eras(rom, &mut maps)?;
     maps.extend(overworld.maps);
 
     let valid_items: BTreeSet<String> = items.0.keys().cloned().collect();
@@ -408,10 +407,13 @@ mod tests {
         SFX_BANK_1_OFFSET, SONG_PTRS_OFFSET,
     };
     use crate::campaign::{
-        ENDINGS_TABLE_OFFSET, MINIGAME_TABLE_OFFSET, OVERWORLD_EXITS_OFFSET, OVERWORLD_PTRS_OFFSET,
+        ENDINGS_TABLE_OFFSET, MINIGAME_TABLE_OFFSET, tests::write_synthetic_bank06_overworld,
     };
     use crate::enemy_ai::ENEMY_AI_PTRS_OFFSET;
-    use crate::maps::{LOCATION_TABLE_OFFSET, MAP_PTRS_OFFSET};
+    use crate::maps::{
+        EXITS_TABLE_END_SENTINEL, LOCATION_COUNT, LOCATION_EXITS_OFFSET, LOCATION_TABLE_OFFSET,
+        MAP_PTRS_OFFSET, OVERWORLD_LOC_BASE,
+    };
     use crate::rom::HIROM_4MB_SIZE;
     use crate::sprites::{
         ENEMY_GFX_PACKETS_OFFSET, NPC_GFX_PACKETS_OFFSET, SPRITE_ANIM_DURS_PTRS_OFFSET,
@@ -867,19 +869,21 @@ mod tests {
         ];
         bytes[0x0C_9800..0x0C_9800 + ai_stream.len()].copy_from_slice(&ai_stream);
 
-        // Mode 7 overworld ow_00 (12x10, spawn 3,4) with mixed border/interior tiles + exit to loc_000.
-        let mut ow_payload = vec![12u8, 10u8, 3u8, 4u8];
-        for y in 0..10u8 {
-            for x in 0..12u8 {
-                ow_payload.push(if x == 0 || y == 0 { 0x82 } else { 0x01 });
-            }
+        // Retail Bank $06 Mode 7 overworld ow_00 + bidirectional exit with loc_000.
+        write_synthetic_bank06_overworld(&mut bytes);
+        bytes[LOCATION_EXITS_OFFSET..LOCATION_EXITS_OFFSET + 2]
+            .copy_from_slice(&EXITS_TABLE_END_SENTINEL.to_le_bytes());
+        for loc in 1..=LOCATION_COUNT {
+            bytes[LOCATION_EXITS_OFFSET + loc * 2..LOCATION_EXITS_OFFSET + loc * 2 + 2]
+                .copy_from_slice(&(EXITS_TABLE_END_SENTINEL + 7).to_le_bytes());
         }
-        let ow_lz = wrap_lzss_literals(&ow_payload);
-        bytes[0x3F_1000..0x3F_1000 + ow_lz.len()].copy_from_slice(&ow_lz);
-        bytes[OVERWORLD_PTRS_OFFSET..OVERWORLD_PTRS_OFFSET + 3]
-            .copy_from_slice(&[0x00, 0x10, 0xFF]);
-        bytes[OVERWORLD_EXITS_OFFSET..OVERWORLD_EXITS_OFFSET + 8]
-            .copy_from_slice(&[5, 0, 5, 0, 0, 0, 1, 0]);
+        let rec_off = LOCATION_EXITS_OFFSET + usize::from(EXITS_TABLE_END_SENTINEL);
+        bytes[rec_off] = 2;
+        bytes[rec_off + 1] = 1;
+        bytes[rec_off + 2] = 0x00;
+        bytes[rec_off + 3..rec_off + 5].copy_from_slice(&(OVERWORLD_LOC_BASE as u16).to_le_bytes());
+        bytes[rec_off + 5] = 14;
+        bytes[rec_off + 6] = 8;
 
         // Minigames: Mode7Race on ow_00 + TimedReflex.
         bytes[MINIGAME_TABLE_OFFSET..MINIGAME_TABLE_OFFSET + 5].copy_from_slice(b"PMNG\x02");
@@ -994,6 +998,18 @@ mod tests {
         assert_eq!(db.maps["ow_00"].palette.as_deref(), Some("ow_00"));
         assert!(db.palettes.contains_key("ow_00"));
         assert!(db.maps["ow_00"].mode7.is_some());
+        assert!(
+            db.maps["loc_000"]
+                .exits
+                .iter()
+                .any(|e| e.target_map == "ow_00")
+        );
+        assert!(
+            db.maps["ow_00"]
+                .exits
+                .iter()
+                .any(|e| e.target_map == "loc_000")
+        );
         let (_, _, ground_rgba) = pendulum_core::composite_mode7_ground_rgba(
             &db.maps["ow_00"],
             db.palettes.get("ow_00"),
