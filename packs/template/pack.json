@@ -1,7 +1,7 @@
 {
   "id": "template",
   "name": "Pendulum Total Conversion Template",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "author": "Pendulum Contributors",
   "description": "100% original MIT-licensed Total Conversion starter pack replacing any base pack cleanly.",
   "schema_version": 1,
