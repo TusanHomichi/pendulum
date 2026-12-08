@@ -559,6 +559,27 @@ impl BattleState {
                 (label.clone(), primary_pos)
             }
             EnemyAiAction::Wait { label } => (label.clone(), (caster_x, caster_y)),
+            EnemyAiAction::Flee { label } => {
+                let enemy = &mut self.enemies[enemy_idx];
+                enemy.hp = 0;
+                enemy.atb = 0;
+                enemy.exp_reward = 0;
+                enemy.gold_reward = 0;
+                enemy.tp_reward = 0;
+                enemy.drop_item = None;
+                clear_all_statuses(enemy);
+                self.collapse_orphaned_multipart_parts();
+                self.popups.push(DamagePopup {
+                    value: 0,
+                    kind: PopupKind::Status(label.clone()),
+                    x_subpx: caster_x,
+                    y_subpx: caster_y,
+                    age_ticks: 0,
+                    max_ticks: POPUP_MAX_TICKS,
+                });
+                queued_sfx.push("sfx.cursor".to_string());
+                (label.clone(), (caster_x, caster_y))
+            }
             EnemyAiAction::RandomChoice { choices } => {
                 if depth < MAX_AI_NESTING_DEPTH && !choices.is_empty() {
                     let roll = deterministic_ai_roll(

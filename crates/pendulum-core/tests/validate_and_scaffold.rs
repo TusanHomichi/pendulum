@@ -1015,6 +1015,9 @@ fn validates_composite_all_of_chance_pct_and_random_choice_enemy_ai_rules() {
                                 fixed_hp: Some(1),
                                 revive_all: true,
                             },
+                            EnemyAiAction::Flee {
+                                label: "Flee".to_string(),
+                            },
                         ],
                     },
                     cooldown_turns: 0,

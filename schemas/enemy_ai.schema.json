@@ -358,6 +358,22 @@
         {
           "type": "object",
           "properties": {
+            "kind": {
+              "type": "string",
+              "const": "flee"
+            },
+            "label": {
+              "type": "string",
+              "default": "Flee"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
             "choices": {
               "type": "array",
               "items": {

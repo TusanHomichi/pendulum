@@ -3944,4 +3944,116 @@ mod tests {
         battle.execute_enemy_turn(0, &db, &mut sfx);
         assert_eq!(battle.enemies[1].hp, 1);
     }
+
+    #[test]
+    fn enemy_ai_flee_clears_rewards_and_revive_stat_sequence_runs_together() {
+        use pendulum_schema::{
+            EnemyAiAction, EnemyAiCondition, EnemyAiDef, EnemyAiRule, EnemyStatChange, EnemyStatOp,
+            EnemyTargetPolicy, StatusEffect,
+        };
+
+        let mut db = sandbox_battle_db();
+        db.enemy_ai.insert(
+            "ai.revive_and_shift".to_string(),
+            EnemyAiDef {
+                turn_rules: vec![EnemyAiRule {
+                    condition: EnemyAiCondition::Always,
+                    action: EnemyAiAction::Sequence {
+                        steps: vec![
+                            EnemyAiAction::ReviveAlly {
+                                label: "Revive 00".to_string(),
+                                hp_pct: 50,
+                                fixed_hp: None,
+                                revive_all: true,
+                            },
+                            EnemyAiAction::ModifyStats {
+                                label: "Shift 00".to_string(),
+                                changes: vec![EnemyStatChange::Defense {
+                                    op: EnemyStatOp::Set,
+                                    value: 140,
+                                }],
+                                target: EnemyTargetPolicy::SelfTarget,
+                            },
+                        ],
+                        min_alive_allies: 0,
+                    },
+                    cooldown_turns: 0,
+                }],
+                counter_rules: Vec::new(),
+            },
+        );
+        db.enemy_ai.insert(
+            "ai.run_away".to_string(),
+            EnemyAiDef {
+                turn_rules: vec![EnemyAiRule {
+                    condition: EnemyAiCondition::Always,
+                    action: EnemyAiAction::Flee {
+                        label: "Flee".to_string(),
+                    },
+                    cooldown_turns: 0,
+                }],
+                counter_rules: Vec::new(),
+            },
+        );
+        db.enemies
+            .get_mut("enemy.clockwork_beetle")
+            .unwrap()
+            .ai_script = Some("ai.revive_and_shift".to_string());
+        db.enemies.get_mut("enemy.sentinel_node").unwrap().ai_script =
+            Some("ai.run_away".to_string());
+
+        let vitals = sandbox_vitals(&db, 0);
+        let mut sfx = Vec::new();
+        let mut battle = BattleState::start(
+            "flee_revive_seq_test",
+            &[
+                "enemy.clockwork_beetle".to_string(),
+                "enemy.sentinel_node".to_string(),
+            ],
+            BattleMode::Wait,
+            &["hero.traveler".to_string()],
+            &vitals,
+            &BTreeMap::new(),
+            &[(100 * 16, 100 * 16)],
+            Direction::Right,
+            &db.maps["fairground_plaza"],
+            &db,
+        )
+        .expect("start battle");
+
+        // When ally is dead, Sequence runs BOTH ReviveAlly (50%) and ModifyStats (Defense=140).
+        battle.enemies[1].hp = 0;
+        battle.phase = BattlePhase::Active;
+        battle.enemies[0].atb = ATB_MAX;
+        battle.execute_enemy_turn(0, &db, &mut sfx);
+        assert_eq!(battle.enemies[1].hp, (battle.enemies[1].max_hp / 2).max(1));
+        assert_eq!(battle.enemies[0].defense, 140);
+
+        // When all allies live, ReviveAlly is skipped inside Sequence, and ModifyStats STILL applies.
+        battle.enemies[0].defense = 10;
+        battle.phase = BattlePhase::Active;
+        battle.enemies[0].atb = ATB_MAX;
+        battle.execute_enemy_turn(0, &db, &mut sfx);
+        assert_eq!(battle.enemies[0].defense, 140);
+
+        // Sentinel executes Flee: defeated with statuses/ATB cleared and yields 0 rewards.
+        battle.enemies[1].statuses.insert(StatusEffect::Poison, 2);
+        battle.enemies[1].drop_item = Some("item.tonic".to_string());
+        battle.phase = BattlePhase::Active;
+        battle.enemies[1].atb = ATB_MAX;
+        battle.execute_enemy_turn(1, &db, &mut sfx);
+        assert!(!battle.enemies[1].is_alive());
+        assert_eq!(battle.enemies[1].atb, 0);
+        assert!(battle.enemies[1].statuses.is_empty());
+
+        // Non-fleeing enemy keeps its rewards; fleeing enemy adds nothing.
+        let expected_exp = battle.enemies[0].exp_reward;
+        let expected_gold = battle.enemies[0].gold_reward;
+        let expected_tp = battle.enemies[0].tp_reward;
+        let rewards = battle.compute_rewards(&db);
+        assert_eq!(rewards.exp, expected_exp);
+        assert_eq!(rewards.gold, expected_gold);
+        assert_eq!(rewards.tech_points, expected_tp);
+        assert_eq!(rewards.items, Vec::<String>::new());
+    }
 }

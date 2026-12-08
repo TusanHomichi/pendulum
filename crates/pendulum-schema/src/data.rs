@@ -267,6 +267,10 @@ fn default_wait_label() -> String {
     "Wait".to_string()
 }
 
+fn default_flee_label() -> String {
+    "Flee".to_string()
+}
+
 const fn default_power_pct() -> u16 {
     100
 }
@@ -419,6 +423,10 @@ pub enum EnemyAiAction {
     },
     Wait {
         #[serde(default = "default_wait_label")]
+        label: String,
+    },
+    Flee {
+        #[serde(default = "default_flee_label")]
         label: String,
     },
     RandomChoice {

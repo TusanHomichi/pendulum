@@ -415,19 +415,10 @@ fn parse_one_action_cmd(
             })
         }
         0x02 => Some(decode_enemy_tech_action(rom, cmd[1], cmd[2])),
-        0x10 => match cmd[1] {
-            0 => Some((100, None)),
-            1 => Some((50, None)),
-            2 => Some((25, None)),
-            3 => Some((1, Some(1))),
-            _ => None,
-        }
-        .map(|(hp_pct, fixed_hp)| EnemyAiAction::ReviveAlly {
-            label: format!("Revive {:02X}", cmd[2]),
-            hp_pct,
-            fixed_hp,
-            revive_all: true,
+        0x0A => Some(EnemyAiAction::Flee {
+            label: "Flee".to_string(),
         }),
+        0x10 => decode_revive_ally_action(cmd[1], cmd[2]),
         0x0B => {
             if cmd[3] == 0 {
                 decode_stat_modify_action(
@@ -466,12 +457,24 @@ fn parse_one_action_cmd(
             EnemyTargetPolicy::SelfTarget,
             "Stat Drop",
         ),
-        0x16 => decode_stat_modify_action(
-            &cmd[3..11],
-            EnemyStatOp::Set,
-            EnemyTargetPolicy::SelfTarget,
-            "Stat Shift",
-        ),
+        0x16 => decode_revive_ally_action(cmd[1], cmd[2]).map(|revive| {
+            let changes = decode_stat_changes(&cmd[3..11], EnemyStatOp::Set);
+            if changes.is_empty() {
+                revive
+            } else {
+                EnemyAiAction::Sequence {
+                    steps: vec![
+                        revive,
+                        EnemyAiAction::ModifyStats {
+                            label: format!("Shift {:02X}", cmd[2]),
+                            changes,
+                            target: EnemyTargetPolicy::SelfTarget,
+                        },
+                    ],
+                    min_alive_allies: 0,
+                }
+            }
+        }),
         0x12 => Some(decode_tech_with_stat_shifts(
             rom,
             cmd[1],
@@ -640,6 +643,22 @@ const fn decode_party_target(code: u8) -> EnemyTargetPolicy {
         // and other unmodeled single-target selectors default to Rotating.
         _ => EnemyTargetPolicy::Rotating,
     }
+}
+
+fn decode_revive_ally_action(hp_mode: u8, tech_id: u8) -> Option<EnemyAiAction> {
+    let (hp_pct, fixed_hp) = match hp_mode {
+        0 => (100, None),
+        1 => (50, None),
+        2 => (25, None),
+        3 => (1, Some(1)),
+        _ => return None,
+    };
+    Some(EnemyAiAction::ReviveAlly {
+        label: format!("Revive {tech_id:02X}"),
+        hp_pct,
+        fixed_hp,
+        revive_all: true,
+    })
 }
 
 fn stat_change_same_target(a: &EnemyStatChange, b: &EnemyStatChange) -> bool {
@@ -1045,9 +1064,9 @@ pub(crate) mod tests {
             0x02, 0x20, 0x01, 0x00, 0x00, 0x00, // Tech 20 -> 0x01 (AllParty)
             0x12, 0x21, 0x05, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,    // 16-byte Tech 21
             0xFE, //
-            // Turn Rule 1: cond 0x17 prob 0x20 (32/64 => ChancePct 50) -> 0x16 (12-byte 4-stat Set at cmd[3..11])
+            // Turn Rule 1: cond 0x17 prob 0x20 (32/64 => ChancePct 50) -> 0x16 (12-byte revive 0x7A mode 0 + 4-stat Set at cmd[3..11])
             0x17, 0x20, 0x00, 0x00, 0xFE, //
-            0x16, 0x00, 0x00, 0x3E, 0x7F, 0x3C, 0x32, 0x39, 0x1E, 0x38, 0x0C, 0x00, 0xFE, //
+            0x16, 0x00, 0x7A, 0x3E, 0x7F, 0x3C, 0x32, 0x39, 0x1E, 0x38, 0x0C, 0x00, 0xFE, //
             0xFF, //
             // Counter Rule 0: OnElementHit(Fire=0x10) -> Attack 02 (0x04 last attacker -> Rotating), intentionally no trailing 0xFE/0xFF!
             0x15, 0x10, 0x00, 0x00, 0xFE, //
@@ -1214,27 +1233,38 @@ pub(crate) mod tests {
         );
         assert_eq!(
             ai5.turn_rules[1].action,
-            EnemyAiAction::ModifyStats {
-                label: "Stat Shift".to_string(),
-                changes: vec![
-                    EnemyStatChange::Defense {
-                        op: EnemyStatOp::Set,
-                        value: 127,
+            EnemyAiAction::Sequence {
+                steps: vec![
+                    EnemyAiAction::ReviveAlly {
+                        label: "Revive 7A".to_string(),
+                        hp_pct: 100,
+                        fixed_hp: None,
+                        revive_all: true,
                     },
-                    EnemyStatChange::MagicDefense {
-                        op: EnemyStatOp::Set,
-                        value: 50,
-                    },
-                    EnemyStatChange::Magic {
-                        op: EnemyStatOp::Set,
-                        value: 30,
-                    },
-                    EnemyStatChange::Speed {
-                        op: EnemyStatOp::Set,
-                        value: 12,
+                    EnemyAiAction::ModifyStats {
+                        label: "Shift 7A".to_string(),
+                        changes: vec![
+                            EnemyStatChange::Defense {
+                                op: EnemyStatOp::Set,
+                                value: 127,
+                            },
+                            EnemyStatChange::MagicDefense {
+                                op: EnemyStatOp::Set,
+                                value: 50,
+                            },
+                            EnemyStatChange::Magic {
+                                op: EnemyStatOp::Set,
+                                value: 30,
+                            },
+                            EnemyStatChange::Speed {
+                                op: EnemyStatOp::Set,
+                                value: 12,
+                            },
+                        ],
+                        target: EnemyTargetPolicy::SelfTarget,
                     },
                 ],
-                target: EnemyTargetPolicy::SelfTarget,
+                min_alive_allies: 0,
             }
         );
 
@@ -1435,6 +1465,22 @@ pub(crate) mod tests {
             0x00, 0x00, 0x00, 0x00, 0xFE, //
             0x0B, 0x3E, 0x04, 0x01, 0x00, //
             0xFE, //
+            // Turn Rule 7: cond 0x05 -> 0x0A standalone flee
+            0x05, 0x02, 0x00, 0x00, 0xFE, //
+            0x0A, 0x93, 0x48, //
+            0xFE, //
+            // Turn Rule 8: Always -> 0x16 mode 1 (50% revive) + stat shift
+            0x00, 0x00, 0x00, 0x00, 0xFE, //
+            0x16, 0x01, 0x7B, 0x3E, 0x64, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, //
+            0xFE, //
+            // Turn Rule 9: Always -> 0x16 mode 2 (25% revive) with no combat stats -> standalone ReviveAlly
+            0x00, 0x00, 0x00, 0x00, 0xFE, //
+            0x16, 0x02, 0x7C, 0x37, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, //
+            0xFE, //
+            // Turn Rule 10: Always -> 0x16 unsupported mode 4 -> skipped cleanly
+            0x00, 0x00, 0x00, 0x00, 0xFE, //
+            0x16, 0x04, 0x7D, 0x3E, 0x7F, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, //
+            0xFE, //
             0xFF, //
             // Counter Rule 0: OnElementHit(Water=0x20) -> 0x14 multi-stat Sub (0x3E-100, 0x3E-20, 0x37-0, 0x3C-30)
             0x15, 0x20, 0x00, 0x00, 0xFE, //
@@ -1475,7 +1521,7 @@ pub(crate) mod tests {
             panic!("ai_enemy_008");
         };
 
-        assert_eq!(ai8.turn_rules.len(), 4);
+        assert_eq!(ai8.turn_rules.len(), 7);
         assert_eq!(
             ai8.turn_rules[0].action,
             EnemyAiAction::ReviveAlly {
@@ -1547,6 +1593,43 @@ pub(crate) mod tests {
                         revive_all: true,
                     },
                 ],
+            }
+        );
+        assert_eq!(
+            ai8.turn_rules[4].action,
+            EnemyAiAction::Flee {
+                label: "Flee".to_string(),
+            }
+        );
+        assert_eq!(
+            ai8.turn_rules[5].action,
+            EnemyAiAction::Sequence {
+                steps: vec![
+                    EnemyAiAction::ReviveAlly {
+                        label: "Revive 7B".to_string(),
+                        hp_pct: 50,
+                        fixed_hp: None,
+                        revive_all: true,
+                    },
+                    EnemyAiAction::ModifyStats {
+                        label: "Shift 7B".to_string(),
+                        changes: vec![EnemyStatChange::Defense {
+                            op: EnemyStatOp::Set,
+                            value: 100,
+                        }],
+                        target: EnemyTargetPolicy::SelfTarget,
+                    },
+                ],
+                min_alive_allies: 0,
+            }
+        );
+        assert_eq!(
+            ai8.turn_rules[6].action,
+            EnemyAiAction::ReviveAlly {
+                label: "Revive 7C".to_string(),
+                hp_pct: 25,
+                fixed_hp: None,
+                revive_all: true,
             }
         );
 
