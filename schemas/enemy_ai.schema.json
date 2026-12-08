@@ -411,6 +411,24 @@
         {
           "type": "object",
           "properties": {
+            "hp": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "kind": {
+              "type": "string",
+              "const": "hp_below"
+            }
+          },
+          "required": [
+            "kind",
+            "hp"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
             "kind": {
               "type": "string",
               "const": "hp_below_pct"

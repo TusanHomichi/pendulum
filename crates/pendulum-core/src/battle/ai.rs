@@ -547,30 +547,21 @@ impl BattleState {
             }
             EnemyAiAction::Wait { label } => (label.clone(), (caster_x, caster_y)),
             EnemyAiAction::RandomChoice { choices } => {
-                let eligible: Vec<usize> = choices
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(i, choice)| {
-                        self.is_ai_action_eligible_depth(enemy_idx, choice, depth + 1)
-                            .then_some(i)
-                    })
-                    .collect();
-                if depth < MAX_AI_NESTING_DEPTH && !eligible.is_empty() {
+                if depth < MAX_AI_NESTING_DEPTH && !choices.is_empty() {
                     let roll = deterministic_ai_roll(
                         self.turn_counter,
                         enemy_idx,
                         self.enemies[enemy_idx].ai_turns_taken,
                         depth,
                     );
-                    let picked = eligible[(roll as usize) % eligible.len()];
-                    self.execute_enemy_ai_action_depth(
-                        enemy_idx,
-                        &choices[picked],
-                        queued_sfx,
-                        depth + 1,
-                    )
+                    let picked = &choices[(roll as usize) % choices.len()];
+                    if self.is_ai_action_eligible_depth(enemy_idx, picked, depth + 1) {
+                        self.execute_enemy_ai_action_depth(enemy_idx, picked, queued_sfx, depth + 1)
+                    } else {
+                        ("Wait".to_string(), (caster_x, caster_y))
+                    }
                 } else {
-                    ("Strike".to_string(), (caster_x, caster_y))
+                    ("Wait".to_string(), (caster_x, caster_y))
                 }
             }
             EnemyAiAction::Sequence { steps, .. } => {
@@ -610,6 +601,7 @@ impl BattleState {
         let enemy = &self.enemies[enemy_idx];
         match condition {
             EnemyAiCondition::Always => true,
+            EnemyAiCondition::HpBelow { hp } => enemy.hp < *hp,
             EnemyAiCondition::HpBelowPct { pct } => {
                 enemy.hp.saturating_mul(100) < enemy.max_hp.saturating_mul(u32::from(*pct))
             }
@@ -729,10 +721,7 @@ impl BattleState {
                 .into_iter()
                 .any(|i| self.enemies[i].is_alive() && self.enemies[i].hp < self.enemies[i].max_hp),
             EnemyAiAction::RandomChoice { choices } => {
-                depth < MAX_AI_NESTING_DEPTH
-                    && choices.iter().any(|choice| {
-                        self.is_ai_action_eligible_depth(enemy_idx, choice, depth + 1)
-                    })
+                depth < MAX_AI_NESTING_DEPTH && !choices.is_empty()
             }
             EnemyAiAction::Sequence {
                 steps,

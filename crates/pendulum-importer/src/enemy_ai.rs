@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use pendulum_schema::{
     AoeGeometry, Element, EnemyAiAction, EnemyAiCondition, EnemyAiDef, EnemyAiRule, EnemyDef,
@@ -47,6 +47,12 @@ pub fn extract_enemy_ai(
     sorted_ptrs.sort_unstable();
     sorted_ptrs.dedup();
 
+    let known_enemies: BTreeSet<String> = enemies
+        .0
+        .iter()
+        .filter(|(_, entry)| matches!(entry, RecordEntry::Value(_)))
+        .map(|(id, _)| id.clone())
+        .collect();
     let mut ai_records = BTreeMap::new();
 
     for (enemy_id, entry) in &mut enemies.0 {
@@ -79,7 +85,7 @@ pub fn extract_enemy_ai(
             .min(ENEMY_AI_BANK_END.saturating_sub(start))
             .min(rom.bytes().len().saturating_sub(start));
         let bytes = rom.slice(start, avail)?;
-        let Some(ai_def) = parse_enemy_ai_stream(rom, bytes, enemy.stats.hp) else {
+        let Some(ai_def) = parse_enemy_ai_stream(rom, bytes, &known_enemies) else {
             continue;
         };
 
@@ -91,7 +97,11 @@ pub fn extract_enemy_ai(
     Ok(RecordTable(ai_records))
 }
 
-fn parse_enemy_ai_stream(rom: &RomImage, bytes: &[u8], max_hp: u32) -> Option<EnemyAiDef> {
+fn parse_enemy_ai_stream(
+    rom: &RomImage,
+    bytes: &[u8],
+    known_enemies: &BTreeSet<String>,
+) -> Option<EnemyAiDef> {
     let mut turn_rules = Vec::new();
     let mut counter_rules = Vec::new();
 
@@ -130,7 +140,8 @@ fn parse_enemy_ai_stream(rom: &RomImage, bytes: &[u8], max_hp: u32) -> Option<En
             pos += 1;
         }
 
-        let Some(condition) = decode_condition_block(cond_bytes, section == 1, max_hp) else {
+        let Some(condition) = decode_condition_block(cond_bytes, section == 1, known_enemies)
+        else {
             continue;
         };
         let actions = decode_action_block(rom, act_bytes);
@@ -226,13 +237,13 @@ fn dedup_preserving_order(actions: Vec<EnemyAiAction>) -> Vec<EnemyAiAction> {
 fn decode_condition_block(
     cond_bytes: &[u8],
     in_counters: bool,
-    max_hp: u32,
+    known_enemies: &BTreeSet<String>,
 ) -> Option<EnemyAiCondition> {
     let (clauses, _) = cond_bytes.as_chunks::<4>();
     let mut modeled: Vec<EnemyAiCondition> = Vec::with_capacity(clauses.len());
 
     for &chunk in clauses {
-        let cond = decode_condition_clause(chunk, in_counters, max_hp)?;
+        let cond = decode_condition_clause(chunk, in_counters, known_enemies)?;
         if !modeled.contains(&cond) {
             modeled.push(cond);
         }
@@ -263,7 +274,7 @@ fn decode_condition_block(
 fn decode_condition_clause(
     [op, p1, p2, p3]: [u8; 4],
     in_counters: bool,
-    max_hp: u32,
+    known_enemies: &BTreeSet<String>,
 ) -> Option<EnemyAiCondition> {
     match op {
         0x00 => Some(if in_counters {
@@ -274,6 +285,9 @@ fn decode_condition_clause(
         0x01 => Some(EnemyAiCondition::HpBelowPct { pct: 50 }),
         0x04 => {
             let enemy_id = format!("enemy_{p2:03}");
+            if !known_enemies.contains(&enemy_id) {
+                return None;
+            }
             Some(if p3 != 0 {
                 EnemyAiCondition::EnemyPresent { enemy_id }
             } else {
@@ -287,18 +301,14 @@ fn decode_condition_clause(
             count: u16::from(p1),
         }),
         0x08 => {
-            let threshold = u32::from(u16::from_le_bytes([p2, p3]));
-            let pct = threshold
-                .saturating_mul(100)
-                .checked_div(max_hp)
-                .map_or(50, |v| v.clamp(1, 99) as u8);
-            Some(EnemyAiCondition::HpBelowPct { pct })
+            let hp = u32::from(u16::from_le_bytes([p2, p3]));
+            (hp > 0).then_some(EnemyAiCondition::HpBelow { hp })
         }
         0x11 => Some(EnemyAiCondition::OnMagicHit),
         0x12 => match (p1, p2) {
             (0x00, 0x01) => Some(EnemyAiCondition::OnPhysicalHit),
             (0x00, 0x02) => Some(EnemyAiCondition::OnMagicHit),
-            (0x00, 3..=116) | (0x01, 1..=255) => Some(EnemyAiCondition::OnTechHit {
+            (0x00, 3..=116) | (0x01, 1..=116) => Some(EnemyAiCondition::OnTechHit {
                 tech_id: format!("tech_{p2:03}"),
             }),
             _ => None,
@@ -1065,10 +1075,13 @@ pub(crate) mod tests {
             // Counter Rule 2: 0x11 OnMagicHit -> Wait (preserves magic counter & Wait blocking)
             0x11, 0x00, 0x00, 0x00, 0xFE, //
             0x00, 0x00, 0x06, 0x00, 0xFE, //
-            // Counter Rule 3: 0x12 (0x01, 0xB1) -> OnTechHit { tech_id: "tech_177" }
-            0x12, 0x01, 0xB1, 0x00, 0xFE, //
+            // Counter Rule 3: 0x12 (0x01, 0x72) -> OnTechHit { tech_id: "tech_114" }
+            0x12, 0x01, 0x72, 0x00, 0xFE, //
             0x01, 0x01, 0x06, 0x00, 0xFE, //
-            // Counter Rule 4: 0x12 (0x00, 0x02) -> OnMagicHit & 0x15 (0x02) -> OnMagicHit tested via 0x15(0x02)
+            // Counter Rule 4: 0x12 (0x01, 0xB1) -> out-of-range tech (> 116) skipped cleanly
+            0x12, 0x01, 0xB1, 0x00, 0xFE, //
+            0x01, 0x02, 0x06, 0x00, 0xFE, //
+            // Counter Rule 5: 0x12 (0x00, 0x02) -> OnMagicHit & 0x15 (0x02) -> OnMagicHit tested via 0x15(0x02)
             0x15, 0x02, 0x00, 0x00, 0xFE, //
             0x01, 0x00, 0x06, 0x00, 0xFE, //
             0xFF,
@@ -1106,6 +1119,9 @@ pub(crate) mod tests {
             // Turn Rule 5: unsupported standalone cond 0x18 (skipped cleanly, never broadened)
             0x18, 0x63, 0x03, 0x37, 0xFE, //
             0x01, 0x01, 0x06, 0x00, 0xFE, //
+            // Turn Rule 6: cond 0x04 referencing missing enemy_099 (skipped cleanly instead of dangling ref)
+            0x04, 0x00, 0x63, 0x00, 0xFE, //
+            0x01, 0x00, 0x06, 0x00, 0xFE, //
             0xFF, //
             // Section 1: preserves exact retail rule order: Counter 0 (OnDamaged), Counter 1 (OnDefeated), Counter 2 (0x12 0,2 -> OnMagicHit), Counter 3 (0x12 0,1 -> OnPhysicalHit)
             0x00, 0x00, 0x00, 0x00, 0xFE, //
@@ -1129,16 +1145,18 @@ pub(crate) mod tests {
             .copy_from_slice(&(ptr_007 as u16).to_le_bytes());
 
         let mut e5 = sample_enemy();
-        e5.stats.hp = 1000;
+        e5.stats.hp = 1001;
         let mut e6 = sample_enemy();
         e6.stats.hp = 500;
         let e7 = sample_enemy();
+        let e58 = sample_enemy();
 
         let rom = RomImage::from_bytes(bytes).expect("synthetic rom");
         let mut enemies = RecordTable(BTreeMap::from([
             ("enemy_005".to_string(), RecordEntry::Value(e5)),
             ("enemy_006".to_string(), RecordEntry::Value(e6)),
             ("enemy_007".to_string(), RecordEntry::Value(e7)),
+            ("enemy_058".to_string(), RecordEntry::Value(e58)),
         ]));
 
         let ai_table = extract_enemy_ai(&rom, &mut enemies).expect("extract ai");
@@ -1148,7 +1166,7 @@ pub(crate) mod tests {
         assert_eq!(ai5.turn_rules.len(), 2);
         assert_eq!(
             ai5.turn_rules[0].condition,
-            EnemyAiCondition::HpBelowPct { pct: 25 }
+            EnemyAiCondition::HpBelow { hp: 250 }
         );
         assert_eq!(ai5.turn_rules[0].cooldown_turns, 0);
         let EnemyAiAction::RandomChoice { choices } = &ai5.turn_rules[0].action else {
@@ -1274,7 +1292,7 @@ pub(crate) mod tests {
         assert_eq!(
             ai6.counter_rules[2].condition,
             EnemyAiCondition::OnTechHit {
-                tech_id: "tech_177".to_string(),
+                tech_id: "tech_114".to_string(),
             }
         );
         assert_eq!(ai6.counter_rules[3].condition, EnemyAiCondition::OnMagicHit);

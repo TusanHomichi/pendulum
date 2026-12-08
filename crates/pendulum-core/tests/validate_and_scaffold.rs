@@ -918,6 +918,21 @@ fn validates_composite_all_of_chance_pct_and_random_choice_enemy_ai_rules() {
     )
     .expect("scaffold baseline pack");
 
+    fs::write(
+        dir.join("data/enemies.json"),
+        r#"{
+  "enemy.clockwork_beetle": {
+    "name": "Clockwork Beetle",
+    "sprite": "sprites/voyager",
+    "stats": { "hp": 40, "mp": 0, "power": 10, "speed": 10, "magic": 5, "defense": 6, "magic_defense": 6 },
+    "exp": 10,
+    "gold": 12,
+    "tech_points": 2
+  }
+}"#,
+    )
+    .unwrap();
+
     let valid_ai = BTreeMap::from([(
         "ai.valid_combo".to_string(),
         EnemyAiDef {
@@ -925,6 +940,7 @@ fn validates_composite_all_of_chance_pct_and_random_choice_enemy_ai_rules() {
                 EnemyAiRule {
                     condition: EnemyAiCondition::AllOf {
                         conditions: vec![
+                            EnemyAiCondition::HpBelow { hp: 250 },
                             EnemyAiCondition::HpBelowPct { pct: 50 },
                             EnemyAiCondition::ChancePct { pct: 50 },
                             EnemyAiCondition::EnemyPresent {
@@ -958,7 +974,7 @@ fn validates_composite_all_of_chance_pct_and_random_choice_enemy_ai_rules() {
                 },
                 EnemyAiRule {
                     condition: EnemyAiCondition::OnTechHit {
-                        tech_id: "tech.spark_bolt".to_string(),
+                        tech_id: "tech.ember_arc".to_string(),
                     },
                     action: EnemyAiAction::ModifyStats {
                         label: "Stat Shift".to_string(),
@@ -1079,6 +1095,31 @@ fn validates_composite_all_of_chance_pct_and_random_choice_enemy_ai_rules() {
                     },
                     cooldown_turns: 0,
                 },
+                EnemyAiRule {
+                    condition: EnemyAiCondition::HpBelow { hp: 0 },
+                    action: EnemyAiAction::Wait {
+                        label: "Wait".to_string(),
+                    },
+                    cooldown_turns: 0,
+                },
+                EnemyAiRule {
+                    condition: EnemyAiCondition::EnemyAbsent {
+                        enemy_id: "enemy.typo".to_string(),
+                    },
+                    action: EnemyAiAction::Wait {
+                        label: "Wait".to_string(),
+                    },
+                    cooldown_turns: 0,
+                },
+                EnemyAiRule {
+                    condition: EnemyAiCondition::OnTechHit {
+                        tech_id: "tech.typo".to_string(),
+                    },
+                    action: EnemyAiAction::Wait {
+                        label: "Wait".to_string(),
+                    },
+                    cooldown_turns: 0,
+                },
             ],
         },
     )]);
@@ -1096,8 +1137,8 @@ fn validates_composite_all_of_chance_pct_and_random_choice_enemy_ai_rules() {
         .collect();
     assert_eq!(
         ai_errors.len(),
-        9,
-        "expected 9 vfs.invalid_enemy_ai errors (ChancePct>100, empty RandomChoice, empty AllOf, nested hp_pct=0, empty EnemyPresent, empty OnTechHit, empty Sequence, empty ModifyStats, ReviveAlly hp_pct>100), got:\n{}",
+        12,
+        "expected 12 vfs.invalid_enemy_ai errors (ChancePct>100, empty RandomChoice, empty AllOf, nested hp_pct=0, empty EnemyPresent, empty OnTechHit, empty Sequence, empty ModifyStats, ReviveAlly hp_pct>100, HpBelow hp=0, missing EnemyAbsent, missing OnTechHit), got:\n{}",
         bad_report.format_human()
     );
 

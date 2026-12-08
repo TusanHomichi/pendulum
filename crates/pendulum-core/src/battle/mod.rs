@@ -3730,4 +3730,124 @@ mod tests {
         assert_eq!(battle.enemies[1].hp, battle.enemies[1].max_hp);
         assert_eq!(battle.enemies[2].hp, 0);
     }
+
+    #[test]
+    fn enemy_ai_hp_below_exact_and_rand4_keeps_ineligible_branches_in_pool() {
+        use pendulum_schema::{
+            EnemyAiAction, EnemyAiCondition, EnemyAiDef, EnemyAiRule, EnemyTargetPolicy,
+        };
+
+        let mut db = sandbox_battle_db();
+        db.enemy_ai.insert(
+            "ai.exact_hp_and_rand4".to_string(),
+            EnemyAiDef {
+                turn_rules: vec![
+                    EnemyAiRule {
+                        condition: EnemyAiCondition::HpBelow { hp: 250 },
+                        action: EnemyAiAction::Attack {
+                            label: "Threshold Strike".to_string(),
+                            power_pct: 120,
+                            element: Element::Physical,
+                            target: EnemyTargetPolicy::Rotating,
+                            inflicts_status: Vec::new(),
+                        },
+                        cooldown_turns: 0,
+                    },
+                    EnemyAiRule {
+                        condition: EnemyAiCondition::Always,
+                        action: EnemyAiAction::RandomChoice {
+                            choices: vec![
+                                EnemyAiAction::Attack {
+                                    label: "Slot Zero Attack".to_string(),
+                                    power_pct: 100,
+                                    element: Element::Physical,
+                                    target: EnemyTargetPolicy::Rotating,
+                                    inflicts_status: Vec::new(),
+                                },
+                                EnemyAiAction::Heal {
+                                    label: "Mend Full".to_string(),
+                                    power: 40,
+                                    target: EnemyTargetPolicy::SelfTarget,
+                                },
+                                EnemyAiAction::Heal {
+                                    label: "Mend Full".to_string(),
+                                    power: 40,
+                                    target: EnemyTargetPolicy::SelfTarget,
+                                },
+                                EnemyAiAction::Heal {
+                                    label: "Mend Full".to_string(),
+                                    power: 40,
+                                    target: EnemyTargetPolicy::SelfTarget,
+                                },
+                            ],
+                        },
+                        cooldown_turns: 0,
+                    },
+                ],
+                counter_rules: Vec::new(),
+            },
+        );
+        db.enemies
+            .get_mut("enemy.clockwork_beetle")
+            .unwrap()
+            .ai_script = Some("ai.exact_hp_and_rand4".to_string());
+
+        let vitals = sandbox_vitals(&db, 0);
+        let mut sfx = Vec::new();
+        let mut battle = BattleState::start(
+            "exact_hp_rand4_test",
+            &["enemy.clockwork_beetle".to_string()],
+            BattleMode::Wait,
+            &["hero.traveler".to_string()],
+            &vitals,
+            &BTreeMap::new(),
+            &[(100 * 16, 100 * 16)],
+            Direction::Right,
+            &db.maps["fairground_plaza"],
+            &db,
+        )
+        .expect("start battle");
+
+        // At full HP (1001), 3 of 4 Rand4 Heal slots are ineligible, so rolling across all 4 slots must yield both Wait no-ops and Slot Zero Attack.
+        battle.enemies[0].max_hp = 1001;
+        battle.enemies[0].hp = 1001;
+        let mut waits = 0usize;
+        let mut attacks = 0usize;
+        for _ in 0..16 {
+            battle.phase = BattlePhase::Active;
+            battle.enemies[0].atb = ATB_MAX;
+            battle.execute_enemy_turn(0, &db, &mut sfx);
+            match &battle.phase {
+                BattlePhase::ActionAnim { label, .. } if label == "Wait" => waits += 1,
+                BattlePhase::ActionAnim { label, .. } if label == "Slot Zero Attack" => {
+                    attacks += 1;
+                }
+                other => panic!("unexpected action {other:?}"),
+            }
+        }
+        assert!(
+            waits > 0 && attacks > 0,
+            "expected both Wait no-ops for ineligible Heal rolls and Attacks for slot 0, got waits={waits}, attacks={attacks}"
+        );
+
+        // At hp = 250 on max_hp = 1001 (above strict < 250), Threshold Strike must NOT fire.
+        battle.enemies[0].hp = 250;
+        battle.phase = BattlePhase::Active;
+        battle.enemies[0].atb = ATB_MAX;
+        battle.execute_enemy_turn(0, &db, &mut sfx);
+        assert!(matches!(
+            &battle.phase,
+            BattlePhase::ActionAnim { label, .. } if label != "Threshold Strike"
+        ));
+
+        // Dropping strictly below 250 (hp = 249, still > 24% floor) MUST trigger exact HpBelow { hp: 250 }.
+        battle.enemies[0].hp = 249;
+        battle.phase = BattlePhase::Active;
+        battle.enemies[0].atb = ATB_MAX;
+        battle.execute_enemy_turn(0, &db, &mut sfx);
+        assert!(matches!(
+            &battle.phase,
+            BattlePhase::ActionAnim { label, .. } if label == "Threshold Strike"
+        ));
+    }
 }

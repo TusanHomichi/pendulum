@@ -323,6 +323,7 @@ pub enum EnemyStatChange {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum EnemyAiCondition {
     Always,
+    HpBelow { hp: u32 },
     HpBelowPct { pct: u8 },
     HpAtOrAbovePct { pct: u8 },
     TurnModulo { every: u16, offset: u16 },

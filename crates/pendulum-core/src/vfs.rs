@@ -1127,6 +1127,54 @@ mod tests {
             }"#,
             &|e| matches!(e, ContentError::InvalidEnemyAi { ai_script, .. } if ai_script == "ai.bad"),
         );
+
+        check_err(
+            "invalid-enemy-ai-hp-below-zero",
+            "data/enemy_ai.json",
+            r#"{
+              "ai.bad": {
+                "turn_rules": [
+                  {
+                    "condition": { "kind": "hp_below", "hp": 0 },
+                    "action": { "kind": "wait" }
+                  }
+                ]
+              }
+            }"#,
+            &|e| matches!(e, ContentError::InvalidEnemyAi { ai_script, .. } if ai_script == "ai.bad"),
+        );
+
+        check_err(
+            "invalid-enemy-ai-missing-enemy-absent",
+            "data/enemy_ai.json",
+            r#"{
+              "ai.bad": {
+                "turn_rules": [
+                  {
+                    "condition": { "kind": "enemy_absent", "enemy_id": "enemy.nonexistent" },
+                    "action": { "kind": "wait" }
+                  }
+                ]
+              }
+            }"#,
+            &|e| matches!(e, ContentError::InvalidEnemyAi { ai_script, .. } if ai_script == "ai.bad"),
+        );
+
+        check_err(
+            "invalid-enemy-ai-missing-on-tech-hit",
+            "data/enemy_ai.json",
+            r#"{
+              "ai.bad": {
+                "counter_rules": [
+                  {
+                    "condition": { "kind": "on_tech_hit", "tech_id": "tech.nonexistent" },
+                    "action": { "kind": "wait" }
+                  }
+                ]
+              }
+            }"#,
+            &|e| matches!(e, ContentError::InvalidEnemyAi { ai_script, .. } if ai_script == "ai.bad"),
+        );
     }
 
     #[test]

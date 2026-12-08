@@ -276,8 +276,10 @@ pub(crate) fn validate_database_tables(
         }
     }
     validate_enemy_phases(enemies)?;
+    let known_enemies: BTreeSet<&str> = enemies.keys().map(String::as_str).collect();
+    let known_techs: BTreeSet<&str> = techs.keys().map(String::as_str).collect();
     for (ai_id, ai_def) in enemy_ai {
-        validate_single_enemy_ai(ai_id, ai_def)?;
+        validate_single_enemy_ai(ai_id, ai_def, Some(&known_enemies), Some(&known_techs))?;
     }
     for (shop_id, shop) in shops {
         for item_id in &shop.items {

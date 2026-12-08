@@ -14,10 +14,22 @@ fn push_ai_error(errors: &mut Vec<ContentError>, ai_id: &str, reason: impl Into<
     });
 }
 
-pub(crate) fn collect_enemy_ai_errors(ai_id: &str, ai_def: &EnemyAiDef) -> Vec<ContentError> {
+pub(crate) fn collect_enemy_ai_errors(
+    ai_id: &str,
+    ai_def: &EnemyAiDef,
+    known_enemies: Option<&BTreeSet<&str>>,
+    known_techs: Option<&BTreeSet<&str>>,
+) -> Vec<ContentError> {
     let mut errors = Vec::new();
     for rule in ai_def.turn_rules.iter().chain(ai_def.counter_rules.iter()) {
-        collect_ai_condition_errors(ai_id, &rule.condition, 0, &mut errors);
+        collect_ai_condition_errors(
+            ai_id,
+            &rule.condition,
+            known_enemies,
+            known_techs,
+            0,
+            &mut errors,
+        );
         collect_ai_action_errors(ai_id, &rule.action, 0, &mut errors);
     }
     errors
@@ -26,6 +38,8 @@ pub(crate) fn collect_enemy_ai_errors(ai_id: &str, ai_def: &EnemyAiDef) -> Vec<C
 fn collect_ai_condition_errors(
     ai_id: &str,
     condition: &EnemyAiCondition,
+    known_enemies: Option<&BTreeSet<&str>>,
+    known_techs: Option<&BTreeSet<&str>>,
     depth: usize,
     errors: &mut Vec<ContentError>,
 ) {
@@ -38,6 +52,9 @@ fn collect_ai_condition_errors(
         return;
     }
     match condition {
+        EnemyAiCondition::HpBelow { hp: 0 } => {
+            push_ai_error(errors, ai_id, "hp_below.hp must be >= 1");
+        }
         EnemyAiCondition::TurnModulo { every: 0, .. } => {
             push_ai_error(errors, ai_id, "turn_modulo.every must be >= 1");
         }
@@ -54,20 +71,45 @@ fn collect_ai_condition_errors(
             );
         }
         EnemyAiCondition::EnemyPresent { enemy_id }
-        | EnemyAiCondition::EnemyAbsent { enemy_id }
-            if enemy_id.trim().is_empty() =>
-        {
-            push_ai_error(errors, ai_id, "enemy_id must not be empty");
+        | EnemyAiCondition::EnemyAbsent { enemy_id } => {
+            if enemy_id.trim().is_empty() {
+                push_ai_error(errors, ai_id, "enemy_id must not be empty");
+            } else if let Some(enemies) = known_enemies
+                && !enemies.contains(enemy_id.as_str())
+            {
+                push_ai_error(
+                    errors,
+                    ai_id,
+                    format!("references missing enemy '{enemy_id}'"),
+                );
+            }
         }
-        EnemyAiCondition::OnTechHit { tech_id } if tech_id.trim().is_empty() => {
-            push_ai_error(errors, ai_id, "on_tech_hit.tech_id must not be empty");
+        EnemyAiCondition::OnTechHit { tech_id } => {
+            if tech_id.trim().is_empty() {
+                push_ai_error(errors, ai_id, "on_tech_hit.tech_id must not be empty");
+            } else if let Some(techs) = known_techs
+                && !techs.contains(tech_id.as_str())
+            {
+                push_ai_error(
+                    errors,
+                    ai_id,
+                    format!("references missing tech '{tech_id}'"),
+                );
+            }
         }
         EnemyAiCondition::AllOf { conditions } => {
             if conditions.is_empty() {
                 push_ai_error(errors, ai_id, "all_of must contain at least one condition");
             }
             for child in conditions {
-                collect_ai_condition_errors(ai_id, child, depth + 1, errors);
+                collect_ai_condition_errors(
+                    ai_id,
+                    child,
+                    known_enemies,
+                    known_techs,
+                    depth + 1,
+                    errors,
+                );
             }
         }
         _ => {}
@@ -139,8 +181,15 @@ fn collect_ai_action_errors(
 pub(crate) fn validate_single_enemy_ai(
     ai_id: &str,
     ai_def: &EnemyAiDef,
+    known_enemies: Option<&BTreeSet<&str>>,
+    known_techs: Option<&BTreeSet<&str>>,
 ) -> Result<(), ContentError> {
-    first_error(collect_enemy_ai_errors(ai_id, ai_def))
+    first_error(collect_enemy_ai_errors(
+        ai_id,
+        ai_def,
+        known_enemies,
+        known_techs,
+    ))
 }
 
 pub(crate) fn validate_phase_trigger(
