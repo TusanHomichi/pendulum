@@ -119,8 +119,7 @@ pub fn extract_location_events_with_context(
         let Some(mut bounds) = loc_meta.get(&loc_id).copied() else {
             continue;
         };
-        bounds.width = usize::from(map.width);
-        bounds.height = usize::from(map.height);
+        bounds.clamp_to_map(map.width, map.height);
 
         let ev_opt = match ev_cache.get(&bounds.ev_id) {
             Some(cached) => cached.as_deref(),
@@ -1037,5 +1036,133 @@ mod tests {
         assert!(!src.contains("give_gold(700)"), "{src}");
         assert!(!src.contains("give_gold(800)"), "{src}");
         ScriptProgram::parse(src).expect("filtered decompiled script parses via core");
+    }
+
+    #[test]
+    fn skips_out_of_bounds_actors_and_script_coords_when_map_is_clamped() {
+        let mut rom_bytes = vec![0u8; HIROM_4MB_SIZE];
+        let loc0 = LOCATION_TABLE_OFFSET;
+        rom_bytes[loc0 + 8..loc0 + 10].copy_from_slice(&0u16.to_le_bytes());
+        // Unclamped ROM bounds cover 8x8 metatiles (16x16 tiles), while the map below is clamped
+        // to 4x4 metatiles (8x8 tiles).
+        rom_bytes[loc0 + 10..loc0 + 14].copy_from_slice(&[0, 0, 7, 7]);
+
+        let n_objs = 4u8;
+        let code_base = 1 + usize::from(n_objs) * OBJ_SLOT_TABLE_BYTES;
+        let mut ev = vec![0u8; code_base];
+        ev[0] = n_objs;
+
+        let set_slot = |ev_buf: &mut [u8], obj: usize, slot: usize, abs_idx: usize| {
+            let rel = (abs_idx - 1) as u16;
+            let off = 1 + obj * OBJ_SLOT_TABLE_BYTES + slot * 2;
+            ev_buf[off..off + 2].copy_from_slice(&rel.to_le_bytes());
+        };
+
+        let o0_init = ev.len();
+        ev.extend_from_slice(&[0xB8, 0x00, 0x00, 0xF8, 0x00]);
+        let o0_idle = ev.len();
+        ev.push(0x00);
+
+        // obj_01: in-bounds NPC 3 at metatile (1, 1) -> tile (2, 2); activate mixes out-of-bounds
+        // and in-bounds movement/camera opcodes.
+        let o1_init = ev.len();
+        ev.extend_from_slice(&[0x82, 0x03, 0x8B, 1, 1, 0x00]);
+        let o1_act = ev.len();
+        ev.extend_from_slice(&[
+            0x92, 5, 2, // move_actor to out-of-bounds tile (10, 4) -> skip
+            0x97, 2, 5, // move_player to out-of-bounds tile (4, 10) -> skip
+            0xE7, 6, 6, // camera_pan to out-of-bounds tile (12, 12) -> skip
+            0x92, 3, 2, // move_actor("obj_01", 6, 4) -> keep
+            0x97, 2, 3, // move_player(4, 6) -> keep
+            0xE7, 1, 2, // camera_pan(2, 4, 30) -> keep
+            0x00,
+        ]);
+
+        // obj_02: out-of-bounds 0x8B NPC 4 at metatile (5, 2) -> skip
+        let o2_init = ev.len();
+        ev.extend_from_slice(&[0x82, 0x04, 0x8B, 5, 2, 0x00]);
+
+        // obj_03: out-of-bounds 0x8D NPC 5 at fixed8 (0x0500, 0x0200) -> skip (no clamping!)
+        let o3_init = ev.len();
+        ev.extend_from_slice(&[0x82, 0x05, 0x8D, 0x00, 5, 0x00, 2, 0x00]);
+
+        set_slot(&mut ev, 0, 0, o0_init);
+        for slot in 1..16 {
+            set_slot(&mut ev, 0, slot, o0_idle);
+        }
+        set_slot(&mut ev, 1, 0, o1_init);
+        set_slot(&mut ev, 1, 1, o1_act);
+        for slot in 2..16 {
+            set_slot(&mut ev, 1, slot, o1_init);
+        }
+        for slot in 0..16 {
+            set_slot(&mut ev, 2, slot, o2_init);
+            set_slot(&mut ev, 3, slot, o3_init);
+        }
+
+        let lz = wrap_lzss_literals(&ev);
+        rom_bytes[0x37_0000..0x37_0000 + lz.len()].copy_from_slice(&lz);
+        rom_bytes[EVENT_PTR_TABLE_OFFSET..EVENT_PTR_TABLE_OFFSET + 3]
+            .copy_from_slice(&[0x00, 0x00, 0xF7]);
+        let rom = RomImage::from_bytes(rom_bytes).expect("synthetic rom");
+
+        let mut maps = vec![make_empty_map("loc_000", 8, 8)];
+        let extracted =
+            extract_location_events(&rom, &mut maps, &BTreeMap::new()).expect("extract events");
+
+        assert_eq!(maps[0].actors.len(), 1);
+        assert_eq!(maps[0].actors[0].id, "obj_01");
+        assert_eq!(extracted.npc_indices, vec![3]);
+        assert!(
+            maps[0]
+                .actors
+                .iter()
+                .all(|a| a.tile_x < maps[0].width && a.tile_y < maps[0].height)
+        );
+
+        assert_eq!(extracted.scripts.len(), 1);
+        let src = &extracted.scripts[0].source;
+        assert!(src.contains("move_actor(\"obj_01\", 6, 4)"), "{src}");
+        assert!(src.contains("move_player(4, 6)"), "{src}");
+        assert!(src.contains("camera_pan(2, 4, 30)"), "{src}");
+        assert!(!src.contains("(10,"), "{src}");
+        assert!(!src.contains("10, 4"), "{src}");
+        assert!(!src.contains("4, 10"), "{src}");
+        assert!(!src.contains("12, 12"), "{src}");
+        assert!(!src.contains("obj_02"), "{src}");
+        assert!(!src.contains("obj_03"), "{src}");
+        ScriptProgram::parse(src).expect("clamped decompiled script parses via core");
+    }
+
+    #[test]
+    fn loc_info_rejects_zero_and_odd_overflow_tiles() {
+        let mut zero_w = LocInfo {
+            ev_id: 0,
+            x0: 0,
+            y0: 0,
+            x1: 4,
+            y1: 4,
+            width: 10,
+            height: 10,
+        };
+        zero_w.clamp_to_map(0, 8);
+        assert_eq!(zero_w.metatile_to_tile(0, 0), None);
+        assert_eq!(zero_w.fixed8_to_tile(0x00, 0, 0x00, 0), None);
+
+        let mut odd = LocInfo {
+            ev_id: 0,
+            x0: 0,
+            y0: 0,
+            x1: 7,
+            y1: 7,
+            width: 16,
+            height: 16,
+        };
+        odd.clamp_to_map(5, 6);
+        assert_eq!((odd.x1, odd.y1), (2, 2));
+        assert_eq!(odd.metatile_to_tile(2, 2), Some((4, 4)));
+        assert_eq!(odd.metatile_to_tile(3, 0), None);
+        assert_eq!(odd.fixed8_to_tile(0x00, 2, 0x80, 2), Some((4, 5)));
+        assert_eq!(odd.fixed8_to_tile(0x80, 2, 0x00, 2), None);
     }
 }

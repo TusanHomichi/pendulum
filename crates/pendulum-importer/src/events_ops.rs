@@ -38,14 +38,28 @@ pub(super) struct LocInfo {
 }
 
 impl LocInfo {
+    pub(super) fn clamp_to_map(&mut self, width: u16, height: u16) {
+        self.width = usize::from(width);
+        self.height = usize::from(height);
+        if self.width > 0 {
+            self.x1 = self.x1.min(self.x0.saturating_add((self.width - 1) / 2));
+        }
+        if self.height > 0 {
+            self.y1 = self.y1.min(self.y0.saturating_add((self.height - 1) / 2));
+        }
+    }
+
     pub(super) fn metatile_to_tile(&self, mx: u8, my: u8) -> Option<(u16, u16)> {
         let mx = usize::from(mx);
         let my = usize::from(my);
         if (self.x0..=self.x1).contains(&mx) && (self.y0..=self.y1).contains(&my) {
-            Some((((mx - self.x0) * 2) as u16, ((my - self.y0) * 2) as u16))
-        } else {
-            None
+            let tx = (mx - self.x0) * 2;
+            let ty = (my - self.y0) * 2;
+            if tx < self.width && ty < self.height {
+                return Some((tx as u16, ty as u16));
+            }
         }
+        None
     }
 
     pub(super) fn fixed8_to_tile(
@@ -58,14 +72,13 @@ impl LocInfo {
         let hx = usize::from(x_hi);
         let hy = usize::from(y_hi);
         if (self.x0..=self.x1).contains(&hx) && (self.y0..=self.y1).contains(&hy) {
-            let tx =
-                ((hx - self.x0) * 2 + usize::from(x_lo >= 0x80)).min(self.width.saturating_sub(1));
-            let ty =
-                ((hy - self.y0) * 2 + usize::from(y_lo >= 0x80)).min(self.height.saturating_sub(1));
-            Some((tx as u16, ty as u16))
-        } else {
-            None
+            let tx = (hx - self.x0) * 2 + usize::from(x_lo >= 0x80);
+            let ty = (hy - self.y0) * 2 + usize::from(y_lo >= 0x80);
+            if tx < self.width && ty < self.height {
+                return Some((tx as u16, ty as u16));
+            }
         }
+        None
     }
 }
 
