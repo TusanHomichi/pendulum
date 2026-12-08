@@ -2,7 +2,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use pendulum_schema::{ActorSpawn, DialogueEntry, MapDef, RecordEntry, RecordTable};
 
-use crate::events_ops::{DecompileCtx, DecompileState, LocInfo, decompile_slice, op_len};
+use crate::events_ops::{
+    ActorTarget, DecompileCtx, DecompileState, LocInfo, MAX_INLINED_CALLS_PER_HANDLER,
+    OBJ_SLOT_TABLE_BYTES, decompile_slice, fn_range, obj_slot, op_len,
+};
 use crate::export::ImportError;
 use crate::maps::{
     INDOOR_LOCATION_COUNT, LOCATION_STRIDE, LOCATION_TABLE_OFFSET, location_metatile_bounds,
@@ -15,8 +18,6 @@ use crate::tilesets::decompress_snes_ptr;
 use crate::campaign::OVERWORLD_MAP_COUNT;
 #[cfg(test)]
 use crate::events_ops::{rom_set_flag_name, rom_test_flag_name};
-
-const OBJ_SLOT_TABLE_BYTES: usize = 32;
 
 /// One decompiled `.script` source file keyed by map ID.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -140,9 +141,30 @@ pub fn extract_location_events_with_context(
         let fn_starts = collect_fn_starts(ev, n_objs);
         let default_str_table = find_default_string_table(ev, &fn_starts);
 
+        let mut probes: Vec<Option<InitProbe>> = Vec::with_capacity(n_objs);
+        let mut pc_objs = BTreeSet::new();
+        let mut guaranteed_actors = BTreeSet::new();
+        for obj_idx in 0..n_objs {
+            let f_init = obj_slot(ev, obj_idx, 0);
+            let probe = fn_range(ev, &fn_starts, f_init)
+                .map(|(i_start, i_end)| probe_object_init(ev, i_start, i_end, bounds));
+            if let Some(p) = &probe {
+                if p.is_pc {
+                    pc_objs.insert(obj_idx);
+                } else if p.pos.is_some() && (p.npc_id.is_some() || p.enemy_id.is_some()) {
+                    guaranteed_actors.insert(obj_idx);
+                }
+            }
+            probes.push(probe);
+        }
+
         let ctx = DecompileCtx {
             ev,
             bounds,
+            n_objs,
+            fn_starts: &fn_starts,
+            pc_objs: &pc_objs,
+            guaranteed_actors: &guaranteed_actors,
             valid_dialogue: &valid_dialogue,
             valid_maps: &valid_maps,
             valid_items: context.valid_items,
@@ -155,11 +177,18 @@ pub fn extract_location_events_with_context(
 
         // Map controller init handler (`obj_00`, slot `0`): safe music / string-table setup only.
         if let Some((start, end)) = fn_range(ev, &fn_starts, obj_slot(ev, 0, 0)) {
+            let mut init_calls_left = 0usize;
+            let mut init_call_stack = BTreeSet::new();
             let mut init_state = DecompileState {
-                obj_id: "obj_00",
+                root_obj_idx: 0,
+                actor_target: ActorTarget::None,
                 str_table: default_str_table,
                 is_init_only: true,
-                depth: 0,
+                indent_depth: 0,
+                branch_depth: 0,
+                call_depth: 0,
+                remaining_calls: &mut init_calls_left,
+                call_stack: &mut init_call_stack,
                 referenced_flags: &mut referenced_flags,
             };
             let body = decompile_slice(&ctx, start, end, &mut init_state);
@@ -169,15 +198,10 @@ pub fn extract_location_events_with_context(
         }
 
         // Objects `0..n_objs`: NPCs, enemies, and interactive trigger zones.
-        for obj_idx in 0..n_objs {
-            let f_init = obj_slot(ev, obj_idx, 0);
-            let f_act = obj_slot(ev, obj_idx, 1);
-            let f_touch = obj_slot(ev, obj_idx, 2);
-
-            let Some((i_start, i_end)) = fn_range(ev, &fn_starts, f_init) else {
+        for (obj_idx, probe_opt) in probes.iter().enumerate() {
+            let Some(probe) = probe_opt else {
                 continue;
             };
-            let probe = probe_object_init(ev, i_start, i_end, bounds);
             if probe.is_pc {
                 continue;
             }
@@ -185,16 +209,27 @@ pub fn extract_location_events_with_context(
                 continue;
             };
 
+            let f_init = obj_slot(ev, obj_idx, 0);
+            let f_act = obj_slot(ev, obj_idx, 1);
+            let f_touch = obj_slot(ev, obj_idx, 2);
+
             let actor_id = format!("obj_{obj_idx:02}");
             let mut act_body = Vec::new();
             if f_act != f_init
                 && let Some((a_start, a_end)) = fn_range(ev, &fn_starts, f_act)
             {
+                let mut remaining_calls = MAX_INLINED_CALLS_PER_HANDLER;
+                let mut call_stack = BTreeSet::from([(obj_idx, a_start)]);
                 let mut act_state = DecompileState {
-                    obj_id: &actor_id,
+                    root_obj_idx: obj_idx,
+                    actor_target: ActorTarget::Actor(&actor_id),
                     str_table: default_str_table,
                     is_init_only: false,
-                    depth: 0,
+                    indent_depth: 0,
+                    branch_depth: 0,
+                    call_depth: 0,
+                    remaining_calls: &mut remaining_calls,
+                    call_stack: &mut call_stack,
                     referenced_flags: &mut referenced_flags,
                 };
                 act_body = decompile_slice(&ctx, a_start, a_end, &mut act_state);
@@ -204,11 +239,18 @@ pub fn extract_location_events_with_context(
             if f_touch != f_init
                 && let Some((t_start, t_end)) = fn_range(ev, &fn_starts, f_touch)
             {
+                let mut remaining_calls = MAX_INLINED_CALLS_PER_HANDLER;
+                let mut call_stack = BTreeSet::from([(obj_idx, t_start)]);
                 let mut touch_state = DecompileState {
-                    obj_id: &actor_id,
+                    root_obj_idx: obj_idx,
+                    actor_target: ActorTarget::Actor(&actor_id),
                     str_table: default_str_table,
                     is_init_only: false,
-                    depth: 0,
+                    indent_depth: 0,
+                    branch_depth: 0,
+                    call_depth: 0,
+                    remaining_calls: &mut remaining_calls,
+                    call_stack: &mut call_stack,
                     referenced_flags: &mut referenced_flags,
                 };
                 touch_body = decompile_slice(&ctx, t_start, t_end, &mut touch_state);
@@ -278,14 +320,6 @@ pub fn extract_location_events_with_context(
     })
 }
 
-fn obj_slot(ev: &[u8], obj_idx: usize, slot: usize) -> usize {
-    let off = 1 + obj_idx * OBJ_SLOT_TABLE_BYTES + slot * 2;
-    if off + 2 > ev.len() {
-        return 0;
-    }
-    1 + usize::from(u16::from_le_bytes([ev[off], ev[off + 1]]))
-}
-
 fn collect_fn_starts(ev: &[u8], n_objs: usize) -> Vec<usize> {
     let base = 1 + n_objs * OBJ_SLOT_TABLE_BYTES;
     let mut set = BTreeSet::new();
@@ -298,12 +332,6 @@ fn collect_fn_starts(ev: &[u8], n_objs: usize) -> Vec<usize> {
         }
     }
     set.into_iter().collect()
-}
-
-fn fn_range(ev: &[u8], fn_starts: &[usize], start: usize) -> Option<(usize, usize)> {
-    let idx = fn_starts.binary_search(&start).ok()?;
-    let end = fn_starts.get(idx + 1).copied().unwrap_or(ev.len());
-    (start < end).then_some((start, end))
 }
 
 fn find_default_string_table(ev: &[u8], fn_starts: &[usize]) -> Option<u32> {
@@ -1221,5 +1249,224 @@ mod tests {
         if OVERWORLD_MAP_COUNT > 0 {
             ScriptProgram::parse(src).expect("uncropped script parses");
         }
+    }
+
+    #[test]
+    fn decompiles_f1_variable_length_color_fades_without_stream_desync() {
+        let mut rom_bytes = vec![0u8; HIROM_4MB_SIZE];
+        let loc0 = LOCATION_TABLE_OFFSET;
+        rom_bytes[loc0 + 8..loc0 + 10].copy_from_slice(&0u16.to_le_bytes());
+        rom_bytes[loc0 + 10..loc0 + 14].copy_from_slice(&[0, 0, 7, 7]);
+
+        let n_objs = 2u8;
+        let code_base = 1 + usize::from(n_objs) * OBJ_SLOT_TABLE_BYTES;
+        let mut ev = vec![0u8; code_base];
+        ev[0] = n_objs;
+
+        let set_slot = |ev_buf: &mut [u8], obj: usize, slot: usize, abs_idx: usize| {
+            let rel = (abs_idx - 1) as u16;
+            let off = 1 + obj * OBJ_SLOT_TABLE_BYTES + slot * 2;
+            ev_buf[off..off + 2].copy_from_slice(&rel.to_le_bytes());
+        };
+
+        let o0_init = ev.len();
+        ev.extend_from_slice(&[0xB8, 0x00, 0x00, 0xF8, 0x00]);
+        let o0_idle = ev.len();
+        ev.push(0x00);
+
+        let o1_init = ev.len();
+        ev.extend_from_slice(&[0x82, 0x03, 0x8B, 2, 2, 0x00]);
+        let o1_act = ev.len();
+        ev.extend_from_slice(&[
+            0xF1, 0x00, // 2-byte reset -> fade_screen(0, 15)
+            0xE8, 0x05, // play_sfx("sfx_05") (verifies no stream desync after 0xF1 0x00)
+            0xF1, 0xFF,
+            0x02, // additive full white flash -> fade_screen(100, 8, 255, 255, 255)
+            0xF1, 0x8F, 0x82, // subtractive tint -> fade_screen(48, 8, 0, 0, 0)
+            0xF1, 0xE0, 0x01, // 0 intensity channel clear -> fade_screen(0, 4)
+            0x00,
+        ]);
+
+        set_slot(&mut ev, 0, 0, o0_init);
+        for slot in 1..16 {
+            set_slot(&mut ev, 0, slot, o0_idle);
+        }
+        set_slot(&mut ev, 1, 0, o1_init);
+        set_slot(&mut ev, 1, 1, o1_act);
+        for slot in 2..16 {
+            set_slot(&mut ev, 1, slot, o1_init);
+        }
+
+        let lz = wrap_lzss_literals(&ev);
+        rom_bytes[0x37_0000..0x37_0000 + lz.len()].copy_from_slice(&lz);
+        rom_bytes[EVENT_PTR_TABLE_OFFSET..EVENT_PTR_TABLE_OFFSET + 3]
+            .copy_from_slice(&[0x00, 0x00, 0xF7]);
+        let rom = RomImage::from_bytes(rom_bytes).expect("synthetic rom");
+
+        let mut maps = vec![make_empty_map("loc_000", 16, 16)];
+        let extracted =
+            extract_location_events(&rom, &mut maps, &BTreeMap::new()).expect("extract events");
+
+        let src = &extracted.scripts[0].source;
+        assert!(src.contains("fade_screen(0, 15)"), "{src}");
+        assert!(src.contains("play_sfx(\"sfx_05\")"), "{src}");
+        assert!(src.contains("fade_screen(100, 8, 255, 255, 255)"), "{src}");
+        assert!(src.contains("fade_screen(48, 8, 0, 0, 0)"), "{src}");
+        assert!(src.contains("fade_screen(0, 4)"), "{src}");
+        ScriptProgram::parse(src).expect("0xF1 color fade script parses cleanly");
+    }
+
+    #[test]
+    fn decompiles_cross_object_visibility_positioning_and_subroutine_inlining() {
+        let mut rom_bytes = vec![0u8; HIROM_4MB_SIZE];
+        let loc0 = LOCATION_TABLE_OFFSET;
+        rom_bytes[loc0 + 8..loc0 + 10].copy_from_slice(&0u16.to_le_bytes());
+        rom_bytes[loc0 + 10..loc0 + 14].copy_from_slice(&[0, 0, 7, 7]);
+
+        // Objects:
+        // obj_00: map init (EC 11 03 song 3, EC 14 07 song 7) + controller slot 3 helper
+        // obj_01: PC object (57) with slot 3 helper (96 move_player + 1B face_player) + mutual cycle with obj_04
+        // obj_02: spawned NPC 3 with activate handler calling 0x7C/0x7D, 0x8B, 0x8D, 0xA0, if->0x04(obj_03), 0x02(obj_01), 0x03(obj_00), 0x02(obj_04)
+        // obj_03: spawned NPC 4 with slot 3 helper (moves self to (8, 8) then returns 0x00)
+        // obj_04: unspawned trigger/helper whose slot 3 calls obj_01 slot 4 and obj_01 slot 4 calls back (cycle test)
+        let n_objs = 5u8;
+        let code_base = 1 + usize::from(n_objs) * OBJ_SLOT_TABLE_BYTES;
+        let mut ev = vec![0u8; code_base];
+        ev[0] = n_objs;
+
+        let set_slot = |ev_buf: &mut [u8], obj: usize, slot: usize, abs_idx: usize| {
+            let rel = (abs_idx - 1) as u16;
+            let off = 1 + obj * OBJ_SLOT_TABLE_BYTES + slot * 2;
+            ev_buf[off..off + 2].copy_from_slice(&rel.to_le_bytes());
+        };
+
+        let o0_init = ev.len();
+        ev.extend_from_slice(&[
+            0xB8, 0x00, 0x00, 0xF8, // str table
+            0xEC, 0x11, 0x03, 0x00, // play_music("track_03")
+            0xEC, 0x14, 0x07, 0x00, // play_music("track_07")
+            0x00,
+        ]);
+        let o0_slot3 = ev.len();
+        ev.extend_from_slice(&[
+            0x65, 0x02, 0x20, // set_flag("rom_7f0020_b2", true)
+            0x91, // actor-local on ActorTarget::None controller -> skipped!
+            0x96, 1, 1, // move on ActorTarget::None controller -> skipped!
+            0x00,
+        ]);
+
+        let o1_init = ev.len();
+        ev.extend_from_slice(&[0x57, 0x00]); // PC
+        let o1_slot3 = ev.len();
+        ev.extend_from_slice(&[
+            0x96, 3, 4,    // move_player(6, 8)
+            0x1B, // face_player("left")
+            0x00,
+        ]);
+        let o1_slot4 = ev.len();
+        ev.extend_from_slice(&[
+            0xE8, 0x12, // play_sfx("sfx_12")
+            0x04, 0x08, 0x03, // mutual recursion back to obj_04 slot 3 (cycle-guarded!)
+            0x00,
+        ]);
+
+        let o2_init = ev.len();
+        ev.extend_from_slice(&[0x82, 0x03, 0x8B, 2, 2, 0x00]);
+        let o2_act = ev.len();
+        ev.extend_from_slice(&[
+            0x7D, 0x06, // set_actor_visible("obj_03", false)
+            0x7C, 0x08, // unspawned obj_04 -> skipped!
+            0x8B, 3, 3, // move_actor("obj_02", 6, 6, 256)
+            0x8B, 0xFF, 0xFF, // out-of-bounds sentinel -> skipped!
+            0x8D, 0x80, 4, 0x00, 5, // move_actor("obj_02", 9, 10, 256)
+            0xA0, 5, 6, // move_actor("obj_02", 10, 12)
+            // if flag("rom_7f0020_b2") { call obj_03 slot 3 } (callee ends with 0x00; outer tail still runs!)
+            0x16, 0x20, 0x04, 0x06, 0x04, // skip 3-byte call on false
+            0x04, 0x06, 0x03, // call obj_03 slot 3 (obj_03 = 3 -> 0x06)
+            0x02, 0x02, 0x03, // call obj_01 slot 3 (PC = 1 -> 0x02)
+            0x03, 0x00, 0x03, // call obj_00 slot 3 (controller = 0 -> 0x00)
+            0x02, 0x08,
+            0x03, // call obj_04 slot 3 -> mutual recursion test (obj_04 = 4 -> 0x08)
+            0xE8, 0x21, // play_sfx("sfx_21") (must still run after if->call callee's 0x00!)
+            0x00,
+        ]);
+
+        let o3_init = ev.len();
+        ev.extend_from_slice(&[0x82, 0x04, 0x8B, 4, 4, 0x00]);
+        let o3_slot3 = ev.len();
+        ev.extend_from_slice(&[
+            0x96, 4, 4, // move_actor("obj_03", 8, 8)
+            0x7C, 0x06, // set_actor_visible("obj_03", true)
+            0x00,
+        ]);
+
+        let o4_init = ev.len();
+        ev.push(0x00); // unspawned controller
+        let o4_slot3 = ev.len();
+        ev.extend_from_slice(&[
+            0x04, 0x02, 0x04, // call obj_01 slot 4 -> calls back into o4_slot3
+            0x00,
+        ]);
+
+        set_slot(&mut ev, 0, 0, o0_init);
+        set_slot(&mut ev, 0, 3, o0_slot3);
+        for slot in 1..16 {
+            if slot != 3 {
+                set_slot(&mut ev, 0, slot, o0_init);
+            }
+        }
+        for slot in 0..16 {
+            set_slot(&mut ev, 1, slot, o1_init);
+        }
+        set_slot(&mut ev, 1, 3, o1_slot3);
+        set_slot(&mut ev, 1, 4, o1_slot4);
+
+        for slot in 0..16 {
+            set_slot(&mut ev, 2, slot, o2_init);
+        }
+        set_slot(&mut ev, 2, 1, o2_act);
+
+        for slot in 0..16 {
+            set_slot(&mut ev, 3, slot, o3_init);
+        }
+        set_slot(&mut ev, 3, 3, o3_slot3);
+
+        for slot in 0..16 {
+            set_slot(&mut ev, 4, slot, o4_init);
+        }
+        set_slot(&mut ev, 4, 3, o4_slot3);
+
+        let lz = wrap_lzss_literals(&ev);
+        rom_bytes[0x37_0000..0x37_0000 + lz.len()].copy_from_slice(&lz);
+        rom_bytes[EVENT_PTR_TABLE_OFFSET..EVENT_PTR_TABLE_OFFSET + 3]
+            .copy_from_slice(&[0x00, 0x00, 0xF7]);
+        let rom = RomImage::from_bytes(rom_bytes).expect("synthetic rom");
+
+        let mut maps = vec![make_empty_map("loc_000", 16, 16)];
+        let extracted =
+            extract_location_events(&rom, &mut maps, &BTreeMap::new()).expect("extract events");
+
+        let src = &extracted.scripts[0].source;
+        assert!(src.contains("play_music(\"track_03\")"), "{src}");
+        assert!(src.contains("play_music(\"track_07\")"), "{src}");
+        assert!(
+            src.contains("set_actor_visible(\"obj_03\", false)"),
+            "{src}"
+        );
+        assert!(src.contains("set_actor_visible(\"obj_03\", true)"), "{src}");
+        assert!(!src.contains("obj_04"), "{src}");
+        assert!(!src.contains("obj_00"), "{src}");
+        assert!(src.contains("move_actor(\"obj_02\", 6, 6, 256)"), "{src}");
+        assert!(src.contains("move_actor(\"obj_02\", 9, 10, 256)"), "{src}");
+        assert!(src.contains("move_actor(\"obj_02\", 10, 12)"), "{src}");
+        assert!(src.contains("    move_actor(\"obj_03\", 8, 8)"), "{src}");
+        assert!(src.contains("move_player(6, 8)"), "{src}");
+        assert!(src.contains("face_player(\"left\")"), "{src}");
+        assert!(src.contains("set_flag(\"rom_7f0020_b2\", true)"), "{src}");
+        assert!(src.contains("play_sfx(\"sfx_12\")"), "{src}");
+        assert!(src.contains("play_sfx(\"sfx_21\")"), "{src}");
+        assert!(!src.contains("65535"), "{src}");
+        assert!(extracted.referenced_flags.contains("rom_7f0020_b2"));
+        ScriptProgram::parse(src).expect("inlined cross-object script parses cleanly");
     }
 }

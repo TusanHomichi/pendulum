@@ -289,6 +289,7 @@ impl WorldSim {
                     self.facing = yaw_angle_to_direction(flight.yaw_angle);
                     self.parked_vehicles.insert(map.id, landed_pos);
                     self.rebuild_followers_snapped();
+                    self.capture_suppressed_exits_at_player();
                 }
                 true
             }

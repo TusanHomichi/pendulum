@@ -6,7 +6,7 @@ mod rpg;
 mod script_exec;
 pub mod types;
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use pendulum_schema::{EraDef, MapDef};
 
@@ -79,6 +79,7 @@ pub struct WorldSim {
     pub(super) fade_tween: Option<FadeTween>,
     pub(super) queued_sfx: Vec<String>,
     pub(super) last_touched_actor: Option<String>,
+    pub(super) suppressed_exit_ids: BTreeSet<String>,
     pub(super) prev_move_x: i8,
     pub(super) prev_move_y: i8,
     pub(super) parked_vehicles: BTreeMap<String, (i32, i32)>,
@@ -146,6 +147,7 @@ impl WorldSim {
             fade_tween: None,
             queued_sfx: Vec::new(),
             last_touched_actor: None,
+            suppressed_exit_ids: BTreeSet::new(),
             prev_move_x: 0,
             prev_move_y: 0,
             parked_vehicles: BTreeMap::new(),
@@ -469,10 +471,10 @@ impl WorldSim {
             if activated {
                 self.drain_script_queue();
             } else if !self.tick_wind_hazard() {
-                self.check_map_exits();
+                self.check_map_exits(true);
             }
         } else if !self.try_touch_contact(bumped_actor) && !self.tick_wind_hazard() {
-            self.check_map_exits();
+            self.check_map_exits(false);
         }
     }
 
@@ -523,6 +525,7 @@ impl WorldSim {
         self.fade_tween = None;
         self.screen_effect = ScreenEffectState::default();
         self.last_touched_actor = None;
+        self.suppressed_exit_ids.clear();
 
         self.map_id = map.id.clone();
         if let Some(era_id) = era_override.or_else(|| map.era.clone()) {
@@ -533,6 +536,7 @@ impl WorldSim {
         self.prev_player_x_subpx = self.player_x_subpx;
         self.prev_player_y_subpx = self.player_y_subpx;
         self.facing = facing;
+        self.capture_suppressed_exits_at_player();
         self.active_music = map.music.clone();
         self.rebuild_followers_snapped();
         self.actors = map
@@ -782,20 +786,53 @@ impl WorldSim {
         true
     }
 
-    fn check_map_exits(&mut self) {
+    pub(super) fn capture_suppressed_exits_at_player(&mut self) {
+        let map = self.current_map();
+        let tile_subpx = i32::from(map.tile_size) * SUBPIXELS_PER_PIXEL;
+        let tx = (self.player_x_subpx / tile_subpx).max(0) as u16;
+        let ty = (self.player_y_subpx / tile_subpx).max(0) as u16;
+        self.suppressed_exit_ids = map
+            .exits
+            .iter()
+            .filter(|exit| {
+                tx >= exit.tile_x
+                    && tx < exit.tile_x.saturating_add(exit.width)
+                    && ty >= exit.tile_y
+                    && ty < exit.tile_y.saturating_add(exit.height)
+            })
+            .map(|exit| exit.id.clone())
+            .collect();
+    }
+
+    fn check_map_exits(&mut self, allow_suppressed: bool) {
         let map = self.current_map();
         let tile_subpx = i32::from(map.tile_size) * SUBPIXELS_PER_PIXEL;
         let tx = (self.player_x_subpx / tile_subpx).max(0) as u16;
         let ty = (self.player_y_subpx / tile_subpx).max(0) as u16;
 
-        let triggered = map.exits.iter().find(|exit| {
-            tx >= exit.tile_x
-                && tx < exit.tile_x.saturating_add(exit.width)
-                && ty >= exit.tile_y
-                && ty < exit.tile_y.saturating_add(exit.height)
-        });
+        let overlapping: Vec<_> = map
+            .exits
+            .iter()
+            .filter(|exit| {
+                tx >= exit.tile_x
+                    && tx < exit.tile_x.saturating_add(exit.width)
+                    && ty >= exit.tile_y
+                    && ty < exit.tile_y.saturating_add(exit.height)
+            })
+            .cloned()
+            .collect();
 
-        if let Some(exit) = triggered.cloned() {
+        if overlapping.is_empty() {
+            self.suppressed_exit_ids.clear();
+            return;
+        }
+
+        if let Some(exit) = overlapping
+            .iter()
+            .find(|exit| allow_suppressed || !self.suppressed_exit_ids.contains(&exit.id))
+            .cloned()
+        {
+            self.suppressed_exit_ids.clear();
             let _ = self.enter_map(&exit.target_map, Some(&exit.target_spawn));
         }
     }
@@ -2245,5 +2282,166 @@ mod tests {
         });
         assert_eq!(sim.current_map().id, "clockwork_overworld");
         assert_eq!(sim.current_era(), Some("era.aether_horizon"));
+    }
+
+    #[test]
+    fn spawn_on_exit_suppresses_immediate_retrigger_until_clear_or_confirm() {
+        use pendulum_schema::{CharacterDef, CharacterStats, MapDef, MapExit, MapKind, MapSpawn};
+
+        let mut characters = BTreeMap::new();
+        characters.insert(
+            "pc_0".to_string(),
+            CharacterDef {
+                name: "Hero".to_string(),
+                sprite: "pc_0".to_string(),
+                level: 1,
+                base_stats: CharacterStats {
+                    hp: 80,
+                    mp: 10,
+                    power: 10,
+                    speed: 10,
+                    magic: 8,
+                    defense: 8,
+                    magic_defense: 8,
+                },
+                starting_techs: Vec::new(),
+                learnable_techs: Vec::new(),
+                starting_equipment: Vec::new(),
+            },
+        );
+
+        let map_a = MapDef {
+            id: "map_a".to_string(),
+            name: "Map A".to_string(),
+            width: 8,
+            height: 8,
+            tile_size: 16,
+            kind: MapKind::Interior,
+            era: None,
+            mode7: None,
+            wind_hazard: None,
+            hdma: None,
+            tileset: None,
+            palette: None,
+            music: None,
+            script: None,
+            tile_animations: Vec::new(),
+            layers: Vec::new(),
+            collision: vec![false; 64],
+            spawns: vec![MapSpawn {
+                id: "default".to_string(),
+                tile_x: 2,
+                tile_y: 2,
+                facing: "down".to_string(),
+            }],
+            exits: vec![MapExit {
+                id: "exit_to_b".to_string(),
+                tile_x: 2,
+                tile_y: 2,
+                width: 1,
+                height: 1,
+                target_map: "map_b".to_string(),
+                target_spawn: "default".to_string(),
+            }],
+            actors: Vec::new(),
+        };
+        let map_b = MapDef {
+            id: "map_b".to_string(),
+            name: "Map B".to_string(),
+            width: 8,
+            height: 8,
+            tile_size: 16,
+            kind: MapKind::Interior,
+            era: None,
+            mode7: None,
+            wind_hazard: None,
+            hdma: None,
+            tileset: None,
+            palette: None,
+            music: None,
+            script: None,
+            tile_animations: Vec::new(),
+            layers: Vec::new(),
+            collision: vec![false; 64],
+            spawns: vec![MapSpawn {
+                id: "default".to_string(),
+                tile_x: 4,
+                tile_y: 4,
+                facing: "down".to_string(),
+            }],
+            exits: Vec::new(),
+            actors: Vec::new(),
+        };
+
+        let mut maps = BTreeMap::new();
+        maps.insert("map_a".to_string(), map_a);
+        maps.insert("map_b".to_string(), map_b);
+
+        let db = GameDatabase {
+            pack_ids: vec!["synthetic".to_string()],
+            entry_map: "map_a".to_string(),
+            entry_spawn: Some("default".to_string()),
+            characters,
+            enemies: BTreeMap::new(),
+            enemy_ai: BTreeMap::new(),
+            techs: BTreeMap::new(),
+            items: BTreeMap::new(),
+            shops: BTreeMap::new(),
+            eras: BTreeMap::new(),
+            minigames: BTreeMap::new(),
+            endings: BTreeMap::new(),
+            flags: BTreeMap::new(),
+            dialogue: BTreeMap::new(),
+            maps,
+            scripts: BTreeMap::new(),
+            palettes: BTreeMap::new(),
+            sprite_anims: BTreeMap::new(),
+        };
+
+        let mut sim = WorldSim::new(db).expect("boot sim");
+        assert_eq!(sim.current_map().id, "map_a");
+
+        // 1. Standing idle on spawn overlapping exit must NOT ping-pong warp.
+        for _ in 0..30 {
+            sim.tick(InputFrame::default());
+        }
+        assert_eq!(sim.current_map().id, "map_a");
+
+        // 2. Pressing Confirm while standing on suppressed exit re-enters intentionally.
+        sim.tick(InputFrame {
+            confirm_pressed: true,
+            ..InputFrame::default()
+        });
+        assert_eq!(sim.current_map().id, "map_b");
+
+        // 3. Re-enter map_a, step off (2, 2) onto (3, 2) to clear suppression, then walk back onto (2, 2).
+        sim.enter_map("map_a", Some("default"))
+            .expect("re-enter map_a");
+        for _ in 0..12 {
+            sim.tick(InputFrame {
+                move_x: 1,
+                ..InputFrame::default()
+            });
+        }
+        assert_eq!(sim.current_map().id, "map_a");
+        assert!(sim.player_pos_px().0 >= 48.0);
+        for _ in 0..12 {
+            sim.tick(InputFrame {
+                move_x: -1,
+                ..InputFrame::default()
+            });
+        }
+        assert_eq!(sim.current_map().id, "map_b");
+
+        // 4. Restoring a save positioned on (2, 2) of map_a also suppresses idle retrigger.
+        let mut save = sim.to_save_data();
+        save.map_id = "map_a".to_string();
+        save.player_x_subpx = tile_center_subpx(2, 16);
+        save.player_y_subpx = tile_center_subpx(2, 16);
+        sim.restore_save(&save).expect("restore save on exit tile");
+        for _ in 0..10 {
+            sim.tick(InputFrame::default());
+        }
+        assert_eq!(sim.current_map().id, "map_a");
     }
 }

@@ -2,10 +2,15 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use pendulum_schema::DialogueEntry;
 
+use crate::audio::SONG_COUNT;
 use crate::campaign::OVERWORLD_MAP_COUNT;
 use crate::maps::OVERWORLD_LOC_BASE;
 
+pub(super) const OBJ_SLOT_TABLE_BYTES: usize = 32;
+pub(super) const MAX_INLINED_CALLS_PER_HANDLER: usize = 32;
 const MAX_BRANCH_DEPTH: usize = 8;
+const MAX_CALL_DEPTH: usize = 3;
+const SNAP_MOVE_SPEED_SUBPX: u16 = 256;
 
 /// Base instruction lengths (`1..=18`) for all 256 SNES location-event opcodes.
 #[rustfmt::skip]
@@ -88,6 +93,10 @@ impl LocInfo {
 pub(super) struct DecompileCtx<'a> {
     pub(super) ev: &'a [u8],
     pub(super) bounds: LocInfo,
+    pub(super) n_objs: usize,
+    pub(super) fn_starts: &'a [usize],
+    pub(super) pc_objs: &'a BTreeSet<usize>,
+    pub(super) guaranteed_actors: &'a BTreeSet<usize>,
     pub(super) valid_dialogue: &'a BTreeMap<&'a str, &'a DialogueEntry>,
     pub(super) valid_maps: &'a BTreeSet<String>,
     pub(super) valid_items: Option<&'a BTreeSet<String>>,
@@ -97,6 +106,10 @@ pub(super) struct DecompileCtx<'a> {
 }
 
 impl DecompileCtx<'_> {
+    fn is_spawned_actor(&self, obj_idx: usize, root_obj_idx: usize) -> bool {
+        self.guaranteed_actors.contains(&obj_idx) || obj_idx == root_obj_idx
+    }
+
     fn has_item(&self, item_id: &str) -> bool {
         self.valid_items.is_none_or(|items| items.contains(item_id))
     }
@@ -116,12 +129,69 @@ impl DecompileCtx<'_> {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ActorTarget<'a> {
+    Actor(&'a str),
+    Player,
+    None,
+}
+
 pub(super) struct DecompileState<'a> {
-    pub(super) obj_id: &'a str,
+    pub(super) root_obj_idx: usize,
+    pub(super) actor_target: ActorTarget<'a>,
     pub(super) str_table: Option<u32>,
     pub(super) is_init_only: bool,
-    pub(super) depth: usize,
+    pub(super) indent_depth: usize,
+    pub(super) branch_depth: usize,
+    pub(super) call_depth: usize,
+    pub(super) remaining_calls: &'a mut usize,
+    pub(super) call_stack: &'a mut BTreeSet<(usize, usize)>,
     pub(super) referenced_flags: &'a mut BTreeSet<String>,
+}
+
+fn emit_set_visible(out: &mut Vec<String>, indent: &str, target: ActorTarget<'_>, visible: bool) {
+    if let ActorTarget::Actor(obj_id) = target {
+        out.push(format!(
+            "{indent}set_actor_visible(\"{obj_id}\", {visible})"
+        ));
+    }
+}
+
+fn emit_face(out: &mut Vec<String>, indent: &str, target: ActorTarget<'_>, dir: &str) {
+    match target {
+        ActorTarget::Actor(obj_id) => {
+            out.push(format!("{indent}face_actor(\"{obj_id}\", \"{dir}\")"));
+        }
+        ActorTarget::Player => out.push(format!("{indent}face_player(\"{dir}\")")),
+        ActorTarget::None => {}
+    }
+}
+
+fn emit_move(
+    out: &mut Vec<String>,
+    indent: &str,
+    target: ActorTarget<'_>,
+    tx: u16,
+    ty: u16,
+    speed_subpx: Option<u16>,
+) {
+    match (target, speed_subpx) {
+        (ActorTarget::Actor(obj_id), Some(speed)) => {
+            out.push(format!(
+                "{indent}move_actor(\"{obj_id}\", {tx}, {ty}, {speed})"
+            ));
+        }
+        (ActorTarget::Actor(obj_id), None) => {
+            out.push(format!("{indent}move_actor(\"{obj_id}\", {tx}, {ty})"));
+        }
+        (ActorTarget::Player, Some(speed)) => {
+            out.push(format!("{indent}move_player({tx}, {ty}, {speed})"));
+        }
+        (ActorTarget::Player, None) => {
+            out.push(format!("{indent}move_player({tx}, {ty})"));
+        }
+        (ActorTarget::None, _) => {}
+    }
 }
 
 fn decode_dir_byte(b: u8) -> &'static str {
@@ -139,12 +209,12 @@ pub(super) fn decompile_slice(
     end: usize,
     state: &mut DecompileState<'_>,
 ) -> Vec<String> {
-    if state.depth >= MAX_BRANCH_DEPTH || start >= end {
+    if state.indent_depth >= MAX_BRANCH_DEPTH || start >= end {
         return Vec::new();
     }
 
     let ev = ctx.ev;
-    let indent = "  ".repeat(state.depth + 1);
+    let indent = "  ".repeat(state.indent_depth + 1);
     let mut out = Vec::new();
     let mut pos = start;
 
@@ -152,7 +222,7 @@ pub(super) fn decompile_slice(
         let op = ev[pos];
         let ln = op_len(ev, pos, end).min(end - pos).max(1);
 
-        if op == 0x00 && state.depth == 0 {
+        if op == 0x00 && state.branch_depth == 0 {
             break;
         }
 
@@ -179,7 +249,9 @@ pub(super) fn decompile_slice(
         if op == 0xEC && ln >= 4 {
             let cmd = ev[pos + 1];
             let arg1 = ev[pos + 2];
-            if cmd == 0x10 {
+            if cmd == 0x10
+                || (matches!(cmd, 0x11 | 0x14) && (arg1 == 0xFF || usize::from(arg1) < SONG_COUNT))
+            {
                 if arg1 == 0xFF {
                     out.push(format!("{indent}stop_music()"));
                 } else {
@@ -197,8 +269,51 @@ pub(super) fn decompile_slice(
             continue;
         }
 
-        let obj_id = state.obj_id;
         match op {
+            0x02..=0x04
+                if ln >= 3
+                    && (ev[pos + 1] & 1) == 0
+                    && state.call_depth < MAX_CALL_DEPTH
+                    && *state.remaining_calls > 0 =>
+            {
+                let target_obj = usize::from(ev[pos + 1] >> 1);
+                let target_slot = usize::from(ev[pos + 2] & 0x0F);
+                if target_obj < ctx.n_objs && target_slot >= 1 {
+                    let f_init = obj_slot(ev, target_obj, 0);
+                    let f_target = obj_slot(ev, target_obj, target_slot);
+                    if f_target != f_init
+                        && let Some((c_start, c_end)) = fn_range(ev, ctx.fn_starts, f_target)
+                    {
+                        let call_key = (target_obj, c_start);
+                        if state.call_stack.insert(call_key) {
+                            *state.remaining_calls -= 1;
+                            let callee_actor_id = format!("obj_{target_obj:02}");
+                            let callee_target =
+                                if ctx.is_spawned_actor(target_obj, state.root_obj_idx) {
+                                    ActorTarget::Actor(&callee_actor_id)
+                                } else if ctx.pc_objs.contains(&target_obj) {
+                                    ActorTarget::Player
+                                } else {
+                                    ActorTarget::None
+                                };
+                            let mut callee_state = DecompileState {
+                                root_obj_idx: state.root_obj_idx,
+                                actor_target: callee_target,
+                                str_table: state.str_table,
+                                is_init_only: false,
+                                indent_depth: state.indent_depth,
+                                branch_depth: 0,
+                                call_depth: state.call_depth + 1,
+                                remaining_calls: &mut *state.remaining_calls,
+                                call_stack: &mut *state.call_stack,
+                                referenced_flags: &mut *state.referenced_flags,
+                            };
+                            out.extend(decompile_slice(ctx, c_start, c_end, &mut callee_state));
+                            state.call_stack.remove(&call_key);
+                        }
+                    }
+                }
+            }
             0xBB | 0xC1 | 0xC2 if ln >= 2 => {
                 if let Some(tbl) = state.str_table {
                     let key = format!("dlg.{tbl:06x}.{:03}", ev[pos + 1]);
@@ -213,7 +328,9 @@ pub(super) fn decompile_slice(
                     if let Some(&entry) = ctx.valid_dialogue.get(key.as_str()) {
                         let (opt0, opt1) = extract_choice_labels(entry, ev[pos + 2]);
                         let next = pos + ln;
-                        if next + 5 <= end && ev[next] == 0x12 && state.depth + 2 < MAX_BRANCH_DEPTH
+                        if next + 5 <= end
+                            && ev[next] == 0x12
+                            && state.indent_depth + 2 < MAX_BRANCH_DEPTH
                         {
                             let val = ev[next + 2];
                             let cmp_op = ev[next + 3] & 0x7F;
@@ -230,7 +347,7 @@ pub(super) fn decompile_slice(
                                         target,
                                         end,
                                         state,
-                                        state.depth + 2,
+                                        state.indent_depth + 2,
                                     );
                                 if then_lines.is_empty() && else_lines.is_empty() {
                                     out.push(format!("{indent}say(\"{key}\")"));
@@ -242,7 +359,7 @@ pub(super) fn decompile_slice(
                                     } else {
                                         (else_lines, then_lines)
                                     };
-                                    let inner_indent = "  ".repeat(state.depth + 2);
+                                    let inner_indent = "  ".repeat(state.indent_depth + 2);
                                     out.push(format!("{indent}choice(\"{key}\") {{"));
                                     out.push(format!("{inner_indent}option(\"{opt0}\") {{"));
                                     out.extend(opt0_lines);
@@ -294,15 +411,44 @@ pub(super) fn decompile_slice(
             0xE8 if ln >= 2 => {
                 out.push(format!("{indent}play_sfx(\"sfx_{:02x}\")", ev[pos + 1]));
             }
+            0x7C | 0x7D if ln >= 2 && (ev[pos + 1] & 1) == 0 => {
+                let target_obj = usize::from(ev[pos + 1] >> 1);
+                if target_obj < ctx.n_objs && ctx.is_spawned_actor(target_obj, state.root_obj_idx) {
+                    let visible = op == 0x7C;
+                    out.push(format!(
+                        "{indent}set_actor_visible(\"obj_{target_obj:02}\", {visible})"
+                    ));
+                }
+            }
             0x90 | 0x91 => {
-                let visible = op == 0x90;
-                out.push(format!(
-                    "{indent}set_actor_visible(\"{obj_id}\", {visible})"
-                ));
+                emit_set_visible(&mut out, &indent, state.actor_target, op == 0x90);
             }
             0xF0 if ln >= 2 => {
                 let ticks = (u16::from(ev[pos + 1]) * 4).clamp(8, 60);
                 out.push(format!("{indent}fade_screen(100, {ticks})"));
+            }
+            0xF1 if ln >= 2 && ev[pos + 1] == 0x00 => {
+                out.push(format!("{indent}fade_screen(0, 15)"));
+            }
+            0xF1 if ln >= 3 && (ev[pos + 1] & 0xE0) != 0 => {
+                let col = ev[pos + 1];
+                let param = ev[pos + 2];
+                let alpha_pct = ((u16::from(col & 0x1F) * 100) / 31).min(100) as u8;
+                let ticks = (u16::from(param & 0x7F).max(1) * 4).clamp(4, 60);
+                if alpha_pct == 0 {
+                    out.push(format!("{indent}fade_screen(0, {ticks})"));
+                } else if (param & 0x80) != 0 {
+                    out.push(format!(
+                        "{indent}fade_screen({alpha_pct}, {ticks}, 0, 0, 0)"
+                    ));
+                } else {
+                    let r = if (col & 0x20) != 0 { 255 } else { 0 };
+                    let g = if (col & 0x40) != 0 { 255 } else { 0 };
+                    let b = if (col & 0x80) != 0 { 255 } else { 0 };
+                    out.push(format!(
+                        "{indent}fade_screen({alpha_pct}, {ticks}, {r}, {g}, {b})"
+                    ));
+                }
             }
             0xF2 => {
                 out.push(format!("{indent}fade_screen(0, 15)"));
@@ -324,13 +470,15 @@ pub(super) fn decompile_slice(
                     0x1B => "left",
                     _ => "right",
                 };
-                out.push(format!("{indent}face_actor(\"{obj_id}\", \"{dir}\")"));
+                emit_face(&mut out, &indent, state.actor_target, dir);
             }
             0xA6 if ln >= 2 => {
-                out.push(format!(
-                    "{indent}face_actor(\"{obj_id}\", \"{}\")",
-                    decode_dir_byte(ev[pos + 1])
-                ));
+                emit_face(
+                    &mut out,
+                    &indent,
+                    state.actor_target,
+                    decode_dir_byte(ev[pos + 1]),
+                );
             }
             0xA7 if ln >= 2 => {
                 out.push(format!(
@@ -338,9 +486,36 @@ pub(super) fn decompile_slice(
                     decode_dir_byte(ev[pos + 1])
                 ));
             }
-            0x92 | 0x96 if ln >= 3 => {
+            0x8B if ln >= 3 => {
                 if let Some((tx, ty)) = ctx.bounds.metatile_to_tile(ev[pos + 1], ev[pos + 2]) {
-                    out.push(format!("{indent}move_actor(\"{obj_id}\", {tx}, {ty})"));
+                    emit_move(
+                        &mut out,
+                        &indent,
+                        state.actor_target,
+                        tx,
+                        ty,
+                        Some(SNAP_MOVE_SPEED_SUBPX),
+                    );
+                }
+            }
+            0x8D if ln >= 5 => {
+                if let Some((tx, ty)) =
+                    ctx.bounds
+                        .fixed8_to_tile(ev[pos + 1], ev[pos + 2], ev[pos + 3], ev[pos + 4])
+                {
+                    emit_move(
+                        &mut out,
+                        &indent,
+                        state.actor_target,
+                        tx,
+                        ty,
+                        Some(SNAP_MOVE_SPEED_SUBPX),
+                    );
+                }
+            }
+            0x92 | 0x96 | 0xA0 if ln >= 3 => {
+                if let Some((tx, ty)) = ctx.bounds.metatile_to_tile(ev[pos + 1], ev[pos + 2]) {
+                    emit_move(&mut out, &indent, state.actor_target, tx, ty, None);
                 }
             }
             0x97 if ln >= 3 => {
@@ -417,7 +592,7 @@ pub(super) fn decompile_slice(
                             target,
                             end,
                             state,
-                            state.depth + 1,
+                            state.indent_depth + 1,
                         );
                         emit_conditional_block(
                             &mut out,
@@ -444,7 +619,7 @@ pub(super) fn decompile_slice(
                             target,
                             end,
                             state,
-                            state.depth + 1,
+                            state.indent_depth + 1,
                         );
                         emit_conditional_block(
                             &mut out,
@@ -475,7 +650,7 @@ pub(super) fn decompile_slice(
                             target,
                             end,
                             state,
-                            state.depth + 1,
+                            state.indent_depth + 1,
                         );
                         let flag_name = rom_test_flag_name(var_lo, mask, op_flags);
                         state.referenced_flags.insert(flag_name.clone());
@@ -529,27 +704,38 @@ fn decompile_two_way_branch(
     target: usize,
     end: usize,
     state: &mut DecompileState<'_>,
-    child_depth: usize,
+    child_indent_depth: usize,
 ) -> (Vec<String>, Vec<String>, usize) {
+    let depth_delta = child_indent_depth.saturating_sub(state.indent_depth);
     let (then_end, else_range, next_pos) =
         split_then_else_branch(ctx.ev, branch_start, target, end);
     let mut then_state = DecompileState {
-        obj_id: state.obj_id,
+        root_obj_idx: state.root_obj_idx,
+        actor_target: state.actor_target,
         str_table: state.str_table,
         is_init_only: false,
-        depth: child_depth,
-        referenced_flags: state.referenced_flags,
+        indent_depth: child_indent_depth,
+        branch_depth: state.branch_depth + depth_delta,
+        call_depth: state.call_depth,
+        remaining_calls: &mut *state.remaining_calls,
+        call_stack: &mut *state.call_stack,
+        referenced_flags: &mut *state.referenced_flags,
     };
     let then_lines = decompile_slice(ctx, branch_start, then_end, &mut then_state);
     let then_table = then_state.str_table;
 
     let else_lines = if let Some((es, ee)) = else_range {
         let mut else_state = DecompileState {
-            obj_id: state.obj_id,
+            root_obj_idx: state.root_obj_idx,
+            actor_target: state.actor_target,
             str_table: state.str_table,
             is_init_only: false,
-            depth: child_depth,
-            referenced_flags: state.referenced_flags,
+            indent_depth: child_indent_depth,
+            branch_depth: state.branch_depth + depth_delta,
+            call_depth: state.call_depth,
+            remaining_calls: &mut *state.remaining_calls,
+            call_stack: &mut *state.call_stack,
+            referenced_flags: &mut *state.referenced_flags,
         };
         decompile_slice(ctx, es, ee, &mut else_state)
     } else {
@@ -636,6 +822,20 @@ pub(super) fn rom_test_flag_name(var_lo: u8, mask: u8, op_flags: u8) -> String {
     format!("rom_7f{off:04x}_b{bit}")
 }
 
+pub(super) fn obj_slot(ev: &[u8], obj_idx: usize, slot: usize) -> usize {
+    let off = 1 + obj_idx * OBJ_SLOT_TABLE_BYTES + slot * 2;
+    if off + 2 > ev.len() {
+        return 0;
+    }
+    1 + usize::from(u16::from_le_bytes([ev[off], ev[off + 1]]))
+}
+
+pub(super) fn fn_range(ev: &[u8], fn_starts: &[usize], start: usize) -> Option<(usize, usize)> {
+    let idx = fn_starts.binary_search(&start).ok()?;
+    let end = fn_starts.get(idx + 1).copied().unwrap_or(ev.len());
+    (start < end).then_some((start, end))
+}
+
 pub(super) fn op_len(ev: &[u8], pos: usize, end: usize) -> usize {
     let rem = end.saturating_sub(pos);
     if rem == 0 {
@@ -686,6 +886,13 @@ pub(super) fn op_len(ev: &[u8], pos: usize, end: usize) -> usize {
                 5
             } else {
                 2
+            }
+        }
+        0xF1 => {
+            if rem >= 2 && ev[pos + 1] == 0x00 {
+                2
+            } else {
+                3
             }
         }
         other => usize::from(OPCODE_BASE_LENS[usize::from(other)]),

@@ -19,6 +19,7 @@ mod ppu_material;
 mod ppu_png;
 mod ppu_render;
 mod settings_store;
+mod smoke;
 mod ui;
 mod world;
 
@@ -150,6 +151,15 @@ enum Command {
         #[arg(required = true)]
         packs: Vec<PathBuf>,
         /// Treat warnings as validation failures.
+        #[arg(long)]
+        strict: bool,
+    },
+    /// Run a headless end-to-end smoke check (validate, WorldSim, PPU, Mode 7, battle AI, SPC700 audio).
+    Smoke {
+        /// Content pack directories in mount/load order (earliest = lowest priority).
+        #[arg(required = true)]
+        packs: Vec<PathBuf>,
+        /// Treat validation warnings as failures.
         #[arg(long)]
         strict: bool,
     },
@@ -358,6 +368,16 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             Err(report) => {
                 eprintln!("{report}");
                 return Err("pack validation failed".into());
+            }
+        },
+        Some(Command::Smoke { packs, strict }) => match smoke::run_pack_smoke(&packs, strict) {
+            Ok(summary) => {
+                println!("{}", summary.format_report());
+                return Ok(());
+            }
+            Err(report) => {
+                eprintln!("{report}");
+                return Err("pack smoke check failed".into());
             }
         },
         Some(Command::NewPack {
@@ -625,6 +645,13 @@ mod tests {
         assert!(matches!(
             val_cli.command,
             Some(Command::Validate { strict: true, .. })
+        ));
+
+        let smoke_cli = Cli::try_parse_from(["pendulum", "smoke", "packs/sandbox", "--strict"])
+            .expect("parse smoke cli");
+        assert!(matches!(
+            smoke_cli.command,
+            Some(Command::Smoke { strict: true, .. })
         ));
 
         let sandbox_ok = run_validate_command(std::slice::from_ref(&sandbox), true)
