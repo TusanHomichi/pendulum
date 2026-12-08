@@ -997,7 +997,25 @@ fn validates_composite_all_of_chance_pct_and_random_choice_enemy_ai_rules() {
                     action: EnemyAiAction::ReviveAlly {
                         label: "Restore".to_string(),
                         hp_pct: 100,
+                        fixed_hp: None,
                         revive_all: true,
+                    },
+                    cooldown_turns: 0,
+                },
+                EnemyAiRule {
+                    condition: EnemyAiCondition::Always,
+                    action: EnemyAiAction::Cycle {
+                        steps: vec![
+                            EnemyAiAction::Wait {
+                                label: "Wait".to_string(),
+                            },
+                            EnemyAiAction::ReviveAlly {
+                                label: "Restore One HP".to_string(),
+                                hp_pct: 1,
+                                fixed_hp: Some(1),
+                                revive_all: true,
+                            },
+                        ],
                     },
                     cooldown_turns: 0,
                 },
@@ -1091,8 +1109,14 @@ fn validates_composite_all_of_chance_pct_and_random_choice_enemy_ai_rules() {
                     action: EnemyAiAction::ReviveAlly {
                         label: "Invalid Revive".to_string(),
                         hp_pct: 101,
+                        fixed_hp: Some(0),
                         revive_all: false,
                     },
+                    cooldown_turns: 0,
+                },
+                EnemyAiRule {
+                    condition: EnemyAiCondition::Always,
+                    action: EnemyAiAction::Cycle { steps: Vec::new() },
                     cooldown_turns: 0,
                 },
                 EnemyAiRule {
@@ -1137,8 +1161,8 @@ fn validates_composite_all_of_chance_pct_and_random_choice_enemy_ai_rules() {
         .collect();
     assert_eq!(
         ai_errors.len(),
-        12,
-        "expected 12 vfs.invalid_enemy_ai errors (ChancePct>100, empty RandomChoice, empty AllOf, nested hp_pct=0, empty EnemyPresent, empty OnTechHit, empty Sequence, empty ModifyStats, ReviveAlly hp_pct>100, HpBelow hp=0, missing EnemyAbsent, missing OnTechHit), got:\n{}",
+        14,
+        "expected 14 vfs.invalid_enemy_ai errors (ChancePct>100, empty RandomChoice, empty AllOf, nested hp_pct=0, empty EnemyPresent, empty OnTechHit, empty Sequence, empty ModifyStats, ReviveAlly hp_pct>100 + fixed_hp=0, empty Cycle, HpBelow hp=0, missing EnemyAbsent, missing OnTechHit), got:\n{}",
         bad_report.format_human()
     );
 

@@ -189,7 +189,7 @@ impl BattleState {
                     .rule_cooldowns
                     .insert(rule_idx, cooldown);
             }
-            self.execute_enemy_ai_action(enemy_idx, &action, queued_sfx)
+            self.execute_enemy_ai_action(enemy_idx, &action, rule_idx, queued_sfx)
         } else {
             let fallback = EnemyAiAction::Attack {
                 label: "Strike".to_string(),
@@ -198,7 +198,7 @@ impl BattleState {
                 target: EnemyTargetPolicy::Rotating,
                 inflicts_status: Vec::new(),
             };
-            self.execute_enemy_ai_action(enemy_idx, &fallback, queued_sfx)
+            self.execute_enemy_ai_action(enemy_idx, &fallback, usize::MAX, queued_sfx)
         };
 
         self.enemies[enemy_idx].ai_turns_taken =
@@ -273,7 +273,12 @@ impl BattleState {
                     .counter_cooldowns
                     .insert(rule_idx, cooldown);
             }
-            self.execute_enemy_ai_action(enemy_idx, &action, queued_sfx);
+            self.execute_enemy_ai_action(
+                enemy_idx,
+                &action,
+                0x1_0000usize.saturating_add(rule_idx),
+                queued_sfx,
+            );
         }
     }
 
@@ -281,15 +286,17 @@ impl BattleState {
         &mut self,
         enemy_idx: usize,
         action: &EnemyAiAction,
+        cursor_key: usize,
         queued_sfx: &mut Vec<String>,
     ) -> (String, (i32, i32)) {
-        self.execute_enemy_ai_action_depth(enemy_idx, action, queued_sfx, 0)
+        self.execute_enemy_ai_action_depth(enemy_idx, action, cursor_key, queued_sfx, 0)
     }
 
     fn execute_enemy_ai_action_depth(
         &mut self,
         enemy_idx: usize,
         action: &EnemyAiAction,
+        cursor_key: usize,
         queued_sfx: &mut Vec<String>,
         depth: usize,
     ) -> (String, (i32, i32)) {
@@ -490,6 +497,7 @@ impl BattleState {
             EnemyAiAction::ReviveAlly {
                 label,
                 hp_pct,
+                fixed_hp,
                 revive_all,
             } => {
                 let mut primary_pos: Option<(i32, i32)> = None;
@@ -498,12 +506,17 @@ impl BattleState {
                         continue;
                     }
                     let ally = &mut self.enemies[idx];
-                    let revive_hp = ((u64::from(ally.max_hp) * u64::from(*hp_pct)) / 100)
-                        .max(1)
-                        .min(u64::from(ally.max_hp)) as u32;
+                    let revive_hp = if let Some(hp) = fixed_hp {
+                        (*hp).max(1).min(ally.max_hp)
+                    } else {
+                        ((u64::from(ally.max_hp) * u64::from(*hp_pct)) / 100)
+                            .max(1)
+                            .min(u64::from(ally.max_hp)) as u32
+                    };
                     ally.hp = revive_hp;
                     ally.atb = 0;
                     ally.times_hit = 0;
+                    ally.ai_cycle_cursors.clear();
                     clear_all_statuses(ally);
                     primary_pos.get_or_insert((ally.x_subpx, ally.y_subpx));
                     self.popups.push(DamagePopup {
@@ -554,9 +567,40 @@ impl BattleState {
                         self.enemies[enemy_idx].ai_turns_taken,
                         depth,
                     );
-                    let picked = &choices[(roll as usize) % choices.len()];
+                    let choice_idx = (roll as usize) % choices.len();
+                    let picked = &choices[choice_idx];
                     if self.is_ai_action_eligible_depth(enemy_idx, picked, depth + 1) {
-                        self.execute_enemy_ai_action_depth(enemy_idx, picked, queued_sfx, depth + 1)
+                        self.execute_enemy_ai_action_depth(
+                            enemy_idx,
+                            picked,
+                            cursor_key.wrapping_mul(31).wrapping_add(choice_idx + 1),
+                            queued_sfx,
+                            depth + 1,
+                        )
+                    } else {
+                        ("Wait".to_string(), (caster_x, caster_y))
+                    }
+                } else {
+                    ("Wait".to_string(), (caster_x, caster_y))
+                }
+            }
+            EnemyAiAction::Cycle { steps } => {
+                if depth < MAX_AI_NESTING_DEPTH && !steps.is_empty() {
+                    let cursor = self.enemies[enemy_idx]
+                        .ai_cycle_cursors
+                        .entry(cursor_key)
+                        .or_insert(0);
+                    let step_idx = *cursor % steps.len();
+                    *cursor = (*cursor).wrapping_add(1);
+                    let step = &steps[step_idx];
+                    if self.is_ai_action_eligible_depth(enemy_idx, step, depth + 1) {
+                        self.execute_enemy_ai_action_depth(
+                            enemy_idx,
+                            step,
+                            cursor_key.wrapping_mul(31).wrapping_add(step_idx + 1),
+                            queued_sfx,
+                            depth + 1,
+                        )
                     } else {
                         ("Wait".to_string(), (caster_x, caster_y))
                     }
@@ -569,11 +613,12 @@ impl BattleState {
                     return ("Strike".to_string(), (caster_x, caster_y));
                 }
                 let mut primary: Option<(String, (i32, i32))> = None;
-                for step in steps {
+                for (step_idx, step) in steps.iter().enumerate() {
                     if self.is_ai_action_eligible_depth(enemy_idx, step, depth + 1) {
                         let res = self.execute_enemy_ai_action_depth(
                             enemy_idx,
                             step,
+                            cursor_key.wrapping_mul(31).wrapping_add(step_idx + 1),
                             queued_sfx,
                             depth + 1,
                         );
@@ -723,6 +768,7 @@ impl BattleState {
             EnemyAiAction::RandomChoice { choices } => {
                 depth < MAX_AI_NESTING_DEPTH && !choices.is_empty()
             }
+            EnemyAiAction::Cycle { steps } => depth < MAX_AI_NESTING_DEPTH && !steps.is_empty(),
             EnemyAiAction::Sequence {
                 steps,
                 min_alive_allies,

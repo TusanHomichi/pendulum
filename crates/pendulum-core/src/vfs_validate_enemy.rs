@@ -140,12 +140,27 @@ fn collect_ai_action_errors(
                 );
             }
         }
-        EnemyAiAction::ReviveAlly { hp_pct, .. } if *hp_pct == 0 || *hp_pct > 100 => {
-            push_ai_error(
-                errors,
-                ai_id,
-                format!("revive_ally hp_pct {hp_pct} must be in 1..=100"),
-            );
+        EnemyAiAction::ReviveAlly {
+            hp_pct, fixed_hp, ..
+        } => {
+            if *hp_pct == 0 || *hp_pct > 100 {
+                push_ai_error(
+                    errors,
+                    ai_id,
+                    format!("revive_ally hp_pct {hp_pct} must be in 1..=100"),
+                );
+            }
+            if *fixed_hp == Some(0) {
+                push_ai_error(errors, ai_id, "revive_ally fixed_hp must be >= 1");
+            }
+        }
+        EnemyAiAction::Cycle { steps } => {
+            if steps.is_empty() {
+                push_ai_error(errors, ai_id, "cycle must contain at least one action");
+            }
+            for child in steps {
+                collect_ai_action_errors(ai_id, child, depth + 1, errors);
+            }
         }
         EnemyAiAction::ReviveMultipartPart { hp_pct, .. } if *hp_pct == 0 || *hp_pct > 100 => {
             push_ai_error(

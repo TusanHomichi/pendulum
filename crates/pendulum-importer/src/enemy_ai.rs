@@ -144,7 +144,7 @@ fn parse_enemy_ai_stream(
         else {
             continue;
         };
-        let actions = decode_action_block(rom, act_bytes);
+        let mut actions = decode_action_block(rom, act_bytes);
         if actions.is_empty() {
             continue;
         }
@@ -182,26 +182,20 @@ fn parse_enemy_ai_stream(
                     }
                 }
             } else {
-                let distinct = dedup_preserving_order(actions);
                 let remaining = ENEMY_AI_MAX_RULES.saturating_sub(turn_rules.len());
-                let count = distinct.len().min(remaining);
-                let cooldown = if count > 1 {
-                    (count - 1).clamp(1, 10) as u16
-                } else {
-                    0
-                };
-                for action in distinct.into_iter().take(count) {
+                if remaining > 0 {
                     turn_rules.push(EnemyAiRule {
-                        condition: condition.clone(),
-                        action,
-                        cooldown_turns: cooldown,
+                        condition,
+                        action: EnemyAiAction::Cycle { steps: actions },
+                        cooldown_turns: 0,
                     });
                 }
             }
         } else if counter_rules.len() < ENEMY_AI_MAX_RULES {
-            let distinct = dedup_preserving_order(actions);
-            let Some(action) = distinct.into_iter().next() else {
-                continue;
+            let action = if actions.len() == 1 || actions.iter().all(|a| a == &actions[0]) {
+                actions.swap_remove(0)
+            } else {
+                EnemyAiAction::Cycle { steps: actions }
             };
             counter_rules.push(EnemyAiRule {
                 condition,
@@ -222,16 +216,6 @@ fn parse_enemy_ai_stream(
             counter_rules,
         })
     }
-}
-
-fn dedup_preserving_order(actions: Vec<EnemyAiAction>) -> Vec<EnemyAiAction> {
-    let mut unique = Vec::with_capacity(actions.len());
-    for action in actions {
-        if !unique.contains(&action) {
-            unique.push(action);
-        }
-    }
-    unique
 }
 
 fn decode_condition_block(
@@ -431,23 +415,39 @@ fn parse_one_action_cmd(
             })
         }
         0x02 => Some(decode_enemy_tech_action(rom, cmd[1], cmd[2])),
-        0x10 => Some(EnemyAiAction::ReviveAlly {
+        0x10 => match cmd[1] {
+            0 => Some((100, None)),
+            1 => Some((50, None)),
+            2 => Some((25, None)),
+            3 => Some((1, Some(1))),
+            _ => None,
+        }
+        .map(|(hp_pct, fixed_hp)| EnemyAiAction::ReviveAlly {
             label: format!("Revive {:02X}", cmd[2]),
-            hp_pct: 100,
+            hp_pct,
+            fixed_hp,
             revive_all: true,
         }),
-        0x0B => decode_stat_modify_action(
-            &cmd[1..3],
-            EnemyStatOp::Set,
-            EnemyTargetPolicy::SelfTarget,
-            "Stat Shift",
-        ),
-        0x0C => decode_stat_modify_action(
-            &cmd[1..3],
-            EnemyStatOp::Add,
-            EnemyTargetPolicy::SelfTarget,
-            "Stat Boost",
-        ),
+        0x0B => {
+            if cmd[3] == 0 {
+                decode_stat_modify_action(
+                    &cmd[1..3],
+                    EnemyStatOp::Set,
+                    EnemyTargetPolicy::SelfTarget,
+                    "Stat Shift",
+                )
+            } else {
+                None
+            }
+        }
+        0x0C => {
+            let (op, mag, label) = if (cmd[2] & 0x80) != 0 {
+                (EnemyStatOp::Sub, cmd[2] & 0x7F, "Stat Drop")
+            } else {
+                (EnemyStatOp::Add, cmd[2], "Stat Boost")
+            };
+            decode_stat_modify_action(&[cmd[1], mag], op, EnemyTargetPolicy::SelfTarget, label)
+        }
         0x11 => decode_stat_modify_action(
             &cmd[1..9],
             EnemyStatOp::Set,
@@ -1424,6 +1424,17 @@ pub(crate) mod tests {
             0x01, 0x00, 0x05, 0x00, //
             0x01, 0x01, 0x05, 0x00, //
             0xFE, //
+            // Turn Rule 5: cond 0x01 -> Cycle across 0x10 HP modes 0 (100%), 2 (25%), 3 (1 HP), plus mode 4 skipped
+            0x01, 0x03, 0x00, 0x00, 0xFE, //
+            0x10, 0x00, 0xAC, 0x00, //
+            0x10, 0x02, 0xAD, 0x00, //
+            0x10, 0x03, 0xAE, 0x00, //
+            0x10, 0x04, 0xAF, 0x00, //
+            0xFE, //
+            // Turn Rule 6: Always -> 0x0B with nonzero bitwise-OR mode (cmd[3]=0x01) -> skipped cleanly
+            0x00, 0x00, 0x00, 0x00, 0xFE, //
+            0x0B, 0x3E, 0x04, 0x01, 0x00, //
+            0xFE, //
             0xFF, //
             // Counter Rule 0: OnElementHit(Water=0x20) -> 0x14 multi-stat Sub (0x3E-100, 0x3E-20, 0x37-0, 0x3C-30)
             0x15, 0x20, 0x00, 0x00, 0xFE, //
@@ -1437,6 +1448,16 @@ pub(crate) mod tests {
             // Counter Rule 2: OnPhysicalHit -> 0x0C single-stat Add (Magic +20)
             0x15, 0x04, 0x00, 0x00, 0xFE, //
             0x0C, 0x39, 0x14, 0x9B, //
+            0xFE, //
+            // Counter Rule 3: OnMagicHit -> 0x0C with bit 7 subtract bit (0x85 -> Defense -5) & zero mag (0x80 -> skipped)
+            0x11, 0x00, 0x00, 0x00, 0xFE, //
+            0x0C, 0x3E, 0x85, 0x9B, //
+            0x0C, 0x3E, 0x80, 0x9B, //
+            0xFE, //
+            // Counter Rule 4: OnDamaged -> multi-command counter block preserved as Cycle
+            0x00, 0x00, 0x00, 0x00, 0xFE, //
+            0x01, 0x00, 0x06, 0x00, //
+            0x01, 0x01, 0x06, 0x00, //
             0xFE, //
             0xFF,
         ];
@@ -1454,12 +1475,13 @@ pub(crate) mod tests {
             panic!("ai_enemy_008");
         };
 
-        assert_eq!(ai8.turn_rules.len(), 3);
+        assert_eq!(ai8.turn_rules.len(), 4);
         assert_eq!(
             ai8.turn_rules[0].action,
             EnemyAiAction::ReviveAlly {
                 label: "Revive AA".to_string(),
-                hp_pct: 100,
+                hp_pct: 50,
+                fixed_hp: None,
                 revive_all: true,
             }
         );
@@ -1502,7 +1524,33 @@ pub(crate) mod tests {
             }
         );
 
-        assert_eq!(ai8.counter_rules.len(), 3);
+        assert_eq!(
+            ai8.turn_rules[3].action,
+            EnemyAiAction::Cycle {
+                steps: vec![
+                    EnemyAiAction::ReviveAlly {
+                        label: "Revive AC".to_string(),
+                        hp_pct: 100,
+                        fixed_hp: None,
+                        revive_all: true,
+                    },
+                    EnemyAiAction::ReviveAlly {
+                        label: "Revive AD".to_string(),
+                        hp_pct: 25,
+                        fixed_hp: None,
+                        revive_all: true,
+                    },
+                    EnemyAiAction::ReviveAlly {
+                        label: "Revive AE".to_string(),
+                        hp_pct: 1,
+                        fixed_hp: Some(1),
+                        revive_all: true,
+                    },
+                ],
+            }
+        );
+
+        assert_eq!(ai8.counter_rules.len(), 5);
         assert_eq!(
             ai8.counter_rules[0].action,
             EnemyAiAction::ModifyStats {
@@ -1565,6 +1613,38 @@ pub(crate) mod tests {
                     value: 20,
                 }],
                 target: EnemyTargetPolicy::SelfTarget,
+            }
+        );
+        assert_eq!(
+            ai8.counter_rules[3].action,
+            EnemyAiAction::ModifyStats {
+                label: "Stat Drop".to_string(),
+                changes: vec![EnemyStatChange::Defense {
+                    op: EnemyStatOp::Sub,
+                    value: 5,
+                }],
+                target: EnemyTargetPolicy::SelfTarget,
+            }
+        );
+        assert_eq!(
+            ai8.counter_rules[4].action,
+            EnemyAiAction::Cycle {
+                steps: vec![
+                    EnemyAiAction::Attack {
+                        label: "Attack 00".to_string(),
+                        power_pct: 100,
+                        element: Element::Physical,
+                        target: EnemyTargetPolicy::Rotating,
+                        inflicts_status: Vec::new(),
+                    },
+                    EnemyAiAction::Attack {
+                        label: "Attack 01".to_string(),
+                        power_pct: 115,
+                        element: Element::Physical,
+                        target: EnemyTargetPolicy::Rotating,
+                        inflicts_status: Vec::new(),
+                    },
+                ],
             }
         );
     }

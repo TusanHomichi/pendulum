@@ -1175,6 +1175,38 @@ mod tests {
             }"#,
             &|e| matches!(e, ContentError::InvalidEnemyAi { ai_script, .. } if ai_script == "ai.bad"),
         );
+
+        check_err(
+            "invalid-enemy-ai-empty-cycle",
+            "data/enemy_ai.json",
+            r#"{
+              "ai.bad": {
+                "counter_rules": [
+                  {
+                    "condition": { "kind": "on_damaged" },
+                    "action": { "kind": "cycle", "steps": [] }
+                  }
+                ]
+              }
+            }"#,
+            &|e| matches!(e, ContentError::InvalidEnemyAi { ai_script, .. } if ai_script == "ai.bad"),
+        );
+
+        check_err(
+            "invalid-enemy-ai-revive-fixed-hp-zero",
+            "data/enemy_ai.json",
+            r#"{
+              "ai.bad": {
+                "turn_rules": [
+                  {
+                    "condition": { "kind": "always" },
+                    "action": { "kind": "revive_ally", "label": "Fix", "hp_pct": 1, "fixed_hp": 0 }
+                  }
+                ]
+              }
+            }"#,
+            &|e| matches!(e, ContentError::InvalidEnemyAi { ai_script, .. } if ai_script == "ai.bad"),
+        );
     }
 
     #[test]

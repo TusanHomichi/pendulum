@@ -200,6 +200,7 @@ pub struct BattleCombatant {
     pub times_hit: u16,
     pub rule_cooldowns: BTreeMap<usize, u16>,
     pub counter_cooldowns: BTreeMap<usize, u16>,
+    pub ai_cycle_cursors: BTreeMap<usize, usize>,
 }
 
 impl BattleCombatant {

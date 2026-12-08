@@ -284,6 +284,7 @@ impl BattleState {
                 times_hit: 0,
                 rule_cooldowns: BTreeMap::new(),
                 counter_cooldowns: BTreeMap::new(),
+                ai_cycle_cursors: BTreeMap::new(),
             });
         }
 
@@ -364,6 +365,7 @@ impl BattleState {
                 times_hit: 0,
                 rule_cooldowns: BTreeMap::new(),
                 counter_cooldowns: BTreeMap::new(),
+                ai_cycle_cursors: BTreeMap::new(),
             });
         }
 
@@ -1236,6 +1238,7 @@ mod tests {
             times_hit: 0,
             rule_cooldowns: BTreeMap::new(),
             counter_cooldowns: BTreeMap::new(),
+            ai_cycle_cursors: BTreeMap::new(),
         };
         let targets = vec![
             dummy(100, 100, true),
@@ -3508,6 +3511,7 @@ mod tests {
                         action: EnemyAiAction::ReviveAlly {
                             label: "Revive AA".to_string(),
                             hp_pct: 50,
+                            fixed_hp: None,
                             revive_all: true,
                         },
                         cooldown_turns: 0,
@@ -3577,6 +3581,7 @@ mod tests {
                         action: EnemyAiAction::ReviveAlly {
                             label: "Single Revive".to_string(),
                             hp_pct: 100,
+                            fixed_hp: None,
                             revive_all: false,
                         },
                         cooldown_turns: 0,
@@ -3849,5 +3854,94 @@ mod tests {
             &battle.phase,
             BattlePhase::ActionAnim { label, .. } if label == "Threshold Strike"
         ));
+    }
+
+    #[test]
+    fn enemy_ai_counter_cycle_and_revive_ally_fixed_one_hp() {
+        use pendulum_schema::{
+            EnemyAiAction, EnemyAiCondition, EnemyAiDef, EnemyAiRule, EnemyStatChange, EnemyStatOp,
+            EnemyTargetPolicy,
+        };
+
+        let mut db = sandbox_battle_db();
+        db.enemy_ai.insert(
+            "ai.cycle_and_one_hp".to_string(),
+            EnemyAiDef {
+                turn_rules: vec![EnemyAiRule {
+                    condition: EnemyAiCondition::Always,
+                    action: EnemyAiAction::ReviveAlly {
+                        label: "Revive One HP".to_string(),
+                        hp_pct: 1,
+                        fixed_hp: Some(1),
+                        revive_all: true,
+                    },
+                    cooldown_turns: 0,
+                }],
+                counter_rules: vec![EnemyAiRule {
+                    condition: EnemyAiCondition::OnDamaged,
+                    action: EnemyAiAction::Cycle {
+                        steps: vec![
+                            EnemyAiAction::ModifyStats {
+                                label: "Phase A".to_string(),
+                                changes: vec![EnemyStatChange::Defense {
+                                    op: EnemyStatOp::Set,
+                                    value: 80,
+                                }],
+                                target: EnemyTargetPolicy::SelfTarget,
+                            },
+                            EnemyAiAction::ModifyStats {
+                                label: "Phase B".to_string(),
+                                changes: vec![EnemyStatChange::Defense {
+                                    op: EnemyStatOp::Set,
+                                    value: 120,
+                                }],
+                                target: EnemyTargetPolicy::SelfTarget,
+                            },
+                        ],
+                    },
+                    cooldown_turns: 0,
+                }],
+            },
+        );
+        db.enemies
+            .get_mut("enemy.clockwork_beetle")
+            .unwrap()
+            .ai_script = Some("ai.cycle_and_one_hp".to_string());
+
+        let vitals = sandbox_vitals(&db, 0);
+        let mut sfx = Vec::new();
+        let mut battle = BattleState::start(
+            "cycle_one_hp_test",
+            &[
+                "enemy.clockwork_beetle".to_string(),
+                "enemy.sentinel_node".to_string(),
+            ],
+            BattleMode::Wait,
+            &["hero.traveler".to_string()],
+            &vitals,
+            &BTreeMap::new(),
+            &[(100 * 16, 100 * 16)],
+            Direction::Right,
+            &db.maps["fairground_plaza"],
+            &db,
+        )
+        .expect("start battle");
+
+        // Consecutive counter hits cycle Phase A (def=80) -> Phase B (def=120) -> wraps to Phase A (def=80).
+        battle.enemies[0].hp = 999;
+        for expected_def in [80u16, 120, 80] {
+            battle.phase = BattlePhase::Active;
+            battle.party[0].atb = ATB_MAX;
+            battle.execute_party_enemy_action(0, PendingPartyAction::Attack, 0, &db, &mut sfx);
+            assert_eq!(battle.enemies[0].defense, expected_def);
+        }
+
+        // Fixed 1 HP revive restores dead ally with max_hp=1000 to exact 1 HP.
+        battle.enemies[1].max_hp = 1000;
+        battle.enemies[1].hp = 0;
+        battle.phase = BattlePhase::Active;
+        battle.enemies[0].atb = ATB_MAX;
+        battle.execute_enemy_turn(0, &db, &mut sfx);
+        assert_eq!(battle.enemies[1].hp, 1);
     }
 }

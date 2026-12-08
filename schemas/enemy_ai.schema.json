@@ -284,6 +284,14 @@
         {
           "type": "object",
           "properties": {
+            "fixed_hp": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint32",
+              "minimum": 0
+            },
             "hp_pct": {
               "type": "integer",
               "format": "uint8",
@@ -364,6 +372,25 @@
           "required": [
             "kind",
             "choices"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "cycle"
+            },
+            "steps": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/EnemyAiAction"
+              }
+            }
+          },
+          "required": [
+            "kind",
+            "steps"
           ]
         },
         {

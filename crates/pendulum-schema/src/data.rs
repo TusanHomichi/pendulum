@@ -407,6 +407,8 @@ pub enum EnemyAiAction {
         label: String,
         #[serde(default = "default_revive_ally_hp_pct")]
         hp_pct: u8,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fixed_hp: Option<u32>,
         #[serde(default = "default_true_bool")]
         revive_all: bool,
     },
@@ -421,6 +423,9 @@ pub enum EnemyAiAction {
     },
     RandomChoice {
         choices: Vec<EnemyAiAction>,
+    },
+    Cycle {
+        steps: Vec<EnemyAiAction>,
     },
     Sequence {
         steps: Vec<EnemyAiAction>,
