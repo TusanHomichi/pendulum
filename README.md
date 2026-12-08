@@ -74,7 +74,7 @@ nix flake check
 
 Tagging `v*` (or triggering [`.github/workflows/release.yml`](.github/workflows/release.yml) manually via `workflow_dispatch`) builds native release binaries across Linux (`x86_64-unknown-linux-gnu` desktop/handhelds and `aarch64-unknown-linux-gnu`), macOS (`aarch64-apple-darwin` and `x86_64-apple-darwin`), and Windows (`x86_64-pc-windows-msvc`), alongside `SHA256SUMS.txt`.
 
-Each portable bundle ships `pendulum`, `pendulum-import`, `packs/sandbox`, `packs/template`, `schemas/`, `docs/`, `README.md`, and `LICENSE`—strictly excluding the dev-only `pendulum-oracle` crate and any user-supplied ROM or extracted `base` pack data. When launched from outside a source tree (such as double-clicking a release bundle), `pendulum` automatically falls back to resolving `packs/`, `roms/`, `saves/`, and `settings.json` relative to the executable directory unless overridden on the CLI. Locally with Nix, `nix build` builds the named workspace package (`pendulum-0.1.0`).
+Each portable bundle ships `pendulum`, `pendulum-import`, `packs/sandbox`, `packs/template`, `schemas/`, `docs/`, `README.md`, and `LICENSE`—strictly excluding the dev-only `pendulum-oracle` crate and any user-supplied ROM or extracted `base` pack data. When launched from outside a source tree (such as double-clicking a release bundle), `pendulum` automatically falls back to resolving `packs/`, `roms/`, `saves/`, and `settings.json` relative to the executable directory unless overridden on the CLI. Locally with Nix, `nix build` builds the named workspace package (`pendulum-0.2.0`).
 
 ## License
 

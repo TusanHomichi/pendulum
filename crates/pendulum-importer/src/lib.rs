@@ -66,7 +66,7 @@ pub fn base_pack_manifest(info: &RomInfo) -> PackManifest {
     PackManifest {
         id: "base".to_string(),
         name: "Extracted Base Campaign".to_string(),
-        version: "0.1.0".to_string(),
+        version: env!("CARGO_PKG_VERSION").to_string(),
         author: "User-Supplied ROM".to_string(),
         description: format!(
             "Locally extracted base pack (ROM checksum 0x{:04X}, sha256 {}...).",
@@ -99,6 +99,7 @@ mod tests {
             is_known_us_v1: false,
         };
         let manifest = base_pack_manifest(&info);
+        assert_eq!(manifest.version, env!("CARGO_PKG_VERSION"));
         let json = serde_json::to_string(&manifest).expect("serialize manifest");
         assert!(json.contains("\"id\":\"base\""));
         assert!(json.contains("0x1234"));

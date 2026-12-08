@@ -1,7 +1,7 @@
 {
   "id": "sandbox",
   "name": "Pendulum Sandbox",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "author": "Pendulum Contributors",
   "description": "Original MIT-licensed demo pack verifying multi-layer maps, scripting, dialogue, and live graphics options with no external ROM required.",
   "schema_version": 1,

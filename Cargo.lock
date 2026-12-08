@@ -4451,7 +4451,7 @@ dependencies = [
 
 [[package]]
 name = "pendulum-audio"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "pendulum-core",
  "pendulum-schema",
@@ -4463,7 +4463,7 @@ dependencies = [
 
 [[package]]
 name = "pendulum-client"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bevy",
  "clap",
@@ -4478,7 +4478,7 @@ dependencies = [
 
 [[package]]
 name = "pendulum-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "pendulum-schema",
  "serde",
@@ -4488,7 +4488,7 @@ dependencies = [
 
 [[package]]
 name = "pendulum-importer"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "clap",
  "pendulum-core",
@@ -4502,7 +4502,7 @@ dependencies = [
 
 [[package]]
 name = "pendulum-oracle"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "clap",
  "pendulum-core",
@@ -4515,7 +4515,7 @@ dependencies = [
 
 [[package]]
 name = "pendulum-schema"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "schemars",
  "serde",
