@@ -22,7 +22,10 @@ pub use campaign::{
     OVERWORLD_EXITS_OFFSET, OVERWORLD_MAP_COUNT, OVERWORLD_PALETTES_OFFSET, OVERWORLD_PTRS_OFFSET,
     extract_campaign_tables, extract_overworld_and_eras,
 };
-pub use enemy_ai::{ENEMY_AI_PTRS_OFFSET, extract_enemy_ai};
+pub use enemy_ai::{
+    ENEMY_AI_PTRS_OFFSET, ENEMY_TECH_CTRL_LOW_OFFSET, ENEMY_TECH_CTRL_OFFSET,
+    ENEMY_TECH_EFFECT_OFFSET, ENEMY_TECH_TARGETING_OFFSET, extract_enemy_ai,
+};
 pub use events::{
     EventContextTables, ExtractedEvents, ExtractedScript, extract_location_events,
     extract_location_events_with_context,
