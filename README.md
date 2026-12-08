@@ -28,7 +28,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the crate layout, pack sche
 ./pendulum
 ```
 
-Launching `./pendulum` without importing a ROM boots the bundled MIT `sandbox` demo pack immediately so you can test the engine and mod loader out of the box.
+Launching `./pendulum` without an existing `packs/base` opens the first-launch ROM launcher overlay over the bundled MIT `sandbox` demo pack, where you can import a ROM placed in `roms/`, open the Mod Manager, or launch the `sandbox` demo directly (or pass `--pack packs/sandbox` to skip the launcher).
 
 ### Build from Source (Nix / Cargo)
 
