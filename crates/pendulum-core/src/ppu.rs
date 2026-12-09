@@ -188,7 +188,7 @@ pub struct PpuPlaneBuffer {
     pub blend: BlendMode,
 }
 
-/// Evaluates `palette.colors` with every valid `PaletteCycle` rotated for simulation `tick`.
+/// Evaluates `palette.colors` with every valid `PaletteCycle` and `PaletteKeyframeAnim` for `tick`.
 pub fn eval_cycled_palette(palette: &PaletteDef, tick: u64) -> Vec<Rgba8> {
     let mut colors = palette.colors.clone();
     for cycle in &palette.cycles {
@@ -209,16 +209,35 @@ pub fn eval_cycled_palette(palette: &PaletteDef, tick: u64) -> Vec<Rgba8> {
             }
         }
     }
+    for anim in &palette.keyframes {
+        if anim.interval_ticks == 0 || anim.frames.is_empty() {
+            continue;
+        }
+        let start = usize::from(anim.start_index);
+        if start >= colors.len() {
+            continue;
+        }
+        let frame_idx = ((tick / u64::from(anim.interval_ticks)) as usize) % anim.frames.len();
+        let frame = &anim.frames[frame_idx];
+        let count = frame.len().min(colors.len() - start);
+        colors[start..start + count].copy_from_slice(&frame[..count]);
+    }
     colors
 }
 
-/// Stable hash signature of all active palette cycle offsets at `tick` (`0` when no active cycles).
+/// Stable hash signature of all active palette cycle and keyframe offsets at `tick` (`0` when static).
 pub fn palette_cycle_signature(palette: Option<&PaletteDef>, tick: u64) -> u64 {
     let Some(palette) = palette else {
         return 0;
     };
     let mut hash = 0xcbf2_9ce4_8422_2325_u64;
     let mut active_count = 0usize;
+    let mut mix = |val: u64| {
+        for byte in val.to_le_bytes() {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x0100_0000_01b3);
+        }
+    };
     for (idx, cycle) in palette.cycles.iter().enumerate() {
         if cycle.interval_ticks == 0 {
             continue;
@@ -229,15 +248,23 @@ pub fn palette_cycle_signature(palette: Option<&PaletteDef>, tick: u64) -> u64 {
             active_count += 1;
             let len = (end - start + 1) as u64;
             let step = (tick / u64::from(cycle.interval_ticks)) % len;
-            for byte in (idx as u64).to_le_bytes() {
-                hash ^= u64::from(byte);
-                hash = hash.wrapping_mul(0x0100_0000_01b3);
-            }
-            for byte in step.to_le_bytes() {
-                hash ^= u64::from(byte);
-                hash = hash.wrapping_mul(0x0100_0000_01b3);
-            }
+            mix(1);
+            mix(idx as u64);
+            mix(step);
         }
+    }
+    for (idx, anim) in palette.keyframes.iter().enumerate() {
+        if anim.interval_ticks == 0
+            || anim.frames.is_empty()
+            || usize::from(anim.start_index) >= palette.colors.len()
+        {
+            continue;
+        }
+        active_count += 1;
+        let frame_idx = (tick / u64::from(anim.interval_ticks)) % (anim.frames.len() as u64);
+        mix(2);
+        mix(idx as u64);
+        mix(frame_idx);
     }
     if active_count == 0 { 0 } else { hash.max(1) }
 }
@@ -871,6 +898,7 @@ mod tests {
                     reverse: true,
                 },
             ],
+            keyframes: Vec::new(),
         };
 
         let at0 = eval_cycled_palette(&pal, 0);
@@ -901,6 +929,7 @@ mod tests {
                 interval_ticks: 5,
                 reverse: true,
             }],
+            keyframes: Vec::new(),
         };
         let rev5 = eval_cycled_palette(&reverse_pal, 5);
         assert_eq!(rev5[1].r, 20);
@@ -909,11 +938,43 @@ mod tests {
 
         let no_cycles = PaletteDef {
             id: "static".to_string(),
-            colors: pal.colors,
+            colors: pal.colors.clone(),
             cycles: Vec::new(),
+            keyframes: Vec::new(),
         };
         assert_eq!(palette_cycle_signature(Some(&no_cycles), 42), 0);
         assert_eq!(palette_cycle_signature(None, 42), 0);
+
+        // Keyframe palette animation replaces color ranges and advances signature per interval.
+        let kf_pal = PaletteDef {
+            id: "kf".to_string(),
+            colors: pal.colors,
+            cycles: Vec::new(),
+            keyframes: vec![pendulum_schema::PaletteKeyframeAnim {
+                start_index: 2,
+                interval_ticks: 8,
+                frames: vec![
+                    vec![rgba(100, 10, 10, 255), rgba(110, 20, 20, 255)],
+                    vec![rgba(200, 30, 30, 255), rgba(210, 40, 40, 255)],
+                ],
+            }],
+        };
+        let kf0 = eval_cycled_palette(&kf_pal, 0);
+        let kf8 = eval_cycled_palette(&kf_pal, 8);
+        let kf16 = eval_cycled_palette(&kf_pal, 16);
+        assert_eq!(kf0[2], rgba(100, 10, 10, 255));
+        assert_eq!(kf0[3], rgba(110, 20, 20, 255));
+        assert_eq!(kf8[2], rgba(200, 30, 30, 255));
+        assert_eq!(kf8[3], rgba(210, 40, 40, 255));
+        assert_eq!(kf16[2], kf0[2]);
+        assert_ne!(
+            palette_cycle_signature(Some(&kf_pal), 0),
+            palette_cycle_signature(Some(&kf_pal), 8)
+        );
+        assert_eq!(
+            palette_cycle_signature(Some(&kf_pal), 0),
+            palette_cycle_signature(Some(&kf_pal), 16)
+        );
     }
 
     #[test]
@@ -978,6 +1039,7 @@ mod tests {
             id: "test_pal".to_string(),
             colors,
             cycles: Vec::new(),
+            keyframes: Vec::new(),
         };
 
         let map = MapDef {
@@ -1209,6 +1271,7 @@ mod tests {
                 rgba(220, 220, 240, 255),
             ],
             cycles: Vec::new(),
+            keyframes: Vec::new(),
         };
 
         let make_cell = |tile: u16, high_priority: bool| TileCell {
@@ -1380,6 +1443,7 @@ mod tests {
                 rgba(30, 60, 90, 255),
             ],
             cycles: Vec::new(),
+            keyframes: Vec::new(),
         };
         let tile = |t: u16| TileCell {
             tile: t,
@@ -1464,6 +1528,7 @@ mod tests {
                 rgba(80, 180, 240, 255),
             ],
             cycles: Vec::new(),
+            keyframes: Vec::new(),
         };
         let map = MapDef {
             id: "anim_map".to_string(),
@@ -1559,6 +1624,7 @@ mod tests {
                 interval_ticks: 6,
                 reverse: false,
             }],
+            keyframes: Vec::new(),
         };
 
         let make_layer = |name: &str, z_order: i16, tile: u16| MapLayer {

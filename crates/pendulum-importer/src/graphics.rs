@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::Path;
 
-use pendulum_schema::{PaletteDef, Rgba8};
+use pendulum_schema::{PaletteCycle, PaletteDef, PaletteKeyframeAnim, Rgba8};
 use thiserror::Error;
 
 use crate::export::ImportError;
@@ -13,6 +13,11 @@ pub const LOCATION_PALETTES_OFFSET: usize = 0x36_24C0;
 pub const LOCATION_PALETTE_STRIDE: usize = 210;
 /// Number of location palette records in the table (`loc_000`..`loc_087`).
 pub const LOCATION_PALETTE_COUNT: usize = 88;
+/// Verified US v1.0 file offset of 88 `u16` relative offsets into location palette animation scripts.
+pub const LOCATION_PALETTE_ANIMS_OFFSET: usize = 0x3D_F9C7;
+/// Base file offset added to entries from [`LOCATION_PALETTE_ANIMS_OFFSET`].
+pub const LOCATION_PALETTE_ANIMS_DATA_OFFSET: usize = 0x3D_FA77;
+const MAX_PALETTE_ANIM_ENTRIES: usize = 32;
 
 /// Verified US v1.0 file offset of uncompressed sprite palettes.
 pub const SPRITE_PALETTES_OFFSET: usize = 0x24_0000;
@@ -94,14 +99,158 @@ pub fn extract_location_palettes(rom: &RomImage) -> Result<Vec<PaletteDef>, Impo
             colors.extend(decode_palette_bgr555(&raw[sub * 30..(sub + 1) * 30], false));
         }
 
+        let (cycles, keyframes) = extract_location_palette_anims(rom, idx)?;
         palettes.push(PaletteDef {
             id: format!("loc_{idx:03}"),
             colors,
-            cycles: Vec::new(),
+            cycles,
+            keyframes,
         });
     }
 
     Ok(palettes)
+}
+
+/// Decodes Bank `$3D` (`0x3D_F9C7` / `0x3D_FA77`) palette rotations (`0x20`/`0x30`) and
+/// Bank `$F6` BGR555 keyframe animations (`0x1X`/`0x8X`) for location palette `pal_idx`.
+fn extract_location_palette_anims(
+    rom: &RomImage,
+    pal_idx: usize,
+) -> Result<(Vec<PaletteCycle>, Vec<PaletteKeyframeAnim>), ImportError> {
+    let mut cycles = Vec::new();
+    let mut keyframes = Vec::new();
+
+    let table_end = LOCATION_PALETTE_ANIMS_OFFSET + LOCATION_PALETTE_COUNT * 2;
+    let bytes = rom.bytes();
+    if table_end > bytes.len() {
+        return Ok((cycles, keyframes));
+    }
+    if bytes[LOCATION_PALETTE_ANIMS_OFFSET..table_end]
+        .iter()
+        .all(|&b| b == 0)
+    {
+        return Ok((cycles, keyframes));
+    }
+
+    let rel = usize::from(rom.read_u16(LOCATION_PALETTE_ANIMS_OFFSET + pal_idx * 2)?);
+    let mut pos = LOCATION_PALETTE_ANIMS_DATA_OFFSET + rel;
+    let mut entry_count = 0usize;
+
+    while pos < bytes.len() && bytes[pos] != 0x00 && entry_count < MAX_PALETTE_ANIM_ENTRIES {
+        let b0 = bytes[pos];
+        match b0 >> 4 {
+            0x2 | 0x3 => {
+                // 4-byte in-place color rotation: [mode, start_idx, count_minus_1, interval].
+                // $3D:E532 (0x20) rotates left (`reverse = true`); $3D:E4E8 (0x30) rotates right.
+                if pos + 4 > bytes.len() {
+                    break;
+                }
+                let start_index = bytes[pos + 1];
+                let count_m1 = bytes[pos + 2];
+                let interval_ticks = u16::from(bytes[pos + 3]);
+                let end_index = start_index.saturating_add(count_m1);
+                if count_m1 > 0 && interval_ticks > 0 && usize::from(end_index) < 128 {
+                    cycles.push(PaletteCycle {
+                        start_index,
+                        end_index,
+                        interval_ticks,
+                        reverse: (b0 >> 4) == 0x2,
+                    });
+                }
+                pos += 4;
+                entry_count += 1;
+            }
+            0x1 => {
+                // 7-byte sequential keyframe animation: [0x10|(n-1), start, count, interval, ptr24].
+                if pos + 7 > bytes.len() {
+                    break;
+                }
+                let n_frames = usize::from(b0 & 0x0F) + 1;
+                let start_index = bytes[pos + 1];
+                let num_colors = usize::from(bytes[pos + 2]);
+                let interval_ticks = u16::from(bytes[pos + 3]);
+                let ptr24 = rom.read_u24(pos + 4)?;
+                pos += 7;
+                entry_count += 1;
+
+                if let Some(anim) = decode_keyframe_palette_anim(
+                    bytes,
+                    start_index,
+                    num_colors,
+                    interval_ticks,
+                    ptr24,
+                    &(0..n_frames as u8).collect::<Vec<_>>(),
+                ) {
+                    keyframes.push(anim);
+                }
+            }
+            0x8 => {
+                // Custom-sequence keyframe animation: 7-byte header + ((b0 & 0x0F) + 1) frame indices.
+                let seq_len = usize::from(b0 & 0x0F) + 1;
+                if pos + 7 + seq_len > bytes.len() {
+                    break;
+                }
+                let start_index = bytes[pos + 1];
+                let num_colors = usize::from(bytes[pos + 2]);
+                let interval_ticks = u16::from(bytes[pos + 3]);
+                let ptr24 = rom.read_u24(pos + 4)?;
+                let seq = &bytes[pos + 7..pos + 7 + seq_len];
+                pos += 7 + seq_len;
+                entry_count += 1;
+
+                if let Some(anim) = decode_keyframe_palette_anim(
+                    bytes,
+                    start_index,
+                    num_colors,
+                    interval_ticks,
+                    ptr24,
+                    seq,
+                ) {
+                    keyframes.push(anim);
+                }
+            }
+            0x0 => {
+                // Skip stray non-zero low-nibble padding byte (present in 3 retail records after 0x8B).
+                pos += 1;
+            }
+            _ => break,
+        }
+    }
+
+    Ok((cycles, keyframes))
+}
+
+fn decode_keyframe_palette_anim(
+    bytes: &[u8],
+    start_index: u8,
+    num_colors: usize,
+    interval_ticks: u16,
+    ptr24: u32,
+    frame_seq: &[u8],
+) -> Option<PaletteKeyframeAnim> {
+    if num_colors == 0
+        || interval_ticks == 0
+        || frame_seq.is_empty()
+        || usize::from(start_index) + num_colors > 128
+    {
+        return None;
+    }
+    let foff = RomImage::snes_to_file_offset(ptr24)?;
+    let frame_bytes = num_colors.checked_mul(2)?;
+    let mut frames = Vec::with_capacity(frame_seq.len());
+    for &frame_idx in frame_seq {
+        let start = foff.checked_add(usize::from(frame_idx).checked_mul(frame_bytes)?)?;
+        let end = start.checked_add(frame_bytes)?;
+        if end > bytes.len() {
+            return None;
+        }
+        frames.push(decode_palette_bgr555(&bytes[start..end], false));
+    }
+    Some(PaletteKeyframeAnim {
+        start_index,
+        interval_ticks,
+        frames,
+    })
 }
 
 /// Extracts all 256 sprite palettes as 16-color [`PaletteDef`] records.
@@ -133,6 +282,7 @@ pub fn extract_sprite_palettes(rom: &RomImage) -> Result<Vec<PaletteDef>, Import
             id: format!("spr_{idx:03}"),
             colors,
             cycles: Vec::new(),
+            keyframes: Vec::new(),
         });
     }
 
@@ -380,5 +530,83 @@ mod tests {
             .next_frame(&mut decoded_pixels)
             .expect("decode PNG pixels");
         assert_eq!(decoded_pixels, pixels);
+    }
+
+    #[test]
+    fn extracts_location_palette_rotations_and_keyframe_animations() {
+        let mut bytes = vec![0u8; crate::rom::HIROM_4MB_SIZE];
+
+        // Put two BGR555 frame colors at 0x36_7000 (SNES 0xF6_7000): frame 0 = red, frame 1 = green.
+        bytes[0x36_7000..0x36_7002].copy_from_slice(&0x001Fu16.to_le_bytes());
+        bytes[0x36_7002..0x36_7004].copy_from_slice(&0x03E0u16.to_le_bytes());
+        // Put 3-frame 2-color table at 0x36_7100 (SNES 0xF6_7100): f0=(red,blue), f1=(green,white), f2=(blue,red).
+        bytes[0x36_7100..0x36_7104].copy_from_slice(&[0x1F, 0x00, 0x00, 0x7C]);
+        bytes[0x36_7104..0x36_7108].copy_from_slice(&[0xE0, 0x03, 0xFF, 0x7F]);
+        bytes[0x36_7108..0x36_710C].copy_from_slice(&[0x00, 0x7C, 0x1F, 0x00]);
+
+        // Palette 1 points to rel offset 0x0002 (leave rel 0x0000 = 0x00 terminator for all other palettes!).
+        bytes[LOCATION_PALETTE_ANIMS_OFFSET + 2..LOCATION_PALETTE_ANIMS_OFFSET + 4]
+            .copy_from_slice(&2u16.to_le_bytes());
+        let mut script = Vec::new();
+        // 1) 0x30 rotate right: start=0x61, count_m1=3 (indices 0x61..=0x64), interval=6
+        script.extend_from_slice(&[0x30, 0x61, 0x03, 0x06]);
+        // 2) 0x20 rotate left: start=0x7D, count_m1=2 (indices 0x7D..=0x7F), interval=12
+        script.extend_from_slice(&[0x20, 0x7D, 0x02, 0x0C]);
+        // 3) 0x11 sequential 2-frame keyframe: start=0x28, count=1, interval=8, ptr=0xF6_7000
+        script.extend_from_slice(&[0x11, 0x28, 0x01, 0x08, 0x00, 0x70, 0xF6]);
+        // 4) 0x83 ping-pong 4-step keyframe: start=0x31, count=2, interval=10, ptr=0xF6_7100, seq=[0,1,2,1]
+        script.extend_from_slice(&[0x83, 0x31, 0x02, 0x0A, 0x00, 0x71, 0xF6, 0, 1, 2, 1]);
+        // 5) stray 0x01 padding byte followed by another valid 0x30 rotation and 0x00 terminator
+        script.push(0x01);
+        script.extend_from_slice(&[0x30, 0x11, 0x02, 0x04]);
+        script.push(0x00);
+        bytes[LOCATION_PALETTE_ANIMS_DATA_OFFSET + 2
+            ..LOCATION_PALETTE_ANIMS_DATA_OFFSET + 2 + script.len()]
+            .copy_from_slice(&script);
+
+        let rom = RomImage::from_bytes(bytes).expect("synthetic rom");
+        let pals = extract_location_palettes(&rom).expect("extract location palettes");
+        assert!(pals[0].cycles.is_empty());
+        assert!(pals[0].keyframes.is_empty());
+
+        let p1 = &pals[1];
+        assert_eq!(p1.cycles.len(), 3);
+        assert_eq!(
+            p1.cycles[0],
+            PaletteCycle {
+                start_index: 0x61,
+                end_index: 0x64,
+                interval_ticks: 6,
+                reverse: false,
+            }
+        );
+        assert_eq!(
+            p1.cycles[1],
+            PaletteCycle {
+                start_index: 0x7D,
+                end_index: 0x7F,
+                interval_ticks: 12,
+                reverse: true,
+            }
+        );
+        assert_eq!(p1.cycles[2].start_index, 0x11);
+        assert_eq!(p1.cycles[2].end_index, 0x13);
+
+        assert_eq!(p1.keyframes.len(), 2);
+        assert_eq!(p1.keyframes[0].start_index, 0x28);
+        assert_eq!(p1.keyframes[0].interval_ticks, 8);
+        assert_eq!(p1.keyframes[0].frames.len(), 2);
+        assert_eq!(p1.keyframes[0].frames[0][0].r, 255);
+        assert_eq!(p1.keyframes[0].frames[1][0].g, 255);
+
+        assert_eq!(p1.keyframes[1].start_index, 0x31);
+        assert_eq!(p1.keyframes[1].frames.len(), 4);
+        assert_eq!(p1.keyframes[1].frames[1], p1.keyframes[1].frames[3]);
+
+        // Verify pendulum-core evaluates keyframe updates across ticks.
+        let eval0 = pendulum_core::eval_cycled_palette(p1, 0);
+        let eval8 = pendulum_core::eval_cycled_palette(p1, 8);
+        assert_eq!(eval0[0x28].r, 255);
+        assert_eq!(eval8[0x28].g, 255);
     }
 }

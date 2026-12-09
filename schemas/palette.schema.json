@@ -19,6 +19,12 @@
     },
     "id": {
       "type": "string"
+    },
+    "keyframes": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/PaletteKeyframeAnim"
+      }
     }
   },
   "required": [
@@ -58,6 +64,41 @@
         "start_index",
         "end_index",
         "interval_ticks"
+      ]
+    },
+    "PaletteKeyframeAnim": {
+      "description": "SNES-style keyframe palette animation replacing a contiguous CGRAM color range each frame.",
+      "type": "object",
+      "properties": {
+        "frames": {
+          "description": "Ordered sequence of replacement color slices written starting at `start_index`.",
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/Rgba8"
+            }
+          }
+        },
+        "interval_ticks": {
+          "description": "Number of 60Hz ticks each keyframe remains active.",
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "start_index": {
+          "description": "First CGRAM palette index replaced (`0..=255`).",
+          "type": "integer",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
+        }
+      },
+      "required": [
+        "start_index",
+        "interval_ticks",
+        "frames"
       ]
     },
     "Rgba8": {

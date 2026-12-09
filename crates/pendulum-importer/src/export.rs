@@ -16,7 +16,7 @@ use crate::graphics::{
 use crate::lzss::LzssError;
 use crate::maps::extract_maps;
 use crate::rom::{RomError, RomImage};
-use crate::sprites::{extract_enemy_sprite_anims, extract_npc_sprite_anims, extract_sprites};
+use crate::sprites::extract_sprites_with_packets;
 use crate::tables::{
     extract_characters, extract_enemies, extract_items, extract_shops, extract_techs,
 };
@@ -141,17 +141,11 @@ pub fn export_base_pack(
     let (l12_assemblies, l3_assemblies) = extract_tile_assemblies(rom)?;
     let tilesets = extract_tilesets(rom, &location_palettes)?;
     let font_8x8 = extract_font_8x8(rom)?;
-    let mut sprites = extract_sprites(rom, &sprite_palettes)?;
     let enemy_indices: Vec<usize> = enemies
         .0
         .keys()
         .filter_map(|id| id.strip_prefix("enemy_")?.parse::<usize>().ok())
         .collect();
-    sprites.anims.extend(extract_enemy_sprite_anims(
-        rom,
-        enemy_indices,
-        &sprites.sheets,
-    )?);
     let mut maps = extract_maps(rom, &l12_assemblies, &l3_assemblies)?;
     let overworld = extract_overworld_and_eras(rom, &mut maps)?;
     maps.extend(overworld.maps);
@@ -176,11 +170,12 @@ pub fn export_base_pack(
         &overworld.eras,
         &events.referenced_flags,
     )?;
-    sprites.anims.extend(extract_npc_sprite_anims(
+    let sprites = extract_sprites_with_packets(
         rom,
+        &sprite_palettes,
+        enemy_indices,
         events.npc_indices.iter().copied(),
-        &sprites.sheets,
-    )?);
+    )?;
     let audio = extract_audio(rom)?;
 
     let data_dir = out_dir.join("data");
@@ -236,7 +231,7 @@ pub fn export_base_pack(
         write_json(&palettes_dir.join(format!("{}.json", palette.id)), palette)?;
     }
 
-    for sheet in &tilesets {
+    for sheet in tilesets.iter().chain(overworld.tilesets.iter()) {
         write_indexed_png(
             &tilesets_dir.join(format!("{}.png", sheet.id)),
             sheet.width,
@@ -334,7 +329,7 @@ pub fn export_base_pack(
         location_palettes: location_palettes.len(),
         overworld_palettes: overworld.palettes.len(),
         sprite_palettes: sprite_palettes.len(),
-        tilesets: tilesets.len(),
+        tilesets: tilesets.len() + overworld.tilesets.len(),
         fonts: 1,
         sprites: sprites.sheets.len(),
         sprite_anims: sprites.anims.len(),
@@ -1003,6 +998,8 @@ mod tests {
         assert!(db.flags.contains_key("rom_7f0130_b0"));
         assert_eq!(db.maps["ow_00"].kind, MapKind::Overworld);
         assert_eq!(db.maps["ow_00"].palette.as_deref(), Some("ow_00"));
+        assert_eq!(db.maps["ow_00"].tileset.as_deref(), Some("ts_ow_00"));
+        assert!(out_dir.join("assets/tilesets/ts_ow_00.png").is_file());
         assert!(db.palettes.contains_key("ow_00"));
         assert!(db.maps["ow_00"].mode7.is_some());
         assert!(
@@ -1017,15 +1014,35 @@ mod tests {
                 .iter()
                 .any(|e| e.target_map == "loc_000")
         );
+        let ts_file = fs::File::open(out_dir.join("assets/tilesets/ts_ow_00.png"))
+            .expect("open exported ts_ow_00.png");
+        let mut decoder = png::Decoder::new(std::io::BufReader::new(ts_file));
+        decoder.set_transformations(png::Transformations::IDENTITY);
+        let mut reader = decoder.read_info().expect("read ts_ow_00 png info");
+        let mut buf = vec![0u8; reader.output_buffer_size().expect("png buf size")];
+        let info = reader.next_frame(&mut buf).expect("decode ts_ow_00 png");
+        let mut ow_tilesets = BTreeMap::new();
+        ow_tilesets.insert(
+            "ts_ow_00".to_string(),
+            pendulum_core::TileSheet {
+                width: info.width,
+                height: info.height,
+                data: pendulum_core::TileSheetData::Indexed {
+                    indices: buf[..info.buffer_size()].to_vec(),
+                    bpp: 4,
+                    fallback_palette: Vec::new(),
+                },
+            },
+        );
         let (_, _, ground_rgba) = pendulum_core::composite_mode7_ground_rgba(
             &db.maps["ow_00"],
             db.palettes.get("ow_00"),
             0,
-            &BTreeMap::new(),
+            &ow_tilesets,
         );
         let (chunks, _) = ground_rgba.as_chunks::<4>();
         let distinct_colors: BTreeSet<[u8; 4]> = chunks.iter().copied().collect();
-        assert!(distinct_colors.len() >= 2);
+        assert!(distinct_colors.len() >= 3);
 
         let mut sim = WorldSim::new(db).expect("boot extended WorldSim");
         assert_eq!(
