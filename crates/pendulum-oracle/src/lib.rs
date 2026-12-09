@@ -1,10 +1,13 @@
 pub mod bus;
 pub mod campaign_parity;
 pub mod campaign_systems_parity;
+pub mod checkpoint;
 pub mod cpu;
 pub mod memory_map;
 pub mod overworld_hazard_parity;
 pub mod parity;
+pub mod playthrough;
+mod playthrough_tiles;
 pub mod synth;
 
 pub use bus::{
@@ -21,6 +24,12 @@ pub use campaign_systems_parity::{
     build_enemy_ai_parity_test_rom, default_ending_resolution_cases, default_enemy_ai_parity_cases,
     run_ending_resolution_parity, run_enemy_ai_parity,
 };
+pub use checkpoint::{
+    CheckpointCharacter, CheckpointDivergence, CheckpointError, CheckpointReport,
+    CheckpointSnapshot, CheckpointTolerance, SRAM_DUMP_SIZE, WRAM_DUMP_SIZE,
+    checkpoint_from_save_data, checkpoint_from_world_sim, compare_checkpoints,
+    parse_sram_slot_checkpoint, parse_wram_checkpoint,
+};
 pub use cpu::{Cpu65816, CpuError};
 pub use memory_map::{
     BattleMathMemoryMap, FlagBinding, OracleMemoryMap, input_frame_to_snes_joypad,
@@ -33,6 +42,9 @@ pub use parity::{
     BattleMathCase, DEFAULT_BOOT_MAX_STEPS, DEFAULT_FRAME_MAX_STEPS, NTSC_FRAME_MASTER_CLOCKS,
     ParityMismatch, ParityReport, ParityTolerance, SnesOracle, run_battle_math_parity,
     run_world_parity,
+};
+pub use playthrough::{
+    CampaignPlaythroughReport, EraVerificationSummary, verify_campaign_playthrough,
 };
 pub use synth::{
     battle_math_memory_map, build_battle_math_test_rom, build_parity_world_sim,

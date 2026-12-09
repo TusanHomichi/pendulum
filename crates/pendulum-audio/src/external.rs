@@ -352,6 +352,71 @@ pub fn render_spc_one_shot_pcm(
     })
 }
 
+/// Renders one hardware N-SPC SFX sequence from a mounted sequence bank (`sfx_bank_0.bin` /
+/// `sfx_bank_1.bin`) through the booted SPC700 audio driver (`sfx_driver.spc`) via CPUIO cmd `$18`.
+pub fn render_spc_sfx_bank_pcm(
+    driver_spc: &[u8],
+    bank_bytes: &[u8],
+    bank_aram_addr: u16,
+    sfx_id: u8,
+    max_frames: usize,
+) -> Result<DecodedPcm, SpcError> {
+    const DRIVER_BOOT_FRAMES: usize = 1_200;
+    const ACK_WAIT_FRAMES: usize = 1_024;
+    const SILENCE_STOP_FRAMES: usize = 2_048;
+    const SFX_CMD_PLAY: u8 = 0x18;
+
+    let mut apu = SpcApu::from_spc_bytes(driver_spc)?;
+    let dst = usize::from(bank_aram_addr);
+    let copy_len = bank_bytes.len().min(65_536usize.saturating_sub(dst));
+    apu.cpu_mut().aram[dst..dst + copy_len].copy_from_slice(&bank_bytes[..copy_len]);
+
+    // Step the driver through its reset sequence so Timers, DIR, and MVOL settle into the poll loop.
+    for _ in 0..DRIVER_BOOT_FRAMES {
+        let _ = apu.cpu_mut().step_dsp_frame();
+    }
+
+    // Trigger SFX command $18 (SFX ID in $F5, center pan $80 in $F6, full volume $7F in $F7).
+    apu.cpu_mut().write_cpu_port(1, sfx_id);
+    apu.cpu_mut().write_cpu_port(2, 0x80);
+    apu.cpu_mut().write_cpu_port(3, 0x7F);
+    apu.cpu_mut().write_cpu_port(0, SFX_CMD_PLAY);
+
+    let mut samples = Vec::with_capacity(max_frames.min(DSP_SAMPLE_RATE as usize * 4) * 2);
+    let mut acked = false;
+    let mut seen_audible = false;
+    let mut silent_run = 0usize;
+
+    for frame in 0..max_frames {
+        let (l, r) = apu.cpu_mut().step_dsp_frame();
+        if !acked && (apu.cpu().read_cpu_port(0) == SFX_CMD_PLAY || frame >= ACK_WAIT_FRAMES) {
+            apu.cpu_mut().write_cpu_port(0, 0x00);
+            acked = true;
+        }
+        let lf = f32::from(l) / 32_768.0;
+        let rf = f32::from(r) / 32_768.0;
+        samples.push(lf);
+        samples.push(rf);
+
+        if lf.abs() >= 1e-4 || rf.abs() >= 1e-4 {
+            seen_audible = true;
+            silent_run = 0;
+        } else if seen_audible {
+            silent_run += 1;
+            if silent_run >= SILENCE_STOP_FRAMES {
+                break;
+            }
+        }
+    }
+
+    trim_trailing_silence(&mut samples);
+    Ok(DecodedPcm {
+        channels: 2,
+        sample_rate: DSP_SAMPLE_RATE,
+        samples,
+    })
+}
+
 fn trim_trailing_silence(interleaved_stereo: &mut Vec<f32>) {
     let last_audible_pair = interleaved_stereo
         .as_chunks::<2>()
@@ -461,5 +526,72 @@ mod tests {
         assert!(ExternalMusicSource::open(&root.join("missing.wav")).is_err());
         assert!(ExternalMusicSource::silent().next().is_none());
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn renders_spc_sfx_bank_entry_via_cpuio_command_18() {
+        let mut spc = SpcFile::default();
+        // Clean-room SPC700 mini-driver at $0200:
+        // Poll $F4 for command $18, echo $18 back to $F4, read SFX ID from $F5,
+        // look up pitch multiplier from bank at $2F00 + id*4, key on voice 0 with non-looping BRR, then park.
+        #[rustfmt::skip]
+        let driver: &[u8] = &[
+            // poll: MOV A, $F4 ; CMP A, #$18 ; BNE poll
+            0xE4, 0xF4, 0x68, 0x18, 0xD0, 0xFA,
+            // MOV $F4, A (acknowledge command $18)
+            0xC4, 0xF4,
+            // MOV A, $F5 ; ASL A ; ASL A ; MOV X, A
+            0xE4, 0xF5, 0x1C, 0x1C, 0x5D,
+            // MOV A, !$2F00+X ; MOV $02, A (pitch lo from bank)
+            0xF5, 0x00, 0x2F, 0xC4, 0x02,
+            // MOV A, !$2F01+X ; MOV $03, A (pitch hi from bank)
+            0xF5, 0x01, 0x2F, 0xC4, 0x03,
+            // Configure DSP: DIR=$1E, MVOL=$7F/$7F, FLG=$20, V0 VOL=$7F/$7F, PITCH=$02/$03, SRCN=0, GAIN=$7F, KON=1
+            0x8F, 0x5D, 0xF2, 0x8F, 0x1E, 0xF3,
+            0x8F, 0x0C, 0xF2, 0x8F, 0x7F, 0xF3,
+            0x8F, 0x1C, 0xF2, 0x8F, 0x7F, 0xF3,
+            0x8F, 0x6C, 0xF2, 0x8F, 0x20, 0xF3,
+            0x8F, 0x00, 0xF2, 0x8F, 0x7F, 0xF3,
+            0x8F, 0x01, 0xF2, 0x8F, 0x7F, 0xF3,
+            0x8F, 0x02, 0xF2, 0xFA, 0x02, 0xF3,
+        ];
+        #[rustfmt::skip]
+        let driver_tail: [u8; 27] = [
+            0x8F, 0x03, 0xF2, 0xFA, 0x03, 0xF3,
+            0x8F, 0x04, 0xF2, 0x8F, 0x00, 0xF3,
+            0x8F, 0x05, 0xF2, 0x8F, 0x00, 0xF3,
+            0x8F, 0x07, 0xF2, 0x8F, 0x7F, 0xF3,
+            0x8F, 0x4C, 0xF2,
+        ];
+        #[rustfmt::skip]
+        let driver_end: [u8; 5] = [
+            0x8F, 0x01, 0xF3,
+            0x2F, 0xFE, // BRA -2
+        ];
+        spc.pc = 0x0200;
+        spc.dsp_regs[0x6C] = 0x20; // disable echo buffer writes during boot
+        let mut cursor = 0x0200usize;
+        for chunk in [driver, &driver_tail[..], &driver_end[..]] {
+            spc.aram[cursor..cursor + chunk.len()].copy_from_slice(chunk);
+            cursor += chunk.len();
+        }
+        // Sample dir entry 0 -> non-looping 2-block BRR at $4700.
+        spc.aram[0x1E00..0x1E04].copy_from_slice(&[0x00, 0x47, 0x00, 0x47]);
+        spc.aram[0x4700] = 11 << 4;
+        spc.aram[0x4701..0x4709].copy_from_slice(&[0x6A; 8]);
+        spc.aram[0x4709] = (10 << 4) | 0x01; // end flag, no loop
+        spc.aram[0x470A..0x4712].copy_from_slice(&[0x3D; 8]);
+
+        // SFX bank mounted at $2F00: entry 3 stores pitch 0x0800.
+        let mut bank = vec![0u8; 32];
+        bank[3 * 4..3 * 4 + 2].copy_from_slice(&0x0800u16.to_le_bytes());
+
+        let pcm = render_spc_sfx_bank_pcm(&spc.to_bytes(), &bank, 0x2F00, 3, 8_000)
+            .expect("render spc sfx bank entry");
+        assert_eq!(pcm.channels, 2);
+        assert_eq!(pcm.sample_rate, DSP_SAMPLE_RATE);
+        assert!(!pcm.samples.is_empty());
+        let peak = pcm.samples.iter().fold(0.0f32, |m, &s| m.max(s.abs()));
+        assert!(peak > 0.05 && peak <= 1.0, "unexpected peak {peak}");
     }
 }

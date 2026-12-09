@@ -2,7 +2,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use pendulum_audio::{AudioRouter, ResolvedTrack, SpcApu, SpcSynthesizer};
+use pendulum_audio::{
+    AudioRouter, ResolvedSfx, ResolvedTrack, SpcApu, SpcSynthesizer, render_spc_sfx_bank_pcm,
+};
 use pendulum_core::{
     BattleMode, BattleState, BattleTickOutcome, ContentStack, EquipmentLoadout, InputFrame,
     Mode7Camera, PartyVitals, TileSheet, WorldSim, composite_mode7_ground_rgba,
@@ -38,6 +40,8 @@ pub struct SmokeSummary {
     pub audio_checked: bool,
     pub audio_frames: usize,
     pub audio_peak_abs: f32,
+    pub sfx_bank_checked: bool,
+    pub sfx_bank_peak_abs: f32,
 }
 
 impl SmokeSummary {
@@ -64,9 +68,14 @@ impl SmokeSummary {
         } else {
             "skipped (no SPC music tracks)".to_string()
         };
+        let sfx_status = if self.sfx_bank_checked {
+            format!("ok (peak={:.4})", self.sfx_bank_peak_abs)
+        } else {
+            "skipped (no SPC SFX banks)".to_string()
+        };
 
         format!(
-            "smoke passed: {} pack(s)\n  content:   maps={}, scripts={}, enemies={}, enemy_ai={}, eras={}\n  world_sim: ticks={}\n  ppu:       planes={}, opaque_pixels={}\n  overworld: {}\n  battle_ai: {}\n  audio_spc: {}",
+            "smoke passed: {} pack(s)\n  content:   maps={}, scripts={}, enemies={}, enemy_ai={}, eras={}\n  world_sim: ticks={}\n  ppu:       planes={}, opaque_pixels={}\n  overworld: {}\n  battle_ai: {}\n  audio_spc: {}\n  audio_sfx: {}",
             self.pack_count,
             self.maps,
             self.scripts,
@@ -79,6 +88,7 @@ impl SmokeSummary {
             overworld_status,
             battle_status,
             audio_status,
+            sfx_status,
         )
     }
 }
@@ -138,6 +148,7 @@ pub fn run_pack_smoke(packs: &[PathBuf], strict: bool) -> Result<SmokeSummary, S
     let (battle_checked, battle_ticks, battle_enemy_turns) = check_battle_ai(&sim)?;
     let (audio_checked, audio_frames, audio_peak_abs) =
         check_spc_audio(&stack, entry_music.as_deref())?;
+    let (sfx_bank_checked, sfx_bank_peak_abs) = check_spc_sfx_banks(&stack)?;
 
     Ok(SmokeSummary {
         pack_count,
@@ -157,6 +168,8 @@ pub fn run_pack_smoke(packs: &[PathBuf], strict: bool) -> Result<SmokeSummary, S
         audio_checked,
         audio_frames,
         audio_peak_abs,
+        sfx_bank_checked,
+        sfx_bank_peak_abs,
     })
 }
 
@@ -384,6 +397,39 @@ fn render_spc_peak(path: &Path) -> Result<f32, String> {
     Ok(pcm
         .iter()
         .fold(0.0f32, |max_abs, &sample| max_abs.max(sample.abs())))
+}
+
+fn check_spc_sfx_banks(stack: &ContentStack) -> Result<(bool, f32), String> {
+    let settings = AudioSettings::default();
+    let mut checked = false;
+    let mut peak = 0.0f32;
+    for sfx_id in ["sfx.cursor", "sfx.attack"] {
+        let Some(ResolvedSfx::SpcBank {
+            driver_path,
+            bank_path,
+            bank_aram_addr,
+            sfx_id: resolved_id,
+        }) = AudioRouter::resolve_sfx(stack, sfx_id, &settings)
+        else {
+            continue;
+        };
+        checked = true;
+        let driver = fs::read(&driver_path)
+            .map_err(|err| format!("read {}: {err}", driver_path.display()))?;
+        let bank =
+            fs::read(&bank_path).map_err(|err| format!("read {}: {err}", bank_path.display()))?;
+        let pcm = render_spc_sfx_bank_pcm(&driver, &bank, bank_aram_addr, resolved_id, 32_000)
+            .map_err(|err| err.to_string())?;
+        if pcm.samples.iter().any(|s| !s.is_finite()) {
+            return Err("SPC700 SFX bank synthesis produced non-finite PCM sample".to_string());
+        }
+        let sfx_peak = pcm.samples.iter().fold(0.0f32, |m, &s| m.max(s.abs()));
+        peak = peak.max(sfx_peak);
+    }
+    if checked && peak <= 0.0 {
+        return Err("SPC700 SFX bank synthesis produced only silence".to_string());
+    }
+    Ok((checked, peak))
 }
 
 #[cfg(test)]

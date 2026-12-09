@@ -96,6 +96,8 @@ pub struct SfxBankRecord {
 /// Manifest describing the extracted SFX sequence banks and shared BRR sample table.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SfxBanksManifest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub driver_file: Option<String>,
     pub samples_file: String,
     pub samples_aram_addr: u16,
     pub samples_byte_len: usize,
@@ -106,6 +108,7 @@ pub struct SfxBanksManifest {
 /// Extracted SFX binary blobs and JSON manifest for `assets/audio/sfx/`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExtractedSfxData {
+    pub driver_spc: Vec<u8>,
     pub bank_0: Vec<u8>,
     pub bank_1: Vec<u8>,
     pub samples_brr: Vec<u8>,
@@ -209,7 +212,20 @@ fn extract_sfx_data(
         });
     }
 
+    let has_driver = base_aram[usize::from(SPC_ENTRY_PC)..usize::from(SPC_ENTRY_PC) + 0x100]
+        .iter()
+        .any(|&b| b != 0);
+    let (driver_file, driver_spc) = if has_driver && (!bank_0.is_empty() || !bank_1.is_empty()) {
+        (
+            Some("sfx_driver.spc".to_string()),
+            build_spc_file("sfx_driver", base_aram, 0),
+        )
+    } else {
+        (None, Vec::new())
+    };
+
     let manifest = SfxBanksManifest {
+        driver_file,
         samples_file: "sfx_samples.brr".to_string(),
         samples_aram_addr: SFX_BRR_ARAM_ADDR,
         samples_byte_len: samples_brr.len(),
@@ -218,6 +234,7 @@ fn extract_sfx_data(
     };
 
     Ok(Some(ExtractedSfxData {
+        driver_spc,
         bank_0,
         bank_1,
         samples_brr,
@@ -491,6 +508,8 @@ mod tests {
         let audio = extract_audio(&rom).expect("extract audio");
 
         let sfx = audio.sfx.expect("sfx bundle");
+        assert_eq!(sfx.driver_spc.len(), SPC_FILE_SIZE);
+        assert_eq!(sfx.manifest.driver_file.as_deref(), Some("sfx_driver.spc"));
         assert_eq!(sfx.bank_0, vec![1, 2, 3, 4]);
         assert_eq!(sfx.bank_1, vec![5, 6, 7, 8]);
         assert_eq!(sfx.samples_brr.len(), 9);

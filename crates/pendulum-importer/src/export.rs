@@ -271,6 +271,9 @@ pub fn export_base_pack(
     }
 
     let sfx_banks = if let Some(sfx) = &audio.sfx {
+        if !sfx.driver_spc.is_empty() {
+            write_bytes(&audio_sfx_dir.join("sfx_driver.spc"), &sfx.driver_spc)?;
+        }
         if !sfx.bank_0.is_empty() {
             write_bytes(&audio_sfx_dir.join("sfx_bank_0.bin"), &sfx.bank_0)?;
         }
@@ -597,7 +600,14 @@ mod tests {
         bytes[0x38_000A..0x38_000A + d1.len()].copy_from_slice(&d1);
         bytes[0x38_000A + d1.len()] = 0x00;
 
-        // Audio: song 0x1E (matching loc_000 music) + SFX banks 0/1 + BRR sample block.
+        // Audio: IPL driver block 0 ($0200), song 0x1E (matching loc_000 music), SFX banks 0/1, BRR block.
+        bytes[AUDIO_IPL_SRC_TABLE_OFFSET..AUDIO_IPL_SRC_TABLE_OFFSET + 2]
+            .copy_from_slice(&0x24C3u16.to_le_bytes());
+        bytes[AUDIO_IPL_DST_TABLE_OFFSET..AUDIO_IPL_DST_TABLE_OFFSET + 2]
+            .copy_from_slice(&0x0200u16.to_le_bytes());
+        let drv_off = AUDIO_BANK_BASE + 0x24C3;
+        bytes[drv_off..drv_off + 2].copy_from_slice(&4u16.to_le_bytes());
+        bytes[drv_off + 2..drv_off + 6].copy_from_slice(&[0x2F, 0xFE, 0x00, 0x00]);
         bytes[AUDIO_IPL_SRC_TABLE_OFFSET + 4..AUDIO_IPL_SRC_TABLE_OFFSET + 6]
             .copy_from_slice(&0x40B4u16.to_le_bytes());
         bytes[AUDIO_IPL_DST_TABLE_OFFSET + 4..AUDIO_IPL_DST_TABLE_OFFSET + 6]
@@ -677,6 +687,7 @@ mod tests {
         assert!(out_dir.join("assets/sprites/npc_000.anim.json").is_file());
         assert!(out_dir.join("scripts/loc_000.script").is_file());
         assert!(out_dir.join("assets/audio/music/track_1e.spc").is_file());
+        assert!(out_dir.join("assets/audio/sfx/sfx_driver.spc").is_file());
         assert!(out_dir.join("assets/audio/sfx/sfx_bank_0.bin").is_file());
         assert!(out_dir.join("assets/audio/sfx/sfx_bank_1.bin").is_file());
         assert!(out_dir.join("assets/audio/sfx/sfx_samples.brr").is_file());

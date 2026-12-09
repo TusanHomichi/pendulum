@@ -10,7 +10,7 @@ use bevy::prelude::*;
 use pendulum_audio::{
     AudioRouter, DSP_SAMPLE_RATE, DecodedPcm, ExternalMusicSource, PcmSampleSource, ResolvedSfx,
     ResolvedTrack, SpcSampleSource, decode_audio_file, render_brr_sample_pcm,
-    render_spc_one_shot_pcm,
+    render_spc_one_shot_pcm, render_spc_sfx_bank_pcm,
 };
 use pendulum_schema::{AudioSettings, AudioSource};
 
@@ -469,40 +469,50 @@ fn load_or_cache_sfx(
                 None
             }
         },
+        ResolvedSfx::SpcBank {
+            driver_path,
+            bank_path,
+            bank_aram_addr,
+            sfx_id,
+        } => {
+            let driver_bytes = read_cached_audio_blob(driver_path, &mut state.brr_bank_cache);
+            let bank_bytes = read_cached_audio_blob(bank_path, &mut state.brr_bank_cache);
+            match (driver_bytes, bank_bytes) {
+                (Some(driver), Some(bank)) => match render_spc_sfx_bank_pcm(
+                    &driver,
+                    &bank,
+                    *bank_aram_addr,
+                    *sfx_id,
+                    MAX_SPC_SFX_FRAMES,
+                ) {
+                    Ok(pcm) => Some(pcm),
+                    Err(err) => {
+                        warn!(
+                            "failed to render SPC SFX bank {} id 0x{sfx_id:02X}: {err}",
+                            bank_path.display()
+                        );
+                        None
+                    }
+                },
+                _ => None,
+            }
+        }
         ResolvedSfx::BrrSample {
             samples_path,
             start_offset,
             loop_offset,
             pitch,
             adsr,
-        } => {
-            let bank_key = samples_path.to_string_lossy().into_owned();
-            let brr_bytes = if let Some(cached_bank) = state.brr_bank_cache.get(&bank_key) {
-                Some(Arc::clone(cached_bank))
-            } else {
-                match fs::read(samples_path) {
-                    Ok(raw) => {
-                        let arc: Arc<[u8]> = raw.into();
-                        state.brr_bank_cache.insert(bank_key, Arc::clone(&arc));
-                        Some(arc)
-                    }
-                    Err(err) => {
-                        warn!("failed to read BRR bank {}: {err}", samples_path.display());
-                        None
-                    }
-                }
-            };
-            brr_bytes.map(|raw| {
-                render_brr_sample_pcm(
-                    &raw,
-                    *start_offset,
-                    *loop_offset,
-                    *pitch,
-                    *adsr,
-                    MAX_BRR_SFX_FRAMES,
-                )
-            })
-        }
+        } => read_cached_audio_blob(samples_path, &mut state.brr_bank_cache).map(|raw| {
+            render_brr_sample_pcm(
+                &raw,
+                *start_offset,
+                *loop_offset,
+                *pitch,
+                *adsr,
+                MAX_BRR_SFX_FRAMES,
+            )
+        }),
     };
 
     let handle = decoded.filter(|pcm| !pcm.samples.is_empty()).map(|pcm| {
@@ -513,6 +523,27 @@ fn load_or_cache_sfx(
     });
     state.sfx_pcm_cache.insert(key.clone(), handle.clone());
     handle
+}
+
+fn read_cached_audio_blob(
+    path: &Path,
+    cache: &mut BTreeMap<String, Arc<[u8]>>,
+) -> Option<Arc<[u8]>> {
+    let key = path.to_string_lossy().into_owned();
+    if let Some(cached) = cache.get(&key) {
+        return Some(Arc::clone(cached));
+    }
+    match fs::read(path) {
+        Ok(raw) => {
+            let arc: Arc<[u8]> = raw.into();
+            cache.insert(key, Arc::clone(&arc));
+            Some(arc)
+        }
+        Err(err) => {
+            warn!("failed to read audio bank {}: {err}", path.display());
+            None
+        }
+    }
 }
 
 #[cfg(test)]
