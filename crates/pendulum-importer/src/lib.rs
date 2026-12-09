@@ -10,8 +10,10 @@ pub mod export;
 pub mod graphics;
 pub mod lzss;
 pub mod maps;
+mod overworld_bank06;
 pub mod rom;
 pub mod sprites;
+mod sprites_oam;
 pub mod tables;
 pub mod text;
 pub mod tilesets;
@@ -22,8 +24,10 @@ pub use audio::{
 };
 pub use campaign::{
     ENDINGS_TABLE_OFFSET, ExtractedCampaignTables, ExtractedOverworld, MINIGAME_TABLE_OFFSET,
-    OVERWORLD_EXITS_OFFSET, OVERWORLD_MAP_COUNT, OVERWORLD_PALETTES_OFFSET, OVERWORLD_PTRS_OFFSET,
-    extract_campaign_tables, extract_overworld_and_eras,
+    OVERWORLD_COLLISION_OFFSET, OVERWORLD_ERA_HDRS_OFFSET, OVERWORLD_EXITS_OFFSET,
+    OVERWORLD_GFX_PTRS_OFFSET, OVERWORLD_MAP_COUNT, OVERWORLD_METATILES_OFFSET,
+    OVERWORLD_PALETTES_OFFSET, OVERWORLD_PTRS_OFFSET, extract_campaign_tables,
+    extract_overworld_and_eras,
 };
 pub use enemy_ai::{
     ENEMY_AI_PTRS_OFFSET, ENEMY_TECH_CTRL_LOW_OFFSET, ENEMY_TECH_CTRL_OFFSET,
@@ -36,10 +40,11 @@ pub use events::{
 pub use events_audit::{EventAuditSummary, audit_location_events, is_decoded_event_opcode};
 pub use export::{ExportOptions, ExportSummary, ImportError, export_base_pack};
 pub use graphics::{
-    GraphicsError, LOCATION_PALETTE_COUNT, LOCATION_PALETTES_OFFSET, SPRITE_PALETTE_COUNT,
-    SPRITE_PALETTES_OFFSET, assemble_tile_sheet, bgr555_to_rgba8, decode_palette_bgr555,
-    decode_tile_2bpp, decode_tile_4bpp, encode_indexed_png, extract_location_palettes,
-    extract_sprite_palettes, write_indexed_png,
+    GraphicsError, LOCATION_PALETTE_ANIMS_DATA_OFFSET, LOCATION_PALETTE_ANIMS_OFFSET,
+    LOCATION_PALETTE_COUNT, LOCATION_PALETTES_OFFSET, SPRITE_PALETTE_COUNT, SPRITE_PALETTES_OFFSET,
+    assemble_tile_sheet, bgr555_to_rgba8, decode_palette_bgr555, decode_tile_2bpp,
+    decode_tile_4bpp, encode_indexed_png, extract_location_palettes, extract_sprite_palettes,
+    write_indexed_png,
 };
 pub use lzss::{LzssError, LzssOutput, decompress_lzss, decompress_lzss_with_stats};
 pub use maps::{RawMap, decode_raw_map, extract_maps};
@@ -49,8 +54,8 @@ pub use rom::{
 };
 pub use sprites::{
     ENEMY_GFX_PACKET_COUNT, ENEMY_GFX_PACKET_STRIDE, ENEMY_GFX_PACKETS_OFFSET, ExtractedSprites,
-    NPC_GFX_PACKET_COUNT, NPC_GFX_PACKET_STRIDE, NPC_GFX_PACKETS_OFFSET,
-    extract_enemy_sprite_anims, extract_npc_sprite_anims, extract_sprites,
+    NPC_GFX_PACKET_COUNT, NPC_GFX_PACKET_STRIDE, NPC_GFX_PACKETS_OFFSET, extract_sprites,
+    extract_sprites_with_packets,
 };
 pub use tables::{
     extract_characters, extract_enemies, extract_items, extract_shops, extract_techs,

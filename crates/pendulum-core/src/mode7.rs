@@ -523,6 +523,7 @@ mod tests {
                 },
             ],
             cycles: Vec::new(),
+            keyframes: Vec::new(),
         };
         let map = MapDef {
             id: "ow_test".to_string(),

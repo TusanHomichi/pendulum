@@ -770,6 +770,7 @@ mod tests {
                 interval_ticks: 6,
                 reverse: false,
             }],
+            keyframes: Vec::new(),
         };
 
         let sheet = TileSheet {

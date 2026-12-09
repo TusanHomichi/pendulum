@@ -311,6 +311,17 @@ fn palette_non_zero_indices_always_opaque(pal: &PaletteDef) -> bool {
     if pal.colors.iter().skip(1).any(|c| c.a < 255) {
         return false;
     }
+    if pal.keyframes.iter().any(|anim| {
+        anim.interval_ticks > 0
+            && anim.frames.iter().any(|frame| {
+                frame
+                    .iter()
+                    .enumerate()
+                    .any(|(offset, c)| usize::from(anim.start_index) + offset > 0 && c.a < 255)
+            })
+    }) {
+        return false;
+    }
     let index_zero_translucent = pal.colors.first().is_some_and(|c| c.a < 255);
     !(index_zero_translucent
         && pal.cycles.iter().any(|cycle| {

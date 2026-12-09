@@ -26,6 +26,17 @@ pub struct PaletteCycle {
     pub reverse: bool,
 }
 
+/// SNES-style keyframe palette animation replacing a contiguous CGRAM color range each frame.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PaletteKeyframeAnim {
+    /// First CGRAM palette index replaced (`0..=255`).
+    pub start_index: u8,
+    /// Number of 60Hz ticks each keyframe remains active.
+    pub interval_ticks: u16,
+    /// Ordered sequence of replacement color slices written starting at `start_index`.
+    pub frames: Vec<Vec<Rgba8>>,
+}
+
 /// Indexed palette definition (`assets/palettes/*.json`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PaletteDef {
@@ -33,4 +44,6 @@ pub struct PaletteDef {
     pub colors: Vec<Rgba8>,
     #[serde(default)]
     pub cycles: Vec<PaletteCycle>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keyframes: Vec<PaletteKeyframeAnim>,
 }

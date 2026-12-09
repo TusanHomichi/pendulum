@@ -229,6 +229,7 @@ mod tests {
                 interval_ticks: 10,
                 reverse: false,
             }],
+            keyframes: Vec::new(),
         };
 
         let lut0 = build_palette_lut_rgba(Some(&pal), 0);

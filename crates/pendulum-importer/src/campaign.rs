@@ -3,147 +3,46 @@ use std::collections::{BTreeMap, BTreeSet};
 use pendulum_schema::{
     BlendMode, EndingDef, EraDef, FlagDef, LandingZone, MapDef, MapExit, MapKind, MapLayer,
     MapSpawn, MinigameDef, MinigameKind, Mode7Config, Mode7RaceConfig, PaletteDef, RecordEntry,
-    RecordTable, Rgba8, TileCell, TimedReflexConfig,
+    RecordTable, TimedReflexConfig,
 };
 
 use crate::export::ImportError;
-use crate::graphics::decode_palette_bgr555;
 use crate::maps::{
     EXITS_TABLE_END_SENTINEL, INDOOR_LOCATION_COUNT, LOCATION_EXITS_OFFSET, LOCATION_STRIDE,
     LOCATION_TABLE_OFFSET, OVERWORLD_LOC_BASE, clamped_indoor_exit_rect, decode_exit_facing,
     indoor_metatile_bounds_for_map, location_metatile_origin, read_location_exit_records,
 };
+pub use crate::overworld_bank06::{
+    OVERWORLD_COLLISION_OFFSET, OVERWORLD_ERA_HDRS_OFFSET, OVERWORLD_EXITS_OFFSET,
+    OVERWORLD_GFX_PTRS_OFFSET, OVERWORLD_METATILES_OFFSET, OVERWORLD_PALETTES_OFFSET,
+    OVERWORLD_PTRS_OFFSET,
+};
+use crate::overworld_bank06::{
+    OVERWORLD_GRID_BYTES, OVERWORLD_LAYER_BYTES, OVERWORLD_TILE_H, OVERWORLD_TILE_W,
+    expand_overworld_fallback_layer, expand_overworld_metatile_layer, extract_overworld_collision,
+    extract_overworld_metatiles, extract_overworld_palette, extract_overworld_tileset,
+    read_overworld_era_header,
+};
 use crate::rom::RomImage;
-use crate::tilesets::decompress_snes_ptr;
+use crate::tilesets::{IndexedImage, decompress_snes_ptr};
 
 /// Number of retail playable time eras in Bank `$06` (`ow_00`..`ow_06`).
 pub const OVERWORLD_MAP_COUNT: usize = 7;
-/// Verified US v1.0 file offset of 3-byte HiROM pointers to LZSS-compressed Bank `$06` overworld grids (`12288` bytes = two `96x64` layers).
-pub const OVERWORLD_PTRS_OFFSET: usize = 0x06_FF20;
-/// Verified US v1.0 file offset of 3-byte HiROM pointers to LZSS-compressed 256-color overworld BGR555 palettes (`512` bytes each).
-pub const OVERWORLD_PALETTES_OFFSET: usize = 0x06_FF80;
-/// Verified US v1.0 file offset of 3-byte HiROM pointers to LZSS-compressed overworld exit tables.
-pub const OVERWORLD_EXITS_OFFSET: usize = 0x06_FFC0;
 /// Bank `$3F` minigame definition table (`b"PMNG"` + `count` + 16-byte records).
 pub const MINIGAME_TABLE_OFFSET: usize = 0x3F_0800;
 /// Bank `$3F` branching ending definition table (`b"PEND"` + `count` + 16-byte records).
 pub const ENDINGS_TABLE_OFFSET: usize = 0x3F_0A00;
 
-const OVERWORLD_META_W: usize = 96;
-const OVERWORLD_META_H: usize = 64;
-const OVERWORLD_LAYER_BYTES: usize = OVERWORLD_META_W * OVERWORLD_META_H;
-const OVERWORLD_GRID_BYTES: usize = OVERWORLD_LAYER_BYTES * 2;
-const OVERWORLD_TILE_W: u16 = (OVERWORLD_META_W * 2) as u16;
-const OVERWORLD_TILE_H: u16 = (OVERWORLD_META_H * 2) as u16;
-const OVERWORLD_PALETTE_BYTES: usize = 512;
 const MAX_OVERWORLD_LANDING_ZONES: usize = 16;
 const MAX_CAMPAIGN_RECORDS: usize = 16;
 
-const DEFAULT_OVERWORLD_PALETTE: [Rgba8; 16] = [
-    Rgba8 {
-        r: 22,
-        g: 54,
-        b: 122,
-        a: 255,
-    },
-    Rgba8 {
-        r: 62,
-        g: 134,
-        b: 68,
-        a: 255,
-    },
-    Rgba8 {
-        r: 112,
-        g: 98,
-        b: 92,
-        a: 255,
-    },
-    Rgba8 {
-        r: 38,
-        g: 96,
-        b: 52,
-        a: 255,
-    },
-    Rgba8 {
-        r: 196,
-        g: 172,
-        b: 116,
-        a: 255,
-    },
-    Rgba8 {
-        r: 44,
-        g: 108,
-        b: 178,
-        a: 255,
-    },
-    Rgba8 {
-        r: 164,
-        g: 148,
-        b: 118,
-        a: 255,
-    },
-    Rgba8 {
-        r: 218,
-        g: 172,
-        b: 76,
-        a: 255,
-    },
-    Rgba8 {
-        r: 216,
-        g: 224,
-        b: 234,
-        a: 255,
-    },
-    Rgba8 {
-        r: 74,
-        g: 148,
-        b: 212,
-        a: 255,
-    },
-    Rgba8 {
-        r: 152,
-        g: 112,
-        b: 74,
-        a: 255,
-    },
-    Rgba8 {
-        r: 92,
-        g: 78,
-        b: 110,
-        a: 255,
-    },
-    Rgba8 {
-        r: 78,
-        g: 114,
-        b: 86,
-        a: 255,
-    },
-    Rgba8 {
-        r: 192,
-        g: 76,
-        b: 52,
-        a: 255,
-    },
-    Rgba8 {
-        r: 136,
-        g: 156,
-        b: 92,
-        a: 255,
-    },
-    Rgba8 {
-        r: 184,
-        g: 150,
-        b: 102,
-        a: 255,
-    },
-];
-
-/// Extracted Mode 7 overworld maps paired with `data/eras.json` definitions and terrain palettes.
+/// Extracted Mode 7 overworld maps paired with `data/eras.json`, palettes, and 4bpp tilesets.
 #[derive(Debug, Clone, Default)]
 pub struct ExtractedOverworld {
     pub maps: Vec<MapDef>,
     pub eras: RecordTable<EraDef>,
     pub palettes: Vec<PaletteDef>,
+    pub tilesets: Vec<IndexedImage>,
 }
 
 /// Extracted `data/minigames.json`, `data/endings.json`, and `data/flags.json` tables.
@@ -175,10 +74,13 @@ pub fn extract_overworld_and_eras(
     let mut maps = Vec::new();
     let mut eras = BTreeMap::new();
     let mut palettes = Vec::new();
+    let mut tilesets = Vec::new();
+    let mut landable_masks: Vec<Vec<bool>> = Vec::new();
     let mut ow_index = BTreeMap::new();
 
     for idx in 0..OVERWORLD_MAP_COUNT {
-        let ptr = rom.read_u24(OVERWORLD_PTRS_OFFSET + idx * 3)?;
+        let hdr = read_overworld_era_header(rom, idx)?;
+        let ptr = rom.read_u24(OVERWORLD_PTRS_OFFSET + hdr.map_idx * 3)?;
         let Some(raw) = decompress_snes_ptr(rom, ptr)? else {
             continue;
         };
@@ -188,14 +90,37 @@ pub fn extract_overworld_and_eras(
 
         let map_id = format!("ow_{idx:02}");
         let era_id = format!("era_{idx:02}");
-        let colors = extract_overworld_palette(rom, idx)?;
+        let colors = extract_overworld_palette(rom, hdr.palette_idx)?;
+        let tileset_img = extract_overworld_tileset(rom, idx, &hdr, &colors)?;
+        let tileset_id = tileset_img.as_ref().map(|img| img.id.clone());
+        if let Some(img) = tileset_img {
+            tilesets.push(img);
+        }
         palettes.push(PaletteDef {
             id: map_id.clone(),
             colors,
             cycles: Vec::new(),
+            keyframes: Vec::new(),
         });
 
-        let exits = extract_overworld_exits_for_era(rom, idx, indoor_maps, &loc_index)?;
+        let raw_l2 = &raw[..OVERWORLD_LAYER_BYTES];
+        let raw_l1 = &raw[OVERWORLD_LAYER_BYTES..OVERWORLD_GRID_BYTES];
+        let metatiles = extract_overworld_metatiles(rom, hdr.metatile_idx)?;
+        let (bg1_tiles, bg2_tiles) = if let Some(asm) = &metatiles {
+            (
+                expand_overworld_metatile_layer(raw_l1, &asm.l1),
+                expand_overworld_metatile_layer(raw_l2, &asm.l2),
+            )
+        } else {
+            (
+                expand_overworld_fallback_layer(raw_l1, true),
+                expand_overworld_fallback_layer(raw_l2, false),
+            )
+        };
+        let ow_col = extract_overworld_collision(rom, hdr.collision_idx, raw_l1)?;
+
+        let exits =
+            extract_overworld_exits_for_era(rom, idx, hdr.exit_idx, indoor_maps, &loc_index)?;
         let layers = vec![
             MapLayer {
                 name: "bg1".to_string(),
@@ -205,10 +130,7 @@ pub fn extract_overworld_and_eras(
                 opacity: 1.0,
                 parallax_x: 1.0,
                 parallax_y: 1.0,
-                tiles: expand_overworld_layer(
-                    &raw[OVERWORLD_LAYER_BYTES..OVERWORLD_GRID_BYTES],
-                    true,
-                ),
+                tiles: bg1_tiles,
             },
             MapLayer {
                 name: "bg2".to_string(),
@@ -218,11 +140,12 @@ pub fn extract_overworld_and_eras(
                 opacity: 1.0,
                 parallax_x: 1.0,
                 parallax_y: 1.0,
-                tiles: expand_overworld_layer(&raw[..OVERWORLD_LAYER_BYTES], false),
+                tiles: bg2_tiles,
             },
         ];
 
         ow_index.insert(idx, maps.len());
+        landable_masks.push(ow_col.landable);
         maps.push(MapDef {
             id: map_id.clone(),
             name: format!("Overworld {idx:02}"),
@@ -240,13 +163,13 @@ pub fn extract_overworld_and_eras(
             }),
             wind_hazard: None,
             hdma: None,
-            tileset: None,
+            tileset: tileset_id,
             palette: Some(map_id.clone()),
             music: None,
             script: None,
             tile_animations: Vec::new(),
             layers,
-            collision: vec![false; usize::from(OVERWORLD_TILE_W) * usize::from(OVERWORLD_TILE_H)],
+            collision: ow_col.solid,
             spawns: vec![MapSpawn {
                 id: "default".to_string(),
                 tile_x: OVERWORLD_TILE_W / 2,
@@ -272,78 +195,29 @@ pub fn extract_overworld_and_eras(
 
     attach_indoor_to_overworld_exits(rom, indoor_maps, &loc_index, &mut maps, &ow_index)?;
     for (map_pos, map) in maps.iter_mut().enumerate() {
-        finalize_overworld_spawns_and_zones(map_pos, map);
+        let landable = landable_masks
+            .get(map_pos)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        finalize_overworld_spawns_and_zones(map_pos, map, landable);
     }
 
     Ok(ExtractedOverworld {
         maps,
         eras: RecordTable(eras),
         palettes,
+        tilesets,
     })
-}
-
-fn expand_overworld_layer(raw: &[u8], fallback_zero_to_one: bool) -> Vec<TileCell> {
-    let w = usize::from(OVERWORLD_TILE_W);
-    let h = usize::from(OVERWORLD_TILE_H);
-    let mut out = vec![
-        TileCell {
-            tile: 0,
-            palette: 0,
-            flip_x: false,
-            flip_y: false,
-            high_priority: false,
-        };
-        w * h
-    ];
-    for my in 0..OVERWORLD_META_H {
-        for mx in 0..OVERWORLD_META_W {
-            let raw_tile = u16::from(raw[my * OVERWORLD_META_W + mx]);
-            let tile = if fallback_zero_to_one && raw_tile == 0 {
-                1
-            } else {
-                raw_tile
-            };
-            let cell = TileCell {
-                tile,
-                palette: 0,
-                flip_x: false,
-                flip_y: false,
-                high_priority: false,
-            };
-            let tx = mx * 2;
-            let ty = my * 2;
-            out[ty * w + tx] = cell;
-            out[ty * w + tx + 1] = cell;
-            out[(ty + 1) * w + tx] = cell;
-            out[(ty + 1) * w + tx + 1] = cell;
-        }
-    }
-    out
-}
-
-fn extract_overworld_palette(rom: &RomImage, idx: usize) -> Result<Vec<Rgba8>, ImportError> {
-    let ptr = rom.read_u24(OVERWORLD_PALETTES_OFFSET + idx * 3)?;
-    if let Some(raw_pal) = decompress_snes_ptr(rom, ptr)?
-        && raw_pal.len() == OVERWORLD_PALETTE_BYTES
-        && raw_pal.iter().any(|&b| b != 0)
-    {
-        return Ok(decode_palette_bgr555(&raw_pal, false));
-    }
-
-    let mut colors = Vec::with_capacity(256);
-    for _ in 0..16 {
-        colors.extend_from_slice(&DEFAULT_OVERWORLD_PALETTE);
-    }
-    Ok(colors)
 }
 
 fn extract_overworld_exits_for_era(
     rom: &RomImage,
     idx: usize,
+    exit_idx: usize,
     indoor_maps: &mut [MapDef],
     loc_index: &BTreeMap<usize, usize>,
 ) -> Result<Vec<MapExit>, ImportError> {
-    let ptr = rom.read_u24(OVERWORLD_EXITS_OFFSET + idx * 3)?;
+    let ptr = rom.read_u24(OVERWORLD_EXITS_OFFSET + exit_idx * 3)?;
     let Some(raw_exits) = decompress_snes_ptr(rom, ptr)? else {
         return Ok(Vec::new());
     };
@@ -485,7 +359,30 @@ fn attach_indoor_to_overworld_exits(
     Ok(())
 }
 
-fn finalize_overworld_spawns_and_zones(idx: usize, map: &mut MapDef) {
+fn finalize_overworld_spawns_and_zones(idx: usize, map: &mut MapDef, landable: &[bool]) {
+    let w = usize::from(map.width);
+    let h = usize::from(map.height);
+
+    // Ensure every exit trigger rectangle and non-default spawn point stays enterable on foot.
+    for exit in &map.exits {
+        for dy in 0..usize::from(exit.height) {
+            for dx in 0..usize::from(exit.width) {
+                let x = usize::from(exit.tile_x) + dx;
+                let y = usize::from(exit.tile_y) + dy;
+                if x < w && y < h {
+                    map.collision[y * w + x] = false;
+                }
+            }
+        }
+    }
+    for spawn in map.spawns.iter().skip(1) {
+        let x = usize::from(spawn.tile_x);
+        let y = usize::from(spawn.tile_y);
+        if x < w && y < h {
+            map.collision[y * w + x] = false;
+        }
+    }
+
     let (def_x, def_y) = map
         .spawns
         .get(1)
@@ -493,10 +390,23 @@ fn finalize_overworld_spawns_and_zones(idx: usize, map: &mut MapDef) {
         .or_else(|| map.exits.first().map(|e| (e.tile_x, e.tile_y)))
         .unwrap_or((OVERWORLD_TILE_W / 2, OVERWORLD_TILE_H / 2));
 
+    if usize::from(def_x) < w && usize::from(def_y) < h {
+        map.collision[usize::from(def_y) * w + usize::from(def_x)] = false;
+    }
+
     if let Some(default_spawn) = map.spawns.first_mut() {
         default_spawn.tile_x = def_x;
         default_spawn.tile_y = def_y;
     }
+
+    let is_landable = |x: u16, y: u16| -> bool {
+        let xi = usize::from(x);
+        let yi = usize::from(y);
+        xi < w
+            && yi < h
+            && !map.collision[yi * w + xi]
+            && landable.get(yi * w + xi).copied().unwrap_or(true)
+    };
 
     let mut zone_coords = BTreeSet::new();
     let mut zones = Vec::new();
@@ -506,16 +416,18 @@ fn finalize_overworld_spawns_and_zones(idx: usize, map: &mut MapDef) {
         if zones.len() > MAX_OVERWORLD_LANDING_ZONES {
             break;
         }
-        if !zone_coords.insert((zx, zy)) {
+        let target =
+            find_nearby_landable(zx, zy, map.width, map.height, is_landable).unwrap_or((zx, zy));
+        if !zone_coords.insert(target) {
             continue;
         }
-        let width = 2u16.min(map.width.saturating_sub(zx));
-        let height = 2u16.min(map.height.saturating_sub(zy));
+        let width = 2u16.min(map.width.saturating_sub(target.0));
+        let height = 2u16.min(map.height.saturating_sub(target.1));
         if width > 0 && height > 0 {
             zones.push(LandingZone {
                 id: format!("lz_{idx:02}_{}", zones.len()),
-                tile_x: zx,
-                tile_y: zy,
+                tile_x: target.0,
+                tile_y: target.1,
                 width,
                 height,
             });
@@ -526,6 +438,38 @@ fn finalize_overworld_spawns_and_zones(idx: usize, map: &mut MapDef) {
         m7.vehicle_spawn = Some([def_x, def_y]);
         m7.landing_zones = zones;
     }
+}
+
+fn find_nearby_landable(
+    x: u16,
+    y: u16,
+    map_w: u16,
+    map_h: u16,
+    is_landable: impl Fn(u16, u16) -> bool,
+) -> Option<(u16, u16)> {
+    if is_landable(x, y) {
+        return Some((x, y));
+    }
+    for radius in 1..=3i32 {
+        for dy in -radius..=radius {
+            for dx in -radius..=radius {
+                if dx.abs().max(dy.abs()) != radius {
+                    continue;
+                }
+                let nx = i32::from(x) + dx;
+                let ny = i32::from(y) + dy;
+                if nx >= 0
+                    && ny >= 0
+                    && nx < i32::from(map_w)
+                    && ny < i32::from(map_h)
+                    && is_landable(nx as u16, ny as u16)
+                {
+                    return Some((nx as u16, ny as u16));
+                }
+            }
+        }
+    }
+    None
 }
 
 /// Extracts minigames, branching campaign endings, and declared story flags from Bank `$3F`
@@ -746,29 +690,89 @@ fn parse_rom_flag_legacy_address(flag_id: &str) -> Option<String> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::overworld_bank06::{
+        OVERWORLD_COLLISION_BYTES, OVERWORLD_META_W, OVERWORLD_METATILES_BYTES,
+        OVERWORLD_PALETTE_BYTES,
+    };
     use crate::rom::HIROM_4MB_SIZE;
     use crate::tilesets::tests::wrap_lzss_literals;
 
     pub(crate) fn write_synthetic_bank06_overworld(bytes: &mut [u8]) {
+        // Era 0 descriptor at 0x06_FD10 (pointer 0xFD10 stored at 0x06_FD00).
+        bytes[OVERWORLD_ERA_HDRS_OFFSET..OVERWORLD_ERA_HDRS_OFFSET + 2]
+            .copy_from_slice(&0xFD10u16.to_le_bytes());
+        let mut hdr = [0x80u8; 23];
+        hdr[0] = 0; // 4bpp terrain chunk 0
+        hdr[10] = 4; // 256-color palette slot 4 in 0x06_FEA0
+        hdr[16] = 0; // L2+L1 metatile assembly 0 in 0x06_FF00
+        hdr[17] = 0; // 96x64 map grid 0 in 0x06_FF20
+        hdr[18] = 0; // 8x8 collision table 0 in 0x06_FF80
+        hdr[21] = 0; // exits table 0 in 0x06_FFC0
+        bytes[0x06_FD10..0x06_FD10 + 23].copy_from_slice(&hdr);
+
+        // 4bpp graphics chunk 0 (4 tiles = 128 bytes) -> 0x3E_7000 (SNES 0xFE_7000).
+        // Tile 1 = color 1 solid, Tile 2 = color 2 solid, Tile 3 = color 3 solid.
+        let mut ow_gfx = vec![0u8; 4 * 32];
+        for row in 0..8 {
+            ow_gfx[32 + row * 2] = 0xFF; // tile 1 -> index 1
+            ow_gfx[64 + row * 2 + 1] = 0xFF; // tile 2 -> index 2
+            ow_gfx[96 + row * 2] = 0xFF;
+            ow_gfx[96 + row * 2 + 1] = 0xFF; // tile 3 -> index 3
+        }
+        let gfx_lz = wrap_lzss_literals(&ow_gfx);
+        bytes[0x3E_7000..0x3E_7000 + gfx_lz.len()].copy_from_slice(&gfx_lz);
+        bytes[OVERWORLD_GFX_PTRS_OFFSET..OVERWORLD_GFX_PTRS_OFFSET + 3]
+            .copy_from_slice(&[0x00, 0x70, 0xFE]);
+
+        // 4096-byte L2+L1 metatile assembly 0 -> 0x3E_8000 (SNES 0xFE_8000).
+        // L2[2] = tile 2 (pal 2, flip_x), L1[0] = tile 1 (pal 2), L1[3] = tile 3 (pal 2).
+        let mut ow_meta = vec![0u8; OVERWORLD_METATILES_BYTES];
+        for q in 0..4 {
+            let l2_word = 0x4802u16; // tile 2, subpal 2, flip_x
+            ow_meta[2 * 8 + q * 2..2 * 8 + q * 2 + 2].copy_from_slice(&l2_word.to_le_bytes());
+            let grass_word = 0x0801u16; // tile 1, subpal 2
+            ow_meta[2048 + q * 2..2048 + q * 2 + 2].copy_from_slice(&grass_word.to_le_bytes());
+            let ocean_word = 0x0803u16; // tile 3, subpal 2
+            ow_meta[2048 + 3 * 8 + q * 2..2048 + 3 * 8 + q * 2 + 2]
+                .copy_from_slice(&ocean_word.to_le_bytes());
+        }
+        let meta_lz = wrap_lzss_literals(&ow_meta);
+        bytes[0x3E_8000..0x3E_8000 + meta_lz.len()].copy_from_slice(&meta_lz);
+        bytes[OVERWORLD_METATILES_OFFSET..OVERWORLD_METATILES_OFFSET + 3]
+            .copy_from_slice(&[0x00, 0x80, 0xFE]);
+
         // 12288-byte grid (bg2 foreground 0..6144 + bg1 terrain 6144..12288) -> 0x3E_0000 (SNES 0xFE_0000).
         let mut ow_grid = vec![0u8; OVERWORLD_GRID_BYTES];
-        ow_grid[OVERWORLD_LAYER_BYTES..].fill(3);
-        ow_grid[OVERWORLD_LAYER_BYTES] = 0; // exercises tile 0 -> 1 base fallback
-        ow_grid[6 * OVERWORLD_META_W + 5] = 2;
+        ow_grid[OVERWORLD_LAYER_BYTES..].fill(3); // ocean everywhere
+        ow_grid[OVERWORLD_LAYER_BYTES] = 0; // grass at (0,0)
+        ow_grid[OVERWORLD_LAYER_BYTES + 4 * OVERWORLD_META_W + 7] = 0; // grass at spawn (14,8)
+        ow_grid[6 * OVERWORLD_META_W + 5] = 2; // L2 town landmark at (5,6)
         let grid_lz = wrap_lzss_literals(&ow_grid);
         bytes[0x3E_0000..0x3E_0000 + grid_lz.len()].copy_from_slice(&grid_lz);
         bytes[OVERWORLD_PTRS_OFFSET..OVERWORLD_PTRS_OFFSET + 3]
             .copy_from_slice(&[0x00, 0x00, 0xFE]);
 
-        // 512-byte 256-color BGR555 palette -> 0x3E_5000 (SNES 0xFE_5000).
+        // 512-byte 256-color BGR555 palette at 0x06_FEA0[4] -> 0x3E_5000 (SNES 0xFE_5000).
         let mut ow_pal = vec![0u8; OVERWORLD_PALETTE_BYTES];
-        ow_pal[2..4].copy_from_slice(&0x03E0u16.to_le_bytes()); // color 1: green
-        ow_pal[4..6].copy_from_slice(&0x001Fu16.to_le_bytes()); // color 2: red
-        ow_pal[6..8].copy_from_slice(&0x7C00u16.to_le_bytes()); // color 3: blue
+        // Sub-palette 2 (colors 32..48): index 1=green, 2=red, 3=blue, 4=amber.
+        ow_pal[66..68].copy_from_slice(&0x03E0u16.to_le_bytes());
+        ow_pal[68..70].copy_from_slice(&0x001Fu16.to_le_bytes());
+        ow_pal[70..72].copy_from_slice(&0x7C00u16.to_le_bytes());
+        ow_pal[72..74].copy_from_slice(&0x02FFu16.to_le_bytes());
         let pal_lz = wrap_lzss_literals(&ow_pal);
         bytes[0x3E_5000..0x3E_5000 + pal_lz.len()].copy_from_slice(&pal_lz);
-        bytes[OVERWORLD_PALETTES_OFFSET..OVERWORLD_PALETTES_OFFSET + 3]
+        bytes[OVERWORLD_PALETTES_OFFSET + 4 * 3..OVERWORLD_PALETTES_OFFSET + 4 * 3 + 3]
             .copy_from_slice(&[0x00, 0x50, 0xFE]);
+
+        // 512-byte 8x8-tile collision table at 0x06_FF80[0] -> 0x3E_9800 (SNES 0xFE_9800).
+        // L1 metatile 0 = walkable & landable (0x00); L1 metatile 3 = impassable ocean (0x22).
+        let mut ow_col = vec![0u8; OVERWORLD_COLLISION_BYTES];
+        ow_col[3 * 2] = 0x22;
+        ow_col[3 * 2 + 1] = 0x22;
+        let col_lz = wrap_lzss_literals(&ow_col);
+        bytes[0x3E_9800..0x3E_9800 + col_lz.len()].copy_from_slice(&col_lz);
+        bytes[OVERWORLD_COLLISION_OFFSET..OVERWORLD_COLLISION_OFFSET + 3]
+            .copy_from_slice(&[0x00, 0x98, 0xFE]);
 
         // Overworld exit record -> (ox=5, oy=6) => tile (10, 6), targets loc_000 facing down at (1, 1).
         let coord_word: u16 = (6 << 7) | 5;
@@ -920,20 +924,56 @@ pub(crate) mod tests {
         assert_eq!(m7.vehicle_spawn, Some([14, 8]));
         assert!(!m7.landing_zones.is_empty());
         assert_eq!(ow.maps[0].palette.as_deref(), Some("ow_00"));
+        assert_eq!(ow.maps[0].tileset.as_deref(), Some("ts_ow_00"));
         assert_eq!(ow.palettes.len(), 1);
         assert_eq!(ow.palettes[0].colors.len(), 256);
+        assert_eq!(ow.tilesets.len(), 1);
+        assert_eq!(ow.tilesets[0].id, "ts_ow_00");
+        assert_eq!((ow.tilesets[0].width, ow.tilesets[0].height), (128, 512));
         assert_eq!(ow.eras.0.len(), 1);
+
+        // Verify metatile expansion on bg1 (grass at 0,0 -> tile 2, pal 2; ocean at 2,0 -> tile 4, pal 2)
+        // and bg2 (landmark at 10,12 -> tile 3, pal 2, flip_x).
+        let bg1 = &ow.maps[0].layers[0];
+        let bg2 = &ow.maps[0].layers[1];
+        assert_eq!((bg1.tiles[0].tile, bg1.tiles[0].palette), (2, 2));
+        assert_eq!((bg1.tiles[2].tile, bg1.tiles[2].palette), (4, 2));
+        let landmark = bg2.tiles[12 * usize::from(OVERWORLD_TILE_W) + 10];
+        assert_eq!(
+            (landmark.tile, landmark.palette, landmark.flip_x),
+            (3, 2, true)
+        );
+
+        // Verify 8x8 terrain collision: grass (0,0) walkable, ocean (2,0) solid, spawn/exit walkable.
+        assert!(!ow.maps[0].collision[0]);
+        assert!(ow.maps[0].collision[2]);
+        assert!(!ow.maps[0].collision[8 * usize::from(OVERWORLD_TILE_W) + 14]);
+        assert!(!ow.maps[0].collision[6 * usize::from(OVERWORLD_TILE_W) + 10]);
+
         let ow_pal = ow.maps[0]
             .palette
             .as_deref()
             .and_then(|pid| ow.palettes.iter().find(|p| p.id == pid));
+        let mut ow_sheets = BTreeMap::new();
+        ow_sheets.insert(
+            ow.tilesets[0].id.clone(),
+            pendulum_core::TileSheet {
+                width: ow.tilesets[0].width,
+                height: ow.tilesets[0].height,
+                data: pendulum_core::TileSheetData::Indexed {
+                    indices: ow.tilesets[0].pixels.clone(),
+                    bpp: 4,
+                    fallback_palette: ow.tilesets[0].palette.clone(),
+                },
+            },
+        );
         let (_, _, ground_rgba) =
-            pendulum_core::composite_mode7_ground_rgba(&ow.maps[0], ow_pal, 0, &BTreeMap::new());
+            pendulum_core::composite_mode7_ground_rgba(&ow.maps[0], ow_pal, 0, &ow_sheets);
         let (chunks, _) = ground_rgba.as_chunks::<4>();
         let distinct_colors: BTreeSet<[u8; 4]> = chunks.iter().copied().collect();
         assert!(
-            distinct_colors.len() >= 2,
-            "expected distinct rendered terrain colors, got {}",
+            distinct_colors.len() >= 3,
+            "expected distinct rendered terrain colors (grass/ocean/landmark), got {}",
             distinct_colors.len()
         );
 
@@ -976,5 +1016,52 @@ pub(crate) mod tests {
         assert!(campaign.flags.0.contains_key("rom_7f0130_b0"));
         assert!(campaign.flags.0.contains_key("rom_7f0132_b0"));
         assert!(!campaign.flags.0.contains_key("rom_7f0134_b0"));
+    }
+
+    #[test]
+    fn extracts_shared_bank06_metatiles_and_non_identity_header_indices() {
+        let mut bytes = vec![0u8; HIROM_4MB_SIZE];
+        write_synthetic_bank06_overworld(&mut bytes);
+
+        // Era 6-style descriptor at 0x06_FD30: reuses metatile_idx=0 and palette_idx=4,
+        // while pointing map_idx=3 and collision_idx=5 (non-identity slots!).
+        bytes[OVERWORLD_ERA_HDRS_OFFSET + 6 * 2..OVERWORLD_ERA_HDRS_OFFSET + 6 * 2 + 2]
+            .copy_from_slice(&0xFD30u16.to_le_bytes());
+        let mut hdr6 = [0x80u8; 23];
+        hdr6[0] = 0; // reuse chunk 0
+        hdr6[10] = 4; // reuse palette slot 4
+        hdr6[16] = 0; // reuse metatile assembly 0
+        hdr6[17] = 3; // map grid in slot 3 (NOT slot 6!)
+        hdr6[18] = 5; // collision table in slot 5 (NOT slot 6!)
+        hdr6[21] = 6;
+        bytes[0x06_FD30..0x06_FD30 + 23].copy_from_slice(&hdr6);
+
+        // Map grid at slot 3 -> 0x3E_A000 (SNES 0xFE_A000): all metatile 0 except (1,0)=metatile 3.
+        let mut grid3 = vec![0u8; OVERWORLD_GRID_BYTES];
+        grid3[OVERWORLD_LAYER_BYTES + 1] = 3;
+        let lz_grid3 = wrap_lzss_literals(&grid3);
+        bytes[0x3E_A000..0x3E_A000 + lz_grid3.len()].copy_from_slice(&lz_grid3);
+        bytes[OVERWORLD_PTRS_OFFSET + 3 * 3..OVERWORLD_PTRS_OFFSET + 3 * 3 + 3]
+            .copy_from_slice(&[0x00, 0xA0, 0xFE]);
+
+        // Collision table at slot 5 -> 0x3E_E000 (SNES 0xFE_E000): metatile 3 has TL=2 (solid), TR=0 (walkable).
+        let mut col5 = vec![0u8; OVERWORLD_COLLISION_BYTES];
+        col5[3 * 2] = 0x20;
+        col5[3 * 2 + 1] = 0x02;
+        let lz_col5 = wrap_lzss_literals(&col5);
+        bytes[0x3E_E000..0x3E_E000 + lz_col5.len()].copy_from_slice(&lz_col5);
+        bytes[OVERWORLD_COLLISION_OFFSET + 5 * 3..OVERWORLD_COLLISION_OFFSET + 5 * 3 + 3]
+            .copy_from_slice(&[0x00, 0xE0, 0xFE]);
+
+        let rom = RomImage::from_bytes(bytes).expect("synthetic rom");
+        let ow = extract_overworld_and_eras(&rom, &mut []).expect("extract overworld");
+        let ow6 = ow.maps.iter().find(|m| m.id == "ow_06").expect("ow_06");
+        assert_eq!(ow6.tileset.as_deref(), Some("ts_ow_06"));
+        // Verify quadrant-level 8x8 collision from col5: metatile (1,0) covers tiles (2..4, 0..2).
+        let w = usize::from(OVERWORLD_TILE_W);
+        assert!(ow6.collision[2]); // TL nibble = 2 (solid)
+        assert!(!ow6.collision[3]); // TR nibble = 0 (walkable)
+        assert!(!ow6.collision[w + 2]); // BL nibble = 0 (walkable)
+        assert!(ow6.collision[w + 3]); // BR nibble = 2 (solid)
     }
 }

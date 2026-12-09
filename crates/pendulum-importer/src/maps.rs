@@ -383,7 +383,7 @@ fn expand_layer(
     cells
 }
 
-const fn decode_bg_word(word: u16) -> TileCell {
+pub(crate) const fn decode_bg_word(word: u16) -> TileCell {
     if word == 0 {
         return TileCell {
             tile: 0,
