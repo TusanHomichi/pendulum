@@ -15,6 +15,7 @@ pub use dsp::{DSP_SAMPLE_RATE, decode_brr_sample};
 pub use external::{
     AudioError, DecodedPcm, ExternalMusicSource, PcmSampleSource, SpcSampleSource,
     decode_audio_bytes, decode_audio_file, render_brr_sample_pcm, render_spc_one_shot_pcm,
+    render_spc_sfx_bank_pcm,
 };
 pub use spc_file::{SPC_FILE_SIZE, SPC_HEADER_MAGIC, SpcError, SpcFile};
 pub use spc700::SpcApu;
@@ -31,6 +32,12 @@ pub enum ResolvedTrack {
 pub enum ResolvedSfx {
     External(PathBuf),
     Spc(PathBuf),
+    SpcBank {
+        driver_path: PathBuf,
+        bank_path: PathBuf,
+        bank_aram_addr: u16,
+        sfx_id: u8,
+    },
     BrrSample {
         samples_path: PathBuf,
         start_offset: usize,
@@ -65,9 +72,20 @@ struct SfxSampleEntry {
 }
 
 #[derive(Debug, Deserialize)]
+struct SfxBankRecord {
+    id: String,
+    file: String,
+    aram_addr: u16,
+}
+
+#[derive(Debug, Deserialize)]
 struct SfxBanksManifest {
+    #[serde(default)]
+    driver_file: Option<String>,
     samples_file: String,
     samples_aram_addr: u16,
+    #[serde(default)]
+    banks: Vec<SfxBankRecord>,
     samples: Vec<SfxSampleEntry>,
 }
 
@@ -137,11 +155,12 @@ impl AudioRouter {
             .collect();
         let spc = resolve_first_by_pack_priority(stack, &spc_candidates).map(ResolvedSfx::Spc);
 
+        let spc_bank = resolve_spc_bank_sfx(stack, sfx_id);
         let brr_bank = resolve_brr_bank_sfx(stack, sfx_id);
 
         match settings.source {
-            AudioSource::AuthenticSpc => spc.or(brr_bank).or(external),
-            AudioSource::ModOverride => external.or(spc).or(brr_bank),
+            AudioSource::AuthenticSpc => spc.or(spc_bank).or(brr_bank).or(external),
+            AudioSource::ModOverride => external.or(spc).or(spc_bank).or(brr_bank),
         }
     }
 }
@@ -163,6 +182,82 @@ fn resolve_first_by_pack_priority(
 
 fn is_safe_audio_id(id: &str) -> bool {
     !id.is_empty() && !id.contains("..") && !id.contains('/') && !id.contains('\\')
+}
+
+fn resolve_spc_bank_sfx(stack: &ContentStack, sfx_id: &str) -> Option<ResolvedSfx> {
+    let manifest_path = stack.resolve_file("assets/audio/sfx/sfx_banks.json")?;
+    let raw = fs::read_to_string(&manifest_path).ok()?;
+    let manifest: SfxBanksManifest = serde_json::from_str(&raw).ok()?;
+    let driver_file = manifest.driver_file.as_deref()?;
+    if !is_safe_audio_id(driver_file) || manifest.banks.is_empty() {
+        return None;
+    }
+    let driver_path = stack.resolve_file(format!("assets/audio/sfx/{driver_file}"))?;
+
+    let (preferred_bank, desired_id) = sfx_bank_and_id(sfx_id);
+    let bank_rec = manifest
+        .banks
+        .iter()
+        .find(|b| b.id == preferred_bank)
+        .or_else(|| manifest.banks.first())?;
+    if !is_safe_audio_id(&bank_rec.file) {
+        return None;
+    }
+    let bank_path = stack.resolve_file(format!("assets/audio/sfx/{}", bank_rec.file))?;
+    let bank_bytes = fs::read(&bank_path).ok()?;
+    let resolved_id = select_populated_sfx_id(&bank_bytes, desired_id)?;
+
+    Some(ResolvedSfx::SpcBank {
+        driver_path,
+        bank_path,
+        bank_aram_addr: bank_rec.aram_addr,
+        sfx_id: resolved_id,
+    })
+}
+
+fn sfx_bank_and_id(sfx_id: &str) -> (&'static str, u8) {
+    if let Some(hex) = sfx_id.strip_prefix("sfx_")
+        && let Ok(id) = u8::from_str_radix(hex, 16)
+    {
+        return ("sfx_bank_0", id);
+    }
+    match sfx_id {
+        "sfx.cursor" => ("sfx_bank_0", 0x00),
+        "sfx.buzzer" => ("sfx_bank_0", 0x02),
+        "sfx.atb_ready" => ("sfx_bank_0", 0x04),
+        "sfx.join_chime" => ("sfx_bank_0", 0x08),
+        "sfx.portal_open" => ("sfx_bank_0", 0x10),
+        "sfx.attack" => ("sfx_bank_1", 0x05),
+        "sfx.tech" => ("sfx_bank_1", 0x08),
+        "sfx.heal" => ("sfx_bank_1", 0x0A),
+        "sfx.enemy_hit" => ("sfx_bank_1", 0x06),
+        "sfx.victory" => ("sfx_bank_1", 0x0C),
+        _ => ("sfx_bank_0", (sfx_slot_for_id(sfx_id) & 0xFF) as u8),
+    }
+}
+
+fn select_populated_sfx_id(bank_bytes: &[u8], desired: u8) -> Option<u8> {
+    let max_entries = (bank_bytes.len() / 4).min(256);
+    if max_entries == 0 {
+        return None;
+    }
+    let has_entry = |id: usize| {
+        let base = id * 4;
+        base + 4 <= bank_bytes.len() && bank_bytes[base..base + 4].iter().any(|&b| b != 0)
+    };
+    let want = usize::from(desired);
+    if want < max_entries && has_entry(want) {
+        return Some(desired);
+    }
+    let populated: Vec<u8> = (0..max_entries)
+        .filter(|&id| has_entry(id))
+        .map(|id| id as u8)
+        .collect();
+    if populated.is_empty() {
+        None
+    } else {
+        Some(populated[want % populated.len()])
+    }
 }
 
 fn resolve_brr_bank_sfx(stack: &ContentStack, sfx_id: &str) -> Option<ResolvedSfx> {
@@ -203,9 +298,13 @@ fn resolve_brr_bank_sfx(stack: &ContentStack, sfx_id: &str) -> Option<ResolvedSf
 }
 
 fn sfx_slot_for_id(sfx_id: &str) -> usize {
+    if let Some(hex) = sfx_id.strip_prefix("sfx_")
+        && let Ok(num) = usize::from_str_radix(hex, 16)
+    {
+        return num;
+    }
     if let Some(num) = sfx_id
-        .strip_prefix("sfx_")
-        .or_else(|| sfx_id.strip_prefix("sfx."))
+        .strip_prefix("sfx.")
         .and_then(|s| s.parse::<usize>().ok())
     {
         return num;
@@ -528,5 +627,76 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn resolves_spc_sfx_banks_with_hex_ids_and_battle_bank_routing() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock after epoch")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("pendulum-sfx-bank-{nanos}"));
+        fs::create_dir_all(dir.join("assets/audio/sfx")).unwrap();
+        fs::write(
+            dir.join("pack.json"),
+            r#"{"id":"sfx_bank_test","name":"SFX Bank Test","version":"0.1.0","author":"Test"}"#,
+        )
+        .unwrap();
+        fs::write(dir.join("assets/audio/sfx/sfx_driver.spc"), b"driver").unwrap();
+        fs::write(
+            dir.join("assets/audio/sfx/sfx_samples.brr"),
+            [0xB1, 1, 2, 3, 4, 5, 6, 7, 8],
+        )
+        .unwrap();
+        let mut bank0 = vec![0u8; 0x100];
+        bank0[0x00..0x02].copy_from_slice(&0x3300u16.to_le_bytes()); // id 0x00
+        bank0[0x1A * 4..0x1A * 4 + 2].copy_from_slice(&0x3400u16.to_le_bytes()); // id 0x1A
+        let mut bank1 = vec![0u8; 0x100];
+        bank1[0x05 * 4..0x05 * 4 + 2].copy_from_slice(&0x334Cu16.to_le_bytes()); // id 0x05
+        fs::write(dir.join("assets/audio/sfx/sfx_bank_0.bin"), &bank0).unwrap();
+        fs::write(dir.join("assets/audio/sfx/sfx_bank_1.bin"), &bank1).unwrap();
+        fs::write(
+            dir.join("assets/audio/sfx/sfx_banks.json"),
+            r#"{
+              "driver_file":"sfx_driver.spc",
+              "samples_file":"sfx_samples.brr",
+              "samples_aram_addr":18176,
+              "banks":[
+                {"id":"sfx_bank_0","file":"sfx_bank_0.bin","aram_addr":12032},
+                {"id":"sfx_bank_1","file":"sfx_bank_1.bin","aram_addr":12032}
+              ],
+              "samples":[{"index":0,"start_aram":18176,"loop_aram":18176,"pitch":4096,"adsr":57599}]
+            }"#,
+        )
+        .unwrap();
+
+        let stack = ContentStack::mount([&dir]).expect("mount pack");
+        let spc_pref = AudioSettings {
+            source: AudioSource::AuthenticSpc,
+            ..AudioSettings::default()
+        };
+
+        // Hex event SFX ID routes to sfx_bank_0 with exact hex byte 0x1A.
+        assert_eq!(
+            AudioRouter::resolve_sfx(&stack, "sfx_1a", &spc_pref),
+            Some(ResolvedSfx::SpcBank {
+                driver_path: dir.join("assets/audio/sfx/sfx_driver.spc"),
+                bank_path: dir.join("assets/audio/sfx/sfx_bank_0.bin"),
+                bank_aram_addr: 0x2F00,
+                sfx_id: 0x1A,
+            })
+        );
+        // Battle SFX routes to sfx_bank_1.
+        assert_eq!(
+            AudioRouter::resolve_sfx(&stack, "sfx.attack", &spc_pref),
+            Some(ResolvedSfx::SpcBank {
+                driver_path: dir.join("assets/audio/sfx/sfx_driver.spc"),
+                bank_path: dir.join("assets/audio/sfx/sfx_bank_1.bin"),
+                bank_aram_addr: 0x2F00,
+                sfx_id: 0x05,
+            })
+        );
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -4505,9 +4505,11 @@ name = "pendulum-oracle"
 version = "0.2.0"
 dependencies = [
  "clap",
+ "pendulum-audio",
  "pendulum-core",
  "pendulum-importer",
  "pendulum-schema",
+ "png",
  "serde",
  "serde_json",
  "thiserror 2.0.21",

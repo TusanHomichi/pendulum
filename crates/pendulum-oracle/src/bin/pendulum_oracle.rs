@@ -1,11 +1,15 @@
+use std::fs;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
+use pendulum_core::{ContentStack, SaveData, WorldSim};
 use pendulum_importer::RomImage;
 use pendulum_oracle::{
-    DEFAULT_BOOT_MAX_STEPS, DEFAULT_FRAME_MAX_STEPS, SnesOracle, run_builtin_self_test,
-    run_campaign_parity_self_test,
+    CheckpointSnapshot, CheckpointTolerance, DEFAULT_BOOT_MAX_STEPS, DEFAULT_FRAME_MAX_STEPS,
+    SnesOracle, checkpoint_from_save_data, checkpoint_from_world_sim, compare_checkpoints,
+    parse_sram_slot_checkpoint, parse_wram_checkpoint, run_builtin_self_test,
+    run_campaign_parity_self_test, verify_campaign_playthrough,
 };
 
 #[derive(Debug, Parser)]
@@ -33,6 +37,57 @@ enum Command {
         /// Allow an unverified ROM SHA-256 (for synthetic or custom dev ROMs).
         #[arg(long)]
         allow_unverified: bool,
+    },
+    /// Verify an entire pack stack headlessly across all eras, maps, story milestones, battles, and SPC700 audio.
+    VerifyCampaign {
+        /// Treat pack validation warnings as failures.
+        #[arg(long)]
+        strict: bool,
+        /// One or more pack directories mounted in load order (e.g. packs/base or packs/sandbox).
+        #[arg(required = true)]
+        packs: Vec<PathBuf>,
+    },
+    /// Dump a JSON CheckpointSnapshot from a raw 128 KiB SNES WRAM dump or 8 KiB .srm battery save slot.
+    DumpCheckpoint {
+        /// Label identifying this playthrough checkpoint (e.g. era_00_opening).
+        #[arg(long, default_value = "og_checkpoint")]
+        label: String,
+        /// Path to a raw 128 KiB SNES WRAM dump ($7E:0000..$7F:FFFF).
+        #[arg(long, conflicts_with = "sram")]
+        wram: Option<PathBuf>,
+        /// Path to an 8 KiB SNES .srm battery save file.
+        #[arg(long, conflicts_with = "wram")]
+        sram: Option<PathBuf>,
+        /// Save slot index (0..3) when reading --sram.
+        #[arg(long, default_value_t = 0)]
+        slot: usize,
+        /// Optional output JSON file path (writes to stdout if omitted).
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// Compare an OG cartridge checkpoint (JSON, 128 KiB WRAM, or 8 KiB .srm slot) against Pendulum state.
+    VerifyCheckpoint {
+        /// Path to a reference checkpoint JSON file.
+        #[arg(long, conflicts_with_all = ["wram", "sram"])]
+        reference: Option<PathBuf>,
+        /// Path to a raw 128 KiB OG SNES WRAM dump.
+        #[arg(long, conflicts_with_all = ["reference", "sram"])]
+        wram: Option<PathBuf>,
+        /// Path to an 8 KiB OG SNES .srm battery save file.
+        #[arg(long, conflicts_with_all = ["reference", "wram"])]
+        sram: Option<PathBuf>,
+        /// Save slot index (0..3) when reading --sram.
+        #[arg(long, default_value_t = 0)]
+        slot: usize,
+        /// Optional Pendulum SaveData JSON file (boots entry map in WorldSim if omitted).
+        #[arg(long)]
+        save: Option<PathBuf>,
+        /// Allowed +/- stat tolerance when comparing character attributes.
+        #[arg(long, default_value_t = 0)]
+        max_stat_delta: u32,
+        /// One or more pack directories mounted in load order.
+        #[arg(required = true)]
+        packs: Vec<PathBuf>,
     },
 }
 
@@ -113,6 +168,66 @@ fn run(cli: Cli) -> Result<bool, Box<dyn std::error::Error>> {
                 println!("  {name} = {val}");
             }
             Ok(true)
+        }
+        Command::VerifyCampaign { strict, packs } => {
+            let report = verify_campaign_playthrough(&packs, strict)?;
+            println!("{}", report.format_summary());
+            Ok(report.is_clean())
+        }
+        Command::DumpCheckpoint {
+            label,
+            wram,
+            sram,
+            slot,
+            out,
+        } => {
+            let snapshot = match (wram, sram) {
+                (Some(path), None) => parse_wram_checkpoint(label, &fs::read(path)?)?,
+                (None, Some(path)) => parse_sram_slot_checkpoint(label, &fs::read(path)?, slot)?,
+                _ => return Err("pass either --wram <file> or --sram <file>".into()),
+            };
+            let json = serde_json::to_string_pretty(&snapshot)?;
+            if let Some(out_path) = out {
+                fs::write(&out_path, format!("{json}\n"))?;
+                println!("wrote checkpoint to {}", out_path.display());
+            } else {
+                println!("{json}");
+            }
+            Ok(true)
+        }
+        Command::VerifyCheckpoint {
+            reference,
+            wram,
+            sram,
+            slot,
+            save,
+            max_stat_delta,
+            packs,
+        } => {
+            let ref_snapshot: CheckpointSnapshot = match (reference, wram, sram) {
+                (Some(path), None, None) => serde_json::from_str(&fs::read_to_string(path)?)?,
+                (None, Some(path), None) => parse_wram_checkpoint("og_wram", &fs::read(path)?)?,
+                (None, None, Some(path)) => {
+                    parse_sram_slot_checkpoint("og_sram", &fs::read(path)?, slot)?
+                }
+                _ => return Err("pass one of --reference, --wram, or --sram".into()),
+            };
+            let stack = ContentStack::mount(&packs)?;
+            let db = stack.load_database()?;
+            let actual = if let Some(save_path) = save {
+                let save_data: SaveData = serde_json::from_str(&fs::read_to_string(save_path)?)?;
+                checkpoint_from_save_data("pendulum_save", &save_data, &db)
+            } else {
+                let sim = WorldSim::new(db)?;
+                checkpoint_from_world_sim("pendulum_boot", &sim)
+            };
+            let tol = CheckpointTolerance {
+                max_stat_delta,
+                ..CheckpointTolerance::default()
+            };
+            let report = compare_checkpoints(&ref_snapshot, &actual, tol);
+            println!("{}", report.format_summary());
+            Ok(report.is_clean())
         }
     }
 }
