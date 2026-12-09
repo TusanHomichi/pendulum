@@ -12,7 +12,7 @@ use super::types::{
     ACTION_ANIM_TICKS, BattleCombatant, BattlePhase, BattleRewards, CombatantSide, DamagePopup,
     POPUP_MAX_TICKS, PendingPartyAction, PopupKind,
 };
-use super::{BattleState, exp_for_next_level};
+use super::{BattleState, exp_for_next_level_for, max_level_for};
 
 /// Returns all single techs known by `def` at `tech_points` (`starting_techs` + unlocked `learnable_techs`).
 pub fn learned_single_techs(
@@ -332,20 +332,35 @@ impl BattleState {
 
         let (label, hit_element, hit_tech_id, hits) = match action {
             PendingPartyAction::Attack => {
-                let blind_miss =
-                    is_blind_miss(&self.party[party_idx], Element::Physical, self.turn_counter);
+                let attacker = &self.party[party_idx];
+                let blind_miss = is_blind_miss(attacker, Element::Physical, self.turn_counter);
+                let attacker_hit = attacker.hit;
+                let attacker_crit_rate = attacker.crit_rate;
                 self.party[party_idx].atb = 0;
                 let core_protected = self.is_core_protected(target_idx);
                 let target = &mut self.enemies[target_idx];
                 let was_alive = target.is_alive();
-                let raw = physical_attack_raw_damage(caster_power, target.defense);
+                let evade_miss = !blind_miss
+                    && is_physical_evade_miss(
+                        attacker_hit,
+                        target.evade,
+                        self.turn_counter,
+                        target_idx,
+                    );
+                let mut raw = physical_attack_raw_damage(caster_power, target.defense);
+                if !blind_miss
+                    && !evade_miss
+                    && is_physical_crit(attacker_crit_rate, self.turn_counter, party_idx)
+                {
+                    raw = raw.saturating_mul(2);
+                }
                 let connected = apply_offensive_hit(
                     target,
                     core_protected,
                     raw,
                     Element::Physical,
                     &[],
-                    blind_miss,
+                    blind_miss || evade_miss,
                     &mut self.popups,
                     queued_sfx,
                 );
@@ -383,11 +398,13 @@ impl BattleState {
                     .map(|&idx| u32::from(self.party[idx].magic))
                     .sum();
                 let tech_power = tech.power;
+                let is_magic = tech.is_magic;
+                let hit_count = u32::from(tech.hit_count.max(1));
                 let aoe = tech.aoe;
                 let element = tech.element;
                 let inflicts = tech.inflicts_status.clone();
                 let tech_name = tech.name.clone();
-                let blind_miss = if tech.kind == TechKind::Single {
+                let blind_miss = if tech.kind == TechKind::Single && !is_magic {
                     is_blind_miss(&self.party[party_idx], element, self.turn_counter)
                 } else {
                     false
@@ -403,24 +420,62 @@ impl BattleState {
                     &self.enemies,
                     target_idx,
                 );
-                let raw_base = u32::from(tech_power) * 2 + (sum_power + sum_magic) / 2;
+                let status_only = tech_power == 0 && !inflicts.is_empty();
+                let offense = if is_magic {
+                    u32::from(tech_power) * 2 + sum_magic
+                } else {
+                    u32::from(tech_power) * 2 + sum_power
+                };
                 let mut hits = Vec::with_capacity(hit_indices.len());
                 for idx in hit_indices {
                     let core_protected = self.is_core_protected(idx);
                     let target = &mut self.enemies[idx];
                     let was_alive = target.is_alive();
-                    let def = (u32::from(target.defense) + u32::from(target.magic_defense)) / 2;
-                    let raw = raw_base.saturating_sub(def).max(2);
-                    let connected = apply_offensive_hit(
-                        target,
-                        core_protected,
-                        raw,
-                        element,
-                        &inflicts,
-                        blind_miss,
-                        &mut self.popups,
-                        queued_sfx,
-                    );
+                    let connected = if status_only {
+                        let mut applied = false;
+                        for &status in &inflicts {
+                            if apply_status(target, status) {
+                                applied = true;
+                                self.popups.push(DamagePopup {
+                                    value: 0,
+                                    kind: PopupKind::Status(status_short_label(status).to_string()),
+                                    x_subpx: target.x_subpx,
+                                    y_subpx: target.y_subpx,
+                                    age_ticks: 0,
+                                    max_ticks: POPUP_MAX_TICKS,
+                                });
+                            }
+                        }
+                        if !applied {
+                            self.popups.push(DamagePopup {
+                                value: 0,
+                                kind: PopupKind::Immune,
+                                x_subpx: target.x_subpx,
+                                y_subpx: target.y_subpx,
+                                age_ticks: 0,
+                                max_ticks: POPUP_MAX_TICKS,
+                            });
+                        }
+                        applied
+                    } else {
+                        let def = if is_magic {
+                            u32::from(target.magic_defense)
+                        } else {
+                            u32::from(target.defense)
+                        };
+                        let per_hit = offense.saturating_sub(def).max(2);
+                        let raw = per_hit.saturating_mul(hit_count);
+                        apply_offensive_hit(
+                            target,
+                            core_protected,
+                            raw,
+                            element,
+                            &inflicts,
+                            blind_miss,
+                            &mut self.popups,
+                            queued_sfx,
+                        )
+                    };
                     if connected {
                         target.times_hit = target.times_hit.saturating_add(1);
                     }
@@ -465,10 +520,14 @@ impl BattleState {
             queued_sfx.push("sfx.buzzer".to_string());
             return;
         };
-        let Some(primary) = self.party.get(target_idx).filter(|c| c.is_alive()) else {
+        let Some(primary) = self.party.get(target_idx) else {
             queued_sfx.push("sfx.buzzer".to_string());
             return;
         };
+        if tech.revive == primary.is_alive() {
+            queued_sfx.push("sfx.buzzer".to_string());
+            return;
+        }
         if !self.can_cast_tech(party_idx, tech_id, db) {
             queued_sfx.push("sfx.buzzer".to_string());
             return;
@@ -486,11 +545,35 @@ impl BattleState {
             .iter()
             .map(|&idx| self.party[idx].magic)
             .fold(0u16, u16::saturating_add);
-        let heal_amount = if tech.is_heal && tech.power > 0 {
+        let heal_amount = if (tech.is_heal || tech.revive) && tech.power > 0 {
             super::tech_heal_amount(tech.power, sum_magic)
+        } else if tech.revive {
+            super::tech_heal_amount(50, sum_magic)
         } else {
             0
         };
+
+        if tech.revive {
+            let tech_cloned = tech.clone();
+            self.consume_tech_participants(party_idx, &participants, &tech_cloned);
+            let target = &mut self.party[target_idx];
+            let revived_hp = heal_amount.min(target.max_hp).max(1);
+            target.hp = revived_hp;
+            target.atb = 0;
+            clear_all_statuses(target);
+            self.popups.push(DamagePopup {
+                value: revived_hp,
+                kind: PopupKind::Heal,
+                x_subpx: target.x_subpx,
+                y_subpx: target.y_subpx,
+                age_ticks: 0,
+                max_ticks: POPUP_MAX_TICKS,
+            });
+            queued_sfx.push("sfx.heal".to_string());
+            self.finish_party_action(party_idx, caster_name, tech_cloned.name, primary_pos);
+            return;
+        }
+
         let hit_indices =
             Self::evaluate_aoe_targets(tech.aoe, caster_px, primary_px, &self.party, target_idx);
 
@@ -605,53 +688,57 @@ impl BattleState {
             return;
         }
 
-        let would_cure_any = item_def
-            .cures_status
-            .iter()
-            .any(|status| target.has_status(*status));
-
-        let (hp_gain, mp_gain) = if item_def.revive {
-            let revive_hp = u32::from(item_def.power.max(1)).min(target.max_hp);
-            let mp_gain = if item_def.mp_restore > 0 {
-                target
-                    .mp
-                    .saturating_add(item_def.mp_restore)
-                    .min(target.max_mp)
-                    - target.mp
-            } else {
-                0
-            };
-            (revive_hp, mp_gain)
+        let item_cloned = item_def.clone();
+        let primary_pos = (target.x_subpx, target.y_subpx);
+        let target_indices: Vec<usize> = if item_cloned.targets_all_allies && !item_cloned.revive {
+            self.party
+                .iter()
+                .enumerate()
+                .filter_map(|(i, c)| c.is_alive().then_some(i))
+                .collect()
         } else {
-            let hp_gain = if item_def.power > 0 {
-                target
-                    .hp
-                    .saturating_add(u32::from(item_def.power))
-                    .min(target.max_hp)
-                    - target.hp
-            } else {
-                0
-            };
-            let mp_gain = if item_def.mp_restore > 0 {
-                target
-                    .mp
-                    .saturating_add(item_def.mp_restore)
-                    .min(target.max_mp)
-                    - target.mp
-            } else {
-                0
-            };
-            if hp_gain == 0 && mp_gain == 0 && !would_cure_any {
-                queued_sfx.push("sfx.buzzer".to_string());
-                return;
-            }
-            (hp_gain, mp_gain)
+            vec![target_idx]
         };
 
-        let revive = item_def.revive;
-        let power = item_def.power;
-        let cures_status = item_def.cures_status.clone();
-        let label = item_def.name.clone();
+        let mut any_effect = false;
+        let plans: Vec<(usize, u32, u16)> = target_indices
+            .into_iter()
+            .map(|idx| {
+                let c = &self.party[idx];
+                let hp_gain = if item_cloned.revive {
+                    u32::from(item_cloned.power.max(1)).min(c.max_hp)
+                } else if item_cloned.power > 0 {
+                    c.hp.saturating_add(u32::from(item_cloned.power))
+                        .min(c.max_hp)
+                        - c.hp
+                } else {
+                    0
+                };
+                let mp_gain = if item_cloned.mp_restore > 0 {
+                    c.mp.saturating_add(item_cloned.mp_restore).min(c.max_mp) - c.mp
+                } else {
+                    0
+                };
+                let would_cure = item_cloned
+                    .cures_status
+                    .iter()
+                    .any(|status| c.has_status(*status));
+                let would_buff = item_cloned.grants_status.iter().any(|status| {
+                    c.is_alive()
+                        && !c.status_immunities.contains(status)
+                        && c.statuses.get(status).copied() != Some(default_duration(*status))
+                });
+                if item_cloned.revive || hp_gain > 0 || mp_gain > 0 || would_cure || would_buff {
+                    any_effect = true;
+                }
+                (idx, hp_gain, mp_gain)
+            })
+            .collect();
+
+        if !any_effect {
+            queued_sfx.push("sfx.buzzer".to_string());
+            return;
+        }
 
         if let Some(count) = inventory.get_mut(item_id) {
             *count -= 1;
@@ -662,48 +749,60 @@ impl BattleState {
 
         self.party[party_idx].atb = 0;
         let actor_name = self.party[party_idx].name.clone();
-        let target = &mut self.party[target_idx];
-        if revive {
-            target.hp = hp_gain;
-            target.atb = 0;
-            clear_all_statuses(target);
-        } else {
-            target.hp = target.hp.saturating_add(hp_gain);
-        }
-        target.mp = target.mp.saturating_add(mp_gain);
-        let cured = cure_statuses(target, &cures_status);
+        for (idx, hp_gain, mp_gain) in plans {
+            let target = &mut self.party[idx];
+            if item_cloned.revive {
+                target.hp = hp_gain;
+                target.atb = 0;
+                clear_all_statuses(target);
+            } else {
+                target.hp = target.hp.saturating_add(hp_gain);
+            }
+            target.mp = target.mp.saturating_add(mp_gain);
+            let cured = cure_statuses(target, &item_cloned.cures_status);
 
-        let heal_popup_value = if revive || (power > 0 && hp_gain > 0) {
-            Some(hp_gain)
-        } else if mp_gain > 0 {
-            Some(u32::from(mp_gain))
-        } else {
-            None
-        };
-        if let Some(value) = heal_popup_value {
-            self.popups.push(DamagePopup {
-                value,
-                kind: PopupKind::Heal,
-                x_subpx: target.x_subpx,
-                y_subpx: target.y_subpx,
-                age_ticks: 0,
-                max_ticks: POPUP_MAX_TICKS,
-            });
-        }
-        if !cured.is_empty() {
-            self.popups.push(DamagePopup {
-                value: 0,
-                kind: PopupKind::Status("CURED".to_string()),
-                x_subpx: target.x_subpx,
-                y_subpx: target.y_subpx,
-                age_ticks: 0,
-                max_ticks: POPUP_MAX_TICKS,
-            });
+            let heal_popup_value = if item_cloned.revive || (item_cloned.power > 0 && hp_gain > 0) {
+                Some(hp_gain)
+            } else if mp_gain > 0 {
+                Some(u32::from(mp_gain))
+            } else {
+                None
+            };
+            if let Some(value) = heal_popup_value {
+                self.popups.push(DamagePopup {
+                    value,
+                    kind: PopupKind::Heal,
+                    x_subpx: target.x_subpx,
+                    y_subpx: target.y_subpx,
+                    age_ticks: 0,
+                    max_ticks: POPUP_MAX_TICKS,
+                });
+            }
+            if !cured.is_empty() {
+                self.popups.push(DamagePopup {
+                    value: 0,
+                    kind: PopupKind::Status("CURED".to_string()),
+                    x_subpx: target.x_subpx,
+                    y_subpx: target.y_subpx,
+                    age_ticks: 0,
+                    max_ticks: POPUP_MAX_TICKS,
+                });
+            }
+            for &status in &item_cloned.grants_status {
+                if apply_status(target, status) {
+                    self.popups.push(DamagePopup {
+                        value: 0,
+                        kind: PopupKind::Status(status_short_label(status).to_string()),
+                        x_subpx: target.x_subpx,
+                        y_subpx: target.y_subpx,
+                        age_ticks: 0,
+                        max_ticks: POPUP_MAX_TICKS,
+                    });
+                }
+            }
         }
         queued_sfx.push("sfx.heal".to_string());
-
-        let primary_pos = (target.x_subpx, target.y_subpx);
-        self.finish_party_action(party_idx, actor_name, label, primary_pos);
+        self.finish_party_action(party_idx, actor_name, item_cloned.name, primary_pos);
     }
 
     pub(super) fn finish_party_action(
@@ -745,18 +844,24 @@ impl BattleState {
         let mut level_ups = Vec::new();
         let mut learned_techs = Vec::new();
         for member in &self.party {
+            let def = db.characters.get(&member.def_id);
+            let max_level = max_level_for(def);
             let mut lvl = member.level.max(1);
             let mut total_exp = member.exp.saturating_add(exp);
             let mut gained = false;
-            while total_exp >= exp_for_next_level(lvl) && lvl < u8::MAX {
-                total_exp -= exp_for_next_level(lvl);
+            while lvl < max_level {
+                let req = exp_for_next_level_for(def, lvl);
+                if total_exp < req {
+                    break;
+                }
+                total_exp -= req;
                 lvl += 1;
                 gained = true;
             }
             if gained {
                 level_ups.push((member.name.clone(), lvl));
             }
-            if let Some(def) = db.characters.get(&member.def_id) {
+            if let Some(def) = def {
                 let new_tp = member.tech_points.saturating_add(tech_points);
                 for entry in &def.learnable_techs {
                     if member.tech_points < entry.tp_required
@@ -777,6 +882,35 @@ impl BattleState {
             learned_techs,
         }
     }
+}
+
+fn is_physical_evade_miss(
+    attacker_hit: u16,
+    target_evade: u16,
+    turn_counter: u32,
+    target_idx: usize,
+) -> bool {
+    if attacker_hit == 0 || target_evade <= attacker_hit {
+        return false;
+    }
+    let dodge_pct = u32::from(target_evade.saturating_sub(attacker_hit)).min(50);
+    let roll = (turn_counter
+        .wrapping_mul(17)
+        .wrapping_add((target_idx as u32).wrapping_mul(7)))
+        % 100;
+    roll < dodge_pct
+}
+
+fn is_physical_crit(crit_rate: u8, turn_counter: u32, party_idx: usize) -> bool {
+    if crit_rate == 0 {
+        return false;
+    }
+    let roll = (turn_counter
+        .wrapping_mul(29)
+        .wrapping_add((party_idx as u32).wrapping_mul(13))
+        .wrapping_add(7))
+        % 100;
+    roll < u32::from(crit_rate.min(100))
 }
 
 fn point_near_ray(

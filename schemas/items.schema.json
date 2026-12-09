@@ -11,6 +11,13 @@
       "description": "Inventory item definition (`data/items.json`).",
       "type": "object",
       "properties": {
+        "crit_rate": {
+          "type": "integer",
+          "format": "uint8",
+          "default": 0,
+          "maximum": 255,
+          "minimum": 0
+        },
         "cures_status": {
           "type": "array",
           "default": [],
@@ -36,6 +43,27 @@
           "items": {
             "type": "string"
           }
+        },
+        "evade_bonus": {
+          "type": "integer",
+          "format": "int16",
+          "default": 0,
+          "maximum": 32767,
+          "minimum": -32768
+        },
+        "grants_status": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/StatusEffect"
+          }
+        },
+        "hit_bonus": {
+          "type": "integer",
+          "format": "int16",
+          "default": 0,
+          "maximum": 32767,
+          "minimum": -32768
         },
         "kind": {
           "$ref": "#/$defs/ItemKind"
@@ -71,6 +99,13 @@
           "maximum": 65535,
           "minimum": 0
         },
+        "power_bonus": {
+          "type": "integer",
+          "format": "int16",
+          "default": 0,
+          "maximum": 32767,
+          "minimum": -32768
+        },
         "price": {
           "type": "integer",
           "format": "uint32",
@@ -87,6 +122,10 @@
           "default": 0,
           "maximum": 32767,
           "minimum": -32768
+        },
+        "targets_all_allies": {
+          "type": "boolean",
+          "default": false
         }
       },
       "required": [

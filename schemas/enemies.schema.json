@@ -121,6 +121,13 @@
           "additionalProperties": false,
           "default": {}
         },
+        "evade": {
+          "type": "integer",
+          "format": "uint16",
+          "default": 0,
+          "maximum": 65535,
+          "minimum": 0
+        },
         "exp": {
           "type": "integer",
           "format": "uint32",
@@ -129,6 +136,13 @@
         "gold": {
           "type": "integer",
           "format": "uint32",
+          "minimum": 0
+        },
+        "hit": {
+          "type": "integer",
+          "format": "uint16",
+          "default": 0,
+          "maximum": 65535,
           "minimum": 0
         },
         "level": {

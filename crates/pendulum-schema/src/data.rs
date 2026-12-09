@@ -47,6 +47,36 @@ pub struct TechLearnEntry {
     pub tp_required: u16,
 }
 
+/// Per-level HP or MP gain applied while leveling up to `max_level`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LevelGrowthTier {
+    pub max_level: u8,
+    pub gain: u8,
+}
+
+/// Per-character level-up growth curves (`hp_tiers`, `mp_tiers`, and 1/100 stat growth rates).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CharacterGrowth {
+    #[serde(default)]
+    pub hp_tiers: Vec<LevelGrowthTier>,
+    #[serde(default)]
+    pub mp_tiers: Vec<LevelGrowthTier>,
+    #[serde(default)]
+    pub power_rate: u8,
+    #[serde(default)]
+    pub defense_rate: u8,
+    #[serde(default)]
+    pub speed_rate: u8,
+    #[serde(default)]
+    pub hit_rate: u8,
+    #[serde(default)]
+    pub evade_rate: u8,
+    #[serde(default)]
+    pub magic_rate: u8,
+    #[serde(default)]
+    pub magic_defense_rate: u8,
+}
+
 /// Playable party member definition (`data/characters.json`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct CharacterDef {
@@ -56,11 +86,19 @@ pub struct CharacterDef {
     pub level: u8,
     pub base_stats: CharacterStats,
     #[serde(default)]
+    pub hit: u16,
+    #[serde(default)]
+    pub evade: u16,
+    #[serde(default)]
     pub starting_techs: Vec<String>,
     #[serde(default)]
     pub learnable_techs: Vec<TechLearnEntry>,
     #[serde(default)]
     pub starting_equipment: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub growth: Option<CharacterGrowth>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exp_to_next: Vec<u16>,
 }
 
 /// Combat damage and resistance elements.
@@ -156,6 +194,10 @@ pub struct EnemyDef {
     #[serde(default)]
     pub level: u8,
     pub stats: CharacterStats,
+    #[serde(default)]
+    pub hit: u16,
+    #[serde(default)]
+    pub evade: u16,
     pub exp: u32,
     pub gold: u32,
     pub tech_points: u16,
@@ -250,12 +292,22 @@ pub struct TechDef {
     #[serde(default)]
     pub is_heal: bool,
     #[serde(default)]
+    pub revive: bool,
+    #[serde(default)]
     pub targets_allies: bool,
+    #[serde(default)]
+    pub is_magic: bool,
+    #[serde(default = "default_hit_count")]
+    pub hit_count: u8,
+}
+
+const fn default_hit_count() -> u8 {
+    1
 }
 
 impl TechDef {
     pub const fn is_ally_targeted(&self) -> bool {
-        self.is_heal || self.targets_allies
+        self.is_heal || self.revive || self.targets_allies
     }
 }
 
@@ -491,6 +543,12 @@ pub struct ItemDef {
     #[serde(default)]
     pub cures_status: Vec<StatusEffect>,
     #[serde(default)]
+    pub grants_status: Vec<StatusEffect>,
+    #[serde(default)]
+    pub targets_all_allies: bool,
+    #[serde(default)]
+    pub power_bonus: i16,
+    #[serde(default)]
     pub speed_bonus: i16,
     #[serde(default)]
     pub magic_bonus: i16,
@@ -498,6 +556,12 @@ pub struct ItemDef {
     pub defense_bonus: i16,
     #[serde(default)]
     pub magic_defense_bonus: i16,
+    #[serde(default)]
+    pub hit_bonus: i16,
+    #[serde(default)]
+    pub evade_bonus: i16,
+    #[serde(default)]
+    pub crit_rate: u8,
     /// Restricted character IDs allowed to equip this item (empty means any character).
     #[serde(default)]
     pub equip_users: Vec<String>,

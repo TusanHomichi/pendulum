@@ -448,6 +448,8 @@ fn evaluate_core_boss_phase_case(
             defense: 5,
             magic_defense: 5,
         },
+        hit: 0,
+        evade: 0,
         exp: 10,
         gold: 10,
         tech_points: 1,

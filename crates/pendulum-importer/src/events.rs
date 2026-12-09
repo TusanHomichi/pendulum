@@ -962,9 +962,13 @@ mod tests {
                         defense: 5,
                         magic_defense: 5,
                     },
+                    hit: 0,
+                    evade: 0,
                     starting_techs: Vec::new(),
                     learnable_techs: Vec::new(),
                     starting_equipment: Vec::new(),
+                    growth: None,
+                    exp_to_next: Vec::new(),
                 },
             );
         }
@@ -1789,9 +1793,13 @@ mod tests {
                     defense: 5,
                     magic_defense: 5,
                 },
+                hit: 0,
+                evade: 0,
                 starting_techs: Vec::new(),
                 learnable_techs: Vec::new(),
                 starting_equipment: Vec::new(),
+                growth: None,
+                exp_to_next: Vec::new(),
             },
         );
         let mut scripts = BTreeMap::new();
@@ -2001,9 +2009,13 @@ mod tests {
                     defense: 5,
                     magic_defense: 5,
                 },
+                hit: 0,
+                evade: 0,
                 starting_techs: Vec::new(),
                 learnable_techs: Vec::new(),
                 starting_equipment: Vec::new(),
+                growth: None,
+                exp_to_next: Vec::new(),
             },
         );
         let mut scripts = BTreeMap::new();

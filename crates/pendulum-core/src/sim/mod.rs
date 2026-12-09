@@ -2090,9 +2090,13 @@ mod tests {
                 defense: 8,
                 magic_defense: 8,
             },
+            hit: 0,
+            evade: 0,
             starting_techs: Vec::new(),
             learnable_techs: Vec::new(),
             starting_equipment: Vec::new(),
+            growth: None,
+            exp_to_next: Vec::new(),
         };
 
         let mut characters = BTreeMap::new();
@@ -2308,9 +2312,13 @@ mod tests {
                     defense: 8,
                     magic_defense: 8,
                 },
+                hit: 0,
+                evade: 0,
                 starting_techs: Vec::new(),
                 learnable_techs: Vec::new(),
                 starting_equipment: Vec::new(),
+                growth: None,
+                exp_to_next: Vec::new(),
             },
         );
 

@@ -115,6 +115,8 @@ impl BattleState {
             enemy.magic = next_def.stats.magic;
             enemy.defense = next_def.stats.defense;
             enemy.magic_defense = next_def.stats.magic_defense;
+            enemy.hit = next_def.hit;
+            enemy.evade = next_def.evade;
             enemy.elemental_affinities = next_def.elemental_affinities.clone();
             enemy.status_immunities = next_def.status_immunities.clone();
             enemy.ai_script = next_def.ai_script.clone();
@@ -190,6 +192,9 @@ impl BattleState {
                 magic: stats.magic,
                 defense: stats.defense,
                 magic_defense: stats.magic_defense,
+                hit: add_def.hit,
+                evade: add_def.evade,
+                crit_rate: 0,
                 atb: (stats.speed * 10).min(300),
                 x_subpx: ax,
                 y_subpx: ay,
@@ -292,6 +297,8 @@ mod tests {
                 defense: 4,
                 magic_defense: 4,
             },
+            hit: 0,
+            evade: 0,
             exp,
             gold,
             tech_points: tp,

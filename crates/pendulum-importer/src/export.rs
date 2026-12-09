@@ -414,6 +414,7 @@ mod tests {
         ENEMY_GFX_PACKETS_OFFSET, NPC_GFX_PACKETS_OFFSET, SPRITE_ANIM_DURS_PTRS_OFFSET,
         SPRITE_ANIM_FRAMES_PTRS_OFFSET, SPRITE_ASM_PTRS_OFFSET, SPRITE_GFX_PTRS_OFFSET,
     };
+    use crate::tables::TECH_TP_OFFSET;
     use crate::tilesets::tests::wrap_lzss_literals;
     use crate::tilesets::{
         FONT_8X8_OFFSET, L12_TILESET_COUNT, L12_TILESET_TABLE_OFFSET, TILE_ASSEMBLY_PTRS_OFFSET,
@@ -460,6 +461,7 @@ mod tests {
         let slime = encode_ascii("Slime");
         bytes[enemy0..enemy0 + slime.len()].copy_from_slice(&slime);
         bytes[0x0C_4700..0x0C_4702].copy_from_slice(&40u16.to_le_bytes());
+        bytes[0x0C_4700 + 16..0x0C_4700 + 20].copy_from_slice(&[0x04, 0x04, 0x04, 0x04]);
 
         bytes[0x0C_2C6D..0x0C_2C6F].copy_from_slice(&0x2C9Du16.to_le_bytes());
         bytes[0x0C_2C9D..0x0C_2C9F].copy_from_slice(&[0x01, 0x00]);
@@ -850,10 +852,10 @@ mod tests {
         let mut bytes = build_synthetic_export_rom().bytes().to_vec();
 
         // Learnable tech TP threshold for pc_0 slot 1 -> tech_002 = 15 TP.
-        bytes[0x0C_261A + 2..0x0C_261A + 4].copy_from_slice(&15u16.to_le_bytes());
+        bytes[TECH_TP_OFFSET + 2..TECH_TP_OFFSET + 4].copy_from_slice(&15u16.to_le_bytes());
 
         // Enemy 000 elemental affinities + retail Bank $0C AI pointer & turn/counter bytecode.
-        bytes[0x0C_4700 + 16..0x0C_4700 + 20].copy_from_slice(&[0x05, 0xFF, 0x28, 0x80]);
+        bytes[0x0C_4700 + 16..0x0C_4700 + 20].copy_from_slice(&[0x02, 0x00, 0x08, 0x84]);
         write_synthetic_enemy_tech(&mut bytes, 0x7F, 0x0C, 0x03, 0, 0, 5, 0x00);
         bytes[ENEMY_AI_PTRS_OFFSET..ENEMY_AI_PTRS_OFFSET + 2]
             .copy_from_slice(&0x9800u16.to_le_bytes());

@@ -1,14 +1,13 @@
 mod actions;
 mod ai;
 mod phases;
+mod stats;
 pub mod status;
 pub mod types;
 
 use std::collections::BTreeMap;
 
-use pendulum_schema::{
-    CharacterDef, CharacterStats, HdmaEffectConfig, ItemDef, ItemKind, MapDef, MultipartRole,
-};
+use pendulum_schema::{HdmaEffectConfig, MapDef, MultipartRole};
 
 use crate::sim::{Direction, EquipmentLoadout, InputFrame, PartyVitals, SUBPIXELS_PER_PIXEL};
 use crate::vfs::GameDatabase;
@@ -16,6 +15,11 @@ use crate::vfs::GameDatabase;
 pub use actions::{
     learned_single_techs, physical_attack_raw_damage, tech_participant_mp_cost,
     unlocked_combo_techs,
+};
+pub use stats::effective_character_stats;
+pub(crate) use stats::{
+    compute_party_vitals, effective_combat_precision, exp_for_next_level_for, max_level_for,
+    tech_heal_amount,
 };
 pub use status::{ElementalOutcome, resolve_elemental_damage, status_short_label};
 pub use types::{
@@ -27,109 +31,6 @@ pub use types::{
 const PARTY_SPREAD_PX: i32 = 22;
 const ENEMY_SPREAD_PX: i32 = 28;
 const ENEMY_ENGAGE_DIST_PX: i32 = 48;
-
-/// Computes scaled combat vitals for a party character at their saved level, keeping level 1 at base stats.
-pub(crate) fn compute_party_vitals(
-    def: &CharacterDef,
-    existing: Option<&PartyVitals>,
-) -> PartyVitals {
-    let base = def.base_stats;
-    let default_level = def.level.max(1);
-    let level = existing.map_or(default_level, |v| v.level.max(1));
-    let ups = level.saturating_sub(1);
-    let max_hp = base.hp + u32::from(ups) * 18;
-    let max_mp = base.mp + u16::from(ups) * 4;
-
-    match existing {
-        Some(v) => PartyVitals {
-            level,
-            hp: v.hp.min(max_hp),
-            max_hp,
-            mp: v.mp.min(max_mp),
-            max_mp,
-            exp: v.exp,
-            tech_points: v.tech_points,
-        },
-        None => PartyVitals {
-            level,
-            hp: max_hp,
-            max_hp,
-            mp: max_mp,
-            max_mp,
-            exp: 0,
-            tech_points: 0,
-        },
-    }
-}
-
-/// EXP required to gain the next level from `level`.
-pub(crate) fn exp_for_next_level(level: u8) -> u32 {
-    20 * u32::from(level.max(1)).pow(2)
-}
-
-pub(crate) fn scaled_character_stats(def: &CharacterDef, level: u8) -> CharacterStats {
-    let base = def.base_stats;
-    let ups = level.saturating_sub(1);
-    CharacterStats {
-        hp: base.hp + u32::from(ups) * 18,
-        mp: base.mp + u16::from(ups) * 4,
-        power: base.power + u16::from(ups) * 3,
-        speed: base.speed + u16::from(ups),
-        magic: base.magic + u16::from(ups) * 3,
-        defense: base.defense + u16::from(ups) * 2,
-        magic_defense: base.magic_defense + u16::from(ups) * 2,
-    }
-}
-
-pub(crate) fn tech_heal_amount(power: u16, caster_magic: u16) -> u32 {
-    (u32::from(power) + u32::from(caster_magic) * 2).max(1)
-}
-
-/// Computes effective combat stats after applying level growth and equipped items.
-pub fn effective_character_stats(
-    def: &CharacterDef,
-    level: u8,
-    loadout: Option<&EquipmentLoadout>,
-    items: &BTreeMap<String, ItemDef>,
-) -> CharacterStats {
-    let scaled = scaled_character_stats(def, level);
-    let Some(loadout) = loadout else {
-        return scaled;
-    };
-
-    let mut power = i32::from(scaled.power);
-    let mut speed = i32::from(scaled.speed);
-    let mut magic = i32::from(scaled.magic);
-    let mut defense = i32::from(scaled.defense);
-    let mut magic_defense = i32::from(scaled.magic_defense);
-
-    for item_id in loadout.iter_ids() {
-        let Some(item) = items.get(item_id) else {
-            continue;
-        };
-        match item.kind {
-            ItemKind::Weapon => power += i32::from(item.power),
-            ItemKind::Armor | ItemKind::Helm => defense += i32::from(item.power),
-            ItemKind::Accessory => magic_defense += i32::from(item.power),
-            ItemKind::Consumable | ItemKind::KeyItem => continue,
-        }
-        speed += i32::from(item.speed_bonus);
-        magic += i32::from(item.magic_bonus);
-        defense += i32::from(item.defense_bonus);
-        magic_defense += i32::from(item.magic_defense_bonus);
-    }
-
-    let clamp_stat = |v: i32| v.clamp(1, i32::from(u16::MAX)) as u16;
-    CharacterStats {
-        hp: scaled.hp,
-        mp: scaled.mp,
-        power: clamp_stat(power),
-        speed: clamp_stat(speed),
-        magic: clamp_stat(magic),
-        defense: clamp_stat(defense),
-        magic_defense: clamp_stat(magic_defense),
-    }
-}
 
 /// Full deterministic state of one seamless on-map ATB battle.
 #[derive(Debug, Clone)]
@@ -215,6 +116,8 @@ impl BattleState {
             let vitals = compute_party_vitals(def, party_vitals.get(char_id));
             let stats =
                 effective_character_stats(def, vitals.level, equipment.get(char_id), &db.items);
+            let (hit, evade, crit_rate) =
+                effective_combat_precision(def, vitals.level, equipment.get(char_id), &db.items);
             let offset =
                 (idx as i32 * 2 - (p_count - 1)) * (PARTY_SPREAD_PX * SUBPIXELS_PER_PIXEL) / 2;
             let (hx, hy) = clamp_pos(anchor_x + perp_x * offset, anchor_y + perp_y * offset);
@@ -256,6 +159,9 @@ impl BattleState {
                 magic: stats.magic,
                 defense: stats.defense,
                 magic_defense: stats.magic_defense,
+                hit,
+                evade,
+                crit_rate,
                 atb: (stats.speed * 15).min(400),
                 x_subpx: sx,
                 y_subpx: sy,
@@ -337,6 +243,9 @@ impl BattleState {
                 magic: stats.magic,
                 defense: stats.defense,
                 magic_defense: stats.magic_defense,
+                hit: def.hit,
+                evade: def.evade,
+                crit_rate: 0,
                 atb: (stats.speed * 15).min(400),
                 x_subpx: hx,
                 y_subpx: hy,
@@ -702,7 +611,12 @@ impl BattleState {
                         && self.can_cast_tech(party_idx, &tech_id, db)
                     {
                         if tech.is_ally_targeted() {
-                            if let Some(target) = first_alive(&self.party) {
+                            let target = if tech.revive {
+                                first_matching(&self.party, |c| !c.is_alive())
+                            } else {
+                                first_alive(&self.party)
+                            };
+                            if let Some(target) = target {
                                 self.menu = Some(BattleMenuFocus::TargetAlly {
                                     action: PendingPartyAction::Tech(tech_id),
                                     selected_ally: target,
@@ -810,10 +724,11 @@ impl BattleState {
                     });
                     return;
                 }
-                let target_downed = matches!(
-                    &action,
-                    PendingPartyAction::Item(id) if db.items.get(id).is_some_and(|i| i.revive)
-                );
+                let target_downed = match &action {
+                    PendingPartyAction::Item(id) => db.items.get(id).is_some_and(|i| i.revive),
+                    PendingPartyAction::Tech(id) => db.techs.get(id).is_some_and(|t| t.revive),
+                    PendingPartyAction::Attack => false,
+                };
                 let is_eligible = |c: &BattleCombatant| {
                     if target_downed {
                         !c.is_alive()
@@ -981,8 +896,8 @@ fn step_alive(list: &[BattleCombatant], current: usize, delta: i8) -> Option<usi
 #[cfg(test)]
 mod tests {
     use pendulum_schema::{
-        AoeGeometry, Element, EnemyDef, ItemDef, ItemKind, MapKind, MapSpawn, MultipartRole,
-        TechDef, TechKind,
+        AoeGeometry, CharacterDef, CharacterStats, Element, EnemyDef, ItemDef, ItemKind, MapKind,
+        MapSpawn, MultipartRole, TechDef, TechKind,
     };
 
     use super::*;
@@ -1004,9 +919,13 @@ mod tests {
                     defense: 8,
                     magic_defense: 8,
                 },
+                hit: 0,
+                evade: 0,
                 starting_techs: vec!["tech.ring".to_string()],
                 learnable_techs: Vec::new(),
                 starting_equipment: Vec::new(),
+                growth: None,
+                exp_to_next: Vec::new(),
             },
         );
         characters.insert(
@@ -1024,9 +943,13 @@ mod tests {
                     defense: 6,
                     magic_defense: 10,
                 },
+                hit: 0,
+                evade: 0,
                 starting_techs: Vec::new(),
                 learnable_techs: Vec::new(),
                 starting_equipment: Vec::new(),
+                growth: None,
+                exp_to_next: Vec::new(),
             },
         );
 
@@ -1046,6 +969,8 @@ mod tests {
                     defense: 6,
                     magic_defense: 4,
                 },
+                hit: 0,
+                evade: 0,
                 exp: 12,
                 gold: 25,
                 tech_points: 2,
@@ -1078,7 +1003,10 @@ mod tests {
                 cures_status: Vec::new(),
                 description: "Hits nearby enemies.".to_string(),
                 is_heal: false,
+                revive: false,
                 targets_allies: false,
+                is_magic: false,
+                hit_count: 1,
             },
         );
 
@@ -1134,7 +1062,10 @@ mod tests {
                 cures_status: Vec::new(),
                 description: "Restores an ally's HP.".to_string(),
                 is_heal: true,
+                revive: false,
                 targets_allies: true,
+                is_magic: false,
+                hit_count: 1,
             },
         );
 
@@ -1210,6 +1141,9 @@ mod tests {
             magic: 5,
             defense: 5,
             magic_defense: 5,
+            hit: 0,
+            evade: 0,
+            crit_rate: 0,
             atb: 0,
             x_subpx: x_px * SUBPIXELS_PER_PIXEL,
             y_subpx: y_px * SUBPIXELS_PER_PIXEL,
@@ -2475,7 +2409,10 @@ mod tests {
                 cures_status: Vec::new(),
                 description: "Legacy combo.".to_string(),
                 is_heal: false,
+                revive: false,
                 targets_allies: false,
+                is_magic: true,
+                hit_count: 1,
             },
         );
         let legacy_tech = &db.techs["tech.legacy_dual"];
@@ -4055,5 +3992,285 @@ mod tests {
         assert_eq!(rewards.gold, expected_gold);
         assert_eq!(rewards.tech_points, expected_tp);
         assert_eq!(rewards.items, Vec::<String>::new());
+    }
+
+    #[test]
+    fn physical_vs_magic_multi_hit_status_revive_and_party_items_work_in_battle() {
+        use pendulum_schema::StatusEffect;
+
+        let mut db = test_db();
+        // Give hero.a strong Power (24) vs modest Magic (6) and hero.b strong Magic (24).
+        let hero_a = db.characters.get_mut("hero.a").expect("hero.a");
+        hero_a.base_stats.power = 24;
+        hero_a.base_stats.magic = 6;
+        hero_a.exp_to_next = vec![10, 30];
+        hero_a.starting_techs = vec![
+            "tech.phys_single".to_string(),
+            "tech.phys_flurry".to_string(),
+            "tech.mag_bolt".to_string(),
+            "tech.sleep_wave".to_string(),
+            "tech.raise".to_string(),
+        ];
+
+        // Enemy with high physical Defense (26) and low Magic Defense (2), plus Poison immunity.
+        let enemy = db.enemies.get_mut("enemy.beetle").expect("enemy");
+        enemy.stats.hp = 800;
+        enemy.stats.defense = 26;
+        enemy.stats.magic_defense = 2;
+        enemy.exp = 15;
+        enemy.status_immunities = vec![StatusEffect::Poison];
+
+        db.techs.insert(
+            "tech.phys_single".to_string(),
+            TechDef {
+                name: "Slash".to_string(),
+                kind: TechKind::Single,
+                mp_cost: 1,
+                power: 10,
+                aoe: AoeGeometry::Single,
+                participants: vec!["hero.a".to_string()],
+                required_techs: Vec::new(),
+                participant_mp_costs: vec![1],
+                element: Element::Physical,
+                inflicts_status: Vec::new(),
+                cures_status: Vec::new(),
+                description: String::new(),
+                is_heal: false,
+                revive: false,
+                targets_allies: false,
+                is_magic: false,
+                hit_count: 1,
+            },
+        );
+        db.techs.insert(
+            "tech.phys_flurry".to_string(),
+            TechDef {
+                name: "Quad Slash".to_string(),
+                kind: TechKind::Single,
+                mp_cost: 2,
+                power: 10,
+                aoe: AoeGeometry::Single,
+                participants: vec!["hero.a".to_string()],
+                required_techs: Vec::new(),
+                participant_mp_costs: vec![2],
+                element: Element::Physical,
+                inflicts_status: Vec::new(),
+                cures_status: Vec::new(),
+                description: String::new(),
+                is_heal: false,
+                revive: false,
+                targets_allies: false,
+                is_magic: false,
+                hit_count: 4,
+            },
+        );
+        db.techs.insert(
+            "tech.mag_bolt".to_string(),
+            TechDef {
+                name: "Bolt".to_string(),
+                kind: TechKind::Single,
+                mp_cost: 1,
+                power: 10,
+                aoe: AoeGeometry::Single,
+                participants: vec!["hero.a".to_string()],
+                required_techs: Vec::new(),
+                participant_mp_costs: vec![1],
+                element: Element::Lightning,
+                inflicts_status: Vec::new(),
+                cures_status: Vec::new(),
+                description: String::new(),
+                is_heal: false,
+                revive: false,
+                targets_allies: false,
+                is_magic: true,
+                hit_count: 1,
+            },
+        );
+        db.techs.insert(
+            "tech.sleep_wave".to_string(),
+            TechDef {
+                name: "Lullaby".to_string(),
+                kind: TechKind::Single,
+                mp_cost: 1,
+                power: 0,
+                aoe: AoeGeometry::Single,
+                participants: vec!["hero.a".to_string()],
+                required_techs: Vec::new(),
+                participant_mp_costs: vec![1],
+                element: Element::Physical,
+                inflicts_status: vec![StatusEffect::Sleep],
+                cures_status: Vec::new(),
+                description: String::new(),
+                is_heal: false,
+                revive: false,
+                targets_allies: false,
+                is_magic: true,
+                hit_count: 1,
+            },
+        );
+        db.techs.insert(
+            "tech.raise".to_string(),
+            TechDef {
+                name: "Life".to_string(),
+                kind: TechKind::Single,
+                mp_cost: 2,
+                power: 60,
+                aoe: AoeGeometry::Single,
+                participants: vec!["hero.a".to_string()],
+                required_techs: Vec::new(),
+                participant_mp_costs: vec![2],
+                element: Element::Physical,
+                inflicts_status: Vec::new(),
+                cures_status: Vec::new(),
+                description: String::new(),
+                is_heal: true,
+                revive: true,
+                targets_allies: true,
+                is_magic: false,
+                hit_count: 1,
+            },
+        );
+        db.items.insert(
+            "item.mega_elixir".to_string(),
+            ItemDef {
+                name: "Party Elixir".to_string(),
+                kind: ItemKind::Consumable,
+                power: 999,
+                mp_restore: 99,
+                targets_all_allies: true,
+                ..ItemDef::default()
+            },
+        );
+        db.items.insert(
+            "item.aegis_orb".to_string(),
+            ItemDef {
+                name: "Aegis Orb".to_string(),
+                kind: ItemKind::Consumable,
+                grants_status: vec![StatusEffect::Protect, StatusEffect::Barrier],
+                ..ItemDef::default()
+            },
+        );
+
+        let mut vitals = BTreeMap::new();
+        vitals.insert(
+            "hero.a".to_string(),
+            compute_party_vitals(&db.characters["hero.a"], None),
+        );
+        vitals.insert(
+            "hero.b".to_string(),
+            compute_party_vitals(&db.characters["hero.b"], None),
+        );
+        let mut sfx = Vec::new();
+        let mut inv = BTreeMap::from([
+            ("item.mega_elixir".to_string(), 1),
+            ("item.aegis_orb".to_string(), 1),
+        ]);
+        let mut battle = BattleState::start(
+            "slice3_combat",
+            &["enemy.beetle".to_string()],
+            BattleMode::Wait,
+            &["hero.a".to_string(), "hero.b".to_string()],
+            &vitals,
+            &BTreeMap::new(),
+            &[(1600, 1280), (1600, 1500)],
+            Direction::Right,
+            &db.maps["field"],
+            &db,
+        )
+        .expect("start battle");
+
+        // 1. Physical tech uses Power (24) vs Defense (26): 10*2 + 24 - 26 = 18.
+        battle.phase = BattlePhase::Active;
+        battle.party[0].atb = ATB_MAX;
+        battle.execute_party_enemy_action(
+            0,
+            PendingPartyAction::Tech("tech.phys_single".to_string()),
+            0,
+            &db,
+            &mut sfx,
+        );
+        let hp_after_phys = battle.enemies[0].hp;
+        assert_eq!(800 - hp_after_phys, 18);
+
+        // 2. Multi-hit (4x) physical tech deals 4 * 18 = 72.
+        battle.phase = BattlePhase::Active;
+        battle.party[0].atb = ATB_MAX;
+        battle.execute_party_enemy_action(
+            0,
+            PendingPartyAction::Tech("tech.phys_flurry".to_string()),
+            0,
+            &db,
+            &mut sfx,
+        );
+        let hp_after_flurry = battle.enemies[0].hp;
+        assert_eq!(hp_after_phys - hp_after_flurry, 72);
+
+        // 3. Magic tech uses Magic (6) vs Magic Defense (2): 10*2 + 6 - 2 = 24.
+        battle.phase = BattlePhase::Active;
+        battle.party[0].atb = ATB_MAX;
+        battle.execute_party_enemy_action(
+            0,
+            PendingPartyAction::Tech("tech.mag_bolt".to_string()),
+            0,
+            &db,
+            &mut sfx,
+        );
+        let hp_after_mag = battle.enemies[0].hp;
+        assert_eq!(hp_after_flurry - hp_after_mag, 24);
+
+        // 4. Status-only tech (power=0) inflicts Sleep without dealing fake HP damage.
+        battle.phase = BattlePhase::Active;
+        battle.party[0].atb = ATB_MAX;
+        battle.execute_party_enemy_action(
+            0,
+            PendingPartyAction::Tech("tech.sleep_wave".to_string()),
+            0,
+            &db,
+            &mut sfx,
+        );
+        assert_eq!(battle.enemies[0].hp, hp_after_mag);
+        assert!(battle.enemies[0].has_status(StatusEffect::Sleep));
+
+        // 5. Revive tech revives KO'd ally hero.b and rejects living targets.
+        battle.party[1].hp = 0;
+        battle.phase = BattlePhase::Active;
+        battle.party[0].atb = ATB_MAX;
+        battle.execute_party_heal_tech_action(0, "tech.raise", 0, &db, &mut sfx);
+        assert_eq!(battle.party[1].hp, 0); // living target rejected
+        battle.execute_party_heal_tech_action(0, "tech.raise", 1, &db, &mut sfx);
+        assert_eq!(battle.party[1].hp, (60 + 6 * 2).min(battle.party[1].max_hp));
+
+        // 6. Party-wide consumable restores both living party members' HP and MP.
+        battle.party[0].hp = 10;
+        battle.party[0].mp = 1;
+        battle.party[1].hp = 10;
+        battle.party[1].mp = 1;
+        battle.phase = BattlePhase::Active;
+        battle.party[0].atb = ATB_MAX;
+        battle.execute_party_item_action(0, "item.mega_elixir", 0, &db, &mut inv, &mut sfx);
+        assert_eq!(battle.party[0].hp, battle.party[0].max_hp);
+        assert_eq!(battle.party[0].mp, battle.party[0].max_mp);
+        assert_eq!(battle.party[1].hp, battle.party[1].max_hp);
+        assert_eq!(battle.party[1].mp, battle.party[1].max_mp);
+
+        // 7. Buff consumable grants Protect and Barrier.
+        battle.phase = BattlePhase::Active;
+        battle.party[0].atb = ATB_MAX;
+        battle.execute_party_item_action(0, "item.aegis_orb", 0, &db, &mut inv, &mut sfx);
+        assert!(battle.party[0].has_status(StatusEffect::Protect));
+        assert!(battle.party[0].has_status(StatusEffect::Barrier));
+
+        // 8. Guaranteed weapon crit doubles physical raw damage; retail exp_to_next triggers level up at 10 EXP.
+        battle.party[0].crit_rate = 100;
+        battle.phase = BattlePhase::Active;
+        battle.party[0].atb = ATB_MAX;
+        let hp_before_crit = battle.enemies[0].hp;
+        battle.execute_party_enemy_action(0, PendingPartyAction::Attack, 0, &db, &mut sfx);
+        let expected_crit = physical_attack_raw_damage(24, 26) * 2;
+        assert_eq!(hp_before_crit - battle.enemies[0].hp, expected_crit);
+
+        let rewards = battle.compute_rewards(&db);
+        // hero.a has exp_to_next = [10, 30] and enemy grants 15 EXP -> levels up to Lv 2 (hero.b uses legacy 20 EXP -> stays Lv 1).
+        assert_eq!(rewards.level_ups, vec![("Rowan".to_string(), 2)]);
     }
 }
