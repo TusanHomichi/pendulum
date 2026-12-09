@@ -1,10 +1,11 @@
 use std::collections::BTreeMap;
 
-use pendulum_schema::{CharacterStats, ItemDef};
+use pendulum_schema::{AoeGeometry, CharacterStats, ItemDef};
 
 use crate::battle::{
     BattleRewards, BattleState, compute_party_vitals, effective_character_stats,
-    exp_for_next_level, learned_single_techs, tech_heal_amount, unlocked_combo_techs,
+    exp_for_next_level_for, learned_single_techs, max_level_for, tech_heal_amount,
+    unlocked_combo_techs,
 };
 use crate::vfs::GameDatabase;
 
@@ -107,7 +108,8 @@ impl WorldSim {
         );
         let equipment = self.equipment(char_id);
         let techs = self.character_techs(char_id);
-        let exp_to_next = exp_for_next_level(vitals.level).saturating_sub(vitals.exp);
+        let exp_to_next =
+            exp_for_next_level_for(Some(def), vitals.level).saturating_sub(vitals.exp);
         let in_active_party = self.party.iter().any(|id| id == char_id);
 
         Some(CharacterStatusView {
@@ -146,6 +148,54 @@ impl WorldSim {
         }
         if self.item_count(item_id) == 0 {
             return Err(RpgActionError::NotInInventory);
+        }
+
+        if item_def.targets_all_allies && !item_def.revive {
+            let targets: Vec<String> = self.party.clone();
+            for id in &targets {
+                self.ensure_party_vitals(id);
+            }
+            let mut total_hp = 0u32;
+            let mut total_mp = 0u16;
+            for id in &targets {
+                let Some(vitals) = self.party_vitals.get_mut(id) else {
+                    continue;
+                };
+                if vitals.hp == 0 {
+                    continue;
+                }
+                let hp_gain = if item_def.power > 0 {
+                    vitals
+                        .hp
+                        .saturating_add(u32::from(item_def.power))
+                        .min(vitals.max_hp)
+                        - vitals.hp
+                } else {
+                    0
+                };
+                let mp_gain = if item_def.mp_restore > 0 {
+                    vitals
+                        .mp
+                        .saturating_add(item_def.mp_restore)
+                        .min(vitals.max_mp)
+                        - vitals.mp
+                } else {
+                    0
+                };
+                vitals.hp = vitals.hp.saturating_add(hp_gain);
+                vitals.mp = vitals.mp.saturating_add(mp_gain);
+                total_hp = total_hp.saturating_add(hp_gain);
+                total_mp = total_mp.saturating_add(mp_gain);
+            }
+            if total_hp == 0 && total_mp == 0 {
+                return Err(RpgActionError::NoEffect);
+            }
+            decrement_inventory(&mut self.inventory, item_id, 1);
+            self.queued_sfx.push("sfx.heal".to_string());
+            return Ok(format!(
+                "Party restored {total_hp} HP and {total_mp} MP with {}.",
+                item_def.name
+            ));
         }
 
         self.ensure_party_vitals(target_char_id);
@@ -233,7 +283,9 @@ impl WorldSim {
             .get(tech_id)
             .ok_or_else(|| RpgActionError::UnknownTech(tech_id.to_string()))?
             .clone();
-        if !tech.is_heal || !self.character_techs(caster_id).iter().any(|t| t == tech_id) {
+        if (!tech.is_heal && !tech.revive)
+            || !self.character_techs(caster_id).iter().any(|t| t == tech_id)
+        {
             return Err(RpgActionError::NotUsableInField);
         }
 
@@ -249,6 +301,70 @@ impl WorldSim {
             return Err(RpgActionError::NotEnoughMp);
         }
 
+        let caster_magic = self
+            .effective_stats(caster_id)
+            .map_or(0, |stats| stats.magic);
+        let heal_amount = tech_heal_amount(
+            tech.power.max(if tech.revive { 50 } else { 0 }),
+            caster_magic,
+        );
+
+        if tech.revive {
+            let target_vitals = &self.party_vitals[target_char_id];
+            if target_vitals.hp > 0 {
+                return Err(RpgActionError::NoEffect);
+            }
+            self.party_vitals
+                .get_mut(caster_id)
+                .expect("caster vitals exist")
+                .mp -= mp_cost;
+            let target = self
+                .party_vitals
+                .get_mut(target_char_id)
+                .expect("target vitals exist");
+            target.hp = heal_amount.min(target.max_hp).max(1);
+            self.queued_sfx.push("sfx.heal".to_string());
+            return Ok(format!(
+                "{} revived {target_name} with {} HP!",
+                tech.name, target.hp
+            ));
+        }
+
+        if tech.aoe == AoeGeometry::AllScreen {
+            let targets: Vec<String> = self.party.clone();
+            for id in &targets {
+                self.ensure_party_vitals(id);
+            }
+            let any_needs_heal = targets.iter().any(|id| {
+                self.party_vitals
+                    .get(id)
+                    .is_some_and(|v| v.hp > 0 && v.hp < v.max_hp)
+            });
+            if !any_needs_heal {
+                return Err(RpgActionError::NoEffect);
+            }
+            self.party_vitals
+                .get_mut(caster_id)
+                .expect("caster vitals exist")
+                .mp -= mp_cost;
+            let mut total_gained = 0u32;
+            for id in &targets {
+                if let Some(target) = self.party_vitals.get_mut(id)
+                    && target.hp > 0
+                {
+                    let gained =
+                        target.hp.saturating_add(heal_amount).min(target.max_hp) - target.hp;
+                    target.hp = target.hp.saturating_add(gained);
+                    total_gained = total_gained.saturating_add(gained);
+                }
+            }
+            self.queued_sfx.push("sfx.heal".to_string());
+            return Ok(format!(
+                "{} restored {total_gained} HP across the party.",
+                tech.name
+            ));
+        }
+
         let target_vitals = &self.party_vitals[target_char_id];
         if target_vitals.hp == 0 {
             return Err(RpgActionError::TargetKnockedOut);
@@ -256,11 +372,6 @@ impl WorldSim {
         if target_vitals.hp >= target_vitals.max_hp {
             return Err(RpgActionError::NoEffect);
         }
-
-        let caster_magic = self
-            .effective_stats(caster_id)
-            .map_or(0, |stats| stats.magic);
-        let heal_amount = tech_heal_amount(tech.power, caster_magic);
 
         self.party_vitals
             .get_mut(caster_id)
@@ -672,10 +783,16 @@ impl WorldSim {
         }
 
         for member in &battle.party {
+            let def = self.db.characters.get(&member.def_id);
+            let max_level = max_level_for(def);
             let mut level = member.level.max(1);
             let mut exp = member.exp.saturating_add(rewards.exp);
-            while exp >= exp_for_next_level(level) && level < u8::MAX {
-                exp -= exp_for_next_level(level);
+            while level < max_level {
+                let req = exp_for_next_level_for(def, level);
+                if exp < req {
+                    break;
+                }
+                exp -= req;
                 level += 1;
             }
             let base_vitals = PartyVitals {
@@ -687,7 +804,7 @@ impl WorldSim {
                 exp,
                 tech_points: member.tech_points.saturating_add(rewards.tech_points),
             };
-            if let Some(def) = self.db.characters.get(&member.def_id) {
+            if let Some(def) = def {
                 let mut updated = compute_party_vitals(def, Some(&base_vitals));
                 if level > member.level {
                     updated.hp = updated.max_hp;
@@ -852,9 +969,13 @@ mod tests {
                         defense: 9,
                         magic_defense: 7,
                     },
+                    hit: 0,
+                    evade: 0,
                     starting_techs: techs,
                     learnable_techs: Vec::new(),
                     starting_equipment: gear,
+                    growth: None,
+                    exp_to_next: Vec::new(),
                 },
             );
         }
@@ -956,7 +1077,10 @@ mod tests {
                 cures_status: Vec::new(),
                 description: "Single strike.".to_string(),
                 is_heal: false,
+                revive: false,
                 targets_allies: false,
+                is_magic: false,
+                hit_count: 1,
             },
         );
         techs.insert(
@@ -975,7 +1099,10 @@ mod tests {
                 cures_status: Vec::new(),
                 description: "Restores ally HP.".to_string(),
                 is_heal: true,
+                revive: false,
                 targets_allies: true,
+                is_magic: false,
+                hit_count: 1,
             },
         );
 
@@ -1065,6 +1192,8 @@ mod tests {
                     defense: 5,
                     magic_defense: 5,
                 },
+                hit: 0,
+                evade: 0,
                 exp: 10,
                 gold: 10,
                 tech_points: 1,
@@ -1348,5 +1477,100 @@ mod tests {
         assert_eq!(solo.party(), &["pc_0"]);
         assert_eq!(solo.roster(), &["pc_0"]);
         assert!(solo.followers().is_empty());
+    }
+
+    #[test]
+    fn field_party_items_revive_techs_and_all_screen_heals_work() {
+        let mut db = test_db();
+        db.items.insert(
+            "item.party_elixir".to_string(),
+            ItemDef {
+                name: "Mega Elixir".to_string(),
+                kind: ItemKind::Consumable,
+                power: 999,
+                mp_restore: 99,
+                targets_all_allies: true,
+                ..ItemDef::default()
+            },
+        );
+        db.techs.insert(
+            "tech.life".to_string(),
+            TechDef {
+                name: "Life".to_string(),
+                kind: TechKind::Single,
+                mp_cost: 4,
+                power: 60,
+                aoe: AoeGeometry::Single,
+                participants: vec!["pc_1".to_string()],
+                required_techs: Vec::new(),
+                participant_mp_costs: vec![4],
+                element: Element::Physical,
+                inflicts_status: Vec::new(),
+                cures_status: Vec::new(),
+                description: "Revives a fallen ally.".to_string(),
+                is_heal: true,
+                revive: true,
+                targets_allies: true,
+                is_magic: false,
+                hit_count: 1,
+            },
+        );
+        db.techs.insert(
+            "tech.heal_all".to_string(),
+            TechDef {
+                name: "Heal Beam".to_string(),
+                kind: TechKind::Single,
+                mp_cost: 3,
+                power: 40,
+                aoe: AoeGeometry::AllScreen,
+                participants: vec!["pc_1".to_string()],
+                required_techs: Vec::new(),
+                participant_mp_costs: vec![3],
+                element: Element::Physical,
+                inflicts_status: Vec::new(),
+                cures_status: Vec::new(),
+                description: "Heals the whole party.".to_string(),
+                is_heal: true,
+                revive: false,
+                targets_allies: true,
+                is_magic: false,
+                hit_count: 1,
+            },
+        );
+        let pc1 = db.characters.get_mut("pc_1").expect("pc_1");
+        pc1.starting_techs.push("tech.life".to_string());
+        pc1.starting_techs.push("tech.heal_all".to_string());
+
+        let mut sim = WorldSim::new(db).expect("boot sim");
+        sim.inventory.insert("item.party_elixir".to_string(), 1);
+        sim.party_vitals.get_mut("pc_0").unwrap().hp = 20;
+        sim.party_vitals.get_mut("pc_0").unwrap().mp = 2;
+        sim.party_vitals.get_mut("pc_1").unwrap().hp = 30;
+        sim.party_vitals.get_mut("pc_2").unwrap().hp = 0;
+
+        // Revive tech restores KO'd pc_2 in field.
+        assert_eq!(
+            sim.use_field_tech("pc_1", "tech.life", "pc_0"),
+            Err(RpgActionError::NoEffect)
+        );
+        sim.use_field_tech("pc_1", "tech.life", "pc_2")
+            .expect("revive pc_2 with field tech");
+        assert_eq!(sim.party_vitals("pc_2").unwrap().hp, 60 + 8 * 2);
+
+        // AllScreen heal tech heals every injured living member.
+        sim.use_field_tech("pc_1", "tech.heal_all", "pc_0")
+            .expect("all-screen field heal");
+        assert_eq!(sim.party_vitals("pc_0").unwrap().hp, 20 + 40 + 16);
+        assert_eq!(sim.party_vitals("pc_1").unwrap().hp, 30 + 40 + 16);
+
+        // Party-wide consumable tops off HP and MP across the active party.
+        sim.use_field_item("item.party_elixir", "pc_0")
+            .expect("party-wide field elixir");
+        for id in ["pc_0", "pc_1", "pc_2"] {
+            let v = sim.party_vitals(id).unwrap();
+            assert_eq!(v.hp, v.max_hp);
+            assert_eq!(v.mp, v.max_mp);
+        }
+        assert_eq!(sim.item_count("item.party_elixir"), 0);
     }
 }

@@ -161,6 +161,13 @@
           "$ref": "#/$defs/Element",
           "default": "physical"
         },
+        "hit_count": {
+          "type": "integer",
+          "format": "uint8",
+          "default": 1,
+          "maximum": 255,
+          "minimum": 0
+        },
         "inflicts_status": {
           "type": "array",
           "default": [],
@@ -169,6 +176,10 @@
           }
         },
         "is_heal": {
+          "type": "boolean",
+          "default": false
+        },
+        "is_magic": {
           "type": "boolean",
           "default": false
         },
@@ -213,6 +224,10 @@
           "items": {
             "type": "string"
           }
+        },
+        "revive": {
+          "type": "boolean",
+          "default": false
         },
         "targets_allies": {
           "type": "boolean",

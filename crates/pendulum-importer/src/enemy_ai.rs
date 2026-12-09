@@ -7,7 +7,7 @@ use pendulum_schema::{
 
 use crate::export::ImportError;
 use crate::rom::RomImage;
-use crate::tables::decode_element_affinity;
+use crate::tables::{decode_element_affinity, decode_element_flags, decode_status_mask};
 
 /// Bank `$0C` pointer table mapping `enemy_000..=enemy_255` to retail AI bytecode.
 pub const ENEMY_AI_PTRS_OFFSET: usize = 0x0C_8B08;
@@ -537,17 +537,7 @@ fn decode_enemy_tech_action(rom: &RomImage, tech_id: u8, ai_target: u8) -> Enemy
     );
 
     let has_meta = ctrl[0] == 0xFF || ctrl[3] != 0 || eff.iter().any(|&b| b != 0) || tgt[0] != 0;
-    let element = if (ctrl[3] & 0x80) != 0 {
-        Element::Lightning
-    } else if (ctrl[3] & 0x40) != 0 {
-        Element::Shadow
-    } else if (ctrl[3] & 0x20) != 0 {
-        Element::Water
-    } else if (ctrl[3] & 0x10) != 0 {
-        Element::Fire
-    } else {
-        Element::Physical
-    };
+    let element = decode_element_flags(ctrl[3]);
 
     let is_ally_support = if has_meta {
         (ctrl[3] & 0x08) != 0 || matches!(tgt[0], 0x00..=0x02)
@@ -607,23 +597,11 @@ fn decode_enemy_tech_action(rom: &RomImage, tech_id: u8, ai_target: u8) -> Enemy
     };
     let power = (u16::from(eff[9].max(3)) * 3).clamp(9, 180);
 
-    let mut inflicts_status = Vec::new();
-    if has_meta && eff[1] > 0 && eff[2] != 0 {
-        let status_bits = [
-            (0x01u8, StatusEffect::Blind),
-            (0x02, StatusEffect::Sleep),
-            (0x04, StatusEffect::Chaos),
-            (0x08, StatusEffect::Lock),
-            (0x20, StatusEffect::Slow),
-            (0x40, StatusEffect::Poison),
-            (0x80, StatusEffect::Stop),
-        ];
-        for (bit, status) in status_bits {
-            if (eff[2] & bit) != 0 {
-                inflicts_status.push(status);
-            }
-        }
-    }
+    let inflicts_status = if has_meta && eff[1] > 0 && eff[2] != 0 {
+        decode_status_mask(eff[2])
+    } else {
+        Vec::new()
+    };
 
     EnemyAiAction::Skill {
         label: format!("Tech {tech_id:02X}"),
@@ -796,6 +774,8 @@ pub(crate) mod tests {
                 defense: 12,
                 magic_defense: 10,
             },
+            hit: 0,
+            evade: 0,
             exp: 80,
             gold: 120,
             tech_points: 5,
@@ -1489,7 +1469,7 @@ pub(crate) mod tests {
             // Counter Rule 1: OnElementHit(Fire=0x10) -> 0x12 Tech 24 + 4 elemental affinity Set shifts + Power
             0x15, 0x10, 0x00, 0x00, 0xFE, //
             0x12, 0x24, 0x05, 0x00, 0x00, //
-            0x3F, 0x84, 0x40, 0x03, 0x41, 0x00, 0x42, 0x40, 0x3D, 0x55, 0x00, //
+            0x3F, 0x84, 0x40, 0x03, 0x41, 0x04, 0x42, 0x40, 0x3D, 0x55, 0x00, //
             0xFE, //
             // Counter Rule 2: OnPhysicalHit -> 0x0C single-stat Add (Magic +20)
             0x15, 0x04, 0x00, 0x00, 0xFE, //

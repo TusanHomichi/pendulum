@@ -1,8 +1,9 @@
 use std::collections::BTreeMap;
 
 use pendulum_schema::{
-    AoeGeometry, CharacterDef, CharacterStats, Element, ElementAffinity, EnemyDef, ItemDef,
-    ItemKind, MultipartRole, RecordEntry, RecordTable, ShopDef, TechDef, TechKind, TechLearnEntry,
+    AoeGeometry, CharacterDef, CharacterGrowth, CharacterStats, Element, ElementAffinity, EnemyDef,
+    ItemDef, ItemKind, LevelGrowthTier, MultipartRole, RecordEntry, RecordTable, ShopDef,
+    StatusEffect, TechDef, TechKind, TechLearnEntry,
 };
 
 use crate::export::ImportError;
@@ -14,6 +15,11 @@ const CHAR_STATS_STRIDE: usize = 0x50;
 const CHAR_COUNT: usize = 7;
 const CHAR_NAMES_OFFSET: usize = 0x1B_006E;
 const CHAR_NAMES_STRIDE: usize = 7;
+const CHAR_HP_GROWTH_OFFSET: usize = 0x0C_258A;
+const CHAR_MP_GROWTH_OFFSET: usize = 0x0C_25C2;
+const CHAR_STAT_GROWTH_OFFSET: usize = 0x0C_25FA;
+const EXP_TABLE_OFFSET: usize = 0x0C_2634;
+const EXP_TABLE_LEN: usize = 98;
 
 const ITEM_COUNT: usize = 242;
 const ITEM_NAMES_OFFSET: usize = 0x0C_0B5E;
@@ -25,15 +31,17 @@ const CONSUMABLE_STATS_OFFSET: usize = 0x0C_05D0;
 const EQUIP_PRICE_OFFSET: usize = 0x0C_06A4;
 const ACCESSORY_PRICE_OFFSET: usize = 0x0C_0A1C;
 const CONSUMABLE_PRICE_OFFSET: usize = 0x0C_0ABF;
+const STAT_BONUS_TABLE_OFFSET: usize = 0x0C_29D7;
+const STAT_BONUS_COUNT: usize = 22;
 
 const TECH_COUNT: usize = 116;
 const TECH_NAMES_OFFSET: usize = 0x0C_15C4;
 const TECH_TARGETING_OFFSET: usize = 0x0C_1ACB;
 const TECH_CONTROL_OFFSET: usize = 0x0C_1BEB;
 const TECH_EFFECT_OFFSET: usize = 0x0C_213F;
-const TECH_EFFECT_COUNT: usize = 85;
+const TECH_EFFECT_COUNT: usize = 69;
 const TECH_MP_OFFSET: usize = 0x0C_253B;
-const TECH_TP_OFFSET: usize = 0x0C_261A;
+pub(crate) const TECH_TP_OFFSET: usize = 0x0C_26FA;
 const TECH_COMBO_REQS_OFFSET: usize = 0x0C_27FA;
 const TECH_MENU_GROUPS_OFFSET: usize = 0x0C_2963;
 const TECH_DESC_PTRS_OFFSET: usize = 0x0C_3A09;
@@ -51,9 +59,10 @@ const MAX_SHOP_ITEMS: usize = 64;
 
 const BANK_0C_BASE: usize = 0x0C_0000;
 
-/// Extracts the 7 playable characters (`pc_0`..`pc_6`) and their starting stats/equipment.
+/// Extracts the 7 playable characters (`pc_0`..`pc_6`) and their starting stats, growth, EXP curve, and equipment.
 pub fn extract_characters(rom: &RomImage) -> Result<RecordTable<CharacterDef>, ImportError> {
     let mut records = BTreeMap::new();
+    let exp_to_next = extract_exp_table(rom)?;
 
     for i in 0..CHAR_COUNT {
         let base = CHAR_STATS_OFFSET + i * CHAR_STATS_STRIDE;
@@ -74,16 +83,8 @@ pub fn extract_characters(rom: &RomImage) -> Result<RecordTable<CharacterDef>, I
             .map(|item_id| format!("item_{item_id:03}"))
             .collect();
 
-        let mut learnable_techs = Vec::new();
-        for slot in 1..8 {
-            let tp_required = rom.read_u16(TECH_TP_OFFSET + (i * 8 + slot) * 2)?;
-            if tp_required > 0 {
-                learnable_techs.push(TechLearnEntry {
-                    tech_id: format!("tech_{:03}", i * 8 + slot + 1),
-                    tp_required,
-                });
-            }
-        }
+        let (starting_techs, learnable_techs) = extract_character_tech_tree(rom, i)?;
+        let growth = extract_character_growth(rom, i)?;
 
         records.insert(
             format!("pc_{i}"),
@@ -100,9 +101,13 @@ pub fn extract_characters(rom: &RomImage) -> Result<RecordTable<CharacterDef>, I
                     magic: u16::from(c[14]),
                     magic_defense: u16::from(c[17]),
                 },
-                starting_techs: vec![format!("tech_{:03}", i * 8 + 1)],
+                hit: u16::from(c[15]),
+                evade: u16::from(c[16]),
+                starting_techs,
                 learnable_techs,
                 starting_equipment,
+                growth,
+                exp_to_next: exp_to_next.clone(),
             }),
         );
     }
@@ -110,7 +115,7 @@ pub fn extract_characters(rom: &RomImage) -> Result<RecordTable<CharacterDef>, I
     Ok(RecordTable(records))
 }
 
-/// Extracts all non-empty items (`item_001`..`item_241`) with categories, stats, prices, and descriptions.
+/// Extracts all non-empty items (`item_001`..`item_241`) with categories, stats, bonuses, user masks, and descriptions.
 pub fn extract_items(
     rom: &RomImage,
     dict: &SubstringDictionary,
@@ -124,54 +129,62 @@ pub fn extract_items(
             continue;
         }
 
-        let (kind, power, price) = match idx {
-            0x01..=0x5A => (
-                ItemKind::Weapon,
-                u16::from(rom.read_u8(WEAPON_STATS_OFFSET + idx * 5)?),
-                u32::from(rom.read_u16(EQUIP_PRICE_OFFSET + idx * 6 + 1)?),
-            ),
-            0x5B..=0x7B => (
-                ItemKind::Armor,
-                u16::from(rom.read_u8(ARMOR_STATS_OFFSET + (idx - 0x5B) * 3)?),
-                u32::from(rom.read_u16(EQUIP_PRICE_OFFSET + idx * 6 + 1)?),
-            ),
-            0x7C..=0x93 => (
-                ItemKind::Helm,
-                u16::from(rom.read_u8(ARMOR_STATS_OFFSET + (idx - 0x5B) * 3)?),
-                u32::from(rom.read_u16(EQUIP_PRICE_OFFSET + idx * 6 + 1)?),
-            ),
-            0x94..=0xBC => (
-                ItemKind::Accessory,
-                u16::from(rom.read_u8(ACCESSORY_STATS_OFFSET + (idx - 0x94) * 4 + 1)?),
-                u32::from(rom.read_u16(ACCESSORY_PRICE_OFFSET + (idx - 0x94) * 4 + 1)?),
-            ),
-            0xBD..=0xD6 => {
-                let rec = rom.slice(CONSUMABLE_STATS_OFFSET + (idx - 0xBD) * 4, 4)?;
-                let power = u16::from(rec[2]) * u16::from(rec[3]);
-                let price =
-                    u32::from(rom.read_u16(CONSUMABLE_PRICE_OFFSET + (idx - 0xBD) * 3 + 1)?);
-                (ItemKind::Consumable, power, price)
-            }
-            _ => (
-                ItemKind::KeyItem,
-                0,
-                u32::from(rom.read_u16(CONSUMABLE_PRICE_OFFSET + (idx - 0xBD) * 3 + 1)?),
-            ),
+        let description = read_bank_0c_compressed(rom, dict, ITEM_DESC_PTRS_OFFSET + idx * 2)?;
+        let mut item = ItemDef {
+            name,
+            description,
+            ..ItemDef::default()
         };
 
-        let description = read_bank_0c_compressed(rom, dict, ITEM_DESC_PTRS_OFFSET + idx * 2)?;
+        match idx {
+            0x01..=0x5A => {
+                let w = rom.slice(WEAPON_STATS_OFFSET + idx * 5, 5)?;
+                let eqp = rom.slice(EQUIP_PRICE_OFFSET + idx * 6, 6)?;
+                item.kind = ItemKind::Weapon;
+                item.power = u16::from(w[0]);
+                item.crit_rate = w[2];
+                item.price = u32::from(u16::from_le_bytes([eqp[1], eqp[2]]));
+                item.equip_users = decode_equip_users(eqp[3]);
+                apply_stat_bonus(rom, eqp[4], &mut item)?;
+            }
+            0x5B..=0x93 => {
+                let a = rom.slice(ARMOR_STATS_OFFSET + (idx - 0x5B) * 3, 3)?;
+                let eqp = rom.slice(EQUIP_PRICE_OFFSET + idx * 6, 6)?;
+                item.kind = if idx <= 0x7B {
+                    ItemKind::Armor
+                } else {
+                    ItemKind::Helm
+                };
+                item.power = u16::from(a[0]);
+                item.price = u32::from(u16::from_le_bytes([eqp[1], eqp[2]]));
+                item.equip_users = decode_equip_users(eqp[3]);
+                apply_stat_bonus(rom, eqp[4], &mut item)?;
+            }
+            0x94..=0xBC => {
+                let acc = rom.slice(ACCESSORY_STATS_OFFSET + (idx - 0x94) * 4, 4)?;
+                let ap = rom.slice(ACCESSORY_PRICE_OFFSET + (idx - 0x94) * 4, 4)?;
+                item.kind = ItemKind::Accessory;
+                item.price = u32::from(u16::from_le_bytes([ap[1], ap[2]]));
+                item.equip_users = decode_equip_users(ap[3]);
+                if acc[1] == 0x40 {
+                    apply_stat_bonus(rom, acc[2], &mut item)?;
+                }
+            }
+            0xBD..=0xD6 => {
+                let rec = rom.slice(CONSUMABLE_STATS_OFFSET + (idx - 0xBD) * 4, 4)?;
+                item.kind = ItemKind::Consumable;
+                item.price =
+                    u32::from(rom.read_u16(CONSUMABLE_PRICE_OFFSET + (idx - 0xBD) * 3 + 1)?);
+                decode_consumable_effects(rec, &mut item);
+            }
+            _ => {
+                item.kind = ItemKind::KeyItem;
+                item.price =
+                    u32::from(rom.read_u16(CONSUMABLE_PRICE_OFFSET + (idx - 0xBD) * 3 + 1)?);
+            }
+        }
 
-        records.insert(
-            format!("item_{idx:03}"),
-            RecordEntry::Value(ItemDef {
-                name,
-                kind,
-                price,
-                power,
-                description,
-                ..ItemDef::default()
-            }),
-        );
+        records.insert(format!("item_{idx:03}"), RecordEntry::Value(item));
     }
 
     Ok(RecordTable(records))
@@ -194,15 +207,8 @@ pub fn extract_techs(
         };
 
         let ctrl = rom.slice(TECH_CONTROL_OFFSET + idx * 11, 11)?;
-        let eff_idx = usize::from(ctrl[5] & 0x7F);
-        let power = if eff_idx < TECH_EFFECT_COUNT {
-            u16::from(rom.read_u8(TECH_EFFECT_OFFSET + eff_idx * 12 + 9)?)
-        } else {
-            0
-        };
-
         let targeting = rom.slice(TECH_TARGETING_OFFSET + idx * 2, 2)?;
-        let aoe = decode_aoe_geometry(targeting[0], targeting[1]);
+        let decoded = decode_player_tech_effects(rom, ctrl, targeting)?;
 
         let (kind, participants, required_techs, participant_mp_costs, mp_cost) = match idx {
             1..=56 => {
@@ -244,17 +250,20 @@ pub fn extract_techs(
                 name,
                 kind,
                 mp_cost,
-                power,
-                aoe,
+                power: decoded.power,
+                aoe: decoded.aoe,
                 participants,
                 required_techs,
                 participant_mp_costs,
-                element: Element::Physical,
-                inflicts_status: Vec::new(),
-                cures_status: Vec::new(),
+                element: decoded.element,
+                inflicts_status: decoded.inflicts_status,
+                cures_status: decoded.cures_status,
                 description,
-                is_heal: false,
-                targets_allies: false,
+                is_heal: decoded.is_heal,
+                revive: decoded.revive,
+                targets_allies: decoded.targets_allies,
+                is_magic: decoded.is_magic,
+                hit_count: decoded.hit_count,
             }),
         );
     }
@@ -285,6 +294,7 @@ pub fn extract_enemies(rom: &RomImage) -> Result<RecordTable<EnemyDef>, ImportEr
         let drop_item = non_zero_item_id(rewards[4]);
         let charm_item = non_zero_item_id(rewards[5]);
         let elemental_affinities = decode_enemy_affinities(stats);
+        let status_immunities = decode_status_mask(stats[4]);
         let id = format!("enemy_{idx:03}");
 
         records.insert(
@@ -302,13 +312,15 @@ pub fn extract_enemies(rom: &RomImage) -> Result<RecordTable<EnemyDef>, ImportEr
                     magic: u16::from(stats[10]),
                     magic_defense: u16::from(stats[13]),
                 },
+                hit: u16::from(stats[11]),
+                evade: u16::from(stats[12]),
                 exp: u32::from(u16::from_le_bytes([rewards[0], rewards[1]])),
                 gold: u32::from(u16::from_le_bytes([rewards[2], rewards[3]])),
                 tech_points: u16::from(rewards[6]),
                 drop_item,
                 charm_item,
                 elemental_affinities,
-                status_immunities: Vec::new(),
+                status_immunities,
                 ai_script: None,
                 multipart_group: None,
                 multipart_role: MultipartRole::Standard,
@@ -372,14 +384,353 @@ fn non_zero_item_id(id: u8) -> Option<String> {
     (id != 0).then(|| format!("item_{id:03}"))
 }
 
+/// Decodes a Bank `$0C` elemental resistance divisor (`4 / r` scaling, bit 7 = absorb, `0` = immune).
 pub(crate) fn decode_element_affinity(raw: u8) -> ElementAffinity {
     match raw {
-        0xFF => ElementAffinity::Immune,
+        0x00 | 0xFF => ElementAffinity::Immune,
         r if (r & 0x80) != 0 => ElementAffinity::Absorb,
-        1..=0x0F => ElementAffinity::Weak,
-        0x20..=0x7F => ElementAffinity::Resist,
-        _ => ElementAffinity::Normal,
+        1..=3 => ElementAffinity::Weak,
+        4 => ElementAffinity::Normal,
+        _ => ElementAffinity::Resist,
     }
+}
+
+/// Decodes Bank `$0C` tech control element flags (`ctrl[3]` high nibble).
+pub(crate) const fn decode_element_flags(flags: u8) -> Element {
+    if (flags & 0x80) != 0 {
+        Element::Lightning
+    } else if (flags & 0x40) != 0 {
+        Element::Shadow
+    } else if (flags & 0x20) != 0 {
+        Element::Water
+    } else if (flags & 0x10) != 0 {
+        Element::Fire
+    } else {
+        Element::Physical
+    }
+}
+
+/// Decodes Bank `$0C` 8-bit negative status ailment mask shared by enemy immunities and tech effects.
+pub(crate) fn decode_status_mask(mask: u8) -> Vec<StatusEffect> {
+    const STATUS_BITS: [(u8, StatusEffect); 7] = [
+        (0x01, StatusEffect::Blind),
+        (0x02, StatusEffect::Sleep),
+        (0x04, StatusEffect::Chaos),
+        (0x08, StatusEffect::Lock),
+        (0x20, StatusEffect::Slow),
+        (0x40, StatusEffect::Poison),
+        (0x80, StatusEffect::Stop),
+    ];
+    STATUS_BITS
+        .into_iter()
+        .filter_map(|(bit, status)| ((mask & bit) != 0).then_some(status))
+        .collect()
+}
+
+fn all_negative_statuses() -> Vec<StatusEffect> {
+    decode_status_mask(0xFF)
+}
+
+fn push_unique<T: PartialEq>(list: &mut Vec<T>, value: T) {
+    if !list.contains(&value) {
+        list.push(value);
+    }
+}
+
+fn extract_exp_table(rom: &RomImage) -> Result<Vec<u16>, ImportError> {
+    let mut table = Vec::with_capacity(EXP_TABLE_LEN);
+    for idx in 0..EXP_TABLE_LEN {
+        table.push(rom.read_u16(EXP_TABLE_OFFSET + idx * 2)?);
+    }
+    while table.last() == Some(&0) {
+        table.pop();
+    }
+    Ok(table)
+}
+
+fn decode_growth_tiers(raw: &[u8]) -> Vec<LevelGrowthTier> {
+    let mut tiers = Vec::new();
+    for &[max_level, gain] in raw.as_chunks::<2>().0 {
+        if max_level == 0 || max_level == 0xFF || gain == 0 {
+            break;
+        }
+        tiers.push(LevelGrowthTier { max_level, gain });
+        if max_level >= 99 {
+            break;
+        }
+    }
+    tiers
+}
+
+fn extract_character_growth(
+    rom: &RomImage,
+    pc: usize,
+) -> Result<Option<CharacterGrowth>, ImportError> {
+    let hp_tiers = decode_growth_tiers(rom.slice(CHAR_HP_GROWTH_OFFSET + pc * 8, 8)?);
+    let mp_tiers = decode_growth_tiers(rom.slice(CHAR_MP_GROWTH_OFFSET + pc * 8, 8)?);
+    let rates = rom.slice(CHAR_STAT_GROWTH_OFFSET + pc * 7, 7)?;
+    if hp_tiers.is_empty() && mp_tiers.is_empty() && rates.iter().all(|&r| r == 0) {
+        return Ok(None);
+    }
+    Ok(Some(CharacterGrowth {
+        hp_tiers,
+        mp_tiers,
+        power_rate: rates[0],
+        defense_rate: rates[1],
+        speed_rate: rates[2],
+        hit_rate: rates[3],
+        evade_rate: rates[4],
+        magic_rate: rates[5],
+        magic_defense_rate: rates[6],
+    }))
+}
+
+/// Decodes a character's 8 single-tech slots from Bank `$0C` per-slot TP deltas into
+/// `starting_techs` and monotonically cumulative `learnable_techs`.
+fn extract_character_tech_tree(
+    rom: &RomImage,
+    pc: usize,
+) -> Result<(Vec<String>, Vec<TechLearnEntry>), ImportError> {
+    let mut raw_tp = [0u16; 8];
+    for (slot, dst) in raw_tp.iter_mut().enumerate() {
+        *dst = rom.read_u16(TECH_TP_OFFSET + (pc * 8 + slot) * 2)?;
+    }
+    let last_nonzero_slot = raw_tp.iter().rposition(|&tp| tp > 0);
+    let mut starting_techs = vec![format!("tech_{:03}", pc * 8 + 1)];
+    let mut learnable_techs = Vec::new();
+    let mut cumulative_tp = 0u16;
+    let mut seen_nonzero_after_start = raw_tp[0] > 0;
+
+    for (slot, &tp) in raw_tp.iter().enumerate().skip(1) {
+        let has_later_nonzero = last_nonzero_slot.is_some_and(|last| last > slot);
+        let tech_id = format!("tech_{:03}", pc * 8 + slot + 1);
+        if tp > 0 {
+            seen_nonzero_after_start = true;
+            cumulative_tp = cumulative_tp.saturating_add(tp);
+            learnable_techs.push(TechLearnEntry {
+                tech_id,
+                tp_required: cumulative_tp,
+            });
+        } else if has_later_nonzero {
+            if !seen_nonzero_after_start {
+                starting_techs.push(tech_id);
+            } else {
+                learnable_techs.push(TechLearnEntry {
+                    tech_id,
+                    tp_required: cumulative_tp.max(1),
+                });
+            }
+        }
+    }
+    Ok((starting_techs, learnable_techs))
+}
+
+fn decode_equip_users(mask: u8) -> Vec<String> {
+    let pcs = bits_to_pc_indices(mask);
+    if pcs.is_empty() || pcs.len() == CHAR_COUNT {
+        Vec::new()
+    } else {
+        pcs.into_iter().map(|pc| format!("pc_{pc}")).collect()
+    }
+}
+
+fn apply_stat_bonus(rom: &RomImage, bonus_idx: u8, item: &mut ItemDef) -> Result<(), ImportError> {
+    let idx = usize::from(bonus_idx);
+    if idx == 0 || idx >= STAT_BONUS_COUNT {
+        return Ok(());
+    }
+    let pair = rom.slice(STAT_BONUS_TABLE_OFFSET + idx * 2, 2)?;
+    let mask = pair[0];
+    let bonus = i16::from(pair[1]);
+    if bonus == 0 {
+        return Ok(());
+    }
+    if (mask & 0x80) != 0 {
+        item.power_bonus = item.power_bonus.saturating_add(bonus);
+    }
+    if (mask & 0x40) != 0 {
+        item.speed_bonus = item.speed_bonus.saturating_add(bonus);
+    }
+    if (mask & 0x20) != 0 {
+        item.defense_bonus = item.defense_bonus.saturating_add(bonus);
+    }
+    if (mask & 0x10) != 0 {
+        item.hit_bonus = item.hit_bonus.saturating_add(bonus);
+    }
+    if (mask & 0x08) != 0 {
+        item.evade_bonus = item.evade_bonus.saturating_add(bonus);
+    }
+    if (mask & 0x04) != 0 {
+        item.magic_bonus = item.magic_bonus.saturating_add(bonus);
+    }
+    if (mask & 0x02) != 0 {
+        item.magic_defense_bonus = item.magic_defense_bonus.saturating_add(bonus);
+    }
+    Ok(())
+}
+
+fn decode_consumable_effects(rec: &[u8], item: &mut ItemDef) {
+    match rec[0] {
+        0x80 | 0x08 => {
+            item.targets_all_allies = rec[0] == 0x08;
+            let is_full = (rec[2] & 0x0F) == 0x0F && rec[3] == 0;
+            let amount = u16::from(rec[2]).saturating_mul(u16::from(rec[3]));
+            if (rec[1] & 0x80) != 0 {
+                item.power = if is_full { 999 } else { amount };
+            }
+            if (rec[1] & 0x40) != 0 {
+                item.mp_restore = if is_full { 99 } else { amount };
+            }
+        }
+        0x10 => {
+            item.targets_all_allies = true;
+            item.power = 999;
+            item.mp_restore = 99;
+        }
+        0x04 => {
+            if (rec[1] & 0x80) != 0 {
+                item.revive = true;
+                item.power = 50;
+            } else {
+                item.cures_status = all_negative_statuses();
+            }
+        }
+        0x40 if rec[1] == 0x04 => {
+            if (rec[2] & 0x04) != 0 {
+                push_unique(&mut item.grants_status, StatusEffect::Protect);
+            }
+            if (rec[2] & 0x40) != 0 {
+                push_unique(&mut item.grants_status, StatusEffect::Barrier);
+            }
+        }
+        _ => {}
+    }
+}
+
+struct DecodedPlayerTech {
+    power: u16,
+    aoe: AoeGeometry,
+    element: Element,
+    inflicts_status: Vec<StatusEffect>,
+    cures_status: Vec<StatusEffect>,
+    is_heal: bool,
+    revive: bool,
+    targets_allies: bool,
+    is_magic: bool,
+    hit_count: u8,
+}
+
+fn decode_player_tech_effects(
+    rom: &RomImage,
+    ctrl: &[u8],
+    targeting: &[u8],
+) -> Result<DecodedPlayerTech, ImportError> {
+    let element = decode_element_flags(ctrl[3]);
+    let mut is_magic = (ctrl[3] & 0x02) != 0 && (ctrl[3] & 0x04) == 0;
+    let aoe = decode_aoe_geometry(targeting[0], targeting[1]);
+    let mut targets_allies = matches!(targeting[0], 0x01 | 0x03 | 0x80 | 0x81);
+    let mut revive = targeting[0] == 0x03;
+    let mut is_heal = revive;
+    let mut power = 0u16;
+    let mut hit_count = 1u8;
+    let mut inflicts_status = Vec::new();
+    let mut cures_status = Vec::new();
+    let mut saw_active_effect = false;
+
+    for &slot_byte in &ctrl[5..8] {
+        if (slot_byte & 0x80) != 0 {
+            continue;
+        }
+        let eff_idx = usize::from(slot_byte);
+        if eff_idx == 0 || eff_idx >= TECH_EFFECT_COUNT {
+            continue;
+        }
+        saw_active_effect = true;
+        let eff = rom.slice(TECH_EFFECT_OFFSET + eff_idx * 12, 12)?;
+        match eff[0] {
+            0x00 if eff[1] > 0 => {
+                is_heal = true;
+                targets_allies = true;
+                power = power.saturating_add(u16::from(eff[1]).saturating_mul(8));
+            }
+            0x01 => {
+                is_heal = true;
+                targets_allies = true;
+                if (eff[1] & 0x80) != 0 {
+                    revive = true;
+                }
+                if (eff[1] & 0x40) != 0 {
+                    for status in all_negative_statuses() {
+                        push_unique(&mut cures_status, status);
+                    }
+                }
+                let code = eff[1] & 0x3F;
+                let heal_pow = if code == 0x0F {
+                    999
+                } else {
+                    u16::from(code).saturating_mul(8)
+                };
+                power = power.max(heal_pow);
+            }
+            0x02 => match eff[1] {
+                0x01 => {
+                    for status in decode_status_mask(eff[2]) {
+                        push_unique(&mut inflicts_status, status);
+                    }
+                }
+                0x03 if (eff[2] & 0x80) != 0 => {
+                    targets_allies = true;
+                    push_unique(&mut inflicts_status, StatusEffect::Haste);
+                }
+                0x04 => {
+                    targets_allies = true;
+                    if (eff[2] & 0x04) != 0 {
+                        push_unique(&mut inflicts_status, StatusEffect::Protect);
+                    }
+                    if (eff[2] & 0x40) != 0 {
+                        push_unique(&mut inflicts_status, StatusEffect::Barrier);
+                    }
+                }
+                0x05 => {
+                    targets_allies = true;
+                    push_unique(&mut inflicts_status, StatusEffect::Protect);
+                    push_unique(&mut inflicts_status, StatusEffect::Barrier);
+                }
+                _ => {}
+            },
+            0x03 => {
+                power = power.saturating_add(u16::from(eff[9]));
+                if eff[6] == 0x3C && (ctrl[3] & 0x04) == 0 {
+                    is_magic = true;
+                }
+            }
+            0x08 => {
+                hit_count = hit_count.max(eff[1].max(1));
+                power = power.saturating_add(u16::from(eff[9]));
+            }
+            0x06 => {}
+            _ => {
+                power = power.saturating_add(u16::from(eff[9]));
+            }
+        }
+    }
+
+    if targeting[0] == 0x00 && saw_active_effect && (is_heal || !inflicts_status.is_empty()) {
+        targets_allies = true;
+    }
+
+    Ok(DecodedPlayerTech {
+        power,
+        aoe,
+        element,
+        inflicts_status,
+        cures_status,
+        is_heal,
+        revive,
+        targets_allies,
+        is_magic,
+        hit_count,
+    })
 }
 
 fn decode_enemy_affinities(stats: &[u8]) -> BTreeMap<Element, ElementAffinity> {
@@ -402,7 +753,7 @@ fn decode_enemy_affinities(stats: &[u8]) -> BTreeMap<Element, ElementAffinity> {
 fn decode_aoe_geometry(shape: u8, radius: u8) -> AoeGeometry {
     let px = u16::from(radius.max(1)) * 16;
     match shape {
-        0x08 => AoeGeometry::AllScreen,
+        0x01 | 0x08 | 0x81 => AoeGeometry::AllScreen,
         0x0B | 0x0C | 0x11 | 0x1B => AoeGeometry::Line { width_px: px },
         0x12 => AoeGeometry::CasterRing { radius_px: px },
         0x0D | 0x0F | 0x13 => AoeGeometry::Circle { radius_px: px },
@@ -472,7 +823,7 @@ mod tests {
     fn build_synthetic_tables_rom() -> RomImage {
         let mut bytes = vec![0u8; HIROM_4MB_SIZE];
 
-        // Character 0 stats & name.
+        // Character 0 stats, hit/evade, growth, EXP curve & name.
         let pc0 = CHAR_STATS_OFFSET;
         bytes[pc0 + 3..pc0 + 5].copy_from_slice(&70u16.to_le_bytes());
         bytes[pc0 + 7..pc0 + 9].copy_from_slice(&8u16.to_le_bytes());
@@ -480,14 +831,29 @@ mod tests {
         bytes[pc0 + 12] = 8;
         bytes[pc0 + 13] = 12;
         bytes[pc0 + 14] = 5;
+        bytes[pc0 + 15] = 8;
+        bytes[pc0 + 16] = 8;
         bytes[pc0 + 17] = 2;
         bytes[pc0 + 18] = 1;
         bytes[pc0 + 39] = 0x7C;
         bytes[pc0 + 40] = 0x5B;
         bytes[pc0 + 41] = 0x01;
         write_fixed(&mut bytes, CHAR_NAMES_OFFSET, 6, "Hero", None);
+        bytes[CHAR_HP_GROWTH_OFFSET..CHAR_HP_GROWTH_OFFSET + 4].copy_from_slice(&[10, 13, 99, 21]);
+        bytes[CHAR_MP_GROWTH_OFFSET..CHAR_MP_GROWTH_OFFSET + 4].copy_from_slice(&[34, 2, 99, 1]);
+        bytes[CHAR_STAT_GROWTH_OFFSET..CHAR_STAT_GROWTH_OFFSET + 7]
+            .copy_from_slice(&[133, 128, 0, 100, 100, 50, 50]);
+        bytes[EXP_TABLE_OFFSET..EXP_TABLE_OFFSET + 2].copy_from_slice(&20u16.to_le_bytes());
+        bytes[EXP_TABLE_OFFSET + 2..EXP_TABLE_OFFSET + 4].copy_from_slice(&40u16.to_le_bytes());
 
-        // Item 1 (Weapon), 0x5B (Armor), 0xBD (Consumable).
+        // Stat bonus table entries: idx 1 = Speed +1, idx 5 = Magic +2, idx 19 = Power +10 & Def +10.
+        bytes[STAT_BONUS_TABLE_OFFSET + 2..STAT_BONUS_TABLE_OFFSET + 4].copy_from_slice(&[0x40, 1]);
+        bytes[STAT_BONUS_TABLE_OFFSET + 10..STAT_BONUS_TABLE_OFFSET + 12]
+            .copy_from_slice(&[0x04, 2]);
+        bytes[STAT_BONUS_TABLE_OFFSET + 38..STAT_BONUS_TABLE_OFFSET + 40]
+            .copy_from_slice(&[0xA0, 10]);
+
+        // Item 1 (Weapon), 0x5B (Armor), 0x94 (Accessory), 0xBD (Potion), 0xC6 (Cure), 0xC7 (Revive), 0xC8 (Party Elixir).
         write_fixed(
             &mut bytes,
             ITEM_NAMES_OFFSET + 11,
@@ -496,8 +862,11 @@ mod tests {
             Some(0x20),
         );
         bytes[WEAPON_STATS_OFFSET + 5] = 3;
+        bytes[WEAPON_STATS_OFFSET + 5 + 2] = 10; // crit rate 10%
         bytes[EQUIP_PRICE_OFFSET + 6 + 1..EQUIP_PRICE_OFFSET + 6 + 3]
             .copy_from_slice(&100u16.to_le_bytes());
+        bytes[EQUIP_PRICE_OFFSET + 6 + 3] = 0x80; // pc_0 only
+        bytes[EQUIP_PRICE_OFFSET + 6 + 4] = 5; // Magic +2
         bytes[ITEM_DESC_PTRS_OFFSET + 2..ITEM_DESC_PTRS_OFFSET + 4]
             .copy_from_slice(&0x3100u16.to_le_bytes());
         let d0 = encode_ascii("Light blade");
@@ -514,6 +883,20 @@ mod tests {
         bytes[ARMOR_STATS_OFFSET] = 5;
         bytes[EQUIP_PRICE_OFFSET + 0x5B * 6 + 1..EQUIP_PRICE_OFFSET + 0x5B * 6 + 3]
             .copy_from_slice(&80u16.to_le_bytes());
+        bytes[EQUIP_PRICE_OFFSET + 0x5B * 6 + 3] = 0xFE; // all 7 PCs -> unrestricted
+
+        write_fixed(
+            &mut bytes,
+            ITEM_NAMES_OFFSET + 0x94 * 11,
+            11,
+            "Power Crest",
+            Some(0x2A),
+        );
+        bytes[ACCESSORY_STATS_OFFSET..ACCESSORY_STATS_OFFSET + 4]
+            .copy_from_slice(&[0x00, 0x40, 19, 0x00]); // Power +10, Defense +10
+        bytes[ACCESSORY_PRICE_OFFSET + 1..ACCESSORY_PRICE_OFFSET + 3]
+            .copy_from_slice(&500u16.to_le_bytes());
+        bytes[ACCESSORY_PRICE_OFFSET + 3] = 0xFE;
 
         write_fixed(
             &mut bytes,
@@ -523,23 +906,111 @@ mod tests {
             Some(0xFF),
         );
         bytes[CONSUMABLE_STATS_OFFSET..CONSUMABLE_STATS_OFFSET + 4]
-            .copy_from_slice(&[128, 128, 1, 50]);
+            .copy_from_slice(&[0x80, 0x80, 1, 50]);
         bytes[CONSUMABLE_PRICE_OFFSET + 1..CONSUMABLE_PRICE_OFFSET + 3]
             .copy_from_slice(&10u16.to_le_bytes());
 
-        // Single tech 1 (pc_0), single tech 9 (pc_1), dual tech 57 (pc_0+pc_1), triple tech 102 & 112 (sentinel).
+        write_fixed(
+            &mut bytes,
+            ITEM_NAMES_OFFSET + 0xC6 * 11,
+            11,
+            "Panacea",
+            Some(0xFF),
+        );
+        bytes[CONSUMABLE_STATS_OFFSET + (0xC6 - 0xBD) * 4
+            ..CONSUMABLE_STATS_OFFSET + (0xC6 - 0xBD) * 4 + 4]
+            .copy_from_slice(&[0x04, 0x00, 0x00, 0x00]);
+
+        write_fixed(
+            &mut bytes,
+            ITEM_NAMES_OFFSET + 0xC7 * 11,
+            11,
+            "Revive Herb",
+            Some(0xFF),
+        );
+        bytes[CONSUMABLE_STATS_OFFSET + (0xC7 - 0xBD) * 4
+            ..CONSUMABLE_STATS_OFFSET + (0xC7 - 0xBD) * 4 + 4]
+            .copy_from_slice(&[0x04, 0x80, 0x01, 0xF2]);
+
+        write_fixed(
+            &mut bytes,
+            ITEM_NAMES_OFFSET + 0xC8 * 11,
+            11,
+            "Party Elixir",
+            Some(0xFF),
+        );
+        bytes[CONSUMABLE_STATS_OFFSET + (0xC8 - 0xBD) * 4
+            ..CONSUMABLE_STATS_OFFSET + (0xC8 - 0xBD) * 4 + 4]
+            .copy_from_slice(&[0x08, 0xC2, 0x0F, 0x00]);
+
+        // Single tech 1 (pc_0 physical spin), tech 2 (Lightning magic), tech 6 (Revive), tech 7 (4-hit physical),
+        // tech 9 (pc_1 heal), dual tech 57 (pc_0+pc_1 multi-slot), triple tech 102 & 112 (sentinel).
         write_fixed(&mut bytes, TECH_NAMES_OFFSET + 11, 11, "Spin", Some(0x2F));
         bytes[TECH_MP_OFFSET + 1] = 2;
+        bytes[TECH_CONTROL_OFFSET + 11 + 3] = 0x04; // Physical
         bytes[TECH_CONTROL_OFFSET + 11 + 5] = 1;
+        bytes[TECH_CONTROL_OFFSET + 11 + 6] = 0x80;
+        bytes[TECH_CONTROL_OFFSET + 11 + 7] = 0x80;
+        bytes[TECH_EFFECT_OFFSET + 12] = 0x03;
+        bytes[TECH_EFFECT_OFFSET + 12 + 6] = 0x3E;
         bytes[TECH_EFFECT_OFFSET + 12 + 9] = 12;
         bytes[TECH_TARGETING_OFFSET + 2] = 0x12; // CasterRing
         bytes[TECH_TARGETING_OFFSET + 3] = 3;
 
+        // Tech 2: Lightning magic single tech.
+        write_fixed(&mut bytes, TECH_NAMES_OFFSET + 22, 11, "Bolt", Some(0x2F));
+        bytes[TECH_MP_OFFSET + 2] = 2;
+        bytes[TECH_CONTROL_OFFSET + 22 + 3] = 0x82; // Lightning + Magic
+        bytes[TECH_CONTROL_OFFSET + 22 + 5] = 2;
+        bytes[TECH_CONTROL_OFFSET + 22 + 6] = 0x80;
+        bytes[TECH_CONTROL_OFFSET + 22 + 7] = 0x80;
+        bytes[TECH_EFFECT_OFFSET + 24] = 0x03;
+        bytes[TECH_EFFECT_OFFSET + 24 + 6] = 0x3C;
+        bytes[TECH_EFFECT_OFFSET + 24 + 9] = 14;
+        bytes[TECH_TARGETING_OFFSET + 4] = 0x07;
+
+        // Tech 6: Revive + cure all statuses.
+        write_fixed(&mut bytes, TECH_NAMES_OFFSET + 66, 11, "Raise", Some(0x2F));
+        bytes[TECH_MP_OFFSET + 6] = 10;
+        bytes[TECH_CONTROL_OFFSET + 66 + 5] = 6;
+        bytes[TECH_CONTROL_OFFSET + 66 + 6] = 0x80;
+        bytes[TECH_CONTROL_OFFSET + 66 + 7] = 0x80;
+        bytes[TECH_EFFECT_OFFSET + 6 * 12] = 0x01;
+        bytes[TECH_EFFECT_OFFSET + 6 * 12 + 1] = 0xCA;
+        bytes[TECH_TARGETING_OFFSET + 12] = 0x03;
+
+        // Tech 7: 4-hit physical flurry.
+        write_fixed(&mut bytes, TECH_NAMES_OFFSET + 77, 11, "Flurry", Some(0x2F));
+        bytes[TECH_MP_OFFSET + 7] = 12;
+        bytes[TECH_CONTROL_OFFSET + 77 + 3] = 0x04;
+        bytes[TECH_CONTROL_OFFSET + 77 + 5] = 7;
+        bytes[TECH_CONTROL_OFFSET + 77 + 6] = 0x80;
+        bytes[TECH_CONTROL_OFFSET + 77 + 7] = 0x80;
+        bytes[TECH_EFFECT_OFFSET + 7 * 12] = 0x08;
+        bytes[TECH_EFFECT_OFFSET + 7 * 12 + 1] = 4;
+        bytes[TECH_EFFECT_OFFSET + 7 * 12 + 9] = 29;
+        bytes[TECH_TARGETING_OFFSET + 14] = 0x07;
+
+        // Tech 9: pc_1 single ally heal.
         bytes[TECH_MP_OFFSET + 9] = 3; // pc_1 slot 1
+        bytes[TECH_CONTROL_OFFSET + 9 * 11 + 5] = 9;
+        bytes[TECH_CONTROL_OFFSET + 9 * 11 + 6] = 0x80;
+        bytes[TECH_CONTROL_OFFSET + 9 * 11 + 7] = 0x80;
+        bytes[TECH_EFFECT_OFFSET + 9 * 12] = 0x00;
+        bytes[TECH_EFFECT_OFFSET + 9 * 12 + 1] = 5;
+        bytes[TECH_TARGETING_OFFSET + 18] = 0x80;
+
+        // pc_0 TP deltas: slot 0 = 5, slot 1 = 10, slot 2 = 0 (mid-tree awakened), slot 3 = 45.
+        bytes[TECH_TP_OFFSET..TECH_TP_OFFSET + 2].copy_from_slice(&5u16.to_le_bytes());
         bytes[TECH_TP_OFFSET + 2..TECH_TP_OFFSET + 4].copy_from_slice(&10u16.to_le_bytes());
-        bytes[TECH_TP_OFFSET + 4..TECH_TP_OFFSET + 6].copy_from_slice(&45u16.to_le_bytes());
+        bytes[TECH_TP_OFFSET + 4..TECH_TP_OFFSET + 6].copy_from_slice(&0u16.to_le_bytes());
+        bytes[TECH_TP_OFFSET + 6..TECH_TP_OFFSET + 8].copy_from_slice(&45u16.to_le_bytes());
+        // pc_3 TP deltas: slots 0..1 = 0 (innate starting techs), slot 2 = 5.
+        bytes[TECH_TP_OFFSET + (3 * 8 + 2) * 2..TECH_TP_OFFSET + (3 * 8 + 2) * 2 + 2]
+            .copy_from_slice(&5u16.to_le_bytes());
 
         // Dual tech 57 -> group 0 (mask 0xC0 = pc_0 + pc_1), slots [1, 1, 255] => mp = 2 + 3 = 5.
+        // Uses two active effect slots [1, 2, 0x80] -> summed power = 12 + 14 = 26.
         write_fixed(
             &mut bytes,
             TECH_NAMES_OFFSET + 57 * 11,
@@ -547,6 +1018,10 @@ mod tests {
             "AuraSpin",
             Some(0x2F),
         );
+        bytes[TECH_CONTROL_OFFSET + 57 * 11 + 3] = 0x82;
+        bytes[TECH_CONTROL_OFFSET + 57 * 11 + 5] = 1;
+        bytes[TECH_CONTROL_OFFSET + 57 * 11 + 6] = 2;
+        bytes[TECH_CONTROL_OFFSET + 57 * 11 + 7] = 0x80;
         bytes[TECH_MENU_GROUPS_OFFSET + 7] = 0xC0;
         bytes[TECH_COMBO_REQS_OFFSET..TECH_COMBO_REQS_OFFSET + 3].copy_from_slice(&[1, 1, 255]);
         bytes[TECH_TARGETING_OFFSET + 57 * 2] = 0x08; // AllScreen
@@ -562,17 +1037,20 @@ mod tests {
         bytes[TECH_COMBO_REQS_OFFSET + (112 - 57) * 3..TECH_COMBO_REQS_OFFSET + (112 - 57) * 3 + 3]
             .copy_from_slice(&[0xFF, 0xFF, 0xFF]);
 
-        // Enemy 0.
+        // Enemy 0 (Weak Lightning = 0x02, Immune Shadow = 0x00, Resist Water = 0x08, Absorb Fire = 0x84).
         write_fixed(&mut bytes, ENEMY_NAMES_OFFSET, 11, "Slime", None);
         bytes[ENEMY_STATS_OFFSET..ENEMY_STATS_OFFSET + 2].copy_from_slice(&120u16.to_le_bytes());
         bytes[ENEMY_STATS_OFFSET + 2] = 3;
+        bytes[ENEMY_STATS_OFFSET + 4] = 0x42; // Sleep + Poison immune
         bytes[ENEMY_STATS_OFFSET + 9] = 10;
         bytes[ENEMY_STATS_OFFSET + 10] = 4;
+        bytes[ENEMY_STATS_OFFSET + 11] = 24;
+        bytes[ENEMY_STATS_OFFSET + 12] = 9;
         bytes[ENEMY_STATS_OFFSET + 13] = 6;
         bytes[ENEMY_STATS_OFFSET + 14] = 11;
         bytes[ENEMY_STATS_OFFSET + 15] = 8;
         bytes[ENEMY_STATS_OFFSET + 16..ENEMY_STATS_OFFSET + 20]
-            .copy_from_slice(&[0x05, 0xFF, 0x28, 0x80]);
+            .copy_from_slice(&[0x02, 0x00, 0x08, 0x84]);
         bytes[ENEMY_REWARDS_OFFSET..ENEMY_REWARDS_OFFSET + 2].copy_from_slice(&25u16.to_le_bytes());
         bytes[ENEMY_REWARDS_OFFSET + 2..ENEMY_REWARDS_OFFSET + 4]
             .copy_from_slice(&40u16.to_le_bytes());
@@ -600,6 +1078,25 @@ mod tests {
         assert_eq!(pc0.name, "Hero");
         assert_eq!(pc0.level, 1);
         assert_eq!(pc0.base_stats.hp, 70);
+        assert_eq!(pc0.hit, 8);
+        assert_eq!(pc0.evade, 8);
+        assert_eq!(pc0.exp_to_next, vec![20, 40]);
+        let growth = pc0.growth.as_ref().expect("pc_0 growth");
+        assert_eq!(
+            growth.hp_tiers,
+            vec![
+                LevelGrowthTier {
+                    max_level: 10,
+                    gain: 13,
+                },
+                LevelGrowthTier {
+                    max_level: 99,
+                    gain: 21,
+                },
+            ]
+        );
+        assert_eq!(growth.power_rate, 133);
+        assert_eq!(growth.magic_rate, 50);
         assert_eq!(
             pc0.starting_equipment,
             vec!["item_124", "item_091", "item_001"]
@@ -613,21 +1110,52 @@ mod tests {
                 },
                 TechLearnEntry {
                     tech_id: "tech_003".to_string(),
-                    tp_required: 45,
+                    tp_required: 10,
+                },
+                TechLearnEntry {
+                    tech_id: "tech_004".to_string(),
+                    tp_required: 55,
                 },
             ]
         );
+        let RecordEntry::Value(pc3) = &chars.0["pc_3"] else {
+            panic!("expected pc_3");
+        };
+        assert_eq!(pc3.starting_techs, vec!["tech_025", "tech_026"]);
+        assert_eq!(
+            pc3.learnable_techs,
+            vec![TechLearnEntry {
+                tech_id: "tech_027".to_string(),
+                tp_required: 5,
+            }]
+        );
 
         let items = extract_items(&rom, &dict).expect("items");
-        assert_eq!(items.0.len(), 3);
+        assert_eq!(items.0.len(), 7);
         let RecordEntry::Value(weapon) = &items.0["item_001"] else {
             panic!("expected item_001");
         };
         assert_eq!(weapon.name, "Wood Blade");
         assert_eq!(weapon.kind, ItemKind::Weapon);
         assert_eq!(weapon.power, 3);
+        assert_eq!(weapon.crit_rate, 10);
+        assert_eq!(weapon.magic_bonus, 2);
+        assert_eq!(weapon.equip_users, vec!["pc_0"]);
         assert_eq!(weapon.price, 100);
         assert_eq!(weapon.description, "Light blade");
+
+        let RecordEntry::Value(armor) = &items.0["item_091"] else {
+            panic!("expected item_091");
+        };
+        assert!(armor.equip_users.is_empty());
+
+        let RecordEntry::Value(acc) = &items.0["item_148"] else {
+            panic!("expected item_148");
+        };
+        assert_eq!(acc.kind, ItemKind::Accessory);
+        assert_eq!(acc.power, 0);
+        assert_eq!(acc.power_bonus, 10);
+        assert_eq!(acc.defense_bonus, 10);
 
         let RecordEntry::Value(potion) = &items.0["item_189"] else {
             panic!("expected item_189");
@@ -635,6 +1163,25 @@ mod tests {
         assert_eq!(potion.kind, ItemKind::Consumable);
         assert_eq!(potion.power, 50);
         assert_eq!(potion.price, 10);
+        assert!(!potion.targets_all_allies);
+
+        let RecordEntry::Value(panacea) = &items.0["item_198"] else {
+            panic!("expected item_198");
+        };
+        assert_eq!(panacea.cures_status.len(), 7);
+
+        let RecordEntry::Value(revive_herb) = &items.0["item_199"] else {
+            panic!("expected item_199");
+        };
+        assert!(revive_herb.revive);
+        assert_eq!(revive_herb.power, 50);
+
+        let RecordEntry::Value(party_elixir) = &items.0["item_200"] else {
+            panic!("expected item_200");
+        };
+        assert!(party_elixir.targets_all_allies);
+        assert_eq!(party_elixir.power, 999);
+        assert_eq!(party_elixir.mp_restore, 99);
 
         let techs = extract_techs(&rom, &dict).expect("techs");
         assert_eq!(techs.0.len(), 116);
@@ -645,7 +1192,39 @@ mod tests {
         assert_eq!(t1.kind, TechKind::Single);
         assert_eq!(t1.mp_cost, 2);
         assert_eq!(t1.power, 12);
+        assert_eq!(t1.element, Element::Physical);
+        assert!(!t1.is_magic);
+        assert_eq!(t1.hit_count, 1);
         assert_eq!(t1.aoe, AoeGeometry::CasterRing { radius_px: 48 });
+
+        let RecordEntry::Value(t2) = &techs.0["tech_002"] else {
+            panic!("expected tech_002");
+        };
+        assert_eq!(t2.element, Element::Lightning);
+        assert!(t2.is_magic);
+        assert_eq!(t2.power, 14);
+
+        let RecordEntry::Value(t6) = &techs.0["tech_006"] else {
+            panic!("expected tech_006");
+        };
+        assert!(t6.revive);
+        assert!(t6.is_heal);
+        assert!(t6.targets_allies);
+        assert_eq!(t6.power, 80);
+        assert_eq!(t6.cures_status.len(), 7);
+
+        let RecordEntry::Value(t7) = &techs.0["tech_007"] else {
+            panic!("expected tech_007");
+        };
+        assert_eq!(t7.hit_count, 4);
+        assert_eq!(t7.power, 29);
+
+        let RecordEntry::Value(t9) = &techs.0["tech_009"] else {
+            panic!("expected tech_009");
+        };
+        assert!(t9.is_heal);
+        assert!(t9.targets_allies);
+        assert_eq!(t9.power, 40);
 
         let RecordEntry::Value(t57) = &techs.0["tech_057"] else {
             panic!("expected tech_057");
@@ -653,6 +1232,9 @@ mod tests {
         assert_eq!(t57.kind, TechKind::Dual);
         assert_eq!(t57.participants, vec!["pc_0", "pc_1"]);
         assert_eq!(t57.mp_cost, 5);
+        assert_eq!(t57.power, 26);
+        assert_eq!(t57.element, Element::Lightning);
+        assert!(t57.is_magic);
         assert_eq!(t57.aoe, AoeGeometry::AllScreen);
 
         let RecordEntry::Value(t102) = &techs.0["tech_102"] else {
@@ -675,11 +1257,17 @@ mod tests {
         assert_eq!(slime.name, "Slime");
         assert_eq!(slime.level, 3);
         assert_eq!(slime.stats.hp, 120);
+        assert_eq!(slime.hit, 24);
+        assert_eq!(slime.evade, 9);
         assert_eq!(slime.exp, 25);
         assert_eq!(slime.gold, 40);
         assert_eq!(slime.tech_points, 2);
         assert_eq!(slime.drop_item.as_deref(), Some("item_189"));
         assert_eq!(slime.charm_item.as_deref(), Some("item_001"));
+        assert_eq!(
+            slime.status_immunities,
+            vec![StatusEffect::Sleep, StatusEffect::Poison]
+        );
         assert_eq!(
             slime.elemental_affinities.get(&Element::Lightning).copied(),
             Some(ElementAffinity::Weak)
@@ -696,6 +1284,7 @@ mod tests {
             slime.elemental_affinities.get(&Element::Fire).copied(),
             Some(ElementAffinity::Absorb)
         );
+        assert_eq!(decode_element_affinity(0x04), ElementAffinity::Normal);
 
         let shops = extract_shops(&rom).expect("shops");
         assert_eq!(shops.0.len(), 1);

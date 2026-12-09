@@ -314,7 +314,10 @@ fn scaffold_total_conversion(
             required_techs: Vec::new(),
             element: pendulum_schema::Element::Fire,
             is_heal: false,
+            revive: false,
             targets_allies: false,
+            is_magic: true,
+            hit_count: 1,
             inflicts_status: Vec::new(),
             cures_status: Vec::new(),
             description: "Sweeping lantern spark striking one enemy.".to_string(),
@@ -330,15 +333,10 @@ fn scaffold_total_conversion(
             kind: ItemKind::Weapon,
             price: 30,
             power: 5,
-            mp_restore: 0,
-            revive: false,
-            speed_bonus: 0,
             magic_bonus: 2,
-            defense_bonus: 0,
-            magic_defense_bonus: 0,
             equip_users: vec!["hero.voyager".to_string()],
-            cures_status: Vec::new(),
             description: "Carved ashwood staff balanced for travel.".to_string(),
+            ..ItemDef::default()
         }),
     );
     items.0.insert(
@@ -348,15 +346,9 @@ fn scaffold_total_conversion(
             kind: ItemKind::Armor,
             price: 25,
             power: 4,
-            mp_restore: 0,
-            revive: false,
-            speed_bonus: 0,
-            magic_bonus: 0,
             defense_bonus: 1,
-            magic_defense_bonus: 0,
-            equip_users: Vec::new(),
-            cures_status: Vec::new(),
             description: "Lightweight wool cloak for misty evenings.".to_string(),
+            ..ItemDef::default()
         }),
     );
     items.0.insert(
@@ -366,15 +358,8 @@ fn scaffold_total_conversion(
             kind: ItemKind::Consumable,
             price: 15,
             power: 50,
-            mp_restore: 0,
-            revive: false,
-            speed_bonus: 0,
-            magic_bonus: 0,
-            defense_bonus: 0,
-            magic_defense_bonus: 0,
-            equip_users: Vec::new(),
-            cures_status: Vec::new(),
             description: "Restores 50 HP to one ally.".to_string(),
+            ..ItemDef::default()
         }),
     );
     items.0.insert(
@@ -382,17 +367,8 @@ fn scaffold_total_conversion(
         RecordEntry::Value(ItemDef {
             name: "Beacon Crest".to_string(),
             kind: ItemKind::KeyItem,
-            price: 0,
-            power: 0,
-            mp_restore: 0,
-            revive: false,
-            speed_bonus: 0,
-            magic_bonus: 0,
-            defense_bonus: 0,
-            magic_defense_bonus: 0,
-            equip_users: Vec::new(),
-            cures_status: Vec::new(),
             description: "Luminous stone token entrusted by the Clearing Guide.".to_string(),
+            ..ItemDef::default()
         }),
     );
     write_json(&dir.join("data/items.json"), &items, written)?;
@@ -413,12 +389,16 @@ fn scaffold_total_conversion(
                 defense: 9,
                 magic_defense: 9,
             },
+            hit: 0,
+            evade: 0,
             starting_techs: vec!["tech.ember_arc".to_string()],
             learnable_techs: Vec::new(),
             starting_equipment: vec![
                 "item.wooden_staff".to_string(),
                 "item.traveler_tunic".to_string(),
             ],
+            growth: None,
+            exp_to_next: Vec::new(),
         }),
     );
     write_json(&dir.join("data/characters.json"), &chars, written)?;
@@ -686,15 +666,12 @@ fn scaffold_addon(
             kind: ItemKind::Accessory,
             price: 100,
             power: 3,
-            mp_restore: 0,
-            revive: false,
             speed_bonus: 1,
             magic_bonus: 1,
             defense_bonus: 1,
             magic_defense_bonus: 1,
-            equip_users: Vec::new(),
-            cures_status: Vec::new(),
             description: format!("Original charm added by {}.", opts.name),
+            ..ItemDef::default()
         }),
     );
     write_json(&dir.join("data/items.json"), &items, written)?;

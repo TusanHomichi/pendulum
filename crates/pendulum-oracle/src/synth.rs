@@ -606,9 +606,13 @@ pub fn build_parity_world_sim() -> (WorldSim, OracleMemoryMap) {
                 defense: 8,
                 magic_defense: 8,
             },
+            hit: 0,
+            evade: 0,
             starting_techs: Vec::new(),
             learnable_techs: Vec::new(),
             starting_equipment: Vec::new(),
+            growth: None,
+            exp_to_next: Vec::new(),
         },
     );
 

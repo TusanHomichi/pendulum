@@ -14,6 +14,39 @@
         "base_stats": {
           "$ref": "#/$defs/CharacterStats"
         },
+        "evade": {
+          "type": "integer",
+          "format": "uint16",
+          "default": 0,
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "exp_to_next": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0
+          }
+        },
+        "growth": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CharacterGrowth"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "hit": {
+          "type": "integer",
+          "format": "uint16",
+          "default": 0,
+          "maximum": 65535,
+          "minimum": 0
+        },
         "learnable_techs": {
           "type": "array",
           "default": [],
@@ -54,6 +87,75 @@
         "sprite",
         "base_stats"
       ]
+    },
+    "CharacterGrowth": {
+      "description": "Per-character level-up growth curves (`hp_tiers`, `mp_tiers`, and 1/100 stat growth rates).",
+      "type": "object",
+      "properties": {
+        "defense_rate": {
+          "type": "integer",
+          "format": "uint8",
+          "default": 0,
+          "maximum": 255,
+          "minimum": 0
+        },
+        "evade_rate": {
+          "type": "integer",
+          "format": "uint8",
+          "default": 0,
+          "maximum": 255,
+          "minimum": 0
+        },
+        "hit_rate": {
+          "type": "integer",
+          "format": "uint8",
+          "default": 0,
+          "maximum": 255,
+          "minimum": 0
+        },
+        "hp_tiers": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/LevelGrowthTier"
+          }
+        },
+        "magic_defense_rate": {
+          "type": "integer",
+          "format": "uint8",
+          "default": 0,
+          "maximum": 255,
+          "minimum": 0
+        },
+        "magic_rate": {
+          "type": "integer",
+          "format": "uint8",
+          "default": 0,
+          "maximum": 255,
+          "minimum": 0
+        },
+        "mp_tiers": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/LevelGrowthTier"
+          }
+        },
+        "power_rate": {
+          "type": "integer",
+          "format": "uint8",
+          "default": 0,
+          "maximum": 255,
+          "minimum": 0
+        },
+        "speed_rate": {
+          "type": "integer",
+          "format": "uint8",
+          "default": 0,
+          "maximum": 255,
+          "minimum": 0
+        }
+      }
     },
     "CharacterStats": {
       "description": "Base attributes for a playable character or enemy.",
@@ -109,6 +211,28 @@
         "magic",
         "defense",
         "magic_defense"
+      ]
+    },
+    "LevelGrowthTier": {
+      "description": "Per-level HP or MP gain applied while leveling up to `max_level`.",
+      "type": "object",
+      "properties": {
+        "gain": {
+          "type": "integer",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
+        },
+        "max_level": {
+          "type": "integer",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
+        }
+      },
+      "required": [
+        "max_level",
+        "gain"
       ]
     },
     "RecordEntry": {

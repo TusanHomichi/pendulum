@@ -586,7 +586,10 @@ fn eval_core_enemy_ai_code(base_db: &GameDatabase, case: &EnemyAiParityCase) -> 
             cures_status: Vec::new(),
             description: String::new(),
             is_heal: false,
+            revive: false,
             targets_allies: false,
+            is_magic: true,
+            hit_count: 1,
         },
     );
     if let Some(hero) = db.characters.get_mut("hero.traveler")
@@ -678,6 +681,8 @@ fn eval_core_enemy_ai_code(base_db: &GameDatabase, case: &EnemyAiParityCase) -> 
                 defense: 4,
                 magic_defense: 4,
             },
+            hit: 0,
+            evade: 0,
             exp: 0,
             gold: 0,
             tech_points: 0,
