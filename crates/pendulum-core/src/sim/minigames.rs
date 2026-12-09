@@ -524,7 +524,7 @@ impl WorldSim {
         };
 
         if let Some(result_flag) = &def.result_flag {
-            self.flags.insert(result_flag.clone(), won);
+            self.set_flag_value(result_flag, won);
         }
 
         if !won {
@@ -539,7 +539,7 @@ impl WorldSim {
 
         let already_won = def.win_flag.as_deref().is_some_and(|flag| self.flag(flag));
         if let Some(win_flag) = &def.win_flag {
-            self.flags.insert(win_flag.clone(), true);
+            self.set_flag_value(win_flag, true);
         }
 
         let before_gold = self.gold;

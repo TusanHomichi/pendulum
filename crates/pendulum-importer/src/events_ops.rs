@@ -1,38 +1,20 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use pendulum_schema::DialogueEntry;
+use pendulum_schema::{DialogueEntry, MapSpawn};
 
 use crate::audio::SONG_COUNT;
 use crate::campaign::OVERWORLD_MAP_COUNT;
-use crate::maps::OVERWORLD_LOC_BASE;
+use crate::events_mem::{
+    decode_branch_opcode, decode_memory_mutation_op, emit_conditional_block, op_len,
+    split_then_else_branch,
+};
+use crate::maps::{OVERWORLD_LOC_BASE, decode_exit_facing};
 
-pub(super) const OBJ_SLOT_TABLE_BYTES: usize = 32;
+pub(crate) const OBJ_SLOT_TABLE_BYTES: usize = 32;
 pub(super) const MAX_INLINED_CALLS_PER_HANDLER: usize = 32;
-const MAX_BRANCH_DEPTH: usize = 8;
+pub(crate) const MAX_BRANCH_DEPTH: usize = 8;
 const MAX_CALL_DEPTH: usize = 3;
-const SNAP_MOVE_SPEED_SUBPX: u16 = 256;
-
-/// Base instruction lengths (`1..=18`) for all 256 SNES location-event opcodes.
-#[rustfmt::skip]
-const OPCODE_BASE_LENS: [u8; 256] = [
-//   0  1  2  3  4  5  6  7  8  9  A  B  C  D  E  F
-     1, 1, 3, 3, 3, 3, 3, 3, 1, 1, 2, 2, 2, 2, 2, 1, // 00..0F
-     2, 2, 5, 5, 5, 5, 5, 1, 3, 2, 3, 1, 3, 1, 2, 2, // 10..1F
-     2, 4, 4, 3, 3, 2, 2, 3, 3, 2, 1, 1, 3, 2, 2, 3, // 20..2F
-     1, 2, 1, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, // 30..3F
-     1, 1, 1, 1, 1, 1, 1, 1, 5, 5, 5, 6, 5, 5, 6, 3, // 40..4F
-     4, 3, 3, 4, 4, 2, 4, 1, 4, 4, 2, 3, 1, 3, 3, 3, // 50..5F
-     3, 3, 1, 3, 3, 3, 3, 3, 1, 3, 1, 3, 1, 1, 3, 3, // 60..6F
-     1, 2, 2, 2, 1, 2, 2, 2, 1, 1, 4, 5, 2, 2, 1, 2, // 70..7F
-     2, 2, 2, 3, 2, 1, 1, 2, 2, 2, 2, 3, 3, 5, 2, 2, // 80..8F
-     1, 1, 3, 1, 2, 2, 3, 3, 3, 3, 3, 1, 3, 2, 2, 2, // 90..9F
-     3, 3, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 1, 1, // A0..AF
-     1, 1, 1, 1, 1, 2, 2, 3, 4, 1, 1, 2, 1, 1, 1, 1, // B0..BF
-     3, 2, 2, 3, 3, 1, 1, 2, 2, 2, 2, 1, 3, 3, 1, 3, // C0..CF
-     2, 2, 3, 2, 2, 3, 2, 3, 3, 7, 1, 1, 5, 5, 5, 5, // D0..DF
-     5, 5, 5, 2, 8, 8, 5, 3, 2, 1, 2, 3, 4, 1, 1, 1, // E0..EF
-     2, 3, 1, 1, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 18, 2, // F0..FF
-];
+pub(crate) const SNAP_MOVE_SPEED_SUBPX: u16 = 256;
 
 #[derive(Debug, Clone, Copy)]
 pub(super) struct LocInfo {
@@ -90,27 +72,40 @@ impl LocInfo {
     }
 }
 
-pub(super) struct DecompileCtx<'a> {
-    pub(super) ev: &'a [u8],
-    pub(super) bounds: LocInfo,
-    pub(super) n_objs: usize,
-    pub(super) fn_starts: &'a [usize],
-    pub(super) pc_objs: &'a BTreeSet<usize>,
-    pub(super) guaranteed_actors: &'a BTreeSet<usize>,
-    pub(super) valid_dialogue: &'a BTreeMap<&'a str, &'a DialogueEntry>,
-    pub(super) valid_maps: &'a BTreeSet<String>,
-    pub(super) valid_items: Option<&'a BTreeSet<String>>,
-    pub(super) valid_shops: Option<&'a BTreeSet<String>>,
-    pub(super) valid_enemies: Option<&'a BTreeSet<String>>,
-    pub(super) valid_characters: Option<&'a BTreeSet<String>>,
+/// Destination geometry used to resolve `0xDC..=0xE2` event warp tile coordinates.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct WarpTargetInfo {
+    pub(crate) width: u16,
+    pub(crate) height: u16,
+    pub(crate) tx0: usize,
+    pub(crate) ty0: usize,
+    pub(crate) is_overworld: bool,
+}
+
+pub(crate) struct DecompileCtx<'a> {
+    pub(crate) map_id: &'a str,
+    pub(crate) ev: &'a [u8],
+    pub(crate) bounds: LocInfo,
+    pub(crate) n_objs: usize,
+    pub(crate) fn_starts: &'a [usize],
+    pub(crate) pc_objs: &'a BTreeSet<usize>,
+    pub(crate) pc_obj_by_char: &'a BTreeMap<usize, usize>,
+    pub(crate) guaranteed_actors: &'a BTreeSet<usize>,
+    pub(crate) map_enemies: &'a [String],
+    pub(crate) valid_dialogue: &'a BTreeMap<&'a str, &'a DialogueEntry>,
+    pub(crate) warp_targets: &'a BTreeMap<String, WarpTargetInfo>,
+    pub(crate) valid_items: Option<&'a BTreeSet<String>>,
+    pub(crate) valid_shops: Option<&'a BTreeSet<String>>,
+    pub(crate) valid_enemies: Option<&'a BTreeSet<String>>,
+    pub(crate) valid_characters: Option<&'a BTreeSet<String>>,
 }
 
 impl DecompileCtx<'_> {
-    fn is_spawned_actor(&self, obj_idx: usize, root_obj_idx: usize) -> bool {
-        self.guaranteed_actors.contains(&obj_idx) || obj_idx == root_obj_idx
+    fn is_spawned_actor(&self, obj_idx: usize, root_obj_idx: Option<usize>) -> bool {
+        self.guaranteed_actors.contains(&obj_idx) || root_obj_idx == Some(obj_idx)
     }
 
-    fn has_item(&self, item_id: &str) -> bool {
+    pub(crate) fn has_item(&self, item_id: &str) -> bool {
         self.valid_items.is_none_or(|items| items.contains(item_id))
     }
 
@@ -123,30 +118,31 @@ impl DecompileCtx<'_> {
             .is_none_or(|enemies| enemies.contains(enemy_id))
     }
 
-    fn has_character(&self, char_id: &str) -> bool {
+    pub(crate) fn has_character(&self, char_id: &str) -> bool {
         self.valid_characters
             .is_none_or(|chars| chars.contains(char_id))
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum ActorTarget<'a> {
+pub(crate) enum ActorTarget<'a> {
     Actor(&'a str),
     Player,
     None,
 }
 
-pub(super) struct DecompileState<'a> {
-    pub(super) root_obj_idx: usize,
-    pub(super) actor_target: ActorTarget<'a>,
-    pub(super) str_table: Option<u32>,
-    pub(super) is_init_only: bool,
-    pub(super) indent_depth: usize,
-    pub(super) branch_depth: usize,
-    pub(super) call_depth: usize,
-    pub(super) remaining_calls: &'a mut usize,
-    pub(super) call_stack: &'a mut BTreeSet<(usize, usize)>,
-    pub(super) referenced_flags: &'a mut BTreeSet<String>,
+pub(crate) struct DecompileState<'a> {
+    pub(crate) root_obj_idx: Option<usize>,
+    pub(crate) actor_target: ActorTarget<'a>,
+    pub(crate) str_table: Option<u32>,
+    pub(crate) indent_depth: usize,
+    pub(crate) branch_depth: usize,
+    pub(crate) call_depth: usize,
+    pub(crate) remaining_calls: &'a mut usize,
+    pub(crate) call_stack: &'a mut BTreeSet<(usize, usize)>,
+    pub(crate) referenced_flags: &'a mut BTreeSet<String>,
+    pub(crate) extra_spawns: &'a mut BTreeMap<String, BTreeMap<String, MapSpawn>>,
+    pub(crate) current_actor_enemy: Option<&'a str>,
 }
 
 fn emit_set_visible(out: &mut Vec<String>, indent: &str, target: ActorTarget<'_>, visible: bool) {
@@ -194,7 +190,7 @@ fn emit_move(
     }
 }
 
-fn decode_dir_byte(b: u8) -> &'static str {
+pub(crate) fn decode_dir_byte(b: u8) -> &'static str {
     match b & 0x03 {
         0 => "up",
         1 => "down",
@@ -209,8 +205,17 @@ pub(super) fn decompile_slice(
     end: usize,
     state: &mut DecompileState<'_>,
 ) -> Vec<String> {
+    decompile_slice_with_stop(ctx, start, end, state).0
+}
+
+pub(super) fn decompile_slice_with_stop(
+    ctx: &DecompileCtx<'_>,
+    start: usize,
+    end: usize,
+    state: &mut DecompileState<'_>,
+) -> (Vec<String>, usize) {
     if state.indent_depth >= MAX_BRANCH_DEPTH || start >= end {
-        return Vec::new();
+        return (Vec::new(), start);
     }
 
     let ev = ctx.ev;
@@ -222,7 +227,7 @@ pub(super) fn decompile_slice(
         let op = ev[pos];
         let ln = op_len(ev, pos, end).min(end - pos).max(1);
 
-        if op == 0x00 && state.branch_depth == 0 {
+        if matches!(op, 0x00 | 0x11) && state.branch_depth == 0 {
             break;
         }
 
@@ -257,14 +262,16 @@ pub(super) fn decompile_slice(
                 } else {
                     out.push(format!("{indent}play_music(\"track_{arg1:02x}\")"));
                 }
-            } else if !state.is_init_only && matches!(cmd, 0x18..=0x1A) {
+            } else if matches!(cmd, 0x18..=0x1A) {
                 out.push(format!("{indent}play_sfx(\"sfx_{arg1:02x}\")"));
             }
             pos += ln;
             continue;
         }
 
-        if state.is_init_only {
+        if let Some(stmt) = decode_memory_mutation_op(ev, pos, ln, &indent, state.referenced_flags)
+        {
+            out.push(stmt);
             pos += ln;
             continue;
         }
@@ -278,40 +285,33 @@ pub(super) fn decompile_slice(
             {
                 let target_obj = usize::from(ev[pos + 1] >> 1);
                 let target_slot = usize::from(ev[pos + 2] & 0x0F);
-                if target_obj < ctx.n_objs && target_slot >= 1 {
-                    let f_init = obj_slot(ev, target_obj, 0);
-                    let f_target = obj_slot(ev, target_obj, target_slot);
-                    if f_target != f_init
-                        && let Some((c_start, c_end)) = fn_range(ev, ctx.fn_starts, f_target)
-                    {
-                        let call_key = (target_obj, c_start);
-                        if state.call_stack.insert(call_key) {
-                            *state.remaining_calls -= 1;
-                            let callee_actor_id = format!("obj_{target_obj:02}");
-                            let callee_target =
-                                if ctx.is_spawned_actor(target_obj, state.root_obj_idx) {
-                                    ActorTarget::Actor(&callee_actor_id)
-                                } else if ctx.pc_objs.contains(&target_obj) {
-                                    ActorTarget::Player
-                                } else {
-                                    ActorTarget::None
-                                };
-                            let mut callee_state = DecompileState {
-                                root_obj_idx: state.root_obj_idx,
-                                actor_target: callee_target,
-                                str_table: state.str_table,
-                                is_init_only: false,
-                                indent_depth: state.indent_depth,
-                                branch_depth: 0,
-                                call_depth: state.call_depth + 1,
-                                remaining_calls: &mut *state.remaining_calls,
-                                call_stack: &mut *state.call_stack,
-                                referenced_flags: &mut *state.referenced_flags,
-                            };
-                            out.extend(decompile_slice(ctx, c_start, c_end, &mut callee_state));
-                            state.call_stack.remove(&call_key);
-                        }
-                    }
+                inline_object_call(ctx, target_obj, target_slot, None, state, &mut out);
+            }
+            0x05..=0x07
+                if ln >= 3
+                    && (ev[pos + 1] & 1) == 0
+                    && state.call_depth < MAX_CALL_DEPTH
+                    && *state.remaining_calls > 0 =>
+            {
+                let pc_idx = usize::from(ev[pos + 1] >> 1);
+                let target_slot = usize::from(ev[pos + 2] & 0x0F);
+                if let Some(&target_obj) = ctx.pc_obj_by_char.get(&pc_idx) {
+                    inline_object_call(
+                        ctx,
+                        target_obj,
+                        target_slot,
+                        Some(ActorTarget::Player),
+                        state,
+                        &mut out,
+                    );
+                }
+            }
+            0x0A if ln >= 2 && (ev[pos + 1] & 1) == 0 => {
+                let target_obj = usize::from(ev[pos + 1] >> 1);
+                if target_obj < ctx.n_objs && ctx.is_spawned_actor(target_obj, state.root_obj_idx) {
+                    out.push(format!(
+                        "{indent}set_actor_visible(\"obj_{target_obj:02}\", false)"
+                    ));
                 }
             }
             0xBB | 0xC1 | 0xC2 if ln >= 2 => {
@@ -376,12 +376,6 @@ pub(super) fn decompile_slice(
                         out.push(format!("{indent}say(\"{key}\")"));
                     }
                 }
-            }
-            0x65 | 0x66 if ln >= 3 => {
-                let flag_name = rom_set_flag_name(ev[pos + 1], ev[pos + 2]);
-                let val = op == 0x65;
-                state.referenced_flags.insert(flag_name.clone());
-                out.push(format!("{indent}set_flag(\"{flag_name}\", {val})"));
             }
             0xCA if ln >= 2 && ev[pos + 1] > 0 => {
                 let item_id = format!("item_{:03}", ev[pos + 1]);
@@ -555,13 +549,35 @@ pub(super) fn decompile_slice(
                 }
             }
             0xD8 if ln >= 3 => {
-                let enemy_id = format!("enemy_{:03}", ev[pos + 1]);
-                if ctx.has_enemy(&enemy_id) {
+                let mut enemies: Vec<&str> = Vec::new();
+                if let Some(actor_enemy) = state.current_actor_enemy
+                    && ctx.has_enemy(actor_enemy)
+                {
+                    enemies.push(actor_enemy);
+                }
+                for map_enemy in ctx.map_enemies {
+                    if enemies.len() >= 4 {
+                        break;
+                    }
+                    if ctx.has_enemy(map_enemy) && !enemies.contains(&map_enemy.as_str()) {
+                        enemies.push(map_enemy.as_str());
+                    }
+                }
+                if !enemies.is_empty() {
+                    let quoted: Vec<String> =
+                        enemies.into_iter().map(|id| format!("\"{id}\"")).collect();
                     out.push(format!(
-                        "{indent}start_battle(\"enc_{:02x}_{:02x}\", \"{enemy_id}\")",
+                        "{indent}start_battle(\"enc_{}_{:02x}_{:02x}\", {})",
+                        ctx.map_id,
                         ev[pos + 1],
-                        ev[pos + 2]
+                        ev[pos + 2],
+                        quoted.join(", ")
                     ));
+                }
+            }
+            0xD9 if ln >= 7 => {
+                if let Some((tx, ty)) = ctx.bounds.metatile_to_tile(ev[pos + 1], ev[pos + 2]) {
+                    out.push(format!("{indent}move_player({tx}, {ty})"));
                 }
             }
             0xDC..=0xE2 if ln >= 5 => {
@@ -574,11 +590,46 @@ pub(super) fn decompile_slice(
                 } else {
                     format!("loc_{target_loc:03}")
                 };
-                if ctx.valid_maps.contains(&target_map) {
+                if let Some(&info) = ctx.warp_targets.get(&target_map) {
                     if matches!(op, 0xDC | 0xDD) {
                         out.push(format!("{indent}portal_effect(45)"));
                     }
-                    out.push(format!("{indent}warp(\"{target_map}\", \"default\")"));
+                    let spawn_id = if info.width > 0 && info.height > 0 {
+                        let dst_x = usize::from(ev[pos + 3]);
+                        let dst_y = usize::from(ev[pos + 4]);
+                        let (spawn_x, spawn_y) = if info.is_overworld {
+                            (
+                                dst_x.min(usize::from(info.width - 1)) as u16,
+                                dst_y.min(usize::from(info.height - 1)) as u16,
+                            )
+                        } else {
+                            (
+                                (dst_x.saturating_sub(info.tx0) * 2)
+                                    .min(usize::from(info.width - 1))
+                                    as u16,
+                                (dst_y.saturating_sub(info.ty0) * 2)
+                                    .min(usize::from(info.height - 1))
+                                    as u16,
+                            )
+                        };
+                        let facing = decode_exit_facing(dst_word);
+                        let sid = format!("ev_{spawn_x}_{spawn_y}_{facing}");
+                        state
+                            .extra_spawns
+                            .entry(target_map.clone())
+                            .or_default()
+                            .entry(sid.clone())
+                            .or_insert_with(|| MapSpawn {
+                                id: sid.clone(),
+                                tile_x: spawn_x,
+                                tile_y: spawn_y,
+                                facing: facing.to_string(),
+                            });
+                        sid
+                    } else {
+                        "default".to_string()
+                    };
+                    out.push(format!("{indent}warp(\"{target_map}\", \"{spawn_id}\")"));
                 }
             }
             0xCF if ln >= 3 => {
@@ -635,34 +686,21 @@ pub(super) fn decompile_slice(
                     continue;
                 }
             }
-            0x15 | 0x16 if ln >= 5 => {
-                let var_lo = ev[pos + 1];
-                let mask = ev[pos + 2];
-                let op_flags = ev[pos + 3];
-                let rel = usize::from(ev[pos + 4]);
-                let target = pos + 4 + rel;
-
-                if target >= pos + 5 && target <= end {
-                    if (op_flags & 0x7F) == 0x06 && mask.is_power_of_two() {
+            0x12..=0x16 | 0x18 | 0x1A => {
+                if let Some(br) = decode_branch_opcode(ev, pos, ln, end, state.referenced_flags) {
+                    if let Some(cond) = br.cond_expr {
                         let (then_lines, else_lines, next_pos) = decompile_two_way_branch(
                             ctx,
-                            pos + 5,
-                            target,
+                            br.body_start,
+                            br.target,
                             end,
                             state,
                             state.indent_depth + 1,
                         );
-                        let flag_name = rom_test_flag_name(var_lo, mask, op_flags);
-                        state.referenced_flags.insert(flag_name.clone());
-                        let cond = if op == 0x15 {
-                            format!("not flag(\"{flag_name}\")")
-                        } else {
-                            format!("flag(\"{flag_name}\")")
-                        };
                         emit_conditional_block(&mut out, &indent, &cond, then_lines, else_lines);
                         pos = next_pos;
                     } else {
-                        pos = split_then_else_branch(ev, pos + 5, target, end).2;
+                        pos = split_then_else_branch(ev, br.body_start, br.target, end).2;
                     }
                     continue;
                 }
@@ -673,7 +711,59 @@ pub(super) fn decompile_slice(
         pos += ln;
     }
 
-    out
+    (out, pos)
+}
+
+fn inline_object_call(
+    ctx: &DecompileCtx<'_>,
+    target_obj: usize,
+    target_slot: usize,
+    target_override: Option<ActorTarget<'_>>,
+    state: &mut DecompileState<'_>,
+    out: &mut Vec<String>,
+) {
+    let ev = ctx.ev;
+    if target_obj >= ctx.n_objs || target_slot == 0 {
+        return;
+    }
+    let f_init = obj_slot(ev, target_obj, 0);
+    let f_target = obj_slot(ev, target_obj, target_slot);
+    if f_target == f_init {
+        return;
+    }
+    let Some((c_start, c_end)) = fn_range(ev, ctx.fn_starts, f_target) else {
+        return;
+    };
+    let call_key = (target_obj, c_start);
+    if !state.call_stack.insert(call_key) {
+        return;
+    }
+    *state.remaining_calls -= 1;
+    let callee_actor_id = format!("obj_{target_obj:02}");
+    let callee_target = target_override.unwrap_or_else(|| {
+        if ctx.is_spawned_actor(target_obj, state.root_obj_idx) {
+            ActorTarget::Actor(&callee_actor_id)
+        } else if ctx.pc_objs.contains(&target_obj) {
+            ActorTarget::Player
+        } else {
+            ActorTarget::None
+        }
+    });
+    let mut callee_state = DecompileState {
+        root_obj_idx: state.root_obj_idx,
+        actor_target: callee_target,
+        str_table: state.str_table,
+        indent_depth: state.indent_depth,
+        branch_depth: 0,
+        call_depth: state.call_depth + 1,
+        remaining_calls: &mut *state.remaining_calls,
+        call_stack: &mut *state.call_stack,
+        referenced_flags: &mut *state.referenced_flags,
+        extra_spawns: &mut *state.extra_spawns,
+        current_actor_enemy: state.current_actor_enemy,
+    };
+    out.extend(decompile_slice(ctx, c_start, c_end, &mut callee_state));
+    state.call_stack.remove(&call_key);
 }
 
 fn sanitize_script_string(raw: &str) -> String {
@@ -713,13 +803,14 @@ fn decompile_two_way_branch(
         root_obj_idx: state.root_obj_idx,
         actor_target: state.actor_target,
         str_table: state.str_table,
-        is_init_only: false,
         indent_depth: child_indent_depth,
         branch_depth: state.branch_depth + depth_delta,
         call_depth: state.call_depth,
         remaining_calls: &mut *state.remaining_calls,
         call_stack: &mut *state.call_stack,
         referenced_flags: &mut *state.referenced_flags,
+        extra_spawns: &mut *state.extra_spawns,
+        current_actor_enemy: state.current_actor_enemy,
     };
     let then_lines = decompile_slice(ctx, branch_start, then_end, &mut then_state);
     let then_table = then_state.str_table;
@@ -729,13 +820,14 @@ fn decompile_two_way_branch(
             root_obj_idx: state.root_obj_idx,
             actor_target: state.actor_target,
             str_table: state.str_table,
-            is_init_only: false,
             indent_depth: child_indent_depth,
             branch_depth: state.branch_depth + depth_delta,
             call_depth: state.call_depth,
             remaining_calls: &mut *state.remaining_calls,
             call_stack: &mut *state.call_stack,
             referenced_flags: &mut *state.referenced_flags,
+            extra_spawns: &mut *state.extra_spawns,
+            current_actor_enemy: state.current_actor_enemy,
         };
         decompile_slice(ctx, es, ee, &mut else_state)
     } else {
@@ -743,83 +835,6 @@ fn decompile_two_way_branch(
     };
     state.str_table = then_table;
     (then_lines, else_lines, next_pos)
-}
-
-fn emit_conditional_block(
-    out: &mut Vec<String>,
-    indent: &str,
-    cond_expr: &str,
-    then_lines: Vec<String>,
-    else_lines: Vec<String>,
-) {
-    match (then_lines.is_empty(), else_lines.is_empty()) {
-        (false, false) => {
-            out.push(format!("{indent}if {cond_expr} {{"));
-            out.extend(then_lines);
-            out.push(format!("{indent}}} else {{"));
-            out.extend(else_lines);
-            out.push(format!("{indent}}}"));
-        }
-        (false, true) => {
-            out.push(format!("{indent}if {cond_expr} {{"));
-            out.extend(then_lines);
-            out.push(format!("{indent}}}"));
-        }
-        (true, false) => {
-            let flipped = if let Some(inner) = cond_expr.strip_prefix("not ") {
-                inner.to_string()
-            } else {
-                format!("not {cond_expr}")
-            };
-            out.push(format!("{indent}if {flipped} {{"));
-            out.extend(else_lines);
-            out.push(format!("{indent}}}"));
-        }
-        (true, true) => {}
-    }
-}
-
-fn split_then_else_branch(
-    ev: &[u8],
-    then_start: usize,
-    target: usize,
-    end: usize,
-) -> (usize, Option<(usize, usize)>, usize) {
-    let mut cursor = then_start;
-    let mut last_jump: Option<(usize, usize)> = None;
-    while cursor < target {
-        let op = ev[cursor];
-        let ln = op_len(ev, cursor, target).min(target - cursor).max(1);
-        if cursor + ln == target && op == 0x10 && ln == 2 {
-            let else_end = cursor + 1 + usize::from(ev[cursor + 1]);
-            if else_end > target && else_end <= end {
-                last_jump = Some((cursor, else_end));
-            }
-        }
-        cursor += ln;
-    }
-
-    match last_jump {
-        Some((jump_pos, else_end)) => (jump_pos, Some((target, else_end)), else_end),
-        None => (target, None, target),
-    }
-}
-
-pub(super) fn rom_set_flag_name(b1: u8, b2: u8) -> String {
-    let off = (usize::from(b1 & 0x80) << 1) | usize::from(b2);
-    let bit = b1 & 0x07;
-    format!("rom_7f{off:04x}_b{bit}")
-}
-
-pub(super) fn rom_test_flag_name(var_lo: u8, mask: u8, op_flags: u8) -> String {
-    let high = if (op_flags & 0x80) != 0 {
-        0x0100
-    } else {
-        0x0000
-    };
-    let off = high | usize::from(var_lo);
-    let bit = mask.trailing_zeros();
-    format!("rom_7f{off:04x}_b{bit}")
 }
 
 pub(super) fn obj_slot(ev: &[u8], obj_idx: usize, slot: usize) -> usize {
@@ -834,68 +849,4 @@ pub(super) fn fn_range(ev: &[u8], fn_starts: &[usize], start: usize) -> Option<(
     let idx = fn_starts.binary_search(&start).ok()?;
     let end = fn_starts.get(idx + 1).copied().unwrap_or(ev.len());
     (start < end).then_some((start, end))
-}
-
-pub(super) fn op_len(ev: &[u8], pos: usize, end: usize) -> usize {
-    let rem = end.saturating_sub(pos);
-    if rem == 0 {
-        return 1;
-    }
-    let op = ev[pos];
-    let len = match op {
-        0x2E => {
-            if rem < 2 {
-                1
-            } else {
-                let mode = ev[pos + 1] & 0xF0;
-                if mode == 0x40 || mode == 0x50 {
-                    6
-                } else if mode == 0x80 && rem >= 5 {
-                    3 + usize::from(u16::from_le_bytes([ev[pos + 3], ev[pos + 4]]))
-                } else {
-                    2
-                }
-            }
-        }
-        0x88 => {
-            if rem < 2 {
-                1
-            } else {
-                let b1 = ev[pos + 1];
-                let mode = b1 & 0xF0;
-                if b1 == 0x20 || b1 == 0x30 {
-                    4
-                } else if mode == 0x40 || mode == 0x50 {
-                    5
-                } else if mode == 0x80 && rem >= 4 {
-                    2 + usize::from(u16::from_le_bytes([ev[pos + 2], ev[pos + 3]]))
-                } else {
-                    2
-                }
-            }
-        }
-        0x4E => {
-            if rem >= 6 {
-                4 + usize::from(u16::from_le_bytes([ev[pos + 4], ev[pos + 5]]))
-            } else {
-                6
-            }
-        }
-        0xFF => {
-            if rem >= 2 && matches!(ev[pos + 1], 0x90 | 0x97) {
-                5
-            } else {
-                2
-            }
-        }
-        0xF1 => {
-            if rem >= 2 && ev[pos + 1] == 0x00 {
-                2
-            } else {
-                3
-            }
-        }
-        other => usize::from(OPCODE_BASE_LENS[usize::from(other)]),
-    };
-    len.min(rem).max(1)
 }

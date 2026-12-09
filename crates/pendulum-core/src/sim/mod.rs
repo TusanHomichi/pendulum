@@ -5,6 +5,7 @@ mod overworld;
 mod rpg;
 mod script_exec;
 pub mod types;
+mod vars;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -58,6 +59,7 @@ pub struct WorldSim {
     pub(super) followers: Vec<PartyFollower>,
     pub(super) trail: VecDeque<(i32, i32, Direction)>,
     pub(super) flags: BTreeMap<String, bool>,
+    pub(super) vars: BTreeMap<String, u16>,
     pub(super) inventory: BTreeMap<String, u16>,
     pub(super) gold: u32,
     pub(super) party_vitals: BTreeMap<String, PartyVitals>,
@@ -126,6 +128,7 @@ impl WorldSim {
             followers: Vec::new(),
             trail: VecDeque::new(),
             flags,
+            vars: BTreeMap::new(),
             inventory: BTreeMap::new(),
             gold: 0,
             party_vitals,
@@ -160,6 +163,7 @@ impl WorldSim {
             active_ending: None,
             pre_ending_music: None,
         };
+        sim.reconcile_rom_flags_and_vars();
         for id in &sim.roster.clone() {
             sim.ensure_character_equipment(id);
         }

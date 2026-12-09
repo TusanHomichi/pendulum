@@ -22,11 +22,79 @@ pub enum ScriptHandlerKind {
     Custom(String),
 }
 
+/// Comparison operator used by `var(...)` and `var_cmp(...)` conditions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VarCompareOp {
+    Eq,
+    Ne,
+    Lt,
+    Gt,
+    Le,
+    Ge,
+    BitAnd,
+    BitOr,
+}
+
+impl VarCompareOp {
+    pub fn from_symbol(symbol: &str) -> Option<Self> {
+        match symbol {
+            "==" => Some(Self::Eq),
+            "!=" => Some(Self::Ne),
+            "<" => Some(Self::Lt),
+            ">" => Some(Self::Gt),
+            "<=" => Some(Self::Le),
+            ">=" => Some(Self::Ge),
+            "&" => Some(Self::BitAnd),
+            "|" => Some(Self::BitOr),
+            _ => None,
+        }
+    }
+
+    pub const fn symbol(self) -> &'static str {
+        match self {
+            Self::Eq => "==",
+            Self::Ne => "!=",
+            Self::Lt => "<",
+            Self::Gt => ">",
+            Self::Le => "<=",
+            Self::Ge => ">=",
+            Self::BitAnd => "&",
+            Self::BitOr => "|",
+        }
+    }
+
+    pub const fn eval(self, lhs: u16, rhs: u16) -> bool {
+        match self {
+            Self::Eq => lhs == rhs,
+            Self::Ne => lhs != rhs,
+            Self::Lt => lhs < rhs,
+            Self::Gt => lhs > rhs,
+            Self::Le => lhs <= rhs,
+            Self::Ge => lhs >= rhs,
+            Self::BitAnd => (lhs & rhs) != 0,
+            Self::BitOr => (lhs | rhs) != 0,
+        }
+    }
+}
+
 /// Conditional predicate evaluated by `.script` `if` statements.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ScriptCondition {
     Flag(String),
-    HasItem { item_id: String, min_count: u16 },
+    Var {
+        name: String,
+        op: VarCompareOp,
+        value: u16,
+    },
+    VarCmp {
+        lhs: String,
+        op: VarCompareOp,
+        rhs: String,
+    },
+    HasItem {
+        item_id: String,
+        min_count: u16,
+    },
     InParty(String),
     HasGold(u32),
     Era(String),
@@ -52,6 +120,30 @@ pub enum ScriptOp {
     SetFlag {
         flag: String,
         value: bool,
+    },
+    SetVar {
+        name: String,
+        value: u16,
+    },
+    AddVar {
+        name: String,
+        delta: u16,
+    },
+    SubVar {
+        name: String,
+        delta: u16,
+    },
+    CopyVar {
+        dst: String,
+        src: String,
+    },
+    SetBits {
+        name: String,
+        mask: u16,
+    },
+    ClearBits {
+        name: String,
+        mask: u16,
     },
     GiveItem {
         item_id: String,
