@@ -9,7 +9,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   check:
-    uses: FieldmouseWorks/burrow/.github/workflows/flake-check.yml@66101dceb064dac94ba36c74521fe8abfc1dfff6 # main
+    uses: FieldmouseWorks/burrow/.github/workflows/flake-check.yml@395c0161a8d7505f95f88edd6136e7a8a9a68a7b # main
     permissions:
       contents: read
       id-token: write
