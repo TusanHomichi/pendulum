@@ -5,7 +5,8 @@ use pendulum_schema::{EraDef, MapDef, PaletteDef};
 use crate::diagnostics::Diagnostic;
 use crate::vfs_validate::{
     collect_map_hdma_errors, collect_map_mode7_errors, collect_map_tile_animation_errors,
-    collect_map_wind_hazard_errors, validate_single_map_wind_hazard_target,
+    collect_map_wind_hazard_errors, missing_exit_target_error, missing_exit_targets,
+    validate_single_map_wind_hazard_target,
 };
 
 use super::{LoadedTable, PackInput, ParsedScriptFile, diag_at_json_key, suggest_help};
@@ -266,45 +267,26 @@ pub(super) fn validate_maps(
             ));
         }
         if maps.ok {
-            for exit in &map.exits {
-                let Some(target) = maps.entries.get(&exit.target_map) else {
-                    let help =
-                        suggest_help(&exit.target_map, maps.entries.keys().map(String::as_str));
-                    diags.push(diag_at_json_key(
+            for (exit, target) in missing_exit_targets(map, &plain_maps) {
+                let message = missing_exit_target_error(map, exit, target).to_string();
+                let (code, key, help) = match target {
+                    None => (
                         "vfs.missing_map",
-                        format!(
-                            "map '{map_id}' exit '{}' targets missing map '{}'",
-                            exit.id, exit.target_map
-                        ),
-                        &rec.file,
-                        &rec.text,
                         &exit.target_map,
-                        help,
-                    ));
-                    continue;
-                };
-                if !target
-                    .value
-                    .spawns
-                    .iter()
-                    .any(|sp| sp.id == exit.target_spawn)
-                {
-                    let help = suggest_help(
-                        &exit.target_spawn,
-                        target.value.spawns.iter().map(|sp| sp.id.as_str()),
-                    );
-                    diags.push(diag_at_json_key(
+                        suggest_help(&exit.target_map, plain_maps.keys().map(String::as_str)),
+                    ),
+                    Some(target) => (
                         "vfs.missing_spawn",
-                        format!(
-                            "map '{map_id}' exit '{}' targets missing spawn '{}' on map '{}'",
-                            exit.id, exit.target_spawn, exit.target_map
-                        ),
-                        &rec.file,
-                        &rec.text,
                         &exit.target_spawn,
-                        help,
-                    ));
-                }
+                        suggest_help(
+                            &exit.target_spawn,
+                            target.spawns.iter().map(|sp| sp.id.as_str()),
+                        ),
+                    ),
+                };
+                diags.push(diag_at_json_key(
+                    code, message, &rec.file, &rec.text, key, help,
+                ));
             }
         }
         for (key, errs) in [

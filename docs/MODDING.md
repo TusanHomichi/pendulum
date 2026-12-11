@@ -159,18 +159,27 @@ Load-Order Manager and saved settings alike:
    A list that breaks one of those rules is refused with the order that
    would fix it, never reordered silently.
 3. A missing or disabled requirement, a version outside a `requires` range,
-   a declared conflict, two mods with one ID, or a pack folder whose
-   `mod.json` does not open refuses the whole list, naming why; the game
-   then starts on the base (or sandbox) alone and the launcher shows why.
-4. Two overlays that write the same field must say which goes first
-   (`load_after`/`load_before`); otherwise they are refused as a conflict.
-   The later of two ordered overlays wins.
+   a declared conflict, or two packs with one ID (a mod reusing a root's
+   ID included) refuses the whole list, naming why; the game then starts on
+   the base (or sandbox) alone and the launcher shows why. A pack folder,
+   in `packs/` or kept from elsewhere, whose `mod.json` does not open never
+   loads and never blocks the others: the game names it and why, its entry
+   keeps its place in the list while the file still names its ID, and a
+   pack requiring it is missing it. A `--pack` folder that does not open is
+   refused.
+4. Two overlays that write the same field, or replace the same asset with
+   different bytes, must say which goes first (`load_after`/`load_before`);
+   otherwise they are refused as a conflict. The later of two ordered
+   overlays wins.
 
-Packs found in `packs/` since the list was saved start enabled (a new
-total conversion too, which then replaces the root); entries whose pack is
-gone are dropped, and the game says so. On a fresh install
-(no `settings.json`) every total conversion and overlay is listed
-disabled, so the bundled template does not replace the game.
+Packs found in `packs/` since the list was saved start enabled, except a
+total conversion, which starts disabled (enabling it replaces the root);
+entries whose pack is gone are dropped, and the game says so. If `packs/`
+or a pack's `mod.json` fails to read due to an I/O error, the game names it,
+keeps saved mod entries (and their enabled flags) untouched across unrelated
+settings saves, and refuses to apply mod-list changes until it can be read
+again. On a fresh install (no `settings.json`) every total conversion and
+overlay is listed disabled, so the bundled template does not replace the game.
 
 `--pack A --pack B` mounts exactly those folders in that order under the same rules.
 

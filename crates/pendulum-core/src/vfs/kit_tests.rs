@@ -4,12 +4,19 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use kit_pack::KitPackErrorKind;
+use kit_pack::discovery::open_pack;
 use kit_pack::error::PatchErrorKind;
-use kit_pack::resolver::PlanStatus;
+use kit_pack::loader::{LoadOptions, load};
+use kit_pack::manifest::PackId;
+use kit_pack::resolver::{ModEntry, PlanStatus};
 use kit_pack::saves::SaveScope;
+use kit_pack::source::DirectorySource;
+use pendulum_schema::PendulumExt;
+use pendulum_schema::spec::content_spec;
 use serde_json::{Value, json};
 
 use super::*;
@@ -301,6 +308,46 @@ fn two_unordered_overlays_writing_one_field_conflict() {
     );
 }
 
+/// Two overlays replacing one asset (a script here) follow the field rule:
+/// identical bytes are redundant, a pack ordered after the other wins, and
+/// two unordered packs with different bytes are refused.
+#[test]
+fn two_unordered_overlays_replacing_one_asset_conflict() {
+    const SCRIPT: &str = "assets/scripts/clockwork_square.script";
+    let base = fs::read_to_string(repo_pack("sandbox").join("scripts/clockwork_square.script"))
+        .expect("read sandbox script");
+    let one_text = format!("{base}\n// one\n");
+    let two_text = format!("{base}\n// two\n");
+    let one = TempPack::overlay("one", &[(SCRIPT, &one_text)]);
+    let two = TempPack::overlay("two", &[(SCRIPT, &two_text)]);
+    let (kind, rendered) = pack_finding(mount_sandbox_with(&[&one, &two]));
+    assert!(
+        matches!(&kind, KitPackErrorKind::AssetConflict(c)
+            if c.path.as_str() == "scripts/clockwork_square.script"),
+        "{rendered}"
+    );
+    let report = crate::validate_packs([repo_pack("sandbox"), one.0.clone(), two.0.clone()]);
+    assert!(
+        report.diagnostics.iter().any(|d| d.code == "vfs.conflict"),
+        "{}",
+        report.format_human()
+    );
+
+    let same = TempPack::overlay("same", &[(SCRIPT, &one_text)]);
+    mount_sandbox_with(&[&one, &same]).expect("identical bytes are redundant");
+
+    let late = TempPack::new(
+        "late",
+        json!({"kind": "overlay", "requires": {"sandbox": "*"}, "load_after": ["one"]}),
+        &[(SCRIPT, &two_text)],
+    );
+    let stack = mount_sandbox_with(&[&one, &late]).expect("ordered overlays mount");
+    assert_eq!(
+        stack.resolve_file("scripts/clockwork_square.script"),
+        Some(late.0.join(SCRIPT))
+    );
+}
+
 #[test]
 fn a_dangling_reference_in_a_patched_family_member_fails_closed() {
     let overlay = TempPack::overlay(
@@ -450,7 +497,7 @@ fn nested_documents_under_flat_folders_are_refused_in_roots_and_overlays() {
     let root_cases: [(&str, String); 6] = [
         (
             "data/dialogue/sub/x.json",
-            r#"{"dlg.sub.1": {"speaker": "Guide", "line": "hello"}}"#.to_owned(),
+            r#"{"dlg.sub.1": {"speaker": "Guide", "lines": ["hello"]}}"#.to_owned(),
         ),
         (
             "data/dialogue/sub/notes.json",
@@ -494,7 +541,7 @@ fn nested_documents_under_flat_folders_are_refused_in_roots_and_overlays() {
         ("patches/maps/sub/x.json", valid_map),
         (
             "patches/data/dialogue/sub/x.json",
-            r#"{"$add": {"dlg.sub.1": {"speaker": "Guide", "line": "hello"}}}"#.to_owned(),
+            r#"{"$add": {"dlg.sub.1": {"speaker": "Guide", "lines": ["hello"]}}}"#.to_owned(),
         ),
     ];
     for (rel, body) in &overlay_cases {
@@ -520,6 +567,111 @@ fn nested_documents_under_flat_folders_are_refused_in_roots_and_overlays() {
     }
 }
 
+/// `family_docs` refuses a member below a family's directory on its own,
+/// whatever mounted the content (`PackSet` refuses such files first).
+#[test]
+fn family_docs_refuses_a_nested_member() {
+    let root = TempPack::sandbox_as_base();
+    let valid_map = fs::read_to_string(root.0.join("maps/clockwork_square.json")).unwrap();
+    write(&root.0.join("maps/old/copy.json"), &valid_map);
+    let mut sources = SourceMap::default();
+    let pack = open_pack::<PendulumExt>(Arc::new(DirectorySource::new(&root.0)), &mut sources)
+        .expect("open pack");
+    let content = load(
+        &content_spec(),
+        &[&pack],
+        &LoadOptions::default(),
+        &mut sources,
+    )
+    .unwrap_or_else(|report| panic!("{}", report.render(&sources)));
+    assert!(
+        content
+            .doc_names()
+            .any(|(name, _)| name == "maps/old/copy.json"),
+        "the kit composes the nested file as a family member"
+    );
+    match family_docs::<MapDef>(&content, "maps") {
+        Err(ContentError::Decode { doc, message }) => {
+            assert_eq!(doc, "maps/old/copy.json");
+            assert!(message.contains("nested member under 'maps/'"), "{message}");
+        }
+        other => panic!("expected a nested-member decode error, got {other:?}"),
+    }
+}
+
+/// A pack kept outside the packs folder whose `mod.json` breaks is isolated
+/// like one inside it: the player's entry for the id it claims keeps its
+/// flag and place, so fixing the pack restores it.
+#[test]
+fn a_broken_pack_kept_elsewhere_keeps_its_saved_entry() {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock after epoch")
+        .as_nanos();
+    let packs_dir = TempPack(std::env::temp_dir().join(format!("pendulum-kit-elsewhere-{nanos}")));
+    fs::create_dir_all(&packs_dir.0).unwrap();
+    let elsewhere = TempPack::overlay("kept_elsewhere", &[]);
+    let mut manifest: Value =
+        serde_json::from_str(&fs::read_to_string(elsewhere.0.join("mod.json")).unwrap()).unwrap();
+    manifest["unknown_member"] = json!(true);
+    write(&elsewhere.0.join("mod.json"), &manifest.to_string());
+    let sandbox = repo_pack("sandbox");
+
+    let set = PackSet::scan(&packs_dir.0, &[sandbox, elsewhere.0.clone()]);
+    assert_eq!(set.invalid().len(), 1, "{set:?}");
+    assert_eq!(
+        set.invalid()[0].id.as_ref().map(|id| id.as_str()),
+        Some("kept_elsewhere")
+    );
+    let entries = vec![ModEntry {
+        id: PackId::new("kept_elsewhere").unwrap(),
+        enabled: true,
+    }];
+    let plan = set.plan(None, &entries);
+    assert_eq!(plan.status, PlanStatus::Ready, "{plan:?}");
+    assert_eq!(plan.entries, entries);
+    assert!(
+        plan.load_order
+            .iter()
+            .all(|id| id.as_str() != "kept_elsewhere"),
+        "{plan:?}"
+    );
+}
+
+/// A total conversion newly found in the packs folder is listed but left
+/// disabled: enabling it replaces the root, so only the player does, and
+/// the notice says so.
+#[test]
+fn a_new_total_conversion_is_found_disabled() {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock after epoch")
+        .as_nanos();
+    let packs_dir = TempPack(std::env::temp_dir().join(format!("pendulum-kit-new-tc-{nanos}")));
+    let template = packs_dir.0.join("template");
+    fs::create_dir_all(&template).unwrap();
+    copy_tree(&repo_pack("template"), &template);
+
+    let set = PackSet::scan(&packs_dir.0, &[repo_pack("sandbox")]);
+    let plan = set.plan(None, &[]);
+    assert_eq!(plan.status, PlanStatus::Ready, "{plan:?}");
+    assert_eq!(plan.root.as_ref().map(|id| id.as_str()), Some("sandbox"));
+    let ids: Vec<&str> = plan.load_order.iter().map(|id| id.as_str()).collect();
+    assert_eq!(ids, ["sandbox"]);
+    assert_eq!(
+        plan.entries,
+        [ModEntry {
+            id: PackId::new("template").unwrap(),
+            enabled: false,
+        }]
+    );
+    let notice = describe_adjustments(&plan).expect("a notice names the new pack");
+    assert!(
+        notice.contains("left disabled") && notice.contains("template"),
+        "{notice}"
+    );
+}
+
 #[test]
 fn pack_set_scan_records_unreadable_packs_dir_as_invalid() {
     let nanos = SystemTime::now()
@@ -537,6 +689,119 @@ fn pack_set_scan_records_unreadable_packs_dir_as_invalid() {
     fs::write(&not_a_dir, b"not a directory").unwrap();
     let broken_set = PackSet::scan(&not_a_dir, std::slice::from_ref(&sandbox));
     assert_eq!(broken_set.invalid().len(), 1, "{broken_set:?}");
-    let plan = broken_set.plan(None, &[]);
-    assert_eq!(plan.status, PlanStatus::Blocked);
+    // The kit isolates what fails to open: the root still loads, the player
+    // is told which place could not be read, and saved mod entries stay intact.
+    let saved = vec![
+        ModEntry {
+            id: PackId::new("addon_b").unwrap(),
+            enabled: false,
+        },
+        ModEntry {
+            id: PackId::new("addon_a").unwrap(),
+            enabled: true,
+        },
+    ];
+    let plan = broken_set.plan(None, &saved);
+    assert_eq!(plan.status, PlanStatus::Ready, "{plan:?}");
+    assert_eq!(plan.root.as_ref().map(|id| id.as_str()), Some("sandbox"));
+    assert_eq!(plan.invalid.len(), 1, "{plan:?}");
+    assert!(has_unreadable_packs(&plan), "{plan:?}");
+    assert_eq!(effective_entries(&saved, &plan), saved);
+    let notice = describe_adjustments(&plan).expect("a notice names the skipped place");
+    assert!(
+        notice.contains(&format!(
+            "{} could not be read and was skipped",
+            not_a_dir.display()
+        )) && notice.contains("kept until unreadable packs can be read")
+            && !notice.contains("dropped"),
+        "{notice}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn unreadable_manifest_keeps_entries_while_malformed_and_symlink_drop() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    struct ChmodGuard {
+        path: PathBuf,
+        mode: u32,
+    }
+    impl Drop for ChmodGuard {
+        fn drop(&mut self) {
+            let _ = fs::set_permissions(&self.path, fs::Permissions::from_mode(self.mode));
+        }
+    }
+
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock after epoch")
+        .as_nanos();
+    let packs_dir = TempPack(std::env::temp_dir().join(format!("pendulum-kit-mod-{nanos}")));
+    let mod_dir = packs_dir.0.join("addon_a");
+    let manifest_path = mod_dir.join("mod.json");
+    write(
+        &manifest_path,
+        r#"{"schema_version":1,"id":"addon_a","name":"Addon A","version":"0.1.0","kind":"overlay"}"#,
+    );
+    let sandbox = repo_pack("sandbox");
+    let saved = vec![ModEntry {
+        id: PackId::new("addon_a").unwrap(),
+        enabled: true,
+    }];
+
+    // 1. Unreadable `mod.json` (I/O error) keeps saved entry and avoids "dropped" contradiction.
+    let orig_mode = fs::metadata(&manifest_path).unwrap().permissions().mode();
+    let guard = ChmodGuard {
+        path: manifest_path.clone(),
+        mode: orig_mode,
+    };
+    fs::set_permissions(&manifest_path, fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::read(&manifest_path).is_ok() {
+        return;
+    }
+    let set = PackSet::scan(&packs_dir.0, std::slice::from_ref(&sandbox));
+    let plan = set.plan(None, &saved);
+    assert!(has_unreadable_packs(&plan), "{plan:?}");
+    assert_eq!(effective_entries(&saved, &plan), saved);
+    let notice = describe_adjustments(&plan).expect("notice");
+    assert!(
+        notice.contains("could not be read and was skipped")
+            && notice.contains("kept until unreadable packs can be read")
+            && !notice.contains("dropped"),
+        "{notice}"
+    );
+    drop(guard);
+
+    // 2. Malformed JSON `mod.json` is not an I/O error: declared drop still applies.
+    write(&manifest_path, "{broken json");
+    let set_bad = PackSet::scan(&packs_dir.0, std::slice::from_ref(&sandbox));
+    let plan_bad = set_bad.plan(None, &saved);
+    assert!(!has_unreadable_packs(&plan_bad), "{plan_bad:?}");
+    assert!(effective_entries(&saved, &plan_bad).is_empty());
+    let notice_bad = describe_adjustments(&plan_bad).expect("notice");
+    assert!(
+        notice_bad.contains("is not a valid pack and was skipped")
+            && notice_bad.contains("mod list entries with no pack were dropped: addon_a")
+            && !notice_bad.contains("could not be read"),
+        "{notice_bad}"
+    );
+
+    // 3. Symlink `mod.json` (`SourceErrorKind::Symlink`) is also not treated as unreadable I/O.
+    fs::remove_file(&manifest_path).unwrap();
+    let real = packs_dir.0.join("real_manifest.json");
+    write(
+        &real,
+        r#"{"schema_version":1,"id":"addon_a","name":"Addon A","version":"0.1.0","kind":"overlay"}"#,
+    );
+    symlink(&real, &manifest_path).unwrap();
+    let set_sym = PackSet::scan(&packs_dir.0, std::slice::from_ref(&sandbox));
+    let plan_sym = set_sym.plan(None, &saved);
+    assert!(!has_unreadable_packs(&plan_sym), "{plan_sym:?}");
+    let notice_sym = describe_adjustments(&plan_sym).expect("notice");
+    assert!(
+        notice_sym.contains("is not a valid pack and was skipped")
+            && !notice_sym.contains("could not be read"),
+        "{notice_sym}"
+    );
 }

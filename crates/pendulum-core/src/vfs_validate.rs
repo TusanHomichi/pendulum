@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use pendulum_schema::{
     CharacterDef, EndingDef, EnemyAiDef, EnemyDef, EraDef, FlagDef, HdmaEffectConfig, ItemDef,
-    MapDef, MinigameDef, MinigameKind, ShopDef, TechDef, TechKind,
+    MapDef, MapExit, MinigameDef, MinigameKind, ShopDef, TechDef, TechKind,
 };
 
 use crate::script::{ScriptCondition, ScriptOp};
@@ -541,6 +541,57 @@ pub(crate) fn validate_single_map_wind_hazard_target(
             "slip_reset_spawn '{spawn_id}' not found on map '{}'",
             target_map.id
         )));
+    }
+    Ok(())
+}
+
+/// Every exit of `map` whose target is missing from `maps`, with the target
+/// map when only its spawn is missing (`None`: no map has the target id).
+/// Boot ([`validate_map_exits`]) and `validate` both read this, so they
+/// refuse the same exits.
+pub(crate) fn missing_exit_targets<'a>(
+    map: &'a MapDef,
+    maps: &'a BTreeMap<String, MapDef>,
+) -> Vec<(&'a MapExit, Option<&'a MapDef>)> {
+    map.exits
+        .iter()
+        .filter_map(|exit| match maps.get(&exit.target_map) {
+            None => Some((exit, None)),
+            Some(target) if !target.spawns.iter().any(|sp| sp.id == exit.target_spawn) => {
+                Some((exit, Some(target)))
+            }
+            Some(_) => None,
+        })
+        .collect()
+}
+
+/// The error for an exit [`missing_exit_targets`] found.
+pub(crate) fn missing_exit_target_error(
+    map: &MapDef,
+    exit: &MapExit,
+    target: Option<&MapDef>,
+) -> ContentError {
+    match target {
+        None => ContentError::MissingExitMap {
+            map: map.id.clone(),
+            exit: exit.id.clone(),
+            target: exit.target_map.clone(),
+        },
+        Some(_) => ContentError::MissingExitSpawn {
+            map: map.id.clone(),
+            exit: exit.id.clone(),
+            target: exit.target_map.clone(),
+            spawn: exit.target_spawn.clone(),
+        },
+    }
+}
+
+/// Refuses the first map exit whose target map or spawn is missing.
+pub(crate) fn validate_map_exits(maps: &BTreeMap<String, MapDef>) -> Result<(), ContentError> {
+    for map in maps.values() {
+        if let Some((exit, target)) = missing_exit_targets(map, maps).into_iter().next() {
+            return Err(missing_exit_target_error(map, exit, target));
+        }
     }
     Ok(())
 }

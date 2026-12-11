@@ -207,7 +207,7 @@ fn pack_code(kind: &KitPackErrorKind) -> &'static str {
             "vfs.duplicate_id"
         }
         KitPackErrorKind::Patch(_) => "vfs.schema",
-        KitPackErrorKind::Conflict { .. } => "vfs.conflict",
+        KitPackErrorKind::Conflict { .. } | KitPackErrorKind::AssetConflict(_) => "vfs.conflict",
         KitPackErrorKind::Constraint(_) => "vfs.missing_reference",
         _ => "vfs.pack",
     }

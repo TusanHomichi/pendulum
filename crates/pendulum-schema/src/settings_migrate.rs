@@ -1,6 +1,7 @@
 //! `settings.json` versions: the version 1 layout (`version`, `pack_order`)
 //! and its upgrade to reborn-kit's shared file (`format_version` 2, with the
-//! mod list in `mods` and [`PlayerSettings`] in `game`).
+//! mod list in `mods` and [`PlayerSettings`] in `game`), whose JSON Schema
+//! `kit_settings::settings_schema` builds around [`PlayerSettings`]'s own.
 //!
 //! An upgrade never discards the player's settings: a `pack_order` entry that
 //! names no pack on this machine stays in the mod list, where the resolver
@@ -10,6 +11,7 @@ use kit_diag::DecodeMode;
 use kit_pack::manifest::{PackId, PackKind};
 use kit_pack::resolver::ModEntry;
 use kit_settings::{Chain, GameSettings, MigrationContext, MigrationError, ModSettings, Settings};
+use schemars::generate::SchemaSettings;
 use serde::Deserialize;
 
 use crate::settings::{
@@ -120,6 +122,18 @@ impl GameSettings for PlayerSettings {
     fn migrations() -> Chain<Settings<Self>> {
         Chain::<PlayerSettingsV1>::start(1, DecodeMode::Lenient)
             .then::<Settings<Self>>(DecodeMode::Strict, v1_to_unified)
+    }
+
+    /// The `game` block's schema with every definition inlined: the kit
+    /// embeds it below the file's root, where a `#/$defs/...` reference would
+    /// resolve against the whole file.
+    fn schema() -> serde_json::Value {
+        let mut schema = SchemaSettings::draft2020_12()
+            .with(|s| s.inline_subschemas = true)
+            .into_generator()
+            .into_root_schema_for::<Self>();
+        schema.remove("$schema");
+        schema.to_value()
     }
 }
 

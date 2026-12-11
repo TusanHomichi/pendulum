@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 
 use kit_pack::content::ASSETS_DIR;
@@ -215,8 +216,8 @@ pub fn export_base_pack(
     ] {
         remove_dir_if_exists(&legacy_assets_dir.join(sub))?;
     }
-    let _ = fs::remove_dir(legacy_assets_dir.join("audio"));
-    let _ = fs::remove_dir(&legacy_assets_dir);
+    remove_dir_if_empty(&legacy_assets_dir.join("audio"))?;
+    remove_dir_if_empty(&legacy_assets_dir)?;
     reset_dir(&data_dir)?;
     create_dir(&dialogue_dir)?;
     reset_dir(&palettes_dir)?;
@@ -394,6 +395,29 @@ fn remove_dir_if_exists(path: &Path) -> Result<(), ImportError> {
         })?;
     }
     Ok(())
+}
+
+/// Removes `path` if it is an empty directory. No directory there (missing,
+/// or a path through a file) or one still holding files is left as it is;
+/// any other failure (permissions, I/O) is an error.
+fn remove_dir_if_empty(path: &Path) -> Result<(), ImportError> {
+    match fs::remove_dir(path) {
+        Ok(()) => Ok(()),
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::NotFound
+                    | io::ErrorKind::NotADirectory
+                    | io::ErrorKind::DirectoryNotEmpty
+            ) =>
+        {
+            Ok(())
+        }
+        Err(source) => Err(ImportError::Io {
+            path: path.to_path_buf(),
+            source,
+        }),
+    }
 }
 
 fn remove_if_exists(path: &Path) -> Result<(), ImportError> {
@@ -898,6 +922,94 @@ mod tests {
         assert!(db.palettes.contains_key("loc_000"));
 
         let _ = fs::remove_dir_all(&out_dir);
+    }
+
+    #[test]
+    fn reexport_keeps_unrelated_files_under_assets() {
+        let rom = build_synthetic_export_rom();
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock after epoch")
+            .as_nanos();
+        let out_dir = std::env::temp_dir().join(format!("pendulum-assets-keep-{nanos}"));
+        let legacy = [
+            out_dir.join("assets/palettes/loc_000.json"),
+            out_dir.join("assets/audio/music/track_1e.spc"),
+        ];
+        let unrelated: [(PathBuf, &[u8]); 3] = [
+            (out_dir.join("assets/notes.txt"), b"keep me"),
+            (out_dir.join("assets/mine/art.png"), b"my art"),
+            (out_dir.join("assets/audio/custom.ogg"), b"my sound"),
+        ];
+        for path in legacy.iter().chain(unrelated.iter().map(|(p, _)| p)) {
+            fs::create_dir_all(path.parent().expect("parent")).unwrap();
+            fs::write(path, b"{}").unwrap();
+        }
+        for (path, bytes) in &unrelated {
+            fs::write(path, bytes).unwrap();
+        }
+
+        export_base_pack(
+            &rom,
+            &out_dir,
+            ExportOptions {
+                allow_unverified: true,
+            },
+        )
+        .expect("re-export keeps the player's own files");
+        assert!(legacy.iter().all(|p| !p.exists()));
+        assert!(!out_dir.join("assets/palettes").exists());
+        assert!(!out_dir.join("assets/audio/music").exists());
+        for (path, bytes) in &unrelated {
+            assert_eq!(&fs::read(path).unwrap(), bytes, "{}", path.display());
+        }
+
+        let _ = fs::remove_dir_all(&out_dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn remove_dir_if_empty_reports_only_unexpected_failures() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock after epoch")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("pendulum-rmdir-{nanos}"));
+        fs::create_dir_all(root.join("full")).unwrap();
+        fs::write(root.join("full/keep.txt"), b"keep").unwrap();
+        fs::create_dir_all(root.join("empty")).unwrap();
+        fs::write(root.join("file"), b"not a directory").unwrap();
+
+        // Nothing there, or a directory still holding files: left alone.
+        remove_dir_if_empty(&root.join("missing")).expect("missing");
+        remove_dir_if_empty(&root.join("file/child")).expect("through a file");
+        remove_dir_if_empty(&root.join("full")).expect("not empty");
+        assert_eq!(fs::read(root.join("full/keep.txt")).unwrap(), b"keep");
+        remove_dir_if_empty(&root.join("empty")).expect("empty");
+        assert!(!root.join("empty").exists());
+
+        // A failure the cleanup does not expect is reported, not swallowed.
+        let locked = root.join("locked");
+        fs::create_dir_all(locked.join("empty")).unwrap();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o555)).unwrap();
+        // Permission bits bind only an unprivileged process.
+        let enforced = fs::write(locked.join("probe"), b"").is_err();
+        let result = remove_dir_if_empty(&locked.join("empty"));
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+        if enforced {
+            match result {
+                Err(ImportError::Io { path, source }) => {
+                    assert_eq!(path, locked.join("empty"));
+                    assert_eq!(source.kind(), io::ErrorKind::PermissionDenied);
+                }
+                other => panic!("expected a permission error, got {other:?}"),
+            }
+            assert!(locked.join("empty").is_dir());
+        }
+
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

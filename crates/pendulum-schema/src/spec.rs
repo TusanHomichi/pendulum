@@ -19,6 +19,24 @@
 //! - anything else (string-keyed maps, untagged enums, recursion) and every
 //!   field marked [`OPAQUE`]: one opaque value the kit writes whole and the
 //!   game's decoder checks.
+//!
+//! No field is a kit reference (`Ty::Ref`); links between records are
+//! Pendulum's own rules on the composed tables (`pendulum-core`'s
+//! `validate`, and at boot `vfs_validate` for all but a map's palette and
+//! script):
+//!
+//! - links between record tables (a character's techs and equipment, a
+//!   tech's prerequisites and participants, an enemy's drops, AI and phase
+//!   targets, an AI rule's enemies and techs, a shop's items, a minigame's
+//!   reward, an ending's party and flags): the kit refuses a mount whose
+//!   reference dangles, so `validate` would stop at that one error, where
+//!   it now goes on to report every other problem (scripts included) with
+//!   a closest-match hint;
+//! - links to maps and palettes (a map exit's target map and spawn, an
+//!   era's overworld, a race track, a wind hazard's reset map, a map's
+//!   palette): the kit keys a family member by its file stem, Pendulum by
+//!   the `id` the file declares;
+//! - links to scripts, which are assets rather than documents.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -68,7 +86,9 @@ pub const FAMILIES: &[(&str, &str)] = &[
     ("sprite_anims", "sprites"),
 ];
 
-/// Pack directory holding event scripts (assets, last pack wins by path).
+/// Pack directory holding event scripts (assets: the latest pack's file is
+/// used, and two overlays that do not order each other may not supply one
+/// script with different bytes).
 pub const SCRIPTS_DIR: &str = "scripts";
 
 /// The document type and number policy derived from `T`'s JSON Schema.
@@ -157,6 +177,7 @@ impl Derive<'_> {
             "number" => self.number(obj),
             "string" => Ty::Str {
                 max_chars: u32::MAX,
+                charset: None,
             },
             "array" => self.list(obj),
             "object" => self.object(obj),
@@ -378,6 +399,8 @@ fn record_table(name: &str, row: Ty) -> Ty {
         rows: Rows::Uniform(row),
         add: true,
         delete: true,
+        min_rows: 0,
+        max_rows: None,
     }))
 }
 
