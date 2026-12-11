@@ -22,7 +22,7 @@ use kit_pack::resolver::{
 };
 use kit_pack::source::DirectorySource;
 use pendulum_schema::PendulumExt;
-use pendulum_schema::spec::content_spec;
+use pendulum_schema::spec::{DIALOGUE, FAMILIES, content_spec};
 
 use super::{ContentError, ContentStack, MountedPack};
 
@@ -110,10 +110,15 @@ impl PackSet {
                 Err(error) => invalid.push((dir.display().to_string(), error)),
             }
         }
-        // A packs directory that cannot be listed holds no packs; its
-        // folders are simply not offered.
-        let entries =
-            discover_mods::<PendulumExt>(packs_dir, &[], &mut sources).unwrap_or_default();
+        // A missing `packs/` directory simply offers no mods; any unreadable or
+        // non-directory path is recorded so the player sees why scanning failed.
+        let entries = match discover_mods::<PendulumExt>(packs_dir, &[], &mut sources) {
+            Ok(entries) => entries,
+            Err(error) => {
+                invalid.push((packs_dir.display().to_string(), error));
+                Vec::new()
+            }
+        };
         for entry in entries {
             match entry {
                 DiscoveryEntry::Pack(pack) => {
@@ -236,6 +241,7 @@ impl PackSet {
     pub fn mount(self, plan: &ResolvedPlan) -> Result<ContentStack, ContentError> {
         let Self { found, sources, .. } = self;
         let order = ordered(&found, plan)?;
+        reject_nested_documents(&order)?;
         let packs: Vec<&OpenPack<PendulumExt>> = order.iter().map(|f| &f.pack).collect();
         let mut sources = sources;
         let content = load(
@@ -258,6 +264,7 @@ impl PackSet {
     pub fn check(self, plan: &ResolvedPlan) -> Result<ContentStack, ContentError> {
         let Self { found, sources, .. } = self;
         let order = ordered(&found, plan)?;
+        reject_nested_documents(&order)?;
         let packs: Vec<&OpenPack<PendulumExt>> = order.iter().map(|f| &f.pack).collect();
         let mut sources = sources;
         let report: Report = check(
@@ -281,6 +288,57 @@ impl PackSet {
             content,
             sources,
         })
+    }
+}
+
+/// Refuses JSON documents placed inside subfolders of flat document directories
+/// (`data/dialogue`, `maps`, `palettes`, `sprites`) in both roots and overlays.
+fn reject_nested_documents(order: &[&FoundPack]) -> Result<(), ContentError> {
+    let flat_dirs: [&str; 4] = [DIALOGUE.1, FAMILIES[0].1, FAMILIES[1].1, FAMILIES[2].1];
+    let mut files = Vec::new();
+    for found in order {
+        let Ok(paths) = found.pack.source.list() else {
+            continue;
+        };
+        let is_overlay = matches!(found.pack.manifest.kind, PackKind::Overlay);
+        for rel in paths {
+            let s = rel.as_str();
+            if !s.ends_with(".json") {
+                continue;
+            }
+            let inner = if is_overlay {
+                s.strip_prefix("patches/")
+            } else {
+                Some(s)
+            };
+            let Some(inner) = inner else {
+                continue;
+            };
+            for dir in flat_dirs {
+                let Some(rest) = inner.strip_prefix(dir).and_then(|r| r.strip_prefix('/')) else {
+                    continue;
+                };
+                if rest.contains('/') {
+                    let expected = if is_overlay {
+                        format!("patches/{dir}")
+                    } else {
+                        dir.to_owned()
+                    };
+                    files.push((
+                        found.dir.join(s),
+                        format!(
+                            "nested document '{s}' is not allowed; place JSON files directly inside '{expected}/'"
+                        ),
+                    ));
+                    break;
+                }
+            }
+        }
+    }
+    if files.is_empty() {
+        Ok(())
+    } else {
+        Err(ContentError::NestedDocuments { files })
     }
 }
 

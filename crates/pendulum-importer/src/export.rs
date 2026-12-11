@@ -198,12 +198,25 @@ pub fn export_base_pack(
 
     remove_if_exists(&manifest_path)?;
     remove_if_exists(&manifest_tmp)?;
-    // Re-exporting into a folder written before the mod.json layout replaces
-    // that layout: the importer owns every file it wrote there.
+    // Re-exporting into a folder written before the mod.json layout removes
+    // the importer's legacy subfolders under `assets/` without wiping
+    // unrelated files in `assets/`.
     for legacy in LEGACY_MANIFEST_FILES {
         remove_if_exists(&out_dir.join(legacy))?;
     }
-    remove_dir_if_exists(&out_dir.join(ASSETS_DIR))?;
+    let legacy_assets_dir = out_dir.join(ASSETS_DIR);
+    for sub in [
+        "palettes",
+        "tilesets",
+        "fonts",
+        "sprites",
+        "audio/music",
+        "audio/sfx",
+    ] {
+        remove_dir_if_exists(&legacy_assets_dir.join(sub))?;
+    }
+    let _ = fs::remove_dir(legacy_assets_dir.join("audio"));
+    let _ = fs::remove_dir(&legacy_assets_dir);
     reset_dir(&data_dir)?;
     create_dir(&dialogue_dir)?;
     reset_dir(&palettes_dir)?;

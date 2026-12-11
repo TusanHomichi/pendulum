@@ -442,3 +442,101 @@ fn two_folders_with_one_id_are_refused() {
         "{plan:?}"
     );
 }
+
+#[test]
+fn nested_documents_under_flat_folders_are_refused_in_roots_and_overlays() {
+    let valid_map = fs::read_to_string(repo_pack("sandbox").join("maps/clockwork_square.json"))
+        .expect("read sandbox map");
+    let root_cases: [(&str, String); 6] = [
+        (
+            "data/dialogue/sub/x.json",
+            r#"{"dlg.sub.1": {"speaker": "Guide", "line": "hello"}}"#.to_owned(),
+        ),
+        (
+            "data/dialogue/sub/notes.json",
+            r#"{"note": "x"}"#.to_owned(),
+        ),
+        ("maps/notes/x.json", r#"{"note": "x"}"#.to_owned()),
+        ("maps/old/copy.json", valid_map.clone()),
+        (
+            "palettes/sub/p.json",
+            r#"{"id": "sub", "colors": []}"#.to_owned(),
+        ),
+        (
+            "sprites/sub/s.anim.json",
+            r#"{"id": "sub", "sheet": "sprites/hero.png"}"#.to_owned(),
+        ),
+    ];
+    for (rel, body) in &root_cases {
+        let root = TempPack::sandbox_as_base();
+        write(&root.0.join(rel), body);
+        match ContentStack::mount([&root]) {
+            Err(ContentError::NestedDocuments { files }) => {
+                assert!(
+                    files.iter().any(|(file, _)| file == &root.0.join(rel)),
+                    "{files:?}"
+                );
+            }
+            other => panic!("expected NestedDocuments for root {rel}, got {other:?}"),
+        }
+        let report = crate::validate_packs([&root]);
+        assert!(
+            report
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "vfs.layout" && d.file.as_deref() == Some(&root.0.join(rel))),
+            "expected vfs.layout diagnostic for root {rel}, got {report:?}"
+        );
+        drop(root);
+    }
+
+    let overlay_cases: [(&str, String); 2] = [
+        ("patches/maps/sub/x.json", valid_map),
+        (
+            "patches/data/dialogue/sub/x.json",
+            r#"{"$add": {"dlg.sub.1": {"speaker": "Guide", "line": "hello"}}}"#.to_owned(),
+        ),
+    ];
+    for (rel, body) in &overlay_cases {
+        let overlay = TempPack::overlay("nested-overlay", &[(rel, body)]);
+        match mount_sandbox_with(&[&overlay]) {
+            Err(ContentError::NestedDocuments { files }) => {
+                assert!(
+                    files.iter().any(|(file, _)| file == &overlay.0.join(rel)),
+                    "{files:?}"
+                );
+            }
+            other => panic!("expected NestedDocuments for overlay {rel}, got {other:?}"),
+        }
+        let sandbox = repo_pack("sandbox");
+        let report = crate::validate_packs([&sandbox, &overlay.0]);
+        assert!(
+            report
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "vfs.layout" && d.file.as_deref() == Some(&overlay.0.join(rel))),
+            "expected vfs.layout diagnostic for overlay {rel}, got {report:?}"
+        );
+    }
+}
+
+#[test]
+fn pack_set_scan_records_unreadable_packs_dir_as_invalid() {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock after epoch")
+        .as_nanos();
+    let dir = TempPack(std::env::temp_dir().join(format!("pendulum-kit-scan-{nanos}")));
+    fs::create_dir_all(&dir.0).unwrap();
+    let sandbox = repo_pack("sandbox");
+
+    let missing_set = PackSet::scan(&dir.0.join("missing"), std::slice::from_ref(&sandbox));
+    assert!(missing_set.invalid().is_empty(), "{missing_set:?}");
+
+    let not_a_dir = dir.0.join("packs-file");
+    fs::write(&not_a_dir, b"not a directory").unwrap();
+    let broken_set = PackSet::scan(&not_a_dir, std::slice::from_ref(&sandbox));
+    assert_eq!(broken_set.invalid().len(), 1, "{broken_set:?}");
+    let plan = broken_set.plan(None, &[]);
+    assert_eq!(plan.status, PlanStatus::Blocked);
+}

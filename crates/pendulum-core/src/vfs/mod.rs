@@ -52,6 +52,10 @@ pub enum ContentError {
         dir: PathBuf,
         error: Box<KitPackError>,
     },
+    /// One or more JSON documents sit in a nested subfolder under a flat
+    /// document directory (`data/dialogue`, `maps`, `palettes`, or `sprites`).
+    #[error("{}", format_nested_documents(files))]
+    NestedDocuments { files: Vec<(PathBuf, String)> },
     /// The resolver refused the load order (dependencies, conflicts, rule
     /// violations, more than one root).
     #[error("{message}")]
@@ -167,6 +171,14 @@ impl ContentError {
             .collect();
         Self::Pack { findings, rendered }
     }
+}
+
+fn format_nested_documents(files: &[(PathBuf, String)]) -> String {
+    files
+        .iter()
+        .map(|(file, message)| format!("{}: {message}", file.display()))
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 /// One error of the pack engine with the file, line and column it names.

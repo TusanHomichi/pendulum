@@ -51,7 +51,10 @@ pub(crate) fn family_docs<T: DeserializeOwned>(
             continue;
         };
         if rest.contains('/') {
-            continue;
+            return Err(ContentError::Decode {
+                doc: name.to_owned(),
+                message: format!("nested member under '{dir}/' is not allowed"),
+            });
         }
         let decode_error = |message: String| ContentError::Decode {
             doc: name.to_owned(),

@@ -14,7 +14,7 @@ CLAUDE.local.md
 *.sfc
 *.smc
 *.spc
-!/packs/sandbox/assets/audio/music/*.spc
+!/packs/sandbox/audio/music/*.spc
 /packs/base/
 /roms/
 

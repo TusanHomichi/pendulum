@@ -157,6 +157,10 @@ fn content_error_diagnostics(err: ContentError) -> Vec<Diagnostic> {
                     .with_file(dir.join(file)),
             ]
         }
+        ContentError::NestedDocuments { files } => files
+            .into_iter()
+            .map(|(file, message)| Diagnostic::error("vfs.layout", message).with_file(file))
+            .collect(),
         ContentError::LoadOrder { plan, .. } => {
             vec![Diagnostic::error("vfs.load_order", describe_plan(&plan))]
         }

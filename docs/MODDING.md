@@ -104,15 +104,20 @@ A root holds every document at its own path:
 └── audio/{music,sfx,ambient}/ # Optional .spc/.ogg/.flac/.wav overrides
 ```
 
-Each `data/*.json` table is an object keyed by record ID. Maps, palettes and
-sprite animations are one document per file; their file names are their IDs.
+Each `data/*.json` table is an object keyed by record ID. Maps, palettes,
+sprite animations and `data/dialogue/*.json` files sit directly inside their
+directories (`data/dialogue/`, `maps/`, `palettes/`, `sprites/`); nested
+subfolders are refused as `vfs.layout` errors. Maps, palettes and sprite
+animations are one document per file; their file names are their IDs.
 
 ### Overlays
 
 An overlay changes the root (and earlier overlays) through two folders:
 
 - `patches/<path>`: a patch to the document at `<path>`, or a whole new
-  map, palette, sprite animation or dialogue file (a path no earlier pack has).
+  map, palette, sprite animation or dialogue file placed directly under
+  `patches/data/dialogue/`, `patches/maps/`, `patches/palettes/` or
+  `patches/sprites/` (no nested subfolders).
 - `assets/<path>`: a file replacing the one at `<path>` (art, audio, fonts,
   scripts), or a new one.
 
@@ -200,7 +205,8 @@ save never lands in the base game's slots.
   chosen root; folders outside `packs/` are kept as extra pack folders).
   The original file is kept as `settings.json.v1.bak` on the first save.
 - **Sandbox saves** made before this change stay in `saves/`; the sandbox
-  now saves in `saves/mods/sandbox`. Copy slot files across to keep them.
+  now saves in `saves/mods/sandbox`. Move slot files across to keep them out of
+  the base game's `saves/`.
 
 ---
 

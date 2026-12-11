@@ -20,7 +20,7 @@
       "type": "object"
     },
     "SpriteFrame": {
-      "description": "One animation frame within a sprite sheet (`assets/sprites/*.anim.json`).",
+      "description": "One animation frame within a sprite sheet (`sprites/*.anim.json`).",
       "properties": {
         "duration_ticks": {
           "default": 6,
@@ -123,7 +123,7 @@
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "description": "Sprite sheet animation metadata (`assets/sprites/*.anim.json`).",
+  "description": "Sprite sheet animation metadata (`sprites/*.anim.json`).",
   "properties": {
     "clips": {
       "additionalProperties": {

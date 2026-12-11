@@ -107,7 +107,7 @@
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "description": "Indexed palette definition (`assets/palettes/*.json`).",
+  "description": "Indexed palette definition (`palettes/*.json`).",
   "properties": {
     "colors": {
       "items": {

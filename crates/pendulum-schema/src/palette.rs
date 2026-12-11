@@ -37,7 +37,7 @@ pub struct PaletteKeyframeAnim {
     pub frames: Vec<Vec<Rgba8>>,
 }
 
-/// Indexed palette definition (`assets/palettes/*.json`).
+/// Indexed palette definition (`palettes/*.json`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PaletteDef {
     pub id: String,
