@@ -4,7 +4,9 @@
 //! player's choice, else the first base pack, else the first sandbox).
 //! Total conversions and overlays are the resolver's candidates, ordered by
 //! the player's entries. The kit's resolver alone turns that into a load
-//! order; nothing here sorts packs.
+//! order; nothing here sorts packs. A folder whose `mod.json` fails is an
+//! invalid candidate: the resolver isolates it (it never loads and never
+//! blocks the others), and [`describe_adjustments`] tells the player.
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -12,13 +14,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use kit_diag::SourceMap;
-use kit_pack::discovery::{DiscoveryEntry, OpenPack, discover_mods, open_pack};
+use kit_pack::discovery::{DiscoveryEntry, OpenPack, ScanPath, discover, open_pack};
 use kit_pack::loader::{LoadOptions, check, load};
 use kit_pack::manifest::{PackId, PackKind};
 use kit_pack::report::{KitPackError, KitPackErrorKind, Report};
 use kit_pack::resolver::{
-    Adjustment, Candidate, MissingProblem, ModEntry, ModInfo, PlanError, PlanStatus, ResolveInput,
-    ResolvedPlan, Strategy, resolve,
+    Adjustment, Candidate, InvalidPack, MissingProblem, ModEntry, ModInfo, PlanError, PlanStatus,
+    ResolveInput, ResolvedPlan, Strategy, resolve,
 };
 use kit_pack::source::DirectorySource;
 use pendulum_schema::PendulumExt;
@@ -47,7 +49,7 @@ impl FoundPack {
 pub struct PackSet {
     found: Vec<FoundPack>,
     /// Folders with a `mod.json` (or legacy `pack.json`) that failed to open.
-    invalid: Vec<(String, KitPackError)>,
+    invalid: Vec<InvalidPack>,
     sources: SourceMap,
 }
 
@@ -94,44 +96,33 @@ impl PackSet {
 
     /// Opens `extra` folders (packs mounted from elsewhere, the base and
     /// sandbox folders) and every pack folder directly in `packs_dir`, each
-    /// once. Folders with no descriptor are not packs; folders whose
-    /// descriptor fails are kept as invalid candidates for the player to see.
+    /// once, with the kit's discovery. Folders in `packs_dir` with no
+    /// descriptor are not packs, and a missing `extra` folder (a base not yet
+    /// imported) is skipped; a folder that fails to open, or a `packs_dir`
+    /// that cannot be listed, is kept as an invalid candidate for the player
+    /// to see, with the id its `mod.json` claims so a saved entry keeps its
+    /// place.
     pub fn scan(packs_dir: &Path, extra: &[PathBuf]) -> Self {
+        let places: Vec<ScanPath> = extra
+            .iter()
+            .filter(|dir| dir.is_dir())
+            .map(|dir| ScanPath::Pack(dir.clone()))
+            .chain(std::iter::once(ScanPath::Folder(packs_dir.to_path_buf())))
+            .collect();
         let mut sources = SourceMap::default();
         let mut found = Vec::new();
         let mut invalid = Vec::new();
-        let mut seen = BTreeSet::new();
-        for dir in extra {
-            if !dir.is_dir() || !seen.insert(canonical(dir)) {
-                continue;
-            }
-            match open_dir(dir, &mut sources) {
-                Ok(pack) => found.push(pack),
-                Err(error) => invalid.push((dir.display().to_string(), error)),
-            }
-        }
-        // A missing `packs/` directory simply offers no mods; any unreadable or
-        // non-directory path is recorded so the player sees why scanning failed.
-        let entries = match discover_mods::<PendulumExt>(packs_dir, &[], &mut sources) {
-            Ok(entries) => entries,
-            Err(error) => {
-                invalid.push((packs_dir.display().to_string(), error));
-                Vec::new()
-            }
-        };
-        for entry in entries {
+        for entry in discover::<PendulumExt>(&places, &[], &mut sources) {
             match entry {
-                DiscoveryEntry::Pack(pack) => {
-                    let dir = PathBuf::from(pack.source.label());
-                    if seen.insert(canonical(&dir)) {
-                        found.push(FoundPack { dir, pack });
-                    }
-                }
-                DiscoveryEntry::Invalid { label, error } => {
-                    if seen.insert(canonical(Path::new(&label))) {
-                        invalid.push((label, error));
-                    }
-                }
+                DiscoveryEntry::Pack(pack) => found.push(FoundPack {
+                    dir: PathBuf::from(pack.source.label()),
+                    pack,
+                }),
+                DiscoveryEntry::Invalid { label, id, error } => invalid.push(InvalidPack {
+                    source: label,
+                    id,
+                    error,
+                }),
                 DiscoveryEntry::Ignored { .. } => {}
             }
         }
@@ -147,8 +138,8 @@ impl PackSet {
         &self.found
     }
 
-    /// Folders that failed to open, with why.
-    pub fn invalid(&self) -> &[(String, KitPackError)] {
+    /// Folders that failed to open, with the id each claims and why.
+    pub fn invalid(&self) -> &[InvalidPack] {
         &self.invalid
     }
 
@@ -168,10 +159,15 @@ impl PackSet {
     }
 
     /// The kit resolver's plan for the player's `entries` over this set,
-    /// with `root` as the chosen default root.
+    /// with `root` as the chosen default root. Every base and sandbox folder
+    /// is one of the game's roots, so a scanned packs folder holding several
+    /// offers a choice of root, and a folder reusing a root's id is refused
+    /// as a duplicate instead of one folder silently shadowing the other.
     pub fn plan(&self, root: Option<&PackId>, entries: &[ModEntry]) -> ResolvedPlan {
         let default_root = self.default_root(root);
-        self.resolve(default_root, entries, false)
+        let (roots, mods): (Vec<&FoundPack>, Vec<&FoundPack>) =
+            self.found.iter().partition(|f| f.is_default_root_kind());
+        self.resolve(&roots, default_root, &mods, entries)
     }
 
     /// The plan for folders given in order (`--pack`, tests): the first base
@@ -180,56 +176,44 @@ impl PackSet {
     /// resolver).
     pub fn plan_in_order(&self) -> ResolvedPlan {
         let default_root = self.found.iter().find(|f| f.is_default_root_kind());
-        let entries: Vec<ModEntry> = self
+        let mods: Vec<&FoundPack> = self
             .found
             .iter()
             .filter(|f| default_root.is_none_or(|r| !std::ptr::eq(r, *f)))
+            .collect();
+        let entries: Vec<ModEntry> = mods
+            .iter()
             .map(|f| ModEntry {
                 id: f.pack.manifest.id.clone(),
                 enabled: true,
             })
             .collect();
-        self.resolve(default_root, &entries, true)
+        self.resolve(default_root.as_slice(), default_root, &mods, &entries)
     }
 
-    /// Resolves with `default_root`. Other base and sandbox packs are offered
-    /// to the resolver (which refuses a second root) only when the player
-    /// named them; a scanned packs folder holding several roots just offers
-    /// a choice of root. A root sharing its id with another folder is always
-    /// offered, so the resolver refuses the duplicate instead of one folder
-    /// silently shadowing the other.
+    /// Resolves `mods` (and every folder that failed to open) over `roots`,
+    /// with `default_root` loading unless a total conversion replaces it.
     fn resolve(
         &self,
+        roots: &[&FoundPack],
         default_root: Option<&FoundPack>,
+        mods: &[&FoundPack],
         entries: &[ModEntry],
-        other_roots: bool,
     ) -> ResolvedPlan {
-        let root_info = default_root.map(|r| ModInfo::of(&r.pack));
-        let shares_id = |pack: &FoundPack| {
-            self.found
-                .iter()
-                .filter(|f| f.pack.manifest.id == pack.pack.manifest.id)
-                .count()
-                > 1
-        };
-        let mut candidates: Vec<Candidate> = self
-            .found
+        let roots: Vec<ModInfo> = roots.iter().map(|r| ModInfo::of(&r.pack)).collect();
+        let mut candidates: Vec<Candidate> = mods
             .iter()
-            .filter(|f| default_root.is_none_or(|r| !std::ptr::eq(r, *f)))
-            .filter(|f| other_roots || !f.is_default_root_kind() || shares_id(f))
             .map(|f| Candidate::Valid(ModInfo::of(&f.pack)))
             .collect();
-        candidates.extend(
-            self.invalid
-                .iter()
-                .map(|(source, error)| Candidate::Invalid {
-                    source: source.clone(),
-                    error: error.clone(),
-                }),
-        );
+        candidates.extend(self.invalid.iter().map(|i| Candidate::Invalid {
+            source: i.source.clone(),
+            id: i.id.clone(),
+            error: i.error.clone(),
+        }));
         resolve(
             &ResolveInput {
-                default_root: root_info.as_ref(),
+                roots: &roots,
+                default_root: default_root.map(|r| &r.pack.manifest.id),
                 candidates: &candidates,
                 entries,
             },
@@ -292,9 +276,11 @@ impl PackSet {
 }
 
 /// Refuses JSON documents placed inside subfolders of flat document directories
-/// (`data/dialogue`, `maps`, `palettes`, `sprites`) in both roots and overlays.
+/// (the dialogue directory and every family's) in both roots and overlays.
 fn reject_nested_documents(order: &[&FoundPack]) -> Result<(), ContentError> {
-    let flat_dirs: [&str; 4] = [DIALOGUE.1, FAMILIES[0].1, FAMILIES[1].1, FAMILIES[2].1];
+    let flat_dirs: Vec<&str> = std::iter::once(DIALOGUE.1)
+        .chain(FAMILIES.iter().map(|(_, dir)| *dir))
+        .collect();
     let mut files = Vec::new();
     for found in order {
         let Ok(paths) = found.pack.source.list() else {
@@ -314,7 +300,7 @@ fn reject_nested_documents(order: &[&FoundPack]) -> Result<(), ContentError> {
             let Some(inner) = inner else {
                 continue;
             };
-            for dir in flat_dirs {
+            for &dir in &flat_dirs {
                 let Some(rest) = inner.strip_prefix(dir).and_then(|r| r.strip_prefix('/')) else {
                     continue;
                 };
@@ -381,17 +367,6 @@ pub fn describe_plan(plan: &ResolvedPlan) -> String {
     let mut out = String::from("load order refused:");
     for error in &plan.errors {
         let _ = match error {
-            PlanError::InvalidPack { source, error }
-                if matches!(*error.kind, KitPackErrorKind::LegacyManifest { .. }) =>
-            {
-                write!(
-                    out,
-                    " {source} still uses the old pack.json layout (re-import a base pack; convert a mod to mod.json as docs/MODDING.md describes);"
-                )
-            }
-            PlanError::InvalidPack { source, error } => {
-                write!(out, " {source} is not a valid pack ({error});")
-            }
             PlanError::DuplicateId { id, sources } => {
                 write!(
                     out,
@@ -406,6 +381,9 @@ pub fn describe_plan(plan: &ResolvedPlan) -> String {
                 )
             }
             PlanError::NoRoot => write!(out, " no base, sandbox or total conversion pack to load;"),
+            PlanError::UnknownRoot { id } => {
+                write!(out, " the chosen root '{id}' is not installed;")
+            }
             PlanError::MultipleTotalConversions { ids } => write!(
                 out,
                 " more than one total conversion is enabled ({});",
@@ -432,6 +410,7 @@ pub fn describe_plan(plan: &ResolvedPlan) -> String {
             MissingProblem::Disabled => "not active".to_owned(),
             MissingProblem::Incompatible { found } => format!("found version {found}"),
             MissingProblem::RootCannotRequire => "a root cannot require a pack".to_owned(),
+            MissingProblem::Invalid => "its mod.json fails to load".to_owned(),
             other => format!("{other:?}"),
         };
         let _ = write!(
@@ -471,14 +450,18 @@ pub fn describe_plan(plan: &ResolvedPlan) -> String {
 }
 
 /// What the resolver changed in the player's saved list, for a notice:
-/// entries naming no pack (dropped) and packs found since (enabled).
+/// entries naming no pack (dropped), packs found since (enabled, or left
+/// disabled for a total conversion), and folders it skipped because their
+/// `mod.json` fails (isolated, never loaded).
 pub fn describe_adjustments(plan: &ResolvedPlan) -> Option<String> {
     let mut dropped = Vec::new();
     let mut added = Vec::new();
+    let mut added_disabled = Vec::new();
     for adjustment in &plan.adjustments {
         match adjustment {
             Adjustment::StaleEntryDropped { id } => dropped.push(id.clone()),
             Adjustment::NewModEnabled { id } => added.push(id.clone()),
+            Adjustment::NewModDisabled { id } => added_disabled.push(id.clone()),
             _ => {}
         }
     }
@@ -495,7 +478,29 @@ pub fn describe_adjustments(plan: &ResolvedPlan) -> Option<String> {
             join(&added)
         ));
     }
+    if !added_disabled.is_empty() {
+        parts.push(format!(
+            "new total conversions were found and left disabled (enabling one replaces the root): {}",
+            join(&added_disabled)
+        ));
+    }
+    parts.extend(plan.invalid.iter().map(describe_invalid));
     (!parts.is_empty()).then(|| parts.join("; "))
+}
+
+/// Why a skipped folder does not load.
+fn describe_invalid(pack: &InvalidPack) -> String {
+    let source = &pack.source;
+    if matches!(*pack.error.kind, KitPackErrorKind::LegacyManifest { .. }) {
+        format!(
+            "{source} still uses the old pack.json layout and was skipped (re-import a base pack; convert a mod to mod.json as docs/MODDING.md describes)"
+        )
+    } else {
+        format!(
+            "{source} is not a valid pack and was skipped ({})",
+            pack.error
+        )
+    }
 }
 
 fn join(ids: &[PackId]) -> String {

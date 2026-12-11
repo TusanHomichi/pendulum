@@ -34,8 +34,8 @@ use thiserror::Error;
 
 use crate::script::{ScriptError, ScriptProgram};
 use crate::vfs_validate::{
-    validate_database_tables, validate_endings, validate_eras_and_maps, validate_map_hdma,
-    validate_map_mode7, validate_map_tile_animations, validate_map_wind_hazard,
+    validate_database_tables, validate_endings, validate_eras_and_maps, validate_map_exits,
+    validate_map_hdma, validate_map_mode7, validate_map_tile_animations, validate_map_wind_hazard,
     validate_map_wind_hazard_targets, validate_minigames, validate_script_references,
 };
 
@@ -133,6 +133,19 @@ pub enum ContentError {
     },
     #[error("map '{map}' references unknown era '{era}'")]
     UnknownMapEra { map: String, era: String },
+    #[error("map '{map}' exit '{exit}' targets missing map '{target}'")]
+    MissingExitMap {
+        map: String,
+        exit: String,
+        target: String,
+    },
+    #[error("map '{map}' exit '{exit}' targets missing spawn '{spawn}' on map '{target}'")]
+    MissingExitSpawn {
+        map: String,
+        exit: String,
+        target: String,
+        spawn: String,
+    },
     #[error("script '{script}' references missing era '{era}'")]
     MissingEra { script: String, era: String },
     #[error("map '{map}' has invalid Mode 7 configuration: {reason}")]
@@ -421,6 +434,7 @@ impl ContentStack {
             validate_map_tile_animations(map)?;
         }
         validate_eras_and_maps(&eras, &maps)?;
+        validate_map_exits(&maps)?;
         validate_map_wind_hazard_targets(&maps)?;
         validate_minigames(&minigames, &items, &maps)?;
 

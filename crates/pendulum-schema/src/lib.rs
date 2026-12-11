@@ -31,15 +31,19 @@ pub use settings::{
 pub use sprite::{SpriteAnimDef, SpriteClip, SpriteFrame, SpriteHitbox};
 
 /// Returns `(filename, pretty_json)` pairs for every public JSON Schema: one
-/// `<doc>.schema.json` per root-pack file (the serde types' own schemas) and
-/// one `<doc>.patch.schema.json` per overlay patch of it (the pack engine's
-/// patch language over the same types).
+/// `<doc>.schema.json` per root-pack file (the serde types' own schemas), one
+/// `<doc>.patch.schema.json` per overlay patch of it (the pack engine's
+/// patch language over the same types), and `settings.schema.json` for the
+/// whole `settings.json` (reborn-kit's file around [`PlayerSettings`]).
 pub fn generated_schemas() -> Vec<(String, String)> {
     let mut entries: Vec<(String, serde_json::Value)> = vec![
         root::<MapDef>("map"),
         root::<PaletteDef>("palette"),
         root::<SpriteAnimDef>("sprite_anim"),
-        root::<PlayerSettings>("settings"),
+        (
+            "settings.schema.json".to_owned(),
+            kit_settings::settings_schema::<PlayerSettings>(),
+        ),
         root::<BTreeMap<String, CharacterDef>>("characters"),
         root::<BTreeMap<String, EnemyDef>>("enemies"),
         root::<BTreeMap<String, EnemyAiDef>>("enemy_ai"),

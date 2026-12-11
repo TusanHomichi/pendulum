@@ -26,9 +26,9 @@ pendulum-importer = { path = "crates/pendulum-importer" }
 pendulum-audio = { path = "crates/pendulum-audio" }
 # reborn-kit is pinned by commit: Renovate moves `rev` (and Cargo.lock) for all
 # three crates together, and crane vendors it offline from the lockfile.
-kit-diag = { git = "https://github.com/TusanHomichi/reborn-kit.git", rev = "fca77c96ce667b0bbc2f7d21f83d3eebaa78c095" }
-kit-pack = { git = "https://github.com/TusanHomichi/reborn-kit.git", rev = "fca77c96ce667b0bbc2f7d21f83d3eebaa78c095" }
-kit-settings = { git = "https://github.com/TusanHomichi/reborn-kit.git", rev = "fca77c96ce667b0bbc2f7d21f83d3eebaa78c095" }
+kit-diag = { git = "https://github.com/TusanHomichi/reborn-kit.git", rev = "c1b1048762c9137ab740478d23d51b2e592a53e6" }
+kit-pack = { git = "https://github.com/TusanHomichi/reborn-kit.git", rev = "c1b1048762c9137ab740478d23d51b2e592a53e6" }
+kit-settings = { git = "https://github.com/TusanHomichi/reborn-kit.git", rev = "c1b1048762c9137ab740478d23d51b2e592a53e6" }
 
 # Pinned to one Bevy release; renovate.json holds major/minor bumps until chosen.
 bevy = { version = "0.20.1", default-features = false, features = ["2d", "ui", "vorbis", "flac", "wav"] }
@@ -41,6 +41,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"
 thiserror = "2"
+# Test-only.
+jsonschema = { version = "0.61", default-features = false }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
