@@ -39,7 +39,9 @@ use crate::vfs_validate::{
     validate_map_wind_hazard_targets, validate_minigames, validate_script_references,
 };
 
-pub use packs::{FoundPack, PackSet, describe_adjustments, describe_plan};
+pub use packs::{
+    FoundPack, PackSet, describe_adjustments, describe_adjustments_with_incomplete, describe_plan,
+};
 
 pub(crate) use decode::{family_docs, table};
 

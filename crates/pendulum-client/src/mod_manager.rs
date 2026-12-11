@@ -14,8 +14,8 @@ use kit_pack::manifest::{PackId, PackKind};
 use kit_pack::resolver::{ModEntry, PlanStatus, ResolvedPlan};
 use kit_settings::{KnownPack, MigrationContext, ModSettings};
 use pendulum_core::{
-    ContentStack, DiagnosticSeverity, PackSet, ValidationReport, WorldSim, describe_adjustments,
-    describe_plan, validate_plan,
+    ContentStack, DiagnosticSeverity, PackSet, ValidationReport, WorldSim,
+    describe_adjustments_with_incomplete, describe_plan, validate_plan,
 };
 
 use crate::launcher;
@@ -155,6 +155,8 @@ pub fn boot_with_settings_or_fallback(
 
     let set = dirs.scan();
     let plan = set.plan(settings.mods.root.as_ref(), &settings.mods.entries);
+    let entries = set.effective_entries(&settings.mods.entries, &plan);
+    let notice = set.describe_plan_adjustments(&plan);
     let attempt = if plan.status == PlanStatus::Ready {
         boot_plan(set, &plan)
     } else {
@@ -162,7 +164,7 @@ pub fn boot_with_settings_or_fallback(
     };
     match attempt {
         Ok((stack, sim)) => {
-            settings.mods.entries = plan.entries.clone();
+            settings.mods.entries = entries;
             let open_launcher = stack.packs().len() == 1
                 && canonical_or_owned(&stack.packs()[0].root)
                     == canonical_or_owned(&dirs.sandbox_dir)
@@ -172,7 +174,7 @@ pub fn boot_with_settings_or_fallback(
                 sim,
                 mods: settings.mods.clone(),
                 open_launcher,
-                notice: describe_adjustments(&plan),
+                notice,
                 base_corrupt: false,
             })
         }
@@ -261,6 +263,7 @@ pub struct ModManagerState {
     pub dirty: bool,
     pub status_message: String,
     pub last_error: Option<String>,
+    scan_incomplete: bool,
     suppress_other_inputs_this_frame: bool,
 }
 
@@ -281,6 +284,7 @@ impl ModManagerState {
             dirty: false,
             status_message: String::new(),
             last_error: None,
+            scan_incomplete: false,
             suppress_other_inputs_this_frame: false,
         };
         state.replan(&set);
@@ -300,10 +304,12 @@ impl ModManagerState {
     }
 
     /// Resolves the draft over `set`, adopting the resolver's normalized
-    /// entries (stale ones dropped, newly found packs listed).
+    /// entries (keeping unverified entries when the scanned packs folder could
+    /// not be read, otherwise dropping stale ones and listing newly found packs).
     fn replan(&mut self, set: &PackSet) {
+        self.scan_incomplete = set.scan_incomplete();
         self.plan = set.plan(self.draft.root.as_ref(), &self.draft.entries);
-        self.draft.entries = self.plan.entries.clone();
+        self.draft.entries = set.effective_entries(&self.draft.entries, &self.plan);
         self.rows = self
             .draft
             .entries
@@ -435,7 +441,10 @@ impl ModManagerState {
         if self.plan.status != PlanStatus::Ready {
             notes.push(describe_plan(&self.plan));
         }
-        notes.extend(describe_adjustments(&self.plan));
+        notes.extend(describe_adjustments_with_incomplete(
+            &self.plan,
+            self.scan_incomplete,
+        ));
         notes
     }
 
@@ -448,6 +457,13 @@ impl ModManagerState {
         menu: &mut FieldMenuState,
     ) -> Result<(), String> {
         let set = self.dirs.scan();
+        if set.scan_incomplete() {
+            let msg = "The packs folder could not be read; saved mod list was kept unchanged."
+                .to_string();
+            self.last_error = Some(msg.clone());
+            self.status_message = format!("{msg} Active game was kept unchanged.");
+            return Err(msg);
+        }
         let plan = set.plan(self.draft.root.as_ref(), &self.draft.entries);
         if plan.status != PlanStatus::Ready {
             let msg = describe_plan(&plan);
@@ -1082,5 +1098,107 @@ mod tests {
                 .unwrap()
                 .contains("\"format_version\": 99")
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unreadable_packs_dir_keeps_saved_entries_across_saves_and_rescan() {
+        use std::os::unix::fs::PermissionsExt;
+
+        struct ChmodGuard {
+            path: PathBuf,
+            mode: u32,
+        }
+        impl Drop for ChmodGuard {
+            fn drop(&mut self) {
+                let _ = fs::set_permissions(&self.path, fs::Permissions::from_mode(self.mode));
+            }
+        }
+
+        let game = Game::new("unreadable-packs");
+        game.pack("addon_a", PackKind::Overlay, &["base_sim"]);
+        game.pack("addon_b", PackKind::Overlay, &["base_sim"]);
+
+        let saved_entries = vec![
+            ModEntry {
+                id: PackId::new("addon_b").unwrap(),
+                enabled: false,
+            },
+            ModEntry {
+                id: PackId::new("addon_a").unwrap(),
+                enabled: true,
+            },
+        ];
+        let mut settings = game.settings();
+        settings.mods.entries = saved_entries.clone();
+        settings.dirty = true;
+        assert_eq!(save_problem(&settings.save_if_dirty()), None);
+        assert!(game.settings_path.is_file());
+
+        // Sanity check: before permissions change, boot mounts base_sim + addon_a.
+        let mut sanity = game.settings();
+        let (boot_ok, _, _, _) = game.boot(&[], &mut sanity);
+        assert_eq!(ids(&boot_ok.stack), vec!["base_sim", "addon_a"]);
+
+        // Make `packs/` unreadable (0o000).
+        let orig_mode = fs::metadata(&game.dirs.packs_dir)
+            .unwrap()
+            .permissions()
+            .mode();
+        let guard = ChmodGuard {
+            path: game.dirs.packs_dir.clone(),
+            mode: orig_mode,
+        };
+        fs::set_permissions(&game.dirs.packs_dir, fs::Permissions::from_mode(0o000)).unwrap();
+        if fs::read_dir(&game.dirs.packs_dir).is_ok() {
+            // Privileged user (e.g. uid 0) ignores mode 000.
+            return;
+        }
+
+        // 1. Boot with unreadable `packs/` boots default root and preserves entries.
+        let mut locked_settings = game.settings();
+        let (boot, mut sim_res, mut manager, mut menu) = game.boot(&[], &mut locked_settings);
+        assert_eq!(ids(&boot.stack), vec!["base_sim"]);
+        assert_eq!(locked_settings.mods.entries, saved_entries);
+        let notice = boot.notice.as_deref().unwrap_or("");
+        assert!(
+            notice.contains("could not be read")
+                && notice.contains("kept until the packs folder can be read")
+                && !notice.contains("dropped"),
+            "{notice}"
+        );
+
+        // 2. Saving an unrelated setting must not wipe `mods.entries` on disk.
+        locked_settings.settings.audio.master_volume = 55;
+        locked_settings.dirty = true;
+        assert_eq!(save_problem(&locked_settings.save_if_dirty()), None);
+        let persisted = game.settings();
+        assert_eq!(persisted.mods.entries, saved_entries);
+        assert_eq!(persisted.settings.audio.master_volume, 55);
+
+        // 3. Mod manager retains draft entries and refuses `apply_to_sim` while unreadable.
+        assert_eq!(manager.draft.entries, saved_entries);
+        manager.rescan_preserving_draft();
+        assert_eq!(manager.draft.entries, saved_entries);
+        assert!(
+            manager
+                .preview_notes()
+                .iter()
+                .all(|n| !n.contains("dropped")),
+            "{:?}",
+            manager.preview_notes()
+        );
+        let err = manager
+            .apply_to_sim(&mut sim_res, &mut locked_settings, &mut menu)
+            .expect_err("apply should refuse while packs dir cannot be read");
+        assert!(err.contains("could not be read"), "{err}");
+        assert_eq!(game.settings().mods.entries, saved_entries);
+
+        // 4. Restore permissions: reboot mounts base_sim + addon_a with addon_b still disabled.
+        drop(guard);
+        let mut restored = game.settings();
+        let (boot_restored, _, _, _) = game.boot(&[], &mut restored);
+        assert_eq!(ids(&boot_restored.stack), vec!["base_sim", "addon_a"]);
+        assert_eq!(restored.mods.entries, saved_entries);
     }
 }

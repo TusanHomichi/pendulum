@@ -688,16 +688,34 @@ fn pack_set_scan_records_unreadable_packs_dir_as_invalid() {
     let not_a_dir = dir.0.join("packs-file");
     fs::write(&not_a_dir, b"not a directory").unwrap();
     let broken_set = PackSet::scan(&not_a_dir, std::slice::from_ref(&sandbox));
+    assert!(broken_set.scan_incomplete(), "{broken_set:?}");
     assert_eq!(broken_set.invalid().len(), 1, "{broken_set:?}");
-    // The kit isolates what fails to open: the root still loads, and the
-    // player is told which place was skipped.
-    let plan = broken_set.plan(None, &[]);
+    // The kit isolates what fails to open: the root still loads, the player
+    // is told which place could not be read, and saved mod entries stay intact.
+    let saved = vec![
+        ModEntry {
+            id: PackId::new("addon_b").unwrap(),
+            enabled: false,
+        },
+        ModEntry {
+            id: PackId::new("addon_a").unwrap(),
+            enabled: true,
+        },
+    ];
+    let plan = broken_set.plan(None, &saved);
     assert_eq!(plan.status, PlanStatus::Ready, "{plan:?}");
     assert_eq!(plan.root.as_ref().map(|id| id.as_str()), Some("sandbox"));
     assert_eq!(plan.invalid.len(), 1, "{plan:?}");
-    let notice = describe_adjustments(&plan).expect("a notice names the skipped place");
+    assert_eq!(broken_set.effective_entries(&saved, &plan), saved);
+    let notice = broken_set
+        .describe_plan_adjustments(&plan)
+        .expect("a notice names the skipped place");
     assert!(
-        notice.contains(&format!("{} is not a valid pack", not_a_dir.display())),
+        notice.contains(&format!(
+            "{} could not be read and was skipped",
+            not_a_dir.display()
+        )) && notice.contains("kept until the packs folder can be read")
+            && !notice.contains("dropped"),
         "{notice}"
     );
 }
