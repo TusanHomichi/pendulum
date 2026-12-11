@@ -9,17 +9,17 @@
         "rust-overlay": "rust-overlay"
       },
       "locked": {
-        "lastModified": 1796431766,
-        "narHash": "sha256-6wcI6kpS5bCwLGk0VmyRH7jULzBW6QTF8npv/1ls8Oc=",
+        "lastModified": 1796935311,
+        "narHash": "sha256-jlyo1re19YuJy63iI+PQbGIYhzKrvefyhklmmbjYW+s=",
         "ref": "main",
-        "rev": "66101dceb064dac94ba36c74521fe8abfc1dfff6",
-        "revCount": 1036,
+        "rev": "395c0161a8d7505f95f88edd6136e7a8a9a68a7b",
+        "revCount": 1104,
         "type": "git",
         "url": "https://github.com/FieldmouseWorks/burrow"
       },
       "original": {
         "ref": "main",
-        "rev": "66101dceb064dac94ba36c74521fe8abfc1dfff6",
+        "rev": "395c0161a8d7505f95f88edd6136e7a8a9a68a7b",
         "type": "git",
         "url": "https://github.com/FieldmouseWorks/burrow"
       }
@@ -110,10 +110,10 @@
         ]
       },
       "locked": {
-        "lastModified": 1795689650,
-        "narHash": "sha256-gvke5rg5P9S2TAXdOASCqEPc/OdvPKaHIGoMlbYLJ/E=",
+        "lastModified": 1796826847,
+        "narHash": "sha256-YDaJSc5ZB3oIet8ib5qS0VUgVzPXY9R96CQ+pA+VtP0=",
         "ref": "refs/heads/master",
-        "rev": "8771c4aba509d6efb8bf376fd8cb657cce52b013",
+        "rev": "0e754f122e4ba67a11066ca5e6c469e421a083cc",
         "shallow": true,
         "type": "git",
         "url": "https://github.com/oxalica/rust-overlay"

@@ -1,0 +1,365 @@
+{
+  "$defs": {
+    "any": {
+      "anyOf": [
+        {
+          "type": [
+            "null",
+            "boolean",
+            "string",
+            "integer"
+          ]
+        },
+        {
+          "items": {
+            "$ref": "#/$defs/any"
+          },
+          "type": "array"
+        },
+        {
+          "additionalProperties": {
+            "$ref": "#/$defs/any"
+          },
+          "propertyNames": {
+            "not": {
+              "pattern": "^\\$"
+            }
+          },
+          "type": "object"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "anyOf": [
+    {
+      "additionalProperties": false,
+      "properties": {
+        "colors": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "a": {
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "b": {
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "g": {
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "r": {
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "b",
+              "g",
+              "r"
+            ],
+            "type": "object"
+          },
+          "maxItems": 4294967295,
+          "type": "array"
+        },
+        "cycles": {
+          "anyOf": [
+            {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "end_index": {
+                    "maximum": 255,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "interval_ticks": {
+                    "maximum": 65535,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "reverse": {
+                    "type": "boolean"
+                  },
+                  "start_index": {
+                    "maximum": 255,
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "end_index",
+                  "interval_ticks",
+                  "start_index"
+                ],
+                "type": "object"
+              },
+              "maxItems": 4294967295,
+              "type": "array"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "$unset": {
+                  "const": true
+                }
+              },
+              "required": [
+                "$unset"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "id": {
+          "maxLength": 4294967295,
+          "type": "string"
+        },
+        "keyframes": {
+          "anyOf": [
+            {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "frames": {
+                    "items": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "a": {
+                            "maximum": 255,
+                            "minimum": 0,
+                            "type": "integer"
+                          },
+                          "b": {
+                            "maximum": 255,
+                            "minimum": 0,
+                            "type": "integer"
+                          },
+                          "g": {
+                            "maximum": 255,
+                            "minimum": 0,
+                            "type": "integer"
+                          },
+                          "r": {
+                            "maximum": 255,
+                            "minimum": 0,
+                            "type": "integer"
+                          }
+                        },
+                        "required": [
+                          "b",
+                          "g",
+                          "r"
+                        ],
+                        "type": "object"
+                      },
+                      "maxItems": 4294967295,
+                      "type": "array"
+                    },
+                    "maxItems": 4294967295,
+                    "type": "array"
+                  },
+                  "interval_ticks": {
+                    "maximum": 65535,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "start_index": {
+                    "maximum": 255,
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "frames",
+                  "interval_ticks",
+                  "start_index"
+                ],
+                "type": "object"
+              },
+              "maxItems": 4294967295,
+              "type": "array"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "$unset": {
+                  "const": true
+                }
+              },
+              "required": [
+                "$unset"
+              ],
+              "type": "object"
+            }
+          ]
+        }
+      },
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "$replace": {
+          "additionalProperties": false,
+          "properties": {
+            "colors": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "a": {
+                    "maximum": 255,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "b": {
+                    "maximum": 255,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "g": {
+                    "maximum": 255,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "r": {
+                    "maximum": 255,
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "b",
+                  "g",
+                  "r"
+                ],
+                "type": "object"
+              },
+              "maxItems": 4294967295,
+              "type": "array"
+            },
+            "cycles": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "end_index": {
+                    "maximum": 255,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "interval_ticks": {
+                    "maximum": 65535,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "reverse": {
+                    "type": "boolean"
+                  },
+                  "start_index": {
+                    "maximum": 255,
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "end_index",
+                  "interval_ticks",
+                  "start_index"
+                ],
+                "type": "object"
+              },
+              "maxItems": 4294967295,
+              "type": "array"
+            },
+            "id": {
+              "maxLength": 4294967295,
+              "type": "string"
+            },
+            "keyframes": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "frames": {
+                    "items": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "a": {
+                            "maximum": 255,
+                            "minimum": 0,
+                            "type": "integer"
+                          },
+                          "b": {
+                            "maximum": 255,
+                            "minimum": 0,
+                            "type": "integer"
+                          },
+                          "g": {
+                            "maximum": 255,
+                            "minimum": 0,
+                            "type": "integer"
+                          },
+                          "r": {
+                            "maximum": 255,
+                            "minimum": 0,
+                            "type": "integer"
+                          }
+                        },
+                        "required": [
+                          "b",
+                          "g",
+                          "r"
+                        ],
+                        "type": "object"
+                      },
+                      "maxItems": 4294967295,
+                      "type": "array"
+                    },
+                    "maxItems": 4294967295,
+                    "type": "array"
+                  },
+                  "interval_ticks": {
+                    "maximum": 65535,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "start_index": {
+                    "maximum": 255,
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "frames",
+                  "interval_ticks",
+                  "start_index"
+                ],
+                "type": "object"
+              },
+              "maxItems": 4294967295,
+              "type": "array"
+            }
+          },
+          "required": [
+            "colors",
+            "id"
+          ],
+          "type": "object"
+        }
+      },
+      "required": [
+        "$replace"
+      ],
+      "type": "object"
+    }
+  ]
+}

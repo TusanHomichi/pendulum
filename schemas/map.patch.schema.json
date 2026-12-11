@@ -1,0 +1,2456 @@
+{
+  "$defs": {
+    "any": {
+      "anyOf": [
+        {
+          "type": [
+            "null",
+            "boolean",
+            "string",
+            "number"
+          ]
+        },
+        {
+          "items": {
+            "$ref": "#/$defs/any"
+          },
+          "type": "array"
+        },
+        {
+          "additionalProperties": {
+            "$ref": "#/$defs/any"
+          },
+          "propertyNames": {
+            "not": {
+              "pattern": "^\\$"
+            }
+          },
+          "type": "object"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "anyOf": [
+    {
+      "additionalProperties": false,
+      "properties": {
+        "actors": {
+          "anyOf": [
+            {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "id": {
+                    "maxLength": 4294967295,
+                    "type": "string"
+                  },
+                  "name": {
+                    "maxLength": 4294967295,
+                    "type": "string"
+                  },
+                  "solid": {
+                    "type": "boolean"
+                  },
+                  "sprite": {
+                    "maxLength": 4294967295,
+                    "type": "string"
+                  },
+                  "tile_x": {
+                    "maximum": 65535,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "tile_y": {
+                    "maximum": 65535,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "tint": {
+                    "items": {
+                      "maximum": 255,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "maxItems": 4,
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "id",
+                  "name",
+                  "sprite",
+                  "tile_x",
+                  "tile_y"
+                ],
+                "type": "object"
+              },
+              "maxItems": 4294967295,
+              "type": "array"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "$unset": {
+                  "const": true
+                }
+              },
+              "required": [
+                "$unset"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "collision": {
+          "$ref": "#/$defs/any"
+        },
+        "era": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "maxLength": 4294967295,
+                  "type": "string"
+                }
+              ]
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "$unset": {
+                  "const": true
+                }
+              },
+              "required": [
+                "$unset"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "exits": {
+          "anyOf": [
+            {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "height": {
+                    "maximum": 65535,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "id": {
+                    "maxLength": 4294967295,
+                    "type": "string"
+                  },
+                  "target_map": {
+                    "maxLength": 4294967295,
+                    "type": "string"
+                  },
+                  "target_spawn": {
+                    "maxLength": 4294967295,
+                    "type": "string"
+                  },
+                  "tile_x": {
+                    "maximum": 65535,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "tile_y": {
+                    "maximum": 65535,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "width": {
+                    "maximum": 65535,
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "id",
+                  "target_map",
+                  "target_spawn",
+                  "tile_x",
+                  "tile_y"
+                ],
+                "type": "object"
+              },
+              "maxItems": 4294967295,
+              "type": "array"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "$unset": {
+                  "const": true
+                }
+              },
+              "required": [
+                "$unset"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "hdma": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "anyOf": [
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "bottom_tint": {
+                          "anyOf": [
+                            {
+                              "items": {
+                                "maximum": 255,
+                                "minimum": 0,
+                                "type": "integer"
+                              },
+                              "maxItems": 4,
+                              "type": "array"
+                            },
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "$unset": {
+                                  "const": true
+                                }
+                              },
+                              "required": [
+                                "$unset"
+                              ],
+                              "type": "object"
+                            }
+                          ]
+                        },
+                        "preset": {
+                          "anyOf": [
+                            {
+                              "enum": [
+                                "heat_wave",
+                                "none",
+                                "spotlight_window",
+                                "vertical_gradient",
+                                "water_shimmer"
+                              ]
+                            },
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "$unset": {
+                                  "const": true
+                                }
+                              },
+                              "required": [
+                                "$unset"
+                              ],
+                              "type": "object"
+                            }
+                          ]
+                        },
+                        "tint_strength": {
+                          "anyOf": [
+                            {
+                              "maximum": 3.4028234663852886e+38,
+                              "minimum": -3.4028234663852886e+38,
+                              "type": "number"
+                            },
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "$unset": {
+                                  "const": true
+                                }
+                              },
+                              "required": [
+                                "$unset"
+                              ],
+                              "type": "object"
+                            }
+                          ]
+                        },
+                        "top_tint": {
+                          "anyOf": [
+                            {
+                              "items": {
+                                "maximum": 255,
+                                "minimum": 0,
+                                "type": "integer"
+                              },
+                              "maxItems": 4,
+                              "type": "array"
+                            },
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "$unset": {
+                                  "const": true
+                                }
+                              },
+                              "required": [
+                                "$unset"
+                              ],
+                              "type": "object"
+                            }
+                          ]
+                        },
+                        "wave_amplitude_px": {
+                          "anyOf": [
+                            {
+                              "maximum": 3.4028234663852886e+38,
+                              "minimum": -3.4028234663852886e+38,
+                              "type": "number"
+                            },
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "$unset": {
+                                  "const": true
+                                }
+                              },
+                              "required": [
+                                "$unset"
+                              ],
+                              "type": "object"
+                            }
+                          ]
+                        },
+                        "wave_frequency": {
+                          "anyOf": [
+                            {
+                              "maximum": 3.4028234663852886e+38,
+                              "minimum": -3.4028234663852886e+38,
+                              "type": "number"
+                            },
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "$unset": {
+                                  "const": true
+                                }
+                              },
+                              "required": [
+                                "$unset"
+                              ],
+                              "type": "object"
+                            }
+                          ]
+                        },
+                        "wave_speed": {
+                          "anyOf": [
+                            {
+                              "maximum": 3.4028234663852886e+38,
+                              "minimum": -3.4028234663852886e+38,
+                              "type": "number"
+                            },
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "$unset": {
+                                  "const": true
+                                }
+                              },
+                              "required": [
+                                "$unset"
+                              ],
+                              "type": "object"
+                            }
+                          ]
+                        },
+                        "window_radius": {
+                          "anyOf": [
+                            {
+                              "maximum": 3.4028234663852886e+38,
+                              "minimum": -3.4028234663852886e+38,
+                              "type": "number"
+                            },
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "$unset": {
+                                  "const": true
+                                }
+                              },
+                              "required": [
+                                "$unset"
+                              ],
+                              "type": "object"
+                            }
+                          ]
+                        },
+                        "window_softness": {
+                          "anyOf": [
+                            {
+                              "maximum": 3.4028234663852886e+38,
+                              "minimum": -3.4028234663852886e+38,
+                              "type": "number"
+                            },
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "$unset": {
+                                  "const": true
+                                }
+                              },
+                              "required": [
+                                "$unset"
+                              ],
+                              "type": "object"
+                            }
+                          ]
+                        }
+                      },
+                      "type": "object"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "$replace": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "bottom_tint": {
+                              "items": {
+                                "maximum": 255,
+                                "minimum": 0,
+                                "type": "integer"
+                              },
+                              "maxItems": 4,
+                              "type": "array"
+                            },
+                            "preset": {
+                              "enum": [
+                                "heat_wave",
+                                "none",
+                                "spotlight_window",
+                                "vertical_gradient",
+                                "water_shimmer"
+                              ]
+                            },
+                            "tint_strength": {
+                              "maximum": 3.4028234663852886e+38,
+                              "minimum": -3.4028234663852886e+38,
+                              "type": "number"
+                            },
+                            "top_tint": {
+                              "items": {
+                                "maximum": 255,
+                                "minimum": 0,
+                                "type": "integer"
+                              },
+                              "maxItems": 4,
+                              "type": "array"
+                            },
+                            "wave_amplitude_px": {
+                              "maximum": 3.4028234663852886e+38,
+                              "minimum": -3.4028234663852886e+38,
+                              "type": "number"
+                            },
+                            "wave_frequency": {
+                              "maximum": 3.4028234663852886e+38,
+                              "minimum": -3.4028234663852886e+38,
+                              "type": "number"
+                            },
+                            "wave_speed": {
+                              "maximum": 3.4028234663852886e+38,
+                              "minimum": -3.4028234663852886e+38,
+                              "type": "number"
+                            },
+                            "window_radius": {
+                              "maximum": 3.4028234663852886e+38,
+                              "minimum": -3.4028234663852886e+38,
+                              "type": "number"
+                            },
+                            "window_softness": {
+                              "maximum": 3.4028234663852886e+38,
+                              "minimum": -3.4028234663852886e+38,
+                              "type": "number"
+                            }
+                          },
+                          "type": "object"
+                        }
+                      },
+                      "required": [
+                        "$replace"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "$unset": {
+                  "const": true
+                }
+              },
+              "required": [
+                "$unset"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "height": {
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "id": {
+          "maxLength": 4294967295,
+          "type": "string"
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "enum": [
+                "interior",
+                "overworld"
+              ]
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "$unset": {
+                  "const": true
+                }
+              },
+              "required": [
+                "$unset"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "layers": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "blend": {
+                "enum": [
+                  "additive",
+                  "alpha_half",
+                  "normal",
+                  "subtractive"
+                ]
+              },
+              "name": {
+                "maxLength": 4294967295,
+                "type": "string"
+              },
+              "opacity": {
+                "maximum": 3.4028234663852886e+38,
+                "minimum": -3.4028234663852886e+38,
+                "type": "number"
+              },
+              "parallax_x": {
+                "maximum": 3.4028234663852886e+38,
+                "minimum": -3.4028234663852886e+38,
+                "type": "number"
+              },
+              "parallax_y": {
+                "maximum": 3.4028234663852886e+38,
+                "minimum": -3.4028234663852886e+38,
+                "type": "number"
+              },
+              "tiles": {
+                "$ref": "#/$defs/any"
+              },
+              "tileset": {
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "maxLength": 4294967295,
+                    "type": "string"
+                  }
+                ]
+              },
+              "z_order": {
+                "maximum": 32767,
+                "minimum": -32768,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "name",
+              "tiles",
+              "z_order"
+            ],
+            "type": "object"
+          },
+          "maxItems": 4294967295,
+          "type": "array"
+        },
+        "mode7": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "anyOf": [
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "cruise_altitude_px": {
+                          "anyOf": [
+                            {
+                              "maximum": 3.4028234663852886e+38,
+                              "minimum": -3.4028234663852886e+38,
+                              "type": "number"
+                            },
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "$unset": {
+                                  "const": true
+                                }
+                              },
+                              "required": [
+                                "$unset"
+                              ],
+                              "type": "object"
+                            }
+                          ]
+                        },
+                        "focal_length": {
+                          "anyOf": [
+                            {
+                              "maximum": 3.4028234663852886e+38,
+                              "minimum": -3.4028234663852886e+38,
+                              "type": "number"
+                            },
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "$unset": {
+                                  "const": true
+                                }
+                              },
+                              "required": [
+                                "$unset"
+                              ],
+                              "type": "object"
+                            }
+                          ]
+                        },
+                        "fog_strength": {
+                          "anyOf": [
+                            {
+                              "maximum": 3.4028234663852886e+38,
+                              "minimum": -3.4028234663852886e+38,
+                              "type": "number"
+                            },
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "$unset": {
+                                  "const": true
+                                }
+                              },
+                              "required": [
+                                "$unset"
+                              ],
+                              "type": "object"
+                            }
+                          ]
+                        },
+                        "horizon_fraction": {
+                          "anyOf": [
+                            {
+                              "maximum": 3.4028234663852886e+38,
+                              "minimum": -3.4028234663852886e+38,
+                              "type": "number"
+                            },
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "$unset": {
+                                  "const": true
+                                }
+                              },
+                              "required": [
+                                "$unset"
+                              ],
+                              "type": "object"
+                            }
+                          ]
+                        },
+                        "landing_zones": {
+                          "anyOf": [
+                            {
+                              "items": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "height": {
+                                    "maximum": 65535,
+                                    "minimum": 0,
+                                    "type": "integer"
+                                  },
+                                  "id": {
+                                    "maxLength": 4294967295,
+                                    "type": "string"
+                                  },
+                                  "tile_x": {
+                                    "maximum": 65535,
+                                    "minimum": 0,
+                                    "type": "integer"
+                                  },
+                                  "tile_y": {
+                                    "maximum": 65535,
+                                    "minimum": 0,
+                                    "type": "integer"
+                                  },
+                                  "width": {
+                                    "maximum": 65535,
+                                    "minimum": 0,
+                                    "type": "integer"
+                                  }
+                                },
+                                "required": [
+                                  "id",
+                                  "tile_x",
+                                  "tile_y"
+                                ],
+                                "type": "object"
+                              },
+                              "maxItems": 4294967295,
+                              "type": "array"
+                            },
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "$unset": {
+                                  "const": true
+                                }
+                              },
+                              "required": [
+                                "$unset"
+                              ],
+                              "type": "object"
+                            }
+                          ]
+                        },
+                        "sky_horizon": {
+                          "anyOf": [
+                            {
+                              "items": {
+                                "maximum": 255,
+                                "minimum": 0,
+                                "type": "integer"
+                              },
+                              "maxItems": 4,
+                              "type": "array"
+                            },
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "$unset": {
+                                  "const": true
+                                }
+                              },
+                              "required": [
+                                "$unset"
+                              ],
+                              "type": "object"
+                            }
+                          ]
+                        },
+                        "sky_top": {
+                          "anyOf": [
+                            {
+                              "items": {
+                                "maximum": 255,
+                                "minimum": 0,
+                                "type": "integer"
+                              },
+                              "maxItems": 4,
+                              "type": "array"
+                            },
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "$unset": {
+                                  "const": true
+                                }
+                              },
+                              "required": [
+                                "$unset"
+                              ],
+                              "type": "object"
+                            }
+                          ]
+                        },
+                        "vehicle_name": {
+                          "anyOf": [
+                            {
+                              "anyOf": [
+                                {
+                                  "type": "null"
+                                },
+                                {
+                                  "maxLength": 4294967295,
+                                  "type": "string"
+                                }
+                              ]
+                            },
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "$unset": {
+                                  "const": true
+                                }
+                              },
+                              "required": [
+                                "$unset"
+                              ],
+                              "type": "object"
+                            }
+                          ]
+                        },
+                        "vehicle_spawn": {
+                          "anyOf": [
+                            {
+                              "anyOf": [
+                                {
+                                  "type": "null"
+                                },
+                                {
+                                  "items": {
+                                    "maximum": 65535,
+                                    "minimum": 0,
+                                    "type": "integer"
+                                  },
+                                  "maxItems": 2,
+                                  "type": "array"
+                                }
+                              ]
+                            },
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "$unset": {
+                                  "const": true
+                                }
+                              },
+                              "required": [
+                                "$unset"
+                              ],
+                              "type": "object"
+                            }
+                          ]
+                        },
+                        "wrap_edges": {
+                          "anyOf": [
+                            {
+                              "type": "boolean"
+                            },
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "$unset": {
+                                  "const": true
+                                }
+                              },
+                              "required": [
+                                "$unset"
+                              ],
+                              "type": "object"
+                            }
+                          ]
+                        }
+                      },
+                      "type": "object"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "$replace": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "cruise_altitude_px": {
+                              "maximum": 3.4028234663852886e+38,
+                              "minimum": -3.4028234663852886e+38,
+                              "type": "number"
+                            },
+                            "focal_length": {
+                              "maximum": 3.4028234663852886e+38,
+                              "minimum": -3.4028234663852886e+38,
+                              "type": "number"
+                            },
+                            "fog_strength": {
+                              "maximum": 3.4028234663852886e+38,
+                              "minimum": -3.4028234663852886e+38,
+                              "type": "number"
+                            },
+                            "horizon_fraction": {
+                              "maximum": 3.4028234663852886e+38,
+                              "minimum": -3.4028234663852886e+38,
+                              "type": "number"
+                            },
+                            "landing_zones": {
+                              "items": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "height": {
+                                    "maximum": 65535,
+                                    "minimum": 0,
+                                    "type": "integer"
+                                  },
+                                  "id": {
+                                    "maxLength": 4294967295,
+                                    "type": "string"
+                                  },
+                                  "tile_x": {
+                                    "maximum": 65535,
+                                    "minimum": 0,
+                                    "type": "integer"
+                                  },
+                                  "tile_y": {
+                                    "maximum": 65535,
+                                    "minimum": 0,
+                                    "type": "integer"
+                                  },
+                                  "width": {
+                                    "maximum": 65535,
+                                    "minimum": 0,
+                                    "type": "integer"
+                                  }
+                                },
+                                "required": [
+                                  "id",
+                                  "tile_x",
+                                  "tile_y"
+                                ],
+                                "type": "object"
+                              },
+                              "maxItems": 4294967295,
+                              "type": "array"
+                            },
+                            "sky_horizon": {
+                              "items": {
+                                "maximum": 255,
+                                "minimum": 0,
+                                "type": "integer"
+                              },
+                              "maxItems": 4,
+                              "type": "array"
+                            },
+                            "sky_top": {
+                              "items": {
+                                "maximum": 255,
+                                "minimum": 0,
+                                "type": "integer"
+                              },
+                              "maxItems": 4,
+                              "type": "array"
+                            },
+                            "vehicle_name": {
+                              "anyOf": [
+                                {
+                                  "type": "null"
+                                },
+                                {
+                                  "maxLength": 4294967295,
+                                  "type": "string"
+                                }
+                              ]
+                            },
+                            "vehicle_spawn": {
+                              "anyOf": [
+                                {
+                                  "type": "null"
+                                },
+                                {
+                                  "items": {
+                                    "maximum": 65535,
+                                    "minimum": 0,
+                                    "type": "integer"
+                                  },
+                                  "maxItems": 2,
+                                  "type": "array"
+                                }
+                              ]
+                            },
+                            "wrap_edges": {
+                              "type": "boolean"
+                            }
+                          },
+                          "type": "object"
+                        }
+                      },
+                      "required": [
+                        "$replace"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "$unset": {
+                  "const": true
+                }
+              },
+              "required": [
+                "$unset"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "music": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "maxLength": 4294967295,
+                  "type": "string"
+                }
+              ]
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "$unset": {
+                  "const": true
+                }
+              },
+              "required": [
+                "$unset"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "name": {
+          "maxLength": 4294967295,
+          "type": "string"
+        },
+        "palette": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "maxLength": 4294967295,
+                  "type": "string"
+                }
+              ]
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "$unset": {
+                  "const": true
+                }
+              },
+              "required": [
+                "$unset"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "script": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "maxLength": 4294967295,
+                  "type": "string"
+                }
+              ]
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "$unset": {
+                  "const": true
+                }
+              },
+              "required": [
+                "$unset"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "spawns": {
+          "anyOf": [
+            {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "facing": {
+                    "maxLength": 4294967295,
+                    "type": "string"
+                  },
+                  "id": {
+                    "maxLength": 4294967295,
+                    "type": "string"
+                  },
+                  "tile_x": {
+                    "maximum": 65535,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "tile_y": {
+                    "maximum": 65535,
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "id",
+                  "tile_x",
+                  "tile_y"
+                ],
+                "type": "object"
+              },
+              "maxItems": 4294967295,
+              "type": "array"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "$unset": {
+                  "const": true
+                }
+              },
+              "required": [
+                "$unset"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "tile_animations": {
+          "anyOf": [
+            {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "frames": {
+                    "items": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "duration_ticks": {
+                          "maximum": 65535,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "tile": {
+                          "maximum": 65535,
+                          "minimum": 0,
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "tile"
+                      ],
+                      "type": "object"
+                    },
+                    "maxItems": 4294967295,
+                    "type": "array"
+                  },
+                  "tile_id": {
+                    "maximum": 65535,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "tileset": {
+                    "anyOf": [
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "maxLength": 4294967295,
+                        "type": "string"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "frames",
+                  "tile_id"
+                ],
+                "type": "object"
+              },
+              "maxItems": 4294967295,
+              "type": "array"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "$unset": {
+                  "const": true
+                }
+              },
+              "required": [
+                "$unset"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "tile_size": {
+          "anyOf": [
+            {
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "$unset": {
+                  "const": true
+                }
+              },
+              "required": [
+                "$unset"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "tileset": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "maxLength": 4294967295,
+                  "type": "string"
+                }
+              ]
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "$unset": {
+                  "const": true
+                }
+              },
+              "required": [
+                "$unset"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "width": {
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "wind_hazard": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "anyOf": [
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "calm_flag": {
+                          "anyOf": [
+                            {
+                              "anyOf": [
+                                {
+                                  "type": "null"
+                                },
+                                {
+                                  "maxLength": 4294967295,
+                                  "type": "string"
+                                }
+                              ]
+                            },
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "$unset": {
+                                  "const": true
+                                }
+                              },
+                              "required": [
+                                "$unset"
+                              ],
+                              "type": "object"
+                            }
+                          ]
+                        },
+                        "calm_ticks": {
+                          "anyOf": [
+                            {
+                              "maximum": 65535,
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "$unset": {
+                                  "const": true
+                                }
+                              },
+                              "required": [
+                                "$unset"
+                              ],
+                              "type": "object"
+                            }
+                          ]
+                        },
+                        "gust_ticks": {
+                          "anyOf": [
+                            {
+                              "maximum": 65535,
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "$unset": {
+                                  "const": true
+                                }
+                              },
+                              "required": [
+                                "$unset"
+                              ],
+                              "type": "object"
+                            }
+                          ]
+                        },
+                        "push_x_subpx": {
+                          "anyOf": [
+                            {
+                              "maximum": 32767,
+                              "minimum": -32768,
+                              "type": "integer"
+                            },
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "$unset": {
+                                  "const": true
+                                }
+                              },
+                              "required": [
+                                "$unset"
+                              ],
+                              "type": "object"
+                            }
+                          ]
+                        },
+                        "push_y_subpx": {
+                          "anyOf": [
+                            {
+                              "maximum": 32767,
+                              "minimum": -32768,
+                              "type": "integer"
+                            },
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "$unset": {
+                                  "const": true
+                                }
+                              },
+                              "required": [
+                                "$unset"
+                              ],
+                              "type": "object"
+                            }
+                          ]
+                        },
+                        "shelter_zones": {
+                          "anyOf": [
+                            {
+                              "items": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "height": {
+                                    "maximum": 65535,
+                                    "minimum": 0,
+                                    "type": "integer"
+                                  },
+                                  "id": {
+                                    "maxLength": 4294967295,
+                                    "type": "string"
+                                  },
+                                  "tile_x": {
+                                    "maximum": 65535,
+                                    "minimum": 0,
+                                    "type": "integer"
+                                  },
+                                  "tile_y": {
+                                    "maximum": 65535,
+                                    "minimum": 0,
+                                    "type": "integer"
+                                  },
+                                  "width": {
+                                    "maximum": 65535,
+                                    "minimum": 0,
+                                    "type": "integer"
+                                  }
+                                },
+                                "required": [
+                                  "id",
+                                  "tile_x",
+                                  "tile_y"
+                                ],
+                                "type": "object"
+                              },
+                              "maxItems": 4294967295,
+                              "type": "array"
+                            },
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "$unset": {
+                                  "const": true
+                                }
+                              },
+                              "required": [
+                                "$unset"
+                              ],
+                              "type": "object"
+                            }
+                          ]
+                        },
+                        "slip_reset_map": {
+                          "anyOf": [
+                            {
+                              "anyOf": [
+                                {
+                                  "type": "null"
+                                },
+                                {
+                                  "maxLength": 4294967295,
+                                  "type": "string"
+                                }
+                              ]
+                            },
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "$unset": {
+                                  "const": true
+                                }
+                              },
+                              "required": [
+                                "$unset"
+                              ],
+                              "type": "object"
+                            }
+                          ]
+                        },
+                        "slip_reset_spawn": {
+                          "anyOf": [
+                            {
+                              "anyOf": [
+                                {
+                                  "type": "null"
+                                },
+                                {
+                                  "maxLength": 4294967295,
+                                  "type": "string"
+                                }
+                              ]
+                            },
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "$unset": {
+                                  "const": true
+                                }
+                              },
+                              "required": [
+                                "$unset"
+                              ],
+                              "type": "object"
+                            }
+                          ]
+                        },
+                        "slip_zones": {
+                          "anyOf": [
+                            {
+                              "items": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "height": {
+                                    "maximum": 65535,
+                                    "minimum": 0,
+                                    "type": "integer"
+                                  },
+                                  "id": {
+                                    "maxLength": 4294967295,
+                                    "type": "string"
+                                  },
+                                  "tile_x": {
+                                    "maximum": 65535,
+                                    "minimum": 0,
+                                    "type": "integer"
+                                  },
+                                  "tile_y": {
+                                    "maximum": 65535,
+                                    "minimum": 0,
+                                    "type": "integer"
+                                  },
+                                  "width": {
+                                    "maximum": 65535,
+                                    "minimum": 0,
+                                    "type": "integer"
+                                  }
+                                },
+                                "required": [
+                                  "id",
+                                  "tile_x",
+                                  "tile_y"
+                                ],
+                                "type": "object"
+                              },
+                              "maxItems": 4294967295,
+                              "type": "array"
+                            },
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "$unset": {
+                                  "const": true
+                                }
+                              },
+                              "required": [
+                                "$unset"
+                              ],
+                              "type": "object"
+                            }
+                          ]
+                        },
+                        "warning_ticks": {
+                          "anyOf": [
+                            {
+                              "maximum": 65535,
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "$unset": {
+                                  "const": true
+                                }
+                              },
+                              "required": [
+                                "$unset"
+                              ],
+                              "type": "object"
+                            }
+                          ]
+                        }
+                      },
+                      "type": "object"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "$replace": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "calm_flag": {
+                              "anyOf": [
+                                {
+                                  "type": "null"
+                                },
+                                {
+                                  "maxLength": 4294967295,
+                                  "type": "string"
+                                }
+                              ]
+                            },
+                            "calm_ticks": {
+                              "maximum": 65535,
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "gust_ticks": {
+                              "maximum": 65535,
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "push_x_subpx": {
+                              "maximum": 32767,
+                              "minimum": -32768,
+                              "type": "integer"
+                            },
+                            "push_y_subpx": {
+                              "maximum": 32767,
+                              "minimum": -32768,
+                              "type": "integer"
+                            },
+                            "shelter_zones": {
+                              "items": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "height": {
+                                    "maximum": 65535,
+                                    "minimum": 0,
+                                    "type": "integer"
+                                  },
+                                  "id": {
+                                    "maxLength": 4294967295,
+                                    "type": "string"
+                                  },
+                                  "tile_x": {
+                                    "maximum": 65535,
+                                    "minimum": 0,
+                                    "type": "integer"
+                                  },
+                                  "tile_y": {
+                                    "maximum": 65535,
+                                    "minimum": 0,
+                                    "type": "integer"
+                                  },
+                                  "width": {
+                                    "maximum": 65535,
+                                    "minimum": 0,
+                                    "type": "integer"
+                                  }
+                                },
+                                "required": [
+                                  "id",
+                                  "tile_x",
+                                  "tile_y"
+                                ],
+                                "type": "object"
+                              },
+                              "maxItems": 4294967295,
+                              "type": "array"
+                            },
+                            "slip_reset_map": {
+                              "anyOf": [
+                                {
+                                  "type": "null"
+                                },
+                                {
+                                  "maxLength": 4294967295,
+                                  "type": "string"
+                                }
+                              ]
+                            },
+                            "slip_reset_spawn": {
+                              "anyOf": [
+                                {
+                                  "type": "null"
+                                },
+                                {
+                                  "maxLength": 4294967295,
+                                  "type": "string"
+                                }
+                              ]
+                            },
+                            "slip_zones": {
+                              "items": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "height": {
+                                    "maximum": 65535,
+                                    "minimum": 0,
+                                    "type": "integer"
+                                  },
+                                  "id": {
+                                    "maxLength": 4294967295,
+                                    "type": "string"
+                                  },
+                                  "tile_x": {
+                                    "maximum": 65535,
+                                    "minimum": 0,
+                                    "type": "integer"
+                                  },
+                                  "tile_y": {
+                                    "maximum": 65535,
+                                    "minimum": 0,
+                                    "type": "integer"
+                                  },
+                                  "width": {
+                                    "maximum": 65535,
+                                    "minimum": 0,
+                                    "type": "integer"
+                                  }
+                                },
+                                "required": [
+                                  "id",
+                                  "tile_x",
+                                  "tile_y"
+                                ],
+                                "type": "object"
+                              },
+                              "maxItems": 4294967295,
+                              "type": "array"
+                            },
+                            "warning_ticks": {
+                              "maximum": 65535,
+                              "minimum": 0,
+                              "type": "integer"
+                            }
+                          },
+                          "type": "object"
+                        }
+                      },
+                      "required": [
+                        "$replace"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "$unset": {
+                  "const": true
+                }
+              },
+              "required": [
+                "$unset"
+              ],
+              "type": "object"
+            }
+          ]
+        }
+      },
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "$replace": {
+          "additionalProperties": false,
+          "properties": {
+            "actors": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "id": {
+                    "maxLength": 4294967295,
+                    "type": "string"
+                  },
+                  "name": {
+                    "maxLength": 4294967295,
+                    "type": "string"
+                  },
+                  "solid": {
+                    "type": "boolean"
+                  },
+                  "sprite": {
+                    "maxLength": 4294967295,
+                    "type": "string"
+                  },
+                  "tile_x": {
+                    "maximum": 65535,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "tile_y": {
+                    "maximum": 65535,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "tint": {
+                    "items": {
+                      "maximum": 255,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "maxItems": 4,
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "id",
+                  "name",
+                  "sprite",
+                  "tile_x",
+                  "tile_y"
+                ],
+                "type": "object"
+              },
+              "maxItems": 4294967295,
+              "type": "array"
+            },
+            "collision": {
+              "$ref": "#/$defs/any"
+            },
+            "era": {
+              "anyOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "maxLength": 4294967295,
+                  "type": "string"
+                }
+              ]
+            },
+            "exits": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "height": {
+                    "maximum": 65535,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "id": {
+                    "maxLength": 4294967295,
+                    "type": "string"
+                  },
+                  "target_map": {
+                    "maxLength": 4294967295,
+                    "type": "string"
+                  },
+                  "target_spawn": {
+                    "maxLength": 4294967295,
+                    "type": "string"
+                  },
+                  "tile_x": {
+                    "maximum": 65535,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "tile_y": {
+                    "maximum": 65535,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "width": {
+                    "maximum": 65535,
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "id",
+                  "target_map",
+                  "target_spawn",
+                  "tile_x",
+                  "tile_y"
+                ],
+                "type": "object"
+              },
+              "maxItems": 4294967295,
+              "type": "array"
+            },
+            "hdma": {
+              "anyOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "bottom_tint": {
+                      "items": {
+                        "maximum": 255,
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "maxItems": 4,
+                      "type": "array"
+                    },
+                    "preset": {
+                      "enum": [
+                        "heat_wave",
+                        "none",
+                        "spotlight_window",
+                        "vertical_gradient",
+                        "water_shimmer"
+                      ]
+                    },
+                    "tint_strength": {
+                      "maximum": 3.4028234663852886e+38,
+                      "minimum": -3.4028234663852886e+38,
+                      "type": "number"
+                    },
+                    "top_tint": {
+                      "items": {
+                        "maximum": 255,
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "maxItems": 4,
+                      "type": "array"
+                    },
+                    "wave_amplitude_px": {
+                      "maximum": 3.4028234663852886e+38,
+                      "minimum": -3.4028234663852886e+38,
+                      "type": "number"
+                    },
+                    "wave_frequency": {
+                      "maximum": 3.4028234663852886e+38,
+                      "minimum": -3.4028234663852886e+38,
+                      "type": "number"
+                    },
+                    "wave_speed": {
+                      "maximum": 3.4028234663852886e+38,
+                      "minimum": -3.4028234663852886e+38,
+                      "type": "number"
+                    },
+                    "window_radius": {
+                      "maximum": 3.4028234663852886e+38,
+                      "minimum": -3.4028234663852886e+38,
+                      "type": "number"
+                    },
+                    "window_softness": {
+                      "maximum": 3.4028234663852886e+38,
+                      "minimum": -3.4028234663852886e+38,
+                      "type": "number"
+                    }
+                  },
+                  "type": "object"
+                }
+              ]
+            },
+            "height": {
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "id": {
+              "maxLength": 4294967295,
+              "type": "string"
+            },
+            "kind": {
+              "enum": [
+                "interior",
+                "overworld"
+              ]
+            },
+            "layers": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "blend": {
+                    "enum": [
+                      "additive",
+                      "alpha_half",
+                      "normal",
+                      "subtractive"
+                    ]
+                  },
+                  "name": {
+                    "maxLength": 4294967295,
+                    "type": "string"
+                  },
+                  "opacity": {
+                    "maximum": 3.4028234663852886e+38,
+                    "minimum": -3.4028234663852886e+38,
+                    "type": "number"
+                  },
+                  "parallax_x": {
+                    "maximum": 3.4028234663852886e+38,
+                    "minimum": -3.4028234663852886e+38,
+                    "type": "number"
+                  },
+                  "parallax_y": {
+                    "maximum": 3.4028234663852886e+38,
+                    "minimum": -3.4028234663852886e+38,
+                    "type": "number"
+                  },
+                  "tiles": {
+                    "$ref": "#/$defs/any"
+                  },
+                  "tileset": {
+                    "anyOf": [
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "maxLength": 4294967295,
+                        "type": "string"
+                      }
+                    ]
+                  },
+                  "z_order": {
+                    "maximum": 32767,
+                    "minimum": -32768,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "name",
+                  "tiles",
+                  "z_order"
+                ],
+                "type": "object"
+              },
+              "maxItems": 4294967295,
+              "type": "array"
+            },
+            "mode7": {
+              "anyOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "cruise_altitude_px": {
+                      "maximum": 3.4028234663852886e+38,
+                      "minimum": -3.4028234663852886e+38,
+                      "type": "number"
+                    },
+                    "focal_length": {
+                      "maximum": 3.4028234663852886e+38,
+                      "minimum": -3.4028234663852886e+38,
+                      "type": "number"
+                    },
+                    "fog_strength": {
+                      "maximum": 3.4028234663852886e+38,
+                      "minimum": -3.4028234663852886e+38,
+                      "type": "number"
+                    },
+                    "horizon_fraction": {
+                      "maximum": 3.4028234663852886e+38,
+                      "minimum": -3.4028234663852886e+38,
+                      "type": "number"
+                    },
+                    "landing_zones": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "height": {
+                            "maximum": 65535,
+                            "minimum": 0,
+                            "type": "integer"
+                          },
+                          "id": {
+                            "maxLength": 4294967295,
+                            "type": "string"
+                          },
+                          "tile_x": {
+                            "maximum": 65535,
+                            "minimum": 0,
+                            "type": "integer"
+                          },
+                          "tile_y": {
+                            "maximum": 65535,
+                            "minimum": 0,
+                            "type": "integer"
+                          },
+                          "width": {
+                            "maximum": 65535,
+                            "minimum": 0,
+                            "type": "integer"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "tile_x",
+                          "tile_y"
+                        ],
+                        "type": "object"
+                      },
+                      "maxItems": 4294967295,
+                      "type": "array"
+                    },
+                    "sky_horizon": {
+                      "items": {
+                        "maximum": 255,
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "maxItems": 4,
+                      "type": "array"
+                    },
+                    "sky_top": {
+                      "items": {
+                        "maximum": 255,
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "maxItems": 4,
+                      "type": "array"
+                    },
+                    "vehicle_name": {
+                      "anyOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "maxLength": 4294967295,
+                          "type": "string"
+                        }
+                      ]
+                    },
+                    "vehicle_spawn": {
+                      "anyOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "items": {
+                            "maximum": 65535,
+                            "minimum": 0,
+                            "type": "integer"
+                          },
+                          "maxItems": 2,
+                          "type": "array"
+                        }
+                      ]
+                    },
+                    "wrap_edges": {
+                      "type": "boolean"
+                    }
+                  },
+                  "type": "object"
+                }
+              ]
+            },
+            "music": {
+              "anyOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "maxLength": 4294967295,
+                  "type": "string"
+                }
+              ]
+            },
+            "name": {
+              "maxLength": 4294967295,
+              "type": "string"
+            },
+            "palette": {
+              "anyOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "maxLength": 4294967295,
+                  "type": "string"
+                }
+              ]
+            },
+            "script": {
+              "anyOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "maxLength": 4294967295,
+                  "type": "string"
+                }
+              ]
+            },
+            "spawns": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "facing": {
+                    "maxLength": 4294967295,
+                    "type": "string"
+                  },
+                  "id": {
+                    "maxLength": 4294967295,
+                    "type": "string"
+                  },
+                  "tile_x": {
+                    "maximum": 65535,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "tile_y": {
+                    "maximum": 65535,
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "id",
+                  "tile_x",
+                  "tile_y"
+                ],
+                "type": "object"
+              },
+              "maxItems": 4294967295,
+              "type": "array"
+            },
+            "tile_animations": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "frames": {
+                    "items": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "duration_ticks": {
+                          "maximum": 65535,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "tile": {
+                          "maximum": 65535,
+                          "minimum": 0,
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "tile"
+                      ],
+                      "type": "object"
+                    },
+                    "maxItems": 4294967295,
+                    "type": "array"
+                  },
+                  "tile_id": {
+                    "maximum": 65535,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "tileset": {
+                    "anyOf": [
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "maxLength": 4294967295,
+                        "type": "string"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "frames",
+                  "tile_id"
+                ],
+                "type": "object"
+              },
+              "maxItems": 4294967295,
+              "type": "array"
+            },
+            "tile_size": {
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "tileset": {
+              "anyOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "maxLength": 4294967295,
+                  "type": "string"
+                }
+              ]
+            },
+            "width": {
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "wind_hazard": {
+              "anyOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "calm_flag": {
+                      "anyOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "maxLength": 4294967295,
+                          "type": "string"
+                        }
+                      ]
+                    },
+                    "calm_ticks": {
+                      "maximum": 65535,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "gust_ticks": {
+                      "maximum": 65535,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "push_x_subpx": {
+                      "maximum": 32767,
+                      "minimum": -32768,
+                      "type": "integer"
+                    },
+                    "push_y_subpx": {
+                      "maximum": 32767,
+                      "minimum": -32768,
+                      "type": "integer"
+                    },
+                    "shelter_zones": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "height": {
+                            "maximum": 65535,
+                            "minimum": 0,
+                            "type": "integer"
+                          },
+                          "id": {
+                            "maxLength": 4294967295,
+                            "type": "string"
+                          },
+                          "tile_x": {
+                            "maximum": 65535,
+                            "minimum": 0,
+                            "type": "integer"
+                          },
+                          "tile_y": {
+                            "maximum": 65535,
+                            "minimum": 0,
+                            "type": "integer"
+                          },
+                          "width": {
+                            "maximum": 65535,
+                            "minimum": 0,
+                            "type": "integer"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "tile_x",
+                          "tile_y"
+                        ],
+                        "type": "object"
+                      },
+                      "maxItems": 4294967295,
+                      "type": "array"
+                    },
+                    "slip_reset_map": {
+                      "anyOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "maxLength": 4294967295,
+                          "type": "string"
+                        }
+                      ]
+                    },
+                    "slip_reset_spawn": {
+                      "anyOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "maxLength": 4294967295,
+                          "type": "string"
+                        }
+                      ]
+                    },
+                    "slip_zones": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "height": {
+                            "maximum": 65535,
+                            "minimum": 0,
+                            "type": "integer"
+                          },
+                          "id": {
+                            "maxLength": 4294967295,
+                            "type": "string"
+                          },
+                          "tile_x": {
+                            "maximum": 65535,
+                            "minimum": 0,
+                            "type": "integer"
+                          },
+                          "tile_y": {
+                            "maximum": 65535,
+                            "minimum": 0,
+                            "type": "integer"
+                          },
+                          "width": {
+                            "maximum": 65535,
+                            "minimum": 0,
+                            "type": "integer"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "tile_x",
+                          "tile_y"
+                        ],
+                        "type": "object"
+                      },
+                      "maxItems": 4294967295,
+                      "type": "array"
+                    },
+                    "warning_ticks": {
+                      "maximum": 65535,
+                      "minimum": 0,
+                      "type": "integer"
+                    }
+                  },
+                  "type": "object"
+                }
+              ]
+            }
+          },
+          "required": [
+            "collision",
+            "height",
+            "id",
+            "layers",
+            "name",
+            "width"
+          ],
+          "type": "object"
+        }
+      },
+      "required": [
+        "$replace"
+      ],
+      "type": "object"
+    }
+  ]
+}

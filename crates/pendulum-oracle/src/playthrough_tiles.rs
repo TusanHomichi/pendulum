@@ -26,7 +26,7 @@ pub(crate) fn load_tilesets_cached(
     for id in ids {
         if !cache.contains_key(&id) {
             let Some(path) = stack
-                .resolve_file(format!("assets/tilesets/{id}.png"))
+                .resolve_file(format!("tilesets/{id}.png"))
                 .or_else(|| stack.resolve_file(&id))
             else {
                 continue;

@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "id": "template",
+  "name": "Pendulum Total Conversion Template",
+  "version": "0.2.0",
+  "kind": "total_conversion",
+  "authors": [
+    "Pendulum Contributors"
+  ],
+  "description": "100% original MIT-licensed Total Conversion starter pack replacing any base pack cleanly.",
+  "game": {
+    "pendulum": {
+      "entry_map": "starlight_clearing",
+      "entry_spawn": "start"
+    }
+  }
+}

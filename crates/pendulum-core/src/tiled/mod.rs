@@ -705,11 +705,11 @@ mod tests {
 
         let mod_dir = temp_dir("sandbox-roundtrip-pack");
         fs::write(
-            mod_dir.join("pack.json"),
-            r#"{"id":"tmj_roundtrip","name":"TMJ Roundtrip","version":"0.1.0","author":"Test","dependencies":["sandbox"]}"#,
+            mod_dir.join("mod.json"),
+            r#"{"schema_version":1,"id":"tmj_roundtrip","name":"TMJ Roundtrip","version":"0.1.0","kind":"overlay","requires":{"sandbox":"*"}}"#,
         )
         .unwrap();
-        fs::create_dir_all(mod_dir.join("maps")).unwrap();
+        fs::create_dir_all(mod_dir.join("patches/maps")).unwrap();
 
         for path in &map_files {
             let original: MapDef = read_json_file(path).expect("read sandbox map");
@@ -723,7 +723,7 @@ mod tests {
                 original.id
             );
 
-            let out_map = mod_dir.join(format!("maps/{}.json", roundtripped.id));
+            let out_map = mod_dir.join(format!("patches/maps/{}.json", roundtripped.id));
             write_json_pretty(&out_map, &roundtripped).unwrap();
         }
 
@@ -1404,14 +1404,10 @@ mod tests {
         // Pack with an explicit tileset PNG copies that real sheet cleanly and matches its dimensions.
         let fake_pack = root.join("pack");
         fs::create_dir_all(fake_pack.join("maps")).unwrap();
-        fs::create_dir_all(fake_pack.join("assets/tilesets")).unwrap();
+        fs::create_dir_all(fake_pack.join("tilesets")).unwrap();
         let (_, _, sheet_rgba) = atlas::render_palette_atlas_rgba(16, 4, 2, None).unwrap();
         let sheet_png = atlas::encode_rgba_png(32, 32, &sheet_rgba).unwrap();
-        fs::write(
-            fake_pack.join("assets/tilesets/custom_sheet.png"),
-            &sheet_png,
-        )
-        .unwrap();
+        fs::write(fake_pack.join("tilesets/custom_sheet.png"), &sheet_png).unwrap();
 
         let mut custom_map: MapDef = read_json_file(&src).unwrap();
         custom_map.id = "custom_sheet_map".to_string();
@@ -1669,19 +1665,15 @@ mod tests {
         let pack_dir = root.join("pack");
         let out_dir = root.join("out");
         fs::create_dir_all(pack_dir.join("maps")).unwrap();
-        fs::create_dir_all(pack_dir.join("assets/tilesets")).unwrap();
+        fs::create_dir_all(pack_dir.join("tilesets")).unwrap();
 
         let (_, _, main_rgba) = atlas::render_palette_atlas_rgba(16, 16, 4, None).unwrap();
         let main_png = atlas::encode_rgba_png(64, 64, &main_rgba).unwrap();
-        fs::write(pack_dir.join("assets/tilesets/main_sheet.png"), &main_png).unwrap();
+        fs::write(pack_dir.join("tilesets/main_sheet.png"), &main_png).unwrap();
 
         let (_, _, overlay_rgba) = atlas::render_palette_atlas_rgba(16, 4, 2, None).unwrap();
         let overlay_png = atlas::encode_rgba_png(32, 32, &overlay_rgba).unwrap();
-        fs::write(
-            pack_dir.join("assets/tilesets/overlay_sheet.png"),
-            &overlay_png,
-        )
-        .unwrap();
+        fs::write(pack_dir.join("tilesets/overlay_sheet.png"), &overlay_png).unwrap();
 
         let map = MapDef {
             id: "multi_sheet_map".to_string(),
@@ -3052,19 +3044,15 @@ mod tests {
         let pack_dir = root.join("pack");
         let out_dir = root.join("out");
         fs::create_dir_all(pack_dir.join("maps")).unwrap();
-        fs::create_dir_all(pack_dir.join("assets/tilesets")).unwrap();
+        fs::create_dir_all(pack_dir.join("tilesets")).unwrap();
 
         let (_, _, main_rgba) = atlas::render_palette_atlas_rgba(16, 16, 4, None).unwrap();
         let main_png = atlas::encode_rgba_png(64, 64, &main_rgba).unwrap();
-        fs::write(pack_dir.join("assets/tilesets/main_sheet.png"), &main_png).unwrap();
+        fs::write(pack_dir.join("tilesets/main_sheet.png"), &main_png).unwrap();
 
         let (_, _, overlay_rgba) = atlas::render_palette_atlas_rgba(16, 4, 2, None).unwrap();
         let overlay_png = atlas::encode_rgba_png(32, 32, &overlay_rgba).unwrap();
-        fs::write(
-            pack_dir.join("assets/tilesets/overlay_sheet.png"),
-            &overlay_png,
-        )
-        .unwrap();
+        fs::write(pack_dir.join("tilesets/overlay_sheet.png"), &overlay_png).unwrap();
 
         let file_map = MapDef {
             id: "visual_collision_rebase".to_string(),

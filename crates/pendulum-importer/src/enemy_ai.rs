@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use pendulum_schema::{
     AoeGeometry, Element, EnemyAiAction, EnemyAiCondition, EnemyAiDef, EnemyAiRule, EnemyDef,
-    EnemyStatChange, EnemyStatOp, EnemyTargetPolicy, RecordEntry, RecordTable, StatusEffect,
+    EnemyStatChange, EnemyStatOp, EnemyTargetPolicy, StatusEffect,
 };
 
 use crate::export::ImportError;
@@ -35,8 +35,8 @@ const MAX_RAND4_DEPTH: usize = 4;
 /// [`EnemyDef::ai_script`] for every enemy with a valid retail Bank `$0C` AI script.
 pub fn extract_enemy_ai(
     rom: &RomImage,
-    enemies: &mut RecordTable<EnemyDef>,
-) -> Result<RecordTable<EnemyAiDef>, ImportError> {
+    enemies: &mut BTreeMap<String, EnemyDef>,
+) -> Result<BTreeMap<String, EnemyAiDef>, ImportError> {
     let mut sorted_ptrs = Vec::with_capacity(256);
     for idx in 0..256 {
         let ptr16 = usize::from(rom.read_u16(ENEMY_AI_PTRS_OFFSET + idx * 2)?);
@@ -47,18 +47,10 @@ pub fn extract_enemy_ai(
     sorted_ptrs.sort_unstable();
     sorted_ptrs.dedup();
 
-    let known_enemies: BTreeSet<String> = enemies
-        .0
-        .iter()
-        .filter(|(_, entry)| matches!(entry, RecordEntry::Value(_)))
-        .map(|(id, _)| id.clone())
-        .collect();
+    let known_enemies: BTreeSet<String> = enemies.keys().cloned().collect();
     let mut ai_records = BTreeMap::new();
 
-    for (enemy_id, entry) in &mut enemies.0 {
-        let RecordEntry::Value(enemy) = entry else {
-            continue;
-        };
+    for (enemy_id, enemy) in enemies.iter_mut() {
         let Some(idx) = enemy_id
             .strip_prefix("enemy_")
             .and_then(|s| s.parse::<usize>().ok())
@@ -91,10 +83,10 @@ pub fn extract_enemy_ai(
 
         let ai_id = format!("ai_enemy_{idx:03}");
         enemy.ai_script = Some(ai_id.clone());
-        ai_records.insert(ai_id, RecordEntry::Value(ai_def));
+        ai_records.insert(ai_id, ai_def);
     }
 
-    Ok(RecordTable(ai_records))
+    Ok(ai_records)
 }
 
 fn parse_enemy_ai_stream(
@@ -872,30 +864,22 @@ pub(crate) mod tests {
         bytes[0x0C_8F00..0x0C_8F00 + stream_004.len()].copy_from_slice(&stream_004);
 
         let rom = RomImage::from_bytes(bytes).expect("synthetic rom");
-        let mut enemies = RecordTable(BTreeMap::from([
-            ("enemy_002".to_string(), RecordEntry::Value(sample_enemy())),
-            ("enemy_003".to_string(), RecordEntry::Value(sample_enemy())),
-            ("enemy_004".to_string(), RecordEntry::Value(sample_enemy())),
-        ]));
+        let mut enemies = BTreeMap::from([
+            ("enemy_002".to_string(), sample_enemy()),
+            ("enemy_003".to_string(), sample_enemy()),
+            ("enemy_004".to_string(), sample_enemy()),
+        ]);
 
         let ai_table = extract_enemy_ai(&rom, &mut enemies).expect("extract ai");
-        assert_eq!(ai_table.0.len(), 2);
+        assert_eq!(ai_table.len(), 2);
 
-        let RecordEntry::Value(e2) = &enemies.0["enemy_002"] else {
-            panic!("enemy_002");
-        };
+        let e2 = &enemies["enemy_002"];
         assert_eq!(e2.ai_script.as_deref(), Some("ai_enemy_002"));
-        let RecordEntry::Value(e3) = &enemies.0["enemy_003"] else {
-            panic!("enemy_003");
-        };
+        let e3 = &enemies["enemy_003"];
         assert_eq!(e3.ai_script, None);
-        let RecordEntry::Value(e4) = &enemies.0["enemy_004"] else {
-            panic!("enemy_004");
-        };
+        let e4 = &enemies["enemy_004"];
         assert_eq!(e4.ai_script.as_deref(), Some("ai_enemy_004"));
-        let RecordEntry::Value(ai4) = &ai_table.0["ai_enemy_004"] else {
-            panic!("ai_enemy_004");
-        };
+        let ai4 = &ai_table["ai_enemy_004"];
         assert_eq!(ai4.turn_rules.len(), 1);
         assert_eq!(ai4.turn_rules[0].condition, EnemyAiCondition::Always);
         assert_eq!(
@@ -913,9 +897,7 @@ pub(crate) mod tests {
             }
         );
 
-        let RecordEntry::Value(ai) = &ai_table.0["ai_enemy_002"] else {
-            panic!("ai_enemy_002");
-        };
+        let ai = &ai_table["ai_enemy_002"];
         assert_eq!(ai.turn_rules.len(), 5);
         assert_eq!(
             ai.turn_rules[0].condition,
@@ -1151,17 +1133,15 @@ pub(crate) mod tests {
         let e58 = sample_enemy();
 
         let rom = RomImage::from_bytes(bytes).expect("synthetic rom");
-        let mut enemies = RecordTable(BTreeMap::from([
-            ("enemy_005".to_string(), RecordEntry::Value(e5)),
-            ("enemy_006".to_string(), RecordEntry::Value(e6)),
-            ("enemy_007".to_string(), RecordEntry::Value(e7)),
-            ("enemy_058".to_string(), RecordEntry::Value(e58)),
-        ]));
+        let mut enemies = BTreeMap::from([
+            ("enemy_005".to_string(), e5),
+            ("enemy_006".to_string(), e6),
+            ("enemy_007".to_string(), e7),
+            ("enemy_058".to_string(), e58),
+        ]);
 
         let ai_table = extract_enemy_ai(&rom, &mut enemies).expect("extract ai");
-        let RecordEntry::Value(ai5) = &ai_table.0["ai_enemy_005"] else {
-            panic!("ai_enemy_005");
-        };
+        let ai5 = &ai_table["ai_enemy_005"];
         assert_eq!(ai5.turn_rules.len(), 2);
         assert_eq!(
             ai5.turn_rules[0].condition,
@@ -1266,9 +1246,7 @@ pub(crate) mod tests {
             }
         );
 
-        let RecordEntry::Value(ai6) = &ai_table.0["ai_enemy_006"] else {
-            panic!("ai_enemy_006");
-        };
+        let ai6 = &ai_table["ai_enemy_006"];
         assert_eq!(ai6.turn_rules.len(), 1);
         assert_eq!(ai6.turn_rules[0].condition, EnemyAiCondition::Always);
         // Unsupported multi-clause counter (0x15 + 0x0B) is skipped rather than broadened.
@@ -1307,9 +1285,7 @@ pub(crate) mod tests {
         );
         assert_eq!(ai6.counter_rules[3].condition, EnemyAiCondition::OnMagicHit);
 
-        let RecordEntry::Value(ai7) = &ai_table.0["ai_enemy_007"] else {
-            panic!("ai_enemy_007");
-        };
+        let ai7 = &ai_table["ai_enemy_007"];
         assert_eq!(ai7.turn_rules.len(), 5);
         assert_eq!(ai7.turn_rules[0].condition, EnemyAiCondition::Always);
         assert!(matches!(
@@ -1492,14 +1468,9 @@ pub(crate) mod tests {
             .copy_from_slice(&0x9100u16.to_le_bytes());
 
         let rom = RomImage::from_bytes(bytes).expect("synthetic rom");
-        let mut enemies = RecordTable(BTreeMap::from([(
-            "enemy_008".to_string(),
-            RecordEntry::Value(sample_enemy()),
-        )]));
+        let mut enemies = BTreeMap::from([("enemy_008".to_string(), sample_enemy())]);
         let ai_table = extract_enemy_ai(&rom, &mut enemies).expect("extract ai");
-        let RecordEntry::Value(ai8) = &ai_table.0["ai_enemy_008"] else {
-            panic!("ai_enemy_008");
-        };
+        let ai8 = &ai_table["ai_enemy_008"];
 
         assert_eq!(ai8.turn_rules.len(), 7);
         assert_eq!(

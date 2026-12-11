@@ -1,161 +1,150 @@
-use std::collections::BTreeSet;
+//! The in-game Load-Order Manager and startup mounting.
+//!
+//! The player's mod list lives in `settings.json` (`mods`: an optional root
+//! choice and ordered entries, reborn-kit's shared shape). reborn-kit's
+//! resolver alone turns it into a load order; this module only scans pack
+//! folders, shows the plan, edits the list and mounts what the resolver
+//! accepts.
+
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use bevy::prelude::Resource;
-use pendulum_core::{ContentStack, DiagnosticSeverity, ValidationReport, WorldSim, validate_packs};
-use pendulum_schema::PackManifest;
+use kit_pack::manifest::{PackId, PackKind};
+use kit_pack::resolver::{ModEntry, PlanStatus, ResolvedPlan};
+use kit_settings::{KnownPack, MigrationContext, ModSettings};
+use pendulum_core::{
+    ContentStack, DiagnosticSeverity, PackSet, ValidationReport, WorldSim, describe_adjustments,
+    describe_plan, validate_plan,
+};
 
 use crate::launcher;
-use crate::settings_store::SettingsState;
+use crate::menu_state::FieldMenuState;
+use crate::settings_store::{SettingsState, save_problem};
 use crate::world::{SimResource, mount_sim};
-
-/// Metadata for a content pack directory discovered from disk or active mounts.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DiscoveredPack {
-    pub id: String,
-    pub name: String,
-    pub version: String,
-    pub author: String,
-    pub description: String,
-    pub replaces_base: bool,
-    pub dependencies: Vec<String>,
-    pub dir: PathBuf,
-}
-
-/// Ordered mod entry managed by the in-game Load-Order Manager.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ModEntry {
-    pub pack: DiscoveredPack,
-    pub enabled: bool,
-}
-
-/// Runtime state for discovering, reordering, toggling, validating, and applying content packs.
-#[derive(Resource, Debug, Clone)]
-pub struct ModManagerState {
-    pub open: bool,
-    pub packs_dir: PathBuf,
-    pub base_dir: PathBuf,
-    pub sandbox_dir: PathBuf,
-    pub entries: Vec<ModEntry>,
-    pub selected_row: usize,
-    pub dirty: bool,
-    pub status_message: String,
-    pub last_error: Option<String>,
-    suppress_other_inputs_this_frame: bool,
-}
 
 fn canonical_or_owned(path: &Path) -> PathBuf {
     fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
-fn inspect_pack_dir(dir: &Path) -> Option<DiscoveredPack> {
-    let manifest_path = dir.join("pack.json");
-    let text = fs::read_to_string(manifest_path).ok()?;
-    let manifest = serde_json::from_str::<PackManifest>(&text).ok()?;
-    Some(DiscoveredPack {
-        id: manifest.id,
-        name: manifest.name,
-        version: manifest.version,
-        author: manifest.author,
-        description: manifest.description,
-        replaces_base: manifest.replaces_base,
-        dependencies: manifest.dependencies,
-        dir: dir.to_path_buf(),
-    })
+/// Where packs are found: the packs folder, the base and sandbox folders,
+/// and folders elsewhere the player mounted (`--pack`, kept in settings).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PackDirs {
+    pub packs_dir: PathBuf,
+    pub base_dir: PathBuf,
+    pub sandbox_dir: PathBuf,
+    pub extra: Vec<PathBuf>,
 }
 
-/// Scans `packs_dir` subdirectories and `extra_dirs` for valid `pack.json` manifests.
-pub fn discover_packs(packs_dir: &Path, extra_dirs: &[PathBuf]) -> Vec<DiscoveredPack> {
-    let mut candidate_dirs: Vec<PathBuf> = extra_dirs.to_vec();
-    if let Ok(read_dir) = fs::read_dir(packs_dir) {
-        let mut subdirs: Vec<PathBuf> = read_dir
-            .flatten()
-            .map(|entry| entry.path())
-            .filter(|path| path.is_dir())
-            .collect();
-        subdirs.sort_by(|a, b| a.file_name().cmp(&b.file_name()).then_with(|| a.cmp(b)));
-        candidate_dirs.extend(subdirs);
+impl PackDirs {
+    /// Opens every pack folder these places hold.
+    pub fn scan(&self) -> PackSet {
+        let mut extra = vec![self.base_dir.clone(), self.sandbox_dir.clone()];
+        extra.extend(self.extra.iter().cloned());
+        PackSet::scan(&self.packs_dir, &extra)
     }
 
-    let mut seen_paths = BTreeSet::new();
-    let mut seen_ids = BTreeSet::new();
-    let mut found = Vec::new();
-    for dir in candidate_dirs {
-        let canonical = canonical_or_owned(&dir);
-        if !seen_paths.insert(canonical) {
-            continue;
-        }
-        let Some(pack) = inspect_pack_dir(&dir) else {
-            continue;
-        };
-        if !seen_ids.insert(pack.id.clone()) {
-            continue;
-        }
-        found.push(pack);
-    }
-    found
-}
-
-/// Resolves persisted pack IDs or directory paths into ordered pack directories.
-pub fn resolve_saved_pack_order(
-    saved_entries: &[String],
-    discovered: &[DiscoveredPack],
-) -> Result<Vec<PathBuf>, String> {
-    if saved_entries.is_empty() {
-        return Err("Saved pack order is empty.".to_string());
-    }
-    let mut seen_entries = BTreeSet::new();
-    let mut seen_paths = BTreeSet::new();
-    let mut resolved = Vec::with_capacity(saved_entries.len());
-    for entry in saved_entries {
-        if !seen_entries.insert(entry.as_str()) {
-            return Err(format!("Saved pack order repeats pack '{entry}'."));
-        }
-        let path = if let Some(pack) = discovered.iter().find(|p| p.id == *entry) {
-            pack.dir.clone()
-        } else {
-            let candidate = PathBuf::from(entry);
-            if inspect_pack_dir(&candidate).is_some() {
-                candidate
-            } else {
-                return Err(format!("Saved pack '{entry}' was not found on disk."));
+    /// Adds `settings`' extra folders.
+    pub fn with_settings_extra(mut self, settings: &SettingsState) -> Self {
+        for dir in &settings.settings.extra_pack_dirs {
+            let dir = PathBuf::from(dir);
+            if !self.extra.contains(&dir) {
+                self.extra.push(dir);
             }
-        };
-        if !seen_paths.insert(canonical_or_owned(&path)) {
-            return Err(format!(
-                "Saved pack order repeats pack root '{}'.",
-                path.display()
-            ));
         }
-        resolved.push(path);
+        self
     }
-    Ok(resolved)
+
+    /// Whether `dir` is one of the standard places (so it need not be kept
+    /// as an extra folder in settings).
+    fn is_standard(&self, dir: &Path) -> bool {
+        let dir = canonical_or_owned(dir);
+        dir == canonical_or_owned(&self.base_dir)
+            || dir == canonical_or_owned(&self.sandbox_dir)
+            || dir.parent() == Some(canonical_or_owned(&self.packs_dir).as_path())
+    }
+}
+
+/// The packs a settings upgrade may name.
+pub fn migration_context(set: &PackSet) -> MigrationContext {
+    MigrationContext {
+        packs: set
+            .found()
+            .iter()
+            .map(|f| KnownPack {
+                id: f.pack.manifest.id.clone(),
+                kind: f.pack.manifest.kind,
+                path: f.dir.clone(),
+                enabled_by_default: true,
+            })
+            .collect(),
+    }
 }
 
 /// Startup mount outcome paired with launcher-visibility and recovery flags.
 pub struct StartupBoot {
     pub stack: ContentStack,
     pub sim: WorldSim,
+    /// The mod list this session runs: the saved one, or the folders given
+    /// on the command line (with the saved entries after them, disabled).
+    pub mods: ModSettings,
     pub open_launcher: bool,
     pub notice: Option<String>,
     pub base_corrupt: bool,
 }
 
-/// Boots either explicit CLI packs, saved `settings.pack_order`, or default base/sandbox fallback.
+/// The mod list of packs mounted straight from folders: the root (a base or
+/// sandbox first) chosen, the other packs enabled in their mounted order,
+/// then `saved`'s other entries, disabled.
+fn mounted_mods(stack: &ContentStack, saved: &ModSettings) -> ModSettings {
+    let mut root = None;
+    let mut entries: Vec<ModEntry> = Vec::new();
+    for (index, pack) in stack.packs().iter().enumerate() {
+        let manifest = &pack.manifest;
+        if index == 0 && matches!(manifest.kind, PackKind::Base | PackKind::Sandbox) {
+            root = Some(manifest.id.clone());
+        } else {
+            entries.push(ModEntry {
+                id: manifest.id.clone(),
+                enabled: true,
+            });
+        }
+    }
+    for entry in &saved.entries {
+        if !entries.iter().any(|e| e.id == entry.id) {
+            entries.push(ModEntry {
+                id: entry.id.clone(),
+                enabled: false,
+            });
+        }
+    }
+    ModSettings { root, entries }
+}
+
+fn boot_plan(set: PackSet, plan: &ResolvedPlan) -> Result<(ContentStack, WorldSim), String> {
+    let stack = set.mount(plan).map_err(|err| err.to_string())?;
+    let db = stack.load_database().map_err(|err| err.to_string())?;
+    let sim = WorldSim::new(db).map_err(|err| err.to_string())?;
+    Ok((stack, sim))
+}
+
+/// Boots explicit CLI packs, else the player's mod list, else the default
+/// base or sandbox pack with a recovery notice.
+///
+/// The resolver's normalized list (stale entries dropped, new packs added)
+/// is kept in `settings.mods` for the next save.
 pub fn boot_with_settings_or_fallback(
     explicit_packs: &[PathBuf],
-    packs_dir: &Path,
-    base_dir: &Path,
-    sandbox_dir: &Path,
-    saved_pack_order: &[String],
-    has_saved_settings: bool,
+    dirs: &PackDirs,
+    settings: &mut SettingsState,
 ) -> Result<StartupBoot, String> {
-    if !explicit_packs.is_empty() || !has_saved_settings {
+    if !explicit_packs.is_empty() {
         let (stack, sim, open_launcher, notice) =
-            launcher::boot_startup_sim(explicit_packs, base_dir, sandbox_dir)?;
+            launcher::boot_startup_sim(explicit_packs, &dirs.base_dir, &dirs.sandbox_dir)?;
         let base_corrupt = notice.is_some();
         return Ok(StartupBoot {
+            mods: mounted_mods(&stack, &settings.mods),
             stack,
             sim,
             open_launcher,
@@ -164,31 +153,35 @@ pub fn boot_with_settings_or_fallback(
         });
     }
 
-    let extra = [base_dir.to_path_buf(), sandbox_dir.to_path_buf()];
-    let discovered = discover_packs(packs_dir, &extra);
-    let saved_attempt =
-        resolve_saved_pack_order(saved_pack_order, &discovered).and_then(|dirs| mount_sim(&dirs));
-
-    match saved_attempt {
+    let set = dirs.scan();
+    let plan = set.plan(settings.mods.root.as_ref(), &settings.mods.entries);
+    let attempt = if plan.status == PlanStatus::Ready {
+        boot_plan(set, &plan)
+    } else {
+        Err(describe_plan(&plan))
+    };
+    match attempt {
         Ok((stack, sim)) => {
+            settings.mods.entries = plan.entries.clone();
             let open_launcher = stack.packs().len() == 1
-                && canonical_or_owned(&stack.packs()[0].root) == canonical_or_owned(sandbox_dir)
-                && !launcher::has_bootable_manifest(base_dir);
+                && canonical_or_owned(&stack.packs()[0].root)
+                    == canonical_or_owned(&dirs.sandbox_dir)
+                && !launcher::has_bootable_manifest(&dirs.base_dir);
             Ok(StartupBoot {
                 stack,
                 sim,
+                mods: settings.mods.clone(),
                 open_launcher,
-                notice: None,
+                notice: describe_adjustments(&plan),
                 base_corrupt: false,
             })
         }
         Err(saved_err) => {
             let (stack, sim, _open_launcher, fallback_notice) =
-                launcher::boot_startup_sim(&[], base_dir, sandbox_dir)?;
+                launcher::boot_startup_sim(&[], &dirs.base_dir, &dirs.sandbox_dir)?;
             let base_corrupt = fallback_notice.is_some();
             let prefix = format!(
-                "Saved mod order ({}) failed to load ({saved_err}); restored fallback pack.",
-                saved_pack_order.join(", ")
+                "The mod list could not be loaded ({saved_err}); started the default pack instead."
             );
             let notice = match fallback_notice {
                 Some(extra_notice) => format!("{prefix} {extra_notice}"),
@@ -197,6 +190,7 @@ pub fn boot_with_settings_or_fallback(
             Ok(StartupBoot {
                 stack,
                 sim,
+                mods: settings.mods.clone(),
                 open_launcher: true,
                 notice: Some(notice),
                 base_corrupt,
@@ -227,26 +221,69 @@ pub fn summarize_report_failure(report: &ValidationReport) -> String {
     format!("Validation failed ({errors} error(s)): {headline}")
 }
 
+fn kind_label(kind: PackKind) -> &'static str {
+    match kind {
+        PackKind::Base => "base",
+        PackKind::Sandbox => "sandbox",
+        PackKind::TotalConversion => "total conversion",
+        PackKind::Overlay => "overlay",
+    }
+}
+
+/// One row of the list: an entry of the draft with what the plan makes of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModRow {
+    pub id: PackId,
+    pub enabled: bool,
+    pub name: String,
+    pub version: String,
+    pub kind: &'static str,
+    pub requires: Vec<String>,
+}
+
+/// Runtime state for the Load-Order Manager: the player's draft mod list
+/// and the resolver's plan for it.
+#[derive(Resource, Debug)]
+pub struct ModManagerState {
+    pub open: bool,
+    pub dirs: PackDirs,
+    /// The list the running game was mounted from.
+    pub active: ModSettings,
+    /// The list being edited (root choice and entries in order).
+    pub draft: ModSettings,
+    /// The resolver's verdict on `draft`.
+    pub plan: ResolvedPlan,
+    /// Pack details for the draft's entries.
+    pub rows: Vec<ModRow>,
+    /// The root the plan loads, if any.
+    pub root_label: String,
+    pub selected_row: usize,
+    pub dirty: bool,
+    pub status_message: String,
+    pub last_error: Option<String>,
+    suppress_other_inputs_this_frame: bool,
+}
+
 impl ModManagerState {
-    pub fn new(
-        packs_dir: PathBuf,
-        base_dir: PathBuf,
-        sandbox_dir: PathBuf,
-        active_dirs: &[PathBuf],
-    ) -> Self {
+    /// The manager for a game mounted from `active`.
+    pub fn new(dirs: PackDirs, active: &ModSettings) -> Self {
+        let set = dirs.scan();
+        let plan = set.plan(active.root.as_ref(), &active.entries);
         let mut state = Self {
             open: false,
-            packs_dir,
-            base_dir,
-            sandbox_dir,
-            entries: Vec::new(),
+            dirs,
+            active: active.clone(),
+            draft: active.clone(),
+            plan,
+            rows: Vec::new(),
+            root_label: String::new(),
             selected_row: 0,
             dirty: false,
             status_message: String::new(),
             last_error: None,
             suppress_other_inputs_this_frame: false,
         };
-        state.sync_from_mounted(active_dirs);
+        state.replan(&set);
         state
     }
 
@@ -262,85 +299,76 @@ impl ModManagerState {
         self.suppress_other_inputs_this_frame = true;
     }
 
-    /// Rebuilds the list cleanly around the currently mounted pack order (clearing unsaved edits).
-    pub fn sync_from_mounted(&mut self, active_dirs: &[PathBuf]) {
-        let mut extras = active_dirs.to_vec();
-        extras.push(self.base_dir.clone());
-        extras.push(self.sandbox_dir.clone());
-        let discovered = discover_packs(&self.packs_dir, &extras);
-
-        let mut remaining = discovered;
-        let mut entries = Vec::with_capacity(remaining.len());
-
-        for dir in active_dirs {
-            let target = canonical_or_owned(dir);
-            if let Some(pos) = remaining
-                .iter()
-                .position(|pack| canonical_or_owned(&pack.dir) == target)
-            {
-                entries.push(ModEntry {
-                    pack: remaining.remove(pos),
-                    enabled: true,
-                });
-            }
-        }
-        for pack in remaining {
-            entries.push(ModEntry {
-                pack,
-                enabled: false,
-            });
-        }
-
-        self.entries = entries;
+    /// Resolves the draft over `set`, adopting the resolver's normalized
+    /// entries (stale ones dropped, newly found packs listed).
+    fn replan(&mut self, set: &PackSet) {
+        self.plan = set.plan(self.draft.root.as_ref(), &self.draft.entries);
+        self.draft.entries = self.plan.entries.clone();
+        self.rows = self
+            .draft
+            .entries
+            .iter()
+            .map(|entry| {
+                let pack = set.get(&entry.id).map(|f| &f.pack.manifest);
+                ModRow {
+                    id: entry.id.clone(),
+                    enabled: entry.enabled,
+                    name: pack.map(|m| m.name.clone()).unwrap_or_default(),
+                    version: pack.map(|m| m.version.to_string()).unwrap_or_default(),
+                    kind: pack.map_or("", |m| kind_label(m.kind)),
+                    requires: pack
+                        .map(|m| {
+                            m.relations
+                                .requires
+                                .keys()
+                                .map(ToString::to_string)
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                }
+            })
+            .collect();
+        self.root_label = self
+            .plan
+            .root
+            .as_ref()
+            .map_or_else(|| "none".to_string(), ToString::to_string);
         self.clamp_selection();
+    }
+
+    fn rescan(&mut self) {
+        let set = self.dirs.scan();
+        self.replan(&set);
+    }
+
+    /// Restarts the draft from the running game's list (clearing unsaved edits).
+    pub fn reset_draft(&mut self) {
+        self.draft = self.active.clone();
+        self.rescan();
         self.dirty = false;
         self.last_error = None;
         self.status_message = format!(
-            "Loaded {} pack(s); {} discovered under '{}'.",
+            "Loaded {} enabled pack(s); {} listed under '{}'.",
             self.enabled_count(),
-            self.entries.len(),
-            self.packs_dir.display()
+            self.rows.len(),
+            self.dirs.packs_dir.display()
         );
     }
 
-    /// Re-scans disk while keeping unsaved toggle/reorder edits for packs still present.
-    pub fn rescan_preserving_draft(&mut self, active_dirs: &[PathBuf]) {
-        let mut extras = active_dirs.to_vec();
-        extras.push(self.base_dir.clone());
-        extras.push(self.sandbox_dir.clone());
-        let discovered = discover_packs(&self.packs_dir, &extras);
-
-        let mut remaining = discovered;
-        let mut next_entries = Vec::with_capacity(remaining.len());
-
-        for old in &self.entries {
-            if let Some(pos) = remaining.iter().position(|pack| pack.id == old.pack.id) {
-                next_entries.push(ModEntry {
-                    pack: remaining.remove(pos),
-                    enabled: old.enabled,
-                });
-            }
-        }
-        for pack in remaining {
-            next_entries.push(ModEntry {
-                pack,
-                enabled: false,
-            });
-        }
-
-        self.entries = next_entries;
-        self.clamp_selection();
+    /// Re-scans disk while keeping unsaved toggle/reorder edits.
+    pub fn rescan_preserving_draft(&mut self) {
+        self.rescan();
         self.last_error = None;
         self.status_message = format!(
-            "Rescanned '{}': {} pack(s) available ({} enabled).",
-            self.packs_dir.display(),
-            self.entries.len(),
+            "Rescanned '{}': {} pack(s) listed ({} enabled).",
+            self.dirs.packs_dir.display(),
+            self.rows.len(),
             self.enabled_count()
         );
     }
 
     pub fn move_selection(&mut self, delta: isize) {
-        let len = self.entries.len();
+        let len = self.rows.len();
         if len == 0 {
             self.selected_row = 0;
             return;
@@ -349,19 +377,20 @@ impl ModManagerState {
     }
 
     pub fn toggle_selected(&mut self) {
-        let Some(entry) = self.entries.get_mut(self.selected_row) else {
+        let Some(entry) = self.draft.entries.get_mut(self.selected_row) else {
             return;
         };
         entry.enabled = !entry.enabled;
         let state_label = if entry.enabled { "Enabled" } else { "Disabled" };
-        let id = entry.pack.id.clone();
+        let id = entry.id.clone();
+        self.rescan();
         self.dirty = true;
         self.last_error = None;
         self.status_message = format!("{state_label} '{id}'. Press [A] to validate & apply.");
     }
 
     pub fn move_selected_order(&mut self, delta: isize) {
-        let len = self.entries.len();
+        let len = self.draft.entries.len();
         if len < 2 || self.selected_row >= len {
             return;
         }
@@ -370,199 +399,171 @@ impl ModManagerState {
             return;
         }
         let target = target as usize;
-        self.entries.swap(self.selected_row, target);
+        self.draft.entries.swap(self.selected_row, target);
         self.selected_row = target;
+        self.rescan();
         self.dirty = true;
         self.last_error = None;
         self.status_message = format!(
             "Moved '{}' to slot {}. Press [A] to validate & apply.",
-            self.entries[self.selected_row].pack.id,
+            self.draft.entries[self.selected_row].id,
             self.selected_row + 1
         );
     }
 
-    pub fn enabled_dirs(&self) -> Vec<PathBuf> {
-        self.entries
-            .iter()
-            .filter(|entry| entry.enabled)
-            .map(|entry| entry.pack.dir.clone())
-            .collect()
-    }
-
     #[cfg(test)]
-    pub fn enabled_ids(&self) -> Vec<String> {
-        self.entries
+    fn enabled_ids(&self) -> Vec<String> {
+        self.draft
+            .entries
             .iter()
             .filter(|entry| entry.enabled)
-            .map(|entry| entry.pack.id.clone())
+            .map(|entry| entry.id.to_string())
             .collect()
     }
 
     pub fn enabled_count(&self) -> usize {
-        self.entries.iter().filter(|entry| entry.enabled).count()
+        self.draft
+            .entries
+            .iter()
+            .filter(|entry| entry.enabled)
+            .count()
     }
 
-    /// Computes live load-order advisories (`replaces_base` shadows, unmet dependencies) before applying.
+    /// The plan's problems and changes, for the status panel.
     pub fn preview_notes(&self) -> Vec<String> {
         let mut notes = Vec::new();
-        let mut mounted_ids: Vec<&str> = Vec::new();
-        for entry in self.entries.iter().filter(|e| e.enabled) {
-            if entry.pack.replaces_base && !mounted_ids.is_empty() {
-                notes.push(format!(
-                    "Note: '{}' has replaces_base=true and clears earlier pack(s): {}.",
-                    entry.pack.id,
-                    mounted_ids.join(", ")
-                ));
-                mounted_ids.clear();
-            }
-            for dep in &entry.pack.dependencies {
-                if !mounted_ids.contains(&dep.as_str()) {
-                    notes.push(format!(
-                        "Dependency order issue: '{}' requires '{}' earlier in load order.",
-                        entry.pack.id, dep
-                    ));
-                }
-            }
-            mounted_ids.push(entry.pack.id.as_str());
+        if self.plan.status != PlanStatus::Ready {
+            notes.push(describe_plan(&self.plan));
         }
-        if mounted_ids.is_empty() {
-            notes.push("Warning: at least one pack must remain enabled.".to_string());
-        }
+        notes.extend(describe_adjustments(&self.plan));
         notes
     }
 
-    fn persistable_pack_order(&self, stack: &ContentStack) -> Option<Vec<String>> {
-        let standard = discover_packs(
-            &self.packs_dir,
-            &[self.base_dir.clone(), self.sandbox_dir.clone()],
-        );
-        let mut out = Vec::with_capacity(stack.packs().len());
-        for pack in stack.packs() {
-            let canon = canonical_or_owned(&pack.root);
-            let matches_standard = standard
-                .iter()
-                .find(|p| p.id == pack.manifest.id)
-                .is_some_and(|p| canonical_or_owned(&p.dir) == canon);
-            if matches_standard {
-                out.push(pack.manifest.id.clone());
-            } else {
-                let path_str = canon.to_str()?;
-                out.push(path_str.to_string());
-            }
-        }
-        Some(out)
-    }
-
-    /// Validates, mounts, and activates the enabled load order; rolls back cleanly on any failure.
+    /// Validates and mounts the draft; on any failure the running game and
+    /// the saved list stay as they were.
     pub fn apply_to_sim(
         &mut self,
         sim_res: &mut SimResource,
         settings: &mut SettingsState,
+        menu: &mut FieldMenuState,
     ) -> Result<(), String> {
-        let pack_dirs = self.enabled_dirs();
-        if pack_dirs.is_empty() {
-            let msg = "Cannot apply empty load order: enable at least one pack.".to_string();
-            self.last_error = Some(msg.clone());
-            self.status_message = msg.clone();
-            return Err(msg);
-        }
-
-        let report = validate_packs(&pack_dirs);
-        if !report.is_ok() {
-            let msg = summarize_report_failure(&report);
+        let set = self.dirs.scan();
+        let plan = set.plan(self.draft.root.as_ref(), &self.draft.entries);
+        if plan.status != PlanStatus::Ready {
+            let msg = describe_plan(&plan);
             self.last_error = Some(msg.clone());
             self.status_message = format!("{msg} Active game was kept unchanged.");
             return Err(msg);
         }
+        let mounted_dirs: Vec<PathBuf> = plan
+            .load_order
+            .iter()
+            .filter_map(|id| set.get(id).map(|f| f.dir.clone()))
+            .collect();
 
-        let fail_mount = |state: &mut Self, err: String| -> String {
-            let msg = format!("Failed to mount load order: {err}");
+        let fail = |state: &mut Self, msg: String| -> String {
             state.last_error = Some(msg.clone());
             state.status_message = format!("{msg} Active game was kept unchanged.");
             msg
         };
 
-        let stack =
-            ContentStack::mount(&pack_dirs).map_err(|err| fail_mount(self, err.to_string()))?;
-
-        let effective_dirs: Vec<PathBuf> = stack
-            .packs()
-            .iter()
-            .map(|pack| canonical_or_owned(&pack.root))
-            .collect();
-        let current_dirs: Vec<PathBuf> = sim_res
+        let effective: Vec<PathBuf> = mounted_dirs.iter().map(|d| canonical_or_owned(d)).collect();
+        let current: Vec<PathBuf> = sim_res
             .mounted_pack_dirs()
             .iter()
             .map(|dir| canonical_or_owned(dir))
             .collect();
+        let unchanged = effective == current;
 
-        if effective_dirs == current_dirs {
-            let mounted_ids = sim_res.mounted_pack_ids();
-            let mounted_dirs = sim_res.mounted_pack_dirs();
-            let mut status = format!(
-                "Load order unchanged [{}]; kept active session.",
-                mounted_ids.join(" -> ")
-            );
-            if let Some(order) = self.persistable_pack_order(&sim_res.stack) {
-                if settings.settings.pack_order != order {
-                    settings.settings.pack_order = order;
-                    settings.dirty = true;
-                    if let Some(err) = settings.save_if_dirty().error() {
-                        status.push_str(&format!(" (session-only: settings not saved: {err})"));
-                    }
-                }
-            } else {
-                status.push_str(" (session-only: non-UTF-8 pack path not saved)");
-            }
-            self.sync_from_mounted(&mounted_dirs);
-            self.open = false;
-            self.status_message = status;
-            return Ok(());
+        let (report, stack) = validate_plan(set, &plan);
+        if !report.is_ok() {
+            return Err(fail(self, summarize_report_failure(&report)));
+        }
+        if !unchanged {
+            let stack = stack.ok_or_else(|| fail(self, "packs did not mount".to_string()))?;
+            let db = stack
+                .load_database()
+                .map_err(|err| fail(self, format!("Failed to mount load order: {err}")))?;
+            let sim = WorldSim::new(db)
+                .map_err(|err| fail(self, format!("Failed to mount load order: {err}")))?;
+            sim_res.apply_pack_swap(stack, sim, menu);
         }
 
-        let db = stack
-            .load_database()
-            .map_err(|err| fail_mount(self, err.to_string()))?;
-        let sim = WorldSim::new(db).map_err(|err| fail_mount(self, err.to_string()))?;
-
-        sim_res.apply_pack_swap(stack, sim);
-        let mounted_ids = sim_res.mounted_pack_ids();
-        let mounted_dirs = sim_res.mounted_pack_dirs();
-        let saved_note = if let Some(order) = self.persistable_pack_order(&sim_res.stack) {
-            settings.settings.pack_order = order;
-            settings.dirty = true;
-            match settings.save_if_dirty().error() {
-                Some(err) => format!(" (session-only: settings not saved: {err})"),
-                None => String::new(),
-            }
-        } else {
-            " (session-only: non-UTF-8 pack path not saved)".to_string()
+        let mods = ModSettings {
+            root: self.draft.root.clone(),
+            entries: plan.entries.clone(),
         };
+        let extra: Vec<String> = mounted_dirs
+            .iter()
+            .filter(|dir| !self.dirs.is_standard(dir))
+            .filter_map(|dir| canonical_or_owned(dir).to_str().map(str::to_string))
+            .collect();
+        let mut saved_note = String::new();
+        if settings.mods != mods || settings.settings.extra_pack_dirs != extra {
+            settings.mods = mods.clone();
+            settings.settings.extra_pack_dirs = extra;
+            settings.dirty = true;
+            if let Some(err) = save_problem(&settings.save_if_dirty()) {
+                saved_note = format!(" (session-only: settings not saved: {err})");
+            }
+        }
 
-        self.sync_from_mounted(&mounted_dirs);
+        let ids = sim_res.mounted_pack_ids();
+        self.active = mods;
+        self.reset_draft();
         self.open = false;
         let warnings = report.warning_count();
-        self.status_message = if warnings > 0 {
+        self.status_message = if unchanged {
+            format!(
+                "Load order unchanged [{}]; kept active session.{saved_note}",
+                ids.join(" -> ")
+            )
+        } else if warnings > 0 {
             format!(
                 "Applied {} pack(s) [{}] with {warnings} warning(s).{saved_note}",
-                mounted_ids.len(),
-                mounted_ids.join(" -> ")
+                ids.len(),
+                ids.join(" -> ")
             )
         } else {
             format!(
                 "Applied {} pack(s) [{}].{saved_note}",
-                mounted_ids.len(),
-                mounted_ids.join(" -> ")
+                ids.len(),
+                ids.join(" -> ")
             )
         };
         Ok(())
     }
 
+    /// Plays `dir` (a base or sandbox folder) unmodded, as the launcher's
+    /// launch rows do: that root alone is mounted and chosen, and every entry
+    /// of the saved list is kept but disabled. Returns why the list was not
+    /// saved, if it was not.
+    pub fn launch_root(
+        &mut self,
+        dir: &Path,
+        sim_res: &mut SimResource,
+        settings: &mut SettingsState,
+        menu: &mut FieldMenuState,
+    ) -> Result<Option<String>, String> {
+        let (stack, sim) = mount_sim(&[dir.to_path_buf()])?;
+        let root = stack.packs()[0].manifest.id.clone();
+        sim_res.apply_pack_swap(stack, sim, menu);
+        settings.mods.root = Some(root);
+        for entry in &mut settings.mods.entries {
+            entry.enabled = false;
+        }
+        settings.dirty = true;
+        let problem = save_problem(&settings.save_if_dirty());
+        self.active = settings.mods.clone();
+        self.reset_draft();
+        Ok(problem)
+    }
+
     fn clamp_selection(&mut self) {
-        if self.entries.is_empty() {
+        if self.rows.is_empty() {
             self.selected_row = 0;
-        } else if self.selected_row >= self.entries.len() {
-            self.selected_row = self.entries.len() - 1;
+        } else if self.selected_row >= self.rows.len() {
+            self.selected_row = self.rows.len() - 1;
         }
     }
 }
@@ -571,7 +572,8 @@ impl ModManagerState {
 mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
-    use pendulum_schema::{MapDef, MapKind, MapSpawn};
+    use kit_pack::manifest::MANIFEST_FILE;
+    use pendulum_schema::{MapDef, MapKind, MapSpawn, ModFile, PendulumExt};
 
     use super::*;
 
@@ -585,451 +587,500 @@ mod tests {
         dir
     }
 
-    fn write_pack(dir: &Path, id: &str, replaces_base: bool, dependencies: Vec<&str>, entry: bool) {
-        fs::create_dir_all(dir.join("maps")).unwrap();
-        let manifest = PackManifest {
-            id: id.to_string(),
-            name: format!("Pack {id}"),
-            version: "0.1.0".to_string(),
-            author: "Tester".to_string(),
-            description: String::new(),
-            schema_version: 1,
-            replaces_base,
-            dependencies: dependencies.into_iter().map(str::to_string).collect(),
-            entry_map: entry.then(|| "room".to_string()),
-            entry_spawn: entry.then(|| "start".to_string()),
-        };
+    /// A pack folder: roots get a one-room map; overlays a patch renaming it
+    /// (content, so their saves are isolated).
+    fn write_pack(dir: &Path, id: &str, kind: PackKind, requires: &[&str]) {
+        let mut manifest = ModFile::new(id, &format!("Pack {id}"), "0.1.0", kind);
+        manifest.requires = requires
+            .iter()
+            .map(|dep| ((*dep).to_string(), "*".to_string()))
+            .collect();
+        if kind != PackKind::Overlay {
+            manifest = manifest.with_game(PendulumExt {
+                entry_map: Some("room".to_string()),
+                entry_spawn: Some("start".to_string()),
+            });
+        }
+        fs::create_dir_all(dir).unwrap();
         fs::write(
-            dir.join("pack.json"),
+            dir.join(MANIFEST_FILE),
             serde_json::to_string_pretty(&manifest).unwrap(),
         )
         .unwrap();
-
-        if entry {
-            let map = MapDef {
-                id: "room".to_string(),
-                name: format!("Room {id}"),
-                width: 2,
-                height: 2,
-                tile_size: 16,
-                kind: MapKind::Interior,
-                era: None,
-                mode7: None,
-                wind_hazard: None,
-                hdma: None,
-                tileset: None,
-                palette: None,
-                music: None,
-                script: None,
-                tile_animations: Vec::new(),
-                layers: Vec::new(),
-                collision: vec![false; 4],
-                spawns: vec![MapSpawn {
-                    id: "start".to_string(),
-                    tile_x: 0,
-                    tile_y: 0,
-                    facing: "down".to_string(),
-                }],
-                exits: Vec::new(),
-                actors: Vec::new(),
-            };
+        if kind == PackKind::Overlay {
+            fs::create_dir_all(dir.join("patches/maps")).unwrap();
             fs::write(
-                dir.join("maps/room.json"),
-                serde_json::to_string_pretty(&map).unwrap(),
+                dir.join("patches/maps/room.json"),
+                format!(r#"{{"name": "Room patched by {id}"}}"#),
             )
             .unwrap();
+            return;
         }
-    }
-
-    #[test]
-    fn discovers_packs_deduplicates_paths_and_reorders_entries() {
-        let root = temp_dir("discover");
-        let packs_dir = root.join("packs");
-        let base_dir = packs_dir.join("base_sim");
-        let sandbox_dir = packs_dir.join("sandbox");
-        let addon_dir = packs_dir.join("addon_a");
-        write_pack(&base_dir, "base_sim", false, vec![], true);
-        write_pack(&sandbox_dir, "sandbox", false, vec![], true);
-        write_pack(&addon_dir, "addon_a", false, vec!["base_sim"], false);
-
-        let discovered = discover_packs(&packs_dir, std::slice::from_ref(&base_dir));
-        assert_eq!(discovered.len(), 3);
-        assert_eq!(discovered[0].id, "base_sim");
-
-        let mut mgr = ModManagerState::new(
-            packs_dir.clone(),
-            base_dir.clone(),
-            sandbox_dir.clone(),
-            std::slice::from_ref(&base_dir),
-        );
-        assert_eq!(mgr.enabled_ids(), vec!["base_sim"]);
-
-        // Select addon_a and enable + move before base_sim, verify advisory triggers.
-        let addon_idx = mgr
-            .entries
-            .iter()
-            .position(|e| e.pack.id == "addon_a")
-            .unwrap();
-        mgr.selected_row = addon_idx;
-        mgr.toggle_selected();
-        assert_eq!(mgr.enabled_ids(), vec!["base_sim", "addon_a"]);
-        assert!(mgr.preview_notes().is_empty());
-
-        mgr.move_selected_order(-1);
-        mgr.move_selected_order(-1);
-        assert_eq!(mgr.selected_row, 0);
-        assert_eq!(mgr.enabled_ids(), vec!["addon_a", "base_sim"]);
-        assert!(
-            mgr.preview_notes()
-                .iter()
-                .any(|note| note.contains("requires 'base_sim' earlier"))
-        );
-
-        let _ = fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn apply_rejects_broken_load_order_and_persists_valid_stack() {
-        let root = temp_dir("apply");
-        let packs_dir = root.join("packs");
-        let base_dir = packs_dir.join("base_sim");
-        let sandbox_dir = packs_dir.join("sandbox");
-        let addon_dir = packs_dir.join("addon_a");
-        let settings_path = root.join("settings.json");
-
-        write_pack(&sandbox_dir, "sandbox", false, vec![], true);
-        write_pack(&base_dir, "base_sim", false, vec![], true);
-        write_pack(&addon_dir, "addon_a", false, vec!["missing_dep"], false);
-
-        let (stack, sim) = mount_sim(std::slice::from_ref(&sandbox_dir)).unwrap();
-        let mut sim_res = SimResource {
-            sim,
-            stack,
-            pack_generation: 0,
-            rendered_map_id: "room".to_string(),
-            queued_confirm: false,
-            queued_cancel: false,
+        let map = MapDef {
+            id: "room".to_string(),
+            name: format!("Room {id}"),
+            width: 2,
+            height: 2,
+            tile_size: 16,
+            kind: MapKind::Interior,
+            era: None,
+            mode7: None,
+            wind_hazard: None,
+            hdma: None,
+            tileset: None,
+            palette: None,
+            music: None,
+            script: None,
+            tile_animations: Vec::new(),
+            layers: Vec::new(),
+            collision: vec![false; 4],
+            spawns: vec![MapSpawn {
+                id: "start".to_string(),
+                tile_x: 0,
+                tile_y: 0,
+                facing: "down".to_string(),
+            }],
+            exits: Vec::new(),
+            actors: Vec::new(),
         };
-        let mut settings = SettingsState::load_or_default(&settings_path);
+        fs::create_dir_all(dir.join("maps")).unwrap();
+        fs::write(
+            dir.join("maps/room.json"),
+            serde_json::to_string_pretty(&map).unwrap(),
+        )
+        .unwrap();
+    }
 
-        let mut mgr = ModManagerState::new(
-            packs_dir.clone(),
-            base_dir.clone(),
-            sandbox_dir.clone(),
-            std::slice::from_ref(&sandbox_dir),
-        );
-        let addon_idx = mgr
-            .entries
-            .iter()
-            .position(|e| e.pack.id == "addon_a")
-            .unwrap();
-        mgr.selected_row = addon_idx;
-        mgr.toggle_selected();
+    /// A game folder: `base/` (base_sim), `packs/sandbox`, and `packs/`.
+    struct Game {
+        root: PathBuf,
+        dirs: PackDirs,
+        settings_path: PathBuf,
+    }
 
-        // Applying addon_a with missing dependency fails and preserves sim_res and settings.
-        let err = mgr.apply_to_sim(&mut sim_res, &mut settings).unwrap_err();
-        assert!(err.contains("missing_dep"));
-        assert_eq!(sim_res.pack_generation, 0);
-        assert_eq!(sim_res.mounted_pack_ids(), vec!["sandbox"]);
-        assert!(!settings_path.exists());
-
-        // Fix addon_a dependency to point to base_sim, enable base_sim, apply cleanly.
-        write_pack(&addon_dir, "addon_a", false, vec!["base_sim"], false);
-        mgr.rescan_preserving_draft(&sim_res.mounted_pack_dirs());
-        for entry in &mut mgr.entries {
-            entry.enabled = matches!(entry.pack.id.as_str(), "base_sim" | "addon_a");
+    impl Game {
+        fn new(tag: &str) -> Self {
+            let root = temp_dir(tag);
+            let dirs = PackDirs {
+                packs_dir: root.join("packs"),
+                base_dir: root.join("base"),
+                sandbox_dir: root.join("packs/sandbox"),
+                extra: Vec::new(),
+            };
+            write_pack(&dirs.base_dir, "base_sim", PackKind::Base, &[]);
+            write_pack(&dirs.sandbox_dir, "sandbox", PackKind::Sandbox, &[]);
+            Self {
+                settings_path: root.join("settings.json"),
+                root,
+                dirs,
+            }
         }
-        // Order: base_sim first, addon_a second.
-        mgr.entries.sort_by_key(|e| match e.pack.id.as_str() {
-            "base_sim" => 0,
-            "addon_a" => 1,
-            _ => 2,
-        });
 
-        mgr.apply_to_sim(&mut sim_res, &mut settings)
-            .expect("valid stack applies cleanly");
+        /// The shipped layout with nothing in it yet: `packs/` holding the
+        /// sandbox and (once extracted) the base.
+        fn shipped(tag: &str) -> Self {
+            let root = temp_dir(tag);
+            Self {
+                settings_path: root.join("settings.json"),
+                dirs: PackDirs {
+                    packs_dir: root.join("packs"),
+                    base_dir: root.join("packs/base"),
+                    sandbox_dir: root.join("packs/sandbox"),
+                    extra: Vec::new(),
+                },
+                root,
+            }
+        }
+
+        /// Copies the repository's `packs/<name>` into this game's packs folder.
+        fn copy_repo_pack(&self, name: &str) {
+            let from = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../packs")
+                .join(name);
+            copy_tree(&from, &self.dirs.packs_dir.join(name));
+        }
+
+        fn pack(&self, id: &str, kind: PackKind, requires: &[&str]) -> PathBuf {
+            let dir = self.dirs.packs_dir.join(id);
+            write_pack(&dir, id, kind, requires);
+            dir
+        }
+
+        fn settings(&self) -> SettingsState {
+            SettingsState::open(&self.settings_path, &migration_context(&self.dirs.scan()))
+        }
+
+        /// Boots as `main` does, returning the game and its manager.
+        fn boot(
+            &self,
+            cli: &[PathBuf],
+            settings: &mut SettingsState,
+        ) -> (StartupBoot, SimResource, ModManagerState, FieldMenuState) {
+            let mut dirs = self.dirs.clone();
+            dirs.extra.extend(cli.iter().cloned());
+            let dirs = dirs.with_settings_extra(settings);
+            let boot = boot_with_settings_or_fallback(cli, &dirs, settings).expect("boot");
+            let (stack, sim) = mount_sim(
+                &boot
+                    .stack
+                    .packs()
+                    .iter()
+                    .map(|p| p.root.clone())
+                    .collect::<Vec<_>>(),
+            )
+            .expect("remount boot packs");
+            let mut menu = FieldMenuState::new(self.root.join("saves"));
+            menu.follow_packs(&stack);
+            let sim_res = SimResource {
+                sim,
+                stack,
+                pack_generation: 0,
+                rendered_map_id: "room".to_string(),
+                queued_confirm: false,
+                queued_cancel: false,
+            };
+            let manager = ModManagerState::new(dirs, &boot.mods);
+            (boot, sim_res, manager, menu)
+        }
+    }
+
+    impl Drop for Game {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.root);
+        }
+    }
+
+    fn copy_tree(from: &Path, to: &Path) {
+        fs::create_dir_all(to).unwrap();
+        for entry in fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap();
+            let target = to.join(entry.file_name());
+            if entry.file_type().unwrap().is_dir() {
+                copy_tree(&entry.path(), &target);
+            } else {
+                fs::copy(entry.path(), target).unwrap();
+            }
+        }
+    }
+
+    fn select(manager: &mut ModManagerState, id: &str) {
+        manager.selected_row = manager
+            .rows
+            .iter()
+            .position(|row| row.id.as_str() == id)
+            .unwrap_or_else(|| panic!("row {id}"));
+    }
+
+    fn ids(stack: &ContentStack) -> Vec<String> {
+        stack
+            .packs()
+            .iter()
+            .map(|p| p.manifest.id.to_string())
+            .collect()
+    }
+
+    #[test]
+    fn a_fresh_install_boots_the_base_with_every_mod_listed_disabled() {
+        let game = Game::new("fresh");
+        game.pack("tc_pack", PackKind::TotalConversion, &[]);
+        game.pack("addon_a", PackKind::Overlay, &["base_sim"]);
+
+        let mut settings = game.settings();
+        assert!(!settings.loaded_from_file());
+        let (boot, _sim, manager, menu) = game.boot(&[], &mut settings);
+        assert_eq!(ids(&boot.stack), vec!["base_sim"]);
+        assert!(!boot.open_launcher);
+        assert!(boot.notice.is_none(), "{:?}", boot.notice);
+        assert!(manager.enabled_ids().is_empty());
+        assert_eq!(manager.root_label, "base_sim");
+        let listed: Vec<&str> = manager.rows.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(listed, vec!["addon_a", "tc_pack"]);
+        // The base alone keeps the vanilla save folder.
+        assert_eq!(menu.save_store.dir(), game.root.join("saves"));
+    }
+
+    #[test]
+    fn a_fresh_clone_boots_the_sandbox_with_the_template_disabled() {
+        let game = Game::shipped("fresh-clone");
+        game.copy_repo_pack("sandbox");
+        game.copy_repo_pack("template");
+
+        let mut settings = game.settings();
+        let (boot, _sim, manager, menu) = game.boot(&[], &mut settings);
+        assert_eq!(ids(&boot.stack), vec!["sandbox"]);
+        assert!(
+            boot.open_launcher,
+            "no base yet: the launcher offers the import"
+        );
+        assert!(boot.notice.is_none(), "{:?}", boot.notice);
+        assert_eq!(manager.root_label, "sandbox");
+        assert_eq!(
+            settings.mods.entries,
+            vec![ModEntry {
+                id: PackId::new("template").unwrap(),
+                enabled: false,
+            }]
+        );
+        assert_eq!(menu.save_store.dir(), game.root.join("saves/mods/sandbox"));
+    }
+
+    #[test]
+    fn a_base_extracted_before_mod_json_boots_the_sandbox_and_says_to_reimport() {
+        let game = Game::shipped("legacy-base");
+        game.copy_repo_pack("sandbox");
+        game.copy_repo_pack("template");
+        fs::create_dir_all(&game.dirs.base_dir).unwrap();
+        fs::write(
+            game.dirs.base_dir.join("pack.json"),
+            r#"{"id": "base", "name": "Base", "version": "0.1.0", "author": "ROM"}"#,
+        )
+        .unwrap();
+
+        let mut settings = game.settings();
+        let (boot, _sim, _manager, _menu) = game.boot(&[], &mut settings);
+        assert_eq!(ids(&boot.stack), vec!["sandbox"]);
+        assert!(boot.open_launcher);
+        let notice = boot.notice.expect("re-import notice");
+        assert!(
+            notice.contains("pack.json") && notice.contains("re-import"),
+            "{notice}"
+        );
+        assert!(launcher::has_legacy_manifest(&game.dirs.base_dir));
+    }
+
+    #[test]
+    fn a_base_inside_the_packs_folder_is_found_once() {
+        let game = Game::shipped("base-in-packs");
+        write_pack(&game.dirs.base_dir, "base", PackKind::Base, &[]);
+        write_pack(&game.dirs.sandbox_dir, "sandbox", PackKind::Sandbox, &[]);
+
+        let set = game.dirs.scan();
+        assert_eq!(set.found().len(), 2);
+        assert!(set.invalid().is_empty());
+        let mut settings = game.settings();
+        let (boot, _sim, manager, menu) = game.boot(&[], &mut settings);
+        assert_eq!(ids(&boot.stack), vec!["base"]);
+        assert!(!boot.open_launcher);
+        assert!(boot.notice.is_none(), "{:?}", boot.notice);
+        assert!(manager.rows.is_empty());
+        assert_eq!(menu.save_store.dir(), game.root.join("saves"));
+    }
+
+    #[test]
+    fn apply_refuses_a_missing_requirement_or_bad_order_and_keeps_the_game() {
+        let game = Game::new("refuse");
+        game.pack("addon_a", PackKind::Overlay, &["missing_dep"]);
+        game.pack("addon_b", PackKind::Overlay, &["base_sim"]);
+        game.pack("addon_c", PackKind::Overlay, &["addon_b"]);
+        let mut settings = game.settings();
+        let (_boot, mut sim_res, mut manager, mut menu) = game.boot(&[], &mut settings);
+
+        select(&mut manager, "addon_a");
+        manager.toggle_selected();
+        assert!(
+            manager
+                .preview_notes()
+                .iter()
+                .any(|n| n.contains("missing_dep"))
+        );
+        let err = manager
+            .apply_to_sim(&mut sim_res, &mut settings, &mut menu)
+            .unwrap_err();
+        assert!(err.contains("missing_dep"), "{err}");
+        assert_eq!(sim_res.pack_generation, 0);
+        assert_eq!(sim_res.mounted_pack_ids(), vec!["base_sim"]);
+        assert!(!game.settings_path.exists());
+        manager.toggle_selected();
+
+        // addon_c needs addon_b first: listing it earlier is refused with the fix.
+        select(&mut manager, "addon_b");
+        manager.toggle_selected();
+        select(&mut manager, "addon_c");
+        manager.toggle_selected();
+        manager.move_selected_order(-1);
+        assert_eq!(manager.enabled_ids(), vec!["addon_c", "addon_b"]);
+        assert_eq!(manager.plan.status, PlanStatus::NeedsReorder);
+        assert!(
+            manager
+                .preview_notes()
+                .iter()
+                .any(|n| n.contains("suggested order: addon_b, addon_c")),
+            "{:?}",
+            manager.preview_notes()
+        );
+        let err = manager
+            .apply_to_sim(&mut sim_res, &mut settings, &mut menu)
+            .unwrap_err();
+        assert!(err.contains("suggested order"), "{err}");
+        assert_eq!(sim_res.pack_generation, 0);
+        assert!(!game.settings_path.exists());
+    }
+
+    #[test]
+    fn a_valid_apply_mounts_isolates_saves_persists_and_reboots() {
+        let game = Game::new("apply");
+        let addon_dir = game.pack("addon_a", PackKind::Overlay, &["base_sim"]);
+        let mut settings = game.settings();
+        let (_boot, mut sim_res, mut manager, mut menu) = game.boot(&[], &mut settings);
+
+        select(&mut manager, "addon_a");
+        manager.toggle_selected();
+        manager
+            .apply_to_sim(&mut sim_res, &mut settings, &mut menu)
+            .expect("valid list applies");
         assert_eq!(sim_res.pack_generation, 1);
         assert_eq!(sim_res.mounted_pack_ids(), vec!["base_sim", "addon_a"]);
-        assert_eq!(settings.settings.pack_order, vec!["base_sim", "addon_a"]);
-        assert!(settings_path.is_file());
+        assert_eq!(sim_res.sim.current_map().name, "Room patched by addon_a");
+        // A content mod's saves go to its own profile, never the vanilla folder.
+        assert_eq!(menu.save_store.dir(), game.root.join("saves/mods/addon_a"));
+        assert!(game.settings_path.is_file());
+        assert_eq!(manager.enabled_ids(), vec!["addon_a"]);
 
-        // Rebooting with saved settings restores [base_sim, addon_a].
-        let reloaded = SettingsState::load_or_default(&settings_path);
-        let boot = boot_with_settings_or_fallback(
-            &[],
-            &packs_dir,
-            &base_dir,
-            &sandbox_dir,
-            &reloaded.settings.pack_order,
-            true,
-        )
-        .unwrap();
-        assert!(!boot.open_launcher);
-        assert!(boot.notice.is_none());
-        assert!(!boot.base_corrupt);
-        let ids: Vec<String> = boot
-            .stack
-            .packs()
-            .iter()
-            .map(|p| p.manifest.id.clone())
-            .collect();
-        assert_eq!(ids, vec!["base_sim", "addon_a"]);
+        // A fresh process restores the list.
+        let mut reloaded = game.settings();
+        assert!(reloaded.loaded_from_file());
+        let (boot, _sim, _manager, menu) = game.boot(&[], &mut reloaded);
+        assert_eq!(ids(&boot.stack), vec!["base_sim", "addon_a"]);
+        assert!(boot.notice.is_none(), "{:?}", boot.notice);
+        assert_eq!(menu.save_store.dir(), game.root.join("saves/mods/addon_a"));
 
-        // If addon_a vanishes from disk, startup falls back cleanly with a recovery notice.
+        // A mod gone from disk is dropped from the list with a notice.
         fs::remove_dir_all(&addon_dir).unwrap();
-        let fallback_boot = boot_with_settings_or_fallback(
-            &[],
-            &packs_dir,
-            &base_dir,
-            &sandbox_dir,
-            &reloaded.settings.pack_order,
-            true,
-        )
-        .unwrap();
-        assert_eq!(fallback_boot.stack.packs()[0].manifest.id, "base_sim");
-        assert!(fallback_boot.open_launcher);
-        assert!(!fallback_boot.base_corrupt);
-        assert!(
-            fallback_boot
-                .notice
-                .expect("recovery notice")
-                .contains("addon_a")
-        );
-
-        let _ = fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn apply_skips_swap_when_effective_load_order_is_unchanged() {
-        let root = temp_dir("unchanged");
-        let packs_dir = root.join("packs");
-        let base_dir = root.join("base");
-        let sandbox_dir = packs_dir.join("sandbox");
-        let tc_dir = packs_dir.join("tc_pack");
-        let settings_path = root.join("settings.json");
-
-        write_pack(&sandbox_dir, "sandbox", false, vec![], true);
-        write_pack(&tc_dir, "tc_pack", true, vec![], true);
-
-        let (stack, mut sim) = mount_sim(std::slice::from_ref(&tc_dir)).unwrap();
-        let mut save = sim.to_save_data();
-        save.gold = 555;
-        save.flags.insert("flag.kept".to_string(), true);
-        sim.restore_save(&save).unwrap();
-
-        let mut sim_res = SimResource {
-            sim,
-            stack,
-            pack_generation: 0,
-            rendered_map_id: "room".to_string(),
-            queued_confirm: false,
-            queued_cancel: false,
-        };
-        let mut settings = SettingsState::load_or_default(&settings_path);
-        settings.settings.pack_order = vec!["tc_pack".to_string()];
-
-        let mut mgr = ModManagerState::new(
-            packs_dir.clone(),
-            base_dir,
-            sandbox_dir,
-            std::slice::from_ref(&tc_dir),
-        );
-        mgr.open = true;
-
-        // Pressing Apply without changing the load order preserves the live session.
-        mgr.apply_to_sim(&mut sim_res, &mut settings)
-            .expect("unchanged apply succeeds");
-        assert_eq!(sim_res.pack_generation, 0);
-        assert_eq!(sim_res.sim.gold(), 555);
-        assert!(sim_res.sim.flag("flag.kept"));
-        assert!(!mgr.open);
-        assert!(mgr.status_message.contains("unchanged"));
-        assert!(!settings_path.exists());
-
-        // Enabling a pack before a replaces_base pack resolves to the exact same stack and also skips swap.
-        mgr.open = true;
-        let sandbox_idx = mgr
-            .entries
-            .iter()
-            .position(|e| e.pack.id == "sandbox")
-            .unwrap();
-        mgr.selected_row = sandbox_idx;
-        mgr.toggle_selected();
-        mgr.move_selected_order(-1);
-        mgr.apply_to_sim(&mut sim_res, &mut settings)
-            .expect("shadowed unchanged apply succeeds");
-        assert_eq!(sim_res.pack_generation, 0);
-        assert_eq!(sim_res.sim.gold(), 555);
-        assert!(sim_res.sim.flag("flag.kept"));
-        assert_eq!(mgr.enabled_ids(), vec!["tc_pack"]);
-        assert!(mgr.status_message.contains("unchanged"));
-
-        let _ = fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn persists_and_reboots_external_cli_pack_outside_packs_dir() {
-        let root = temp_dir("external-cli");
-        let packs_dir = root.join("packs");
-        let base_dir = root.join("base");
-        let sandbox_dir = packs_dir.join("sandbox");
-        let external_addon = root.join("external/cli_addon");
-        let external_sandbox = root.join("external/sandbox_override");
-        let settings_path = root.join("settings.json");
-
-        write_pack(&sandbox_dir, "sandbox", false, vec![], true);
-        write_pack(&external_addon, "cli_addon", false, vec!["sandbox"], false);
-        write_pack(&external_sandbox, "sandbox", true, vec![], true);
-
-        let (stack, sim) = mount_sim(std::slice::from_ref(&sandbox_dir)).unwrap();
-        let mut sim_res = SimResource {
-            sim,
-            stack,
-            pack_generation: 0,
-            rendered_map_id: "room".to_string(),
-            queued_confirm: false,
-            queued_cancel: false,
-        };
-        let mut settings = SettingsState::load_or_default(&settings_path);
-
-        let mounted_with_cli = vec![sandbox_dir.clone(), external_addon.clone()];
-        let mut mgr = ModManagerState::new(
-            packs_dir.clone(),
-            base_dir.clone(),
-            sandbox_dir.clone(),
-            &mounted_with_cli,
-        );
-        // Apply swap from [sandbox] to [sandbox, external/cli_addon], then repeat unchanged.
-        mgr.apply_to_sim(&mut sim_res, &mut settings)
-            .expect("apply external addon cleanly");
-        assert_eq!(sim_res.pack_generation, 1);
-        mgr.apply_to_sim(&mut sim_res, &mut settings)
-            .expect("unchanged re-apply preserves generation");
-        assert_eq!(sim_res.pack_generation, 1);
-
-        let expected_addon_path = canonical_or_owned(&external_addon)
-            .to_str()
-            .expect("utf-8 temp path")
-            .to_string();
-        assert_eq!(
-            settings.settings.pack_order,
-            vec!["sandbox".to_string(), expected_addon_path]
-        );
-
-        let reloaded = SettingsState::load_or_default(&settings_path);
-        let boot = boot_with_settings_or_fallback(
-            &[],
-            &packs_dir,
-            &base_dir,
-            &sandbox_dir,
-            &reloaded.settings.pack_order,
-            true,
-        )
-        .expect("reboot resolves saved external pack path");
-        assert!(boot.notice.is_none());
+        let mut reloaded = game.settings();
+        let (boot, _sim, _manager, menu) = game.boot(&[], &mut reloaded);
+        assert_eq!(ids(&boot.stack), vec!["base_sim"]);
         assert!(!boot.open_launcher);
-        let ids: Vec<String> = boot
-            .stack
-            .packs()
-            .iter()
-            .map(|p| p.manifest.id.clone())
-            .collect();
-        assert_eq!(ids, vec!["sandbox", "cli_addon"]);
+        let notice = boot.notice.expect("dropped-entry notice");
+        assert!(notice.contains("addon_a"), "{notice}");
+        assert!(reloaded.mods.entries.is_empty());
+        assert_eq!(menu.save_store.dir(), game.root.join("saves"));
+    }
+
+    #[test]
+    fn an_unchanged_apply_keeps_the_live_session() {
+        let game = Game::new("unchanged");
+        game.pack("tc_pack", PackKind::TotalConversion, &[]);
+        let mut settings = game.settings();
+        let (_boot, mut sim_res, mut manager, mut menu) = game.boot(&[], &mut settings);
+
+        // Enabling the total conversion replaces the root.
+        select(&mut manager, "tc_pack");
+        manager.toggle_selected();
+        manager
+            .apply_to_sim(&mut sim_res, &mut settings, &mut menu)
+            .expect("total conversion applies");
+        assert_eq!(sim_res.mounted_pack_ids(), vec!["tc_pack"]);
+        assert_eq!(sim_res.pack_generation, 1);
+
+        let mut save = sim_res.sim.to_save_data();
+        save.gold = 555;
+        sim_res.sim.restore_save(&save).unwrap();
+        manager.open = true;
+        manager
+            .apply_to_sim(&mut sim_res, &mut settings, &mut menu)
+            .expect("unchanged apply succeeds");
+        assert_eq!(sim_res.pack_generation, 1);
+        assert_eq!(sim_res.sim.gold(), 555);
+        assert!(!manager.open);
+        assert!(manager.status_message.contains("unchanged"));
+    }
+
+    #[test]
+    fn a_pack_mounted_from_the_command_line_is_kept_and_rebooted() {
+        let game = Game::new("external");
+        let external = game.root.join("external/cli_addon");
+        write_pack(&external, "cli_addon", PackKind::Overlay, &["sandbox"]);
+        let mut settings = game.settings();
+        let cli = vec![game.dirs.sandbox_dir.clone(), external.clone()];
+        let (boot, mut sim_res, mut manager, mut menu) = game.boot(&cli, &mut settings);
+        assert_eq!(ids(&boot.stack), vec!["sandbox", "cli_addon"]);
+        // The manager shows the running list; applying it keeps the session.
+        assert_eq!(manager.root_label, "sandbox");
+        assert_eq!(manager.enabled_ids(), vec!["cli_addon"]);
+        manager
+            .apply_to_sim(&mut sim_res, &mut settings, &mut menu)
+            .expect("apply the command-line list");
+        assert_eq!(sim_res.pack_generation, 0);
+        let expected = canonical_or_owned(&external).to_str().unwrap().to_string();
+        assert_eq!(settings.settings.extra_pack_dirs, vec![expected]);
+
+        let mut reloaded = game.settings();
+        let (boot, _sim, _manager, _menu) = game.boot(&[], &mut reloaded);
+        assert!(boot.notice.is_none(), "{:?}", boot.notice);
+        assert_eq!(ids(&boot.stack), vec!["sandbox", "cli_addon"]);
         assert_eq!(
             canonical_or_owned(&boot.stack.packs()[1].root),
-            canonical_or_owned(&external_addon)
+            canonical_or_owned(&external)
         );
+    }
 
-        // External pack shadowing the built-in sandbox ID persists its external root path.
-        let (ext_stack, ext_sim) = mount_sim(std::slice::from_ref(&external_sandbox)).unwrap();
-        let mut ext_sim_res = SimResource {
-            sim: ext_sim,
-            stack: ext_stack,
-            pack_generation: 0,
-            rendered_map_id: "room".to_string(),
-            queued_confirm: false,
-            queued_cancel: false,
-        };
-        let mut ext_mgr = ModManagerState::new(
-            packs_dir.clone(),
-            base_dir.clone(),
-            sandbox_dir.clone(),
-            std::slice::from_ref(&external_sandbox),
-        );
-        ext_mgr
-            .apply_to_sim(&mut ext_sim_res, &mut settings)
-            .expect("persist shadowed external sandbox root");
-        let expected_ext_sandbox = canonical_or_owned(&external_sandbox)
-            .to_str()
-            .expect("utf-8 temp path")
-            .to_string();
-        assert_eq!(settings.settings.pack_order, vec![expected_ext_sandbox]);
+    #[test]
+    fn launching_a_root_plays_it_unmodded_and_keeps_the_list() {
+        let game = Game::new("launch");
+        game.pack("addon_a", PackKind::Overlay, &["base_sim"]);
+        let mut settings = game.settings();
+        let (_boot, mut sim_res, mut manager, mut menu) = game.boot(&[], &mut settings);
+        select(&mut manager, "addon_a");
+        manager.toggle_selected();
+        manager
+            .apply_to_sim(&mut sim_res, &mut settings, &mut menu)
+            .expect("apply addon");
 
-        let ext_reloaded = SettingsState::load_or_default(&settings_path);
-        let ext_boot = boot_with_settings_or_fallback(
-            &[],
-            &packs_dir,
-            &base_dir,
-            &sandbox_dir,
-            &ext_reloaded.settings.pack_order,
-            true,
-        )
-        .expect("reboot resolves external sandbox override");
-        assert!(ext_boot.notice.is_none());
-        assert!(!ext_boot.open_launcher);
+        let note = manager
+            .launch_root(
+                &game.dirs.sandbox_dir,
+                &mut sim_res,
+                &mut settings,
+                &mut menu,
+            )
+            .expect("launch sandbox");
+        assert!(note.is_none());
+        assert_eq!(sim_res.mounted_pack_ids(), vec!["sandbox"]);
         assert_eq!(
-            canonical_or_owned(&ext_boot.stack.packs()[0].root),
-            canonical_or_owned(&external_sandbox)
+            settings.mods.root.as_ref().map(PackId::as_str),
+            Some("sandbox")
         );
+        assert_eq!(settings.mods.entries.len(), 1);
+        assert!(!settings.mods.entries[0].enabled);
+        assert_eq!(manager.root_label, "sandbox");
+        // The sandbox is not the base: its saves are kept apart.
+        assert_eq!(menu.save_store.dir(), game.root.join("saves/mods/sandbox"));
 
-        let _ = fs::remove_dir_all(&root);
+        let mut reloaded = game.settings();
+        let (boot, _sim, _manager, _menu) = game.boot(&[], &mut reloaded);
+        assert_eq!(ids(&boot.stack), vec!["sandbox"]);
     }
 
     #[test]
     fn apply_reports_session_only_when_settings_save_is_locked() {
-        let root = temp_dir("locked-save");
-        let packs_dir = root.join("packs");
-        let base_dir = packs_dir.join("base_sim");
-        let sandbox_dir = packs_dir.join("sandbox");
-        let settings_path = root.join("settings.json");
-
-        write_pack(&sandbox_dir, "sandbox", false, vec![], true);
-        write_pack(&base_dir, "base_sim", false, vec![], true);
+        let game = Game::new("locked");
+        game.pack("addon_a", PackKind::Overlay, &["base_sim"]);
+        // A file from a newer version is never overwritten.
         fs::write(
-            &settings_path,
-            format!(
-                "{{\"version\": {}}}",
-                pendulum_schema::PLAYER_SETTINGS_VERSION + 1
-            ),
+            &game.settings_path,
+            r#"{"format_version": 99, "mods": {"entries": [{"id": "addon_a", "enabled": false}]}, "game": {}}"#,
         )
         .unwrap();
-
-        let (stack, sim) = mount_sim(std::slice::from_ref(&sandbox_dir)).unwrap();
-        let mut sim_res = SimResource {
-            sim,
-            stack,
-            pack_generation: 0,
-            rendered_map_id: "room".to_string(),
-            queued_confirm: false,
-            queued_cancel: false,
-        };
-        let mut settings = SettingsState::load_or_default(&settings_path);
-        let mut mgr = ModManagerState::new(
-            packs_dir,
-            base_dir.clone(),
-            sandbox_dir,
-            std::slice::from_ref(&base_dir),
-        );
-        mgr.apply_to_sim(&mut sim_res, &mut settings)
-            .expect("swap succeeds in memory even when settings save is locked");
+        let mut settings = game.settings();
+        let (_boot, mut sim_res, mut manager, mut menu) = game.boot(&[], &mut settings);
+        select(&mut manager, "addon_a");
+        manager.toggle_selected();
+        manager
+            .apply_to_sim(&mut sim_res, &mut settings, &mut menu)
+            .expect("the swap succeeds in memory");
+        assert_eq!(sim_res.mounted_pack_ids(), vec!["base_sim", "addon_a"]);
         assert!(
-            mgr.status_message
+            manager
+                .status_message
                 .contains("session-only: settings not saved"),
             "{}",
-            mgr.status_message
+            manager.status_message
         );
         assert!(settings.dirty);
-
-        let _ = fs::remove_dir_all(&root);
+        assert!(
+            fs::read_to_string(&game.settings_path)
+                .unwrap()
+                .contains("\"format_version\": 99")
+        );
     }
 }

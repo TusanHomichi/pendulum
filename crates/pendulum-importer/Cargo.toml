@@ -13,6 +13,7 @@ path = "src/bin/pendulum_import.rs"
 
 [dependencies]
 clap.workspace = true
+kit-pack.workspace = true
 pendulum-schema.workspace = true
 png.workspace = true
 serde.workspace = true

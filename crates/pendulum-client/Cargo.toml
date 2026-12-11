@@ -14,6 +14,9 @@ path = "src/main.rs"
 [dependencies]
 bevy.workspace = true
 clap.workspace = true
+kit-diag.workspace = true
+kit-pack.workspace = true
+kit-settings.workspace = true
 notify.workspace = true
 pendulum-audio.workspace = true
 pendulum-core.workspace = true

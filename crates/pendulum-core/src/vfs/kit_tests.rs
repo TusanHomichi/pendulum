@@ -1,0 +1,444 @@
+//! The mod format and load order Pendulum takes from reborn-kit, pinned by
+//! fail-closed tests: patch directives, legacy shapes, roots, requirements,
+//! precedence, dangling references and save isolation.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use kit_pack::KitPackErrorKind;
+use kit_pack::error::PatchErrorKind;
+use kit_pack::resolver::PlanStatus;
+use kit_pack::saves::SaveScope;
+use serde_json::{Value, json};
+
+use super::*;
+
+fn repo_pack(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../packs")
+        .join(name)
+}
+
+/// A pack folder in the temp dir, removed on drop.
+struct TempPack(PathBuf);
+
+impl TempPack {
+    /// A pack with `manifest` (kit fields; `schema_version`, `name` and
+    /// `version` filled in) and `files` at their pack paths.
+    fn new(id: &str, manifest: Value, files: &[(&str, &str)]) -> Self {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock after epoch")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("pendulum-kit-{id}-{nanos}"));
+        let mut doc = json!({"schema_version": 1, "id": id, "name": id, "version": "0.1.0"});
+        for (key, value) in manifest.as_object().expect("manifest object") {
+            doc[key] = value.clone();
+        }
+        write(&dir.join("mod.json"), &doc.to_string());
+        for (rel, body) in files {
+            write(&dir.join(rel), body);
+        }
+        Self(dir)
+    }
+
+    /// An overlay that requires the sandbox.
+    fn overlay(id: &str, files: &[(&str, &str)]) -> Self {
+        Self::new(
+            id,
+            json!({"kind": "overlay", "requires": {"sandbox": "*"}}),
+            files,
+        )
+    }
+
+    /// A copy of the sandbox declared as a `base` root.
+    fn sandbox_as_base() -> Self {
+        let pack = Self::new("base", json!({"kind": "base"}), &[]);
+        copy_tree(&repo_pack("sandbox"), &pack.0);
+        let mut manifest: Value =
+            serde_json::from_str(&fs::read_to_string(pack.0.join("mod.json")).unwrap()).unwrap();
+        manifest["id"] = json!("base");
+        manifest["kind"] = json!("base");
+        write(&pack.0.join("mod.json"), &manifest.to_string());
+        pack
+    }
+}
+
+impl Drop for TempPack {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+impl AsRef<Path> for TempPack {
+    fn as_ref(&self) -> &Path {
+        &self.0
+    }
+}
+
+fn write(path: &Path, body: &str) {
+    fs::create_dir_all(path.parent().expect("parent")).unwrap();
+    fs::write(path, body).unwrap();
+}
+
+fn copy_tree(from: &Path, to: &Path) {
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            fs::create_dir_all(&target).unwrap();
+            copy_tree(&entry.path(), &target);
+        } else {
+            fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
+fn mount_sandbox_with(packs: &[&TempPack]) -> Result<ContentStack, ContentError> {
+    let sandbox = repo_pack("sandbox");
+    let mut dirs: Vec<&Path> = vec![&sandbox];
+    dirs.extend(packs.iter().map(|p| p.0.as_path()));
+    ContentStack::mount(dirs)
+}
+
+/// The kit finding a mount refused with, and its rendered report.
+fn pack_finding(result: Result<ContentStack, ContentError>) -> (KitPackErrorKind, String) {
+    match result {
+        Err(ContentError::Pack { findings, rendered }) => {
+            assert_eq!(findings.len(), 1, "{rendered}");
+            ((*findings[0].error.kind).clone(), rendered)
+        }
+        Err(other) => panic!("expected a pack finding, got {other:?}"),
+        Ok(_) => panic!("expected the mount to be refused"),
+    }
+}
+
+fn load_order_refusal(result: Result<ContentStack, ContentError>) -> Box<ResolvedPlan> {
+    match result {
+        Err(ContentError::LoadOrder { plan, .. }) => plan,
+        Err(other) => panic!("expected a load-order refusal, got {other:?}"),
+        Ok(_) => panic!("expected the mount to be refused"),
+    }
+}
+
+#[test]
+fn delete_removes_a_base_record() {
+    let overlay = TempPack::overlay(
+        "drop-brass-key",
+        &[(
+            "patches/data/items.json",
+            r#"{"$delete": ["item.brass_key"]}"#,
+        )],
+    );
+    let db = mount_sandbox_with(&[&overlay])
+        .expect("mount")
+        .load_database()
+        .expect("load");
+    assert!(!db.items.contains_key("item.brass_key"));
+    assert!(db.items.contains_key("item.tonic"));
+}
+
+#[test]
+fn editing_an_unknown_id_without_add_fails_with_the_id() {
+    let overlay = TempPack::overlay(
+        "typo",
+        &[("patches/data/items.json", r#"{"item.tonik": {"price": 1}}"#)],
+    );
+    let (kind, rendered) = pack_finding(mount_sandbox_with(&[&overlay]));
+    assert!(
+        matches!(kind, KitPackErrorKind::Patch(PatchErrorKind::UnknownKey)),
+        "{rendered}"
+    );
+    assert!(rendered.contains("item.tonik"), "{rendered}");
+    assert!(rendered.contains("patches/data/items.json"), "{rendered}");
+}
+
+#[test]
+fn add_over_an_existing_id_fails() {
+    let overlay = TempPack::overlay(
+        "dup",
+        &[(
+            "patches/data/items.json",
+            r#"{"$add": {"item.tonic": {"name": "Tonic", "kind": "consumable", "price": 1, "power": 1, "description": "again"}}}"#,
+        )],
+    );
+    let (kind, rendered) = pack_finding(mount_sandbox_with(&[&overlay]));
+    assert!(
+        matches!(
+            kind,
+            KitPackErrorKind::Patch(PatchErrorKind::AddExisting { .. })
+        ),
+        "{rendered}"
+    );
+    assert!(rendered.contains("item.tonic"), "{rendered}");
+}
+
+#[test]
+fn legacy_underscore_delete_fails_closed() {
+    let overlay = TempPack::overlay(
+        "legacy-tombstone",
+        &[(
+            "patches/data/items.json",
+            r#"{"item.tonic": {"_delete": true}}"#,
+        )],
+    );
+    let (kind, rendered) = pack_finding(mount_sandbox_with(&[&overlay]));
+    assert!(
+        matches!(kind, KitPackErrorKind::Patch(PatchErrorKind::UnknownField(ref f)) if f == "_delete"),
+        "{rendered}"
+    );
+}
+
+#[test]
+fn legacy_pack_json_folder_fails_closed() {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock after epoch")
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("pendulum-kit-legacy-{nanos}"));
+    write(
+        &dir.join("pack.json"),
+        r#"{"id": "old", "name": "Old", "version": "0.1.0", "author": "Test"}"#,
+    );
+    let err = ContentStack::mount([repo_pack("sandbox"), dir.clone()]).expect_err("legacy");
+    let _ = fs::remove_dir_all(&dir);
+    assert!(
+        matches!(&err, ContentError::Open { error, .. }
+            if matches!(*error.kind, KitPackErrorKind::LegacyManifest { .. })),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn total_conversion_replaces_the_root() {
+    let stack = ContentStack::mount([repo_pack("sandbox"), repo_pack("template")]).expect("mount");
+    let ids: Vec<&str> = stack
+        .packs()
+        .iter()
+        .map(|p| p.manifest.id.as_str())
+        .collect();
+    assert_eq!(ids, ["template"]);
+    let db = stack.load_database().expect("load");
+    assert!(!db.maps.contains_key("clockwork_square"));
+    assert_eq!(db.entry_map, "starlight_clearing");
+}
+
+#[test]
+fn a_missing_requirement_is_refused_with_the_plan() {
+    let overlay = TempPack::new(
+        "needs-absent",
+        json!({"kind": "overlay", "requires": {"absent": "*"}}),
+        &[],
+    );
+    let plan = load_order_refusal(mount_sandbox_with(&[&overlay]));
+    assert_eq!(plan.status, PlanStatus::Blocked);
+    assert_eq!(plan.missing.len(), 1);
+    assert_eq!(plan.missing[0].dependency.as_str(), "absent");
+}
+
+#[test]
+fn a_requirement_listed_after_its_dependent_is_refused_with_a_fix() {
+    let first = TempPack::overlay("first", &[]);
+    let second = TempPack::new(
+        "second",
+        json!({"kind": "overlay", "requires": {"first": "*"}}),
+        &[],
+    );
+    let plan = load_order_refusal(mount_sandbox_with(&[&second, &first]));
+    assert_eq!(plan.status, PlanStatus::NeedsReorder);
+    let suggested: Vec<&str> = plan
+        .suggestion
+        .as_ref()
+        .expect("suggestion")
+        .entries
+        .iter()
+        .map(|entry| entry.id.as_str())
+        .collect();
+    assert_eq!(suggested, ["first", "second"]);
+}
+
+fn price_patch(id: &str, price: u32, manifest: Value) -> TempPack {
+    let body = format!(r#"{{"item.tonic": {{"price": {price}}}}}"#);
+    TempPack::new(id, manifest, &[("patches/data/items.json", &body)])
+}
+
+#[test]
+fn the_later_of_two_ordered_overlays_wins() {
+    let early = price_patch(
+        "early",
+        5,
+        json!({"kind": "overlay", "requires": {"sandbox": "*"}}),
+    );
+    let late = price_patch(
+        "late",
+        7,
+        json!({"kind": "overlay", "requires": {"sandbox": "*"}, "load_after": ["early"]}),
+    );
+    let db = mount_sandbox_with(&[&early, &late])
+        .expect("mount")
+        .load_database()
+        .expect("load");
+    assert_eq!(db.items["item.tonic"].price, 7);
+}
+
+#[test]
+fn two_unordered_overlays_writing_one_field_conflict() {
+    let one = price_patch(
+        "one",
+        5,
+        json!({"kind": "overlay", "requires": {"sandbox": "*"}}),
+    );
+    let two = price_patch(
+        "two",
+        7,
+        json!({"kind": "overlay", "requires": {"sandbox": "*"}}),
+    );
+    let (kind, rendered) = pack_finding(mount_sandbox_with(&[&one, &two]));
+    assert!(
+        matches!(kind, KitPackErrorKind::Conflict { .. }),
+        "{rendered}"
+    );
+}
+
+#[test]
+fn a_dangling_reference_in_a_patched_family_member_fails_closed() {
+    let overlay = TempPack::overlay(
+        "bad-era",
+        &[(
+            "patches/maps/clockwork_square.json",
+            r#"{"era": "era.nope"}"#,
+        )],
+    );
+    let err = mount_sandbox_with(&[&overlay])
+        .expect("mount")
+        .load_database()
+        .expect_err("dangling era");
+    assert!(
+        matches!(&err, ContentError::UnknownMapEra { map, era }
+            if map == "clockwork_square" && era == "era.nope"),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn dialogue_records_are_added_in_a_new_member_file() {
+    let overlay = TempPack::overlay(
+        "more-lines",
+        &[(
+            "patches/data/dialogue/more_lines.json",
+            r#"{"$add": {"more_lines.hello": {"lines": ["Hello."]}}}"#,
+        )],
+    );
+    let db = mount_sandbox_with(&[&overlay])
+        .expect("mount")
+        .load_database()
+        .expect("load");
+    assert_eq!(db.dialogue["more_lines.hello"].lines, ["Hello."]);
+}
+
+#[test]
+fn saves_isolate_for_content_mods_and_added_members_but_not_art() {
+    let saves = Path::new("saves");
+    let base = TempPack::sandbox_as_base();
+    let mount = |packs: &[&TempPack]| {
+        let mut dirs: Vec<&Path> = vec![&base.0];
+        dirs.extend(packs.iter().map(|p| p.0.as_path()));
+        ContentStack::mount(dirs).expect("mount")
+    };
+    let base_overlay = |id: &str, files: &[(&str, &str)]| {
+        TempPack::new(
+            id,
+            json!({"kind": "overlay", "requires": {"base": "*"}}),
+            files,
+        )
+    };
+
+    let vanilla = mount(&[]);
+    assert_eq!(vanilla.save_plan().scope, SaveScope::Vanilla);
+    assert_eq!(vanilla.save_dir(saves), saves);
+
+    let art = base_overlay("new-cursor", &[("assets/audio/sfx/cursor.wav", "RIFF")]);
+    let stack = mount(&[&art]);
+    let plan = stack.save_plan();
+    assert_eq!(plan.scope, SaveScope::Vanilla);
+    assert_eq!(plan.art_only.len(), 1);
+
+    let content = base_overlay(
+        "cheap-tonic",
+        &[("patches/data/items.json", r#"{"item.tonic": {"price": 1}}"#)],
+    );
+    assert_eq!(
+        mount(&[&content]).save_dir(saves),
+        saves.join("mods").join("cheap-tonic")
+    );
+
+    let added = base_overlay(
+        "extra-palette",
+        &[(
+            "patches/palettes/extra.json",
+            r#"{"id": "extra", "colors": []}"#,
+        )],
+    );
+    assert_eq!(
+        mount(&[&added]).save_plan().scope,
+        SaveScope::Profile {
+            slug: "extra-palette".into()
+        }
+    );
+
+    let script = base_overlay(
+        "new-script",
+        &[(
+            "assets/scripts/clockwork_square.script",
+            "handler activate(\"clockmaker\") {\n  say(\"clockmaker.again\")\n}\n",
+        )],
+    );
+    assert_eq!(
+        mount(&[&art, &script]).save_plan().scope,
+        SaveScope::Profile {
+            slug: "new-script".into()
+        }
+    );
+
+    let sandbox = ContentStack::mount([repo_pack("sandbox")]).expect("mount sandbox");
+    assert_eq!(sandbox.save_dir(saves), saves.join("mods").join("sandbox"));
+}
+
+/// A scanned packs folder holding two folders with one id refuses the list,
+/// overlays and roots alike: no folder silently shadows another.
+#[test]
+fn two_folders_with_one_id_are_refused() {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock after epoch")
+        .as_nanos();
+    let packs_dir = std::env::temp_dir().join(format!("pendulum-kit-dup-{nanos}"));
+    let overlay = json!({"schema_version": 1, "id": "dup", "name": "dup", "version": "0.1.0",
+        "kind": "overlay", "requires": {"sandbox": "*"}});
+    write(&packs_dir.join("one/mod.json"), &overlay.to_string());
+    write(&packs_dir.join("two/mod.json"), &overlay.to_string());
+    let sandbox = repo_pack("sandbox");
+
+    let set = PackSet::scan(&packs_dir, std::slice::from_ref(&sandbox));
+    let plan = set.plan(None, &[]);
+    assert_eq!(plan.status, PlanStatus::Blocked);
+    assert!(
+        describe_plan(&plan).contains("pack id 'dup' is declared by"),
+        "{plan:?}"
+    );
+
+    fs::remove_dir_all(packs_dir.join("one")).unwrap();
+    fs::remove_dir_all(packs_dir.join("two")).unwrap();
+    let copy = packs_dir.join("sandbox-copy");
+    fs::create_dir_all(&copy).unwrap();
+    copy_tree(&sandbox, &copy);
+    let set = PackSet::scan(&packs_dir, std::slice::from_ref(&sandbox));
+    let plan = set.plan(None, &[]);
+    let _ = fs::remove_dir_all(&packs_dir);
+    assert_eq!(plan.status, PlanStatus::Blocked);
+    assert!(
+        describe_plan(&plan).contains("pack id 'sandbox' is declared by"),
+        "{plan:?}"
+    );
+}

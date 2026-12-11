@@ -1,0 +1,888 @@
+{
+  "$defs": {
+    "any": {
+      "anyOf": [
+        {
+          "type": [
+            "null",
+            "boolean",
+            "string",
+            "integer"
+          ]
+        },
+        {
+          "items": {
+            "$ref": "#/$defs/any"
+          },
+          "type": "array"
+        },
+        {
+          "additionalProperties": {
+            "$ref": "#/$defs/any"
+          },
+          "propertyNames": {
+            "not": {
+              "pattern": "^\\$"
+            }
+          },
+          "type": "object"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "anyOf": [
+    {
+      "additionalProperties": false,
+      "patternProperties": {
+        "^[a-z0-9_][a-z0-9_.]{0,63}$": {
+          "anyOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "crit_rate": {
+                  "anyOf": [
+                    {
+                      "maximum": 255,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "$unset": {
+                          "const": true
+                        }
+                      },
+                      "required": [
+                        "$unset"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                },
+                "cures_status": {
+                  "anyOf": [
+                    {
+                      "items": {
+                        "enum": [
+                          "barrier",
+                          "blind",
+                          "chaos",
+                          "haste",
+                          "lock",
+                          "poison",
+                          "protect",
+                          "sleep",
+                          "slow",
+                          "stop"
+                        ]
+                      },
+                      "maxItems": 4294967295,
+                      "type": "array"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "$unset": {
+                          "const": true
+                        }
+                      },
+                      "required": [
+                        "$unset"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                },
+                "defense_bonus": {
+                  "anyOf": [
+                    {
+                      "maximum": 32767,
+                      "minimum": -32768,
+                      "type": "integer"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "$unset": {
+                          "const": true
+                        }
+                      },
+                      "required": [
+                        "$unset"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                },
+                "description": {
+                  "anyOf": [
+                    {
+                      "maxLength": 4294967295,
+                      "type": "string"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "$unset": {
+                          "const": true
+                        }
+                      },
+                      "required": [
+                        "$unset"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                },
+                "equip_users": {
+                  "anyOf": [
+                    {
+                      "items": {
+                        "maxLength": 4294967295,
+                        "type": "string"
+                      },
+                      "maxItems": 4294967295,
+                      "type": "array"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "$unset": {
+                          "const": true
+                        }
+                      },
+                      "required": [
+                        "$unset"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                },
+                "evade_bonus": {
+                  "anyOf": [
+                    {
+                      "maximum": 32767,
+                      "minimum": -32768,
+                      "type": "integer"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "$unset": {
+                          "const": true
+                        }
+                      },
+                      "required": [
+                        "$unset"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                },
+                "grants_status": {
+                  "anyOf": [
+                    {
+                      "items": {
+                        "enum": [
+                          "barrier",
+                          "blind",
+                          "chaos",
+                          "haste",
+                          "lock",
+                          "poison",
+                          "protect",
+                          "sleep",
+                          "slow",
+                          "stop"
+                        ]
+                      },
+                      "maxItems": 4294967295,
+                      "type": "array"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "$unset": {
+                          "const": true
+                        }
+                      },
+                      "required": [
+                        "$unset"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                },
+                "hit_bonus": {
+                  "anyOf": [
+                    {
+                      "maximum": 32767,
+                      "minimum": -32768,
+                      "type": "integer"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "$unset": {
+                          "const": true
+                        }
+                      },
+                      "required": [
+                        "$unset"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                },
+                "kind": {
+                  "enum": [
+                    "accessory",
+                    "armor",
+                    "consumable",
+                    "helm",
+                    "key_item",
+                    "weapon"
+                  ]
+                },
+                "magic_bonus": {
+                  "anyOf": [
+                    {
+                      "maximum": 32767,
+                      "minimum": -32768,
+                      "type": "integer"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "$unset": {
+                          "const": true
+                        }
+                      },
+                      "required": [
+                        "$unset"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                },
+                "magic_defense_bonus": {
+                  "anyOf": [
+                    {
+                      "maximum": 32767,
+                      "minimum": -32768,
+                      "type": "integer"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "$unset": {
+                          "const": true
+                        }
+                      },
+                      "required": [
+                        "$unset"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                },
+                "mp_restore": {
+                  "anyOf": [
+                    {
+                      "maximum": 65535,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "$unset": {
+                          "const": true
+                        }
+                      },
+                      "required": [
+                        "$unset"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                },
+                "name": {
+                  "maxLength": 4294967295,
+                  "type": "string"
+                },
+                "power": {
+                  "anyOf": [
+                    {
+                      "maximum": 65535,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "$unset": {
+                          "const": true
+                        }
+                      },
+                      "required": [
+                        "$unset"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                },
+                "power_bonus": {
+                  "anyOf": [
+                    {
+                      "maximum": 32767,
+                      "minimum": -32768,
+                      "type": "integer"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "$unset": {
+                          "const": true
+                        }
+                      },
+                      "required": [
+                        "$unset"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                },
+                "price": {
+                  "anyOf": [
+                    {
+                      "maximum": 4294967295,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "$unset": {
+                          "const": true
+                        }
+                      },
+                      "required": [
+                        "$unset"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                },
+                "revive": {
+                  "anyOf": [
+                    {
+                      "type": "boolean"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "$unset": {
+                          "const": true
+                        }
+                      },
+                      "required": [
+                        "$unset"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                },
+                "speed_bonus": {
+                  "anyOf": [
+                    {
+                      "maximum": 32767,
+                      "minimum": -32768,
+                      "type": "integer"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "$unset": {
+                          "const": true
+                        }
+                      },
+                      "required": [
+                        "$unset"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                },
+                "targets_all_allies": {
+                  "anyOf": [
+                    {
+                      "type": "boolean"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "$unset": {
+                          "const": true
+                        }
+                      },
+                      "required": [
+                        "$unset"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                }
+              },
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "$replace": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "crit_rate": {
+                      "maximum": 255,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "cures_status": {
+                      "items": {
+                        "enum": [
+                          "barrier",
+                          "blind",
+                          "chaos",
+                          "haste",
+                          "lock",
+                          "poison",
+                          "protect",
+                          "sleep",
+                          "slow",
+                          "stop"
+                        ]
+                      },
+                      "maxItems": 4294967295,
+                      "type": "array"
+                    },
+                    "defense_bonus": {
+                      "maximum": 32767,
+                      "minimum": -32768,
+                      "type": "integer"
+                    },
+                    "description": {
+                      "maxLength": 4294967295,
+                      "type": "string"
+                    },
+                    "equip_users": {
+                      "items": {
+                        "maxLength": 4294967295,
+                        "type": "string"
+                      },
+                      "maxItems": 4294967295,
+                      "type": "array"
+                    },
+                    "evade_bonus": {
+                      "maximum": 32767,
+                      "minimum": -32768,
+                      "type": "integer"
+                    },
+                    "grants_status": {
+                      "items": {
+                        "enum": [
+                          "barrier",
+                          "blind",
+                          "chaos",
+                          "haste",
+                          "lock",
+                          "poison",
+                          "protect",
+                          "sleep",
+                          "slow",
+                          "stop"
+                        ]
+                      },
+                      "maxItems": 4294967295,
+                      "type": "array"
+                    },
+                    "hit_bonus": {
+                      "maximum": 32767,
+                      "minimum": -32768,
+                      "type": "integer"
+                    },
+                    "kind": {
+                      "enum": [
+                        "accessory",
+                        "armor",
+                        "consumable",
+                        "helm",
+                        "key_item",
+                        "weapon"
+                      ]
+                    },
+                    "magic_bonus": {
+                      "maximum": 32767,
+                      "minimum": -32768,
+                      "type": "integer"
+                    },
+                    "magic_defense_bonus": {
+                      "maximum": 32767,
+                      "minimum": -32768,
+                      "type": "integer"
+                    },
+                    "mp_restore": {
+                      "maximum": 65535,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "name": {
+                      "maxLength": 4294967295,
+                      "type": "string"
+                    },
+                    "power": {
+                      "maximum": 65535,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "power_bonus": {
+                      "maximum": 32767,
+                      "minimum": -32768,
+                      "type": "integer"
+                    },
+                    "price": {
+                      "maximum": 4294967295,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "revive": {
+                      "type": "boolean"
+                    },
+                    "speed_bonus": {
+                      "maximum": 32767,
+                      "minimum": -32768,
+                      "type": "integer"
+                    },
+                    "targets_all_allies": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "name"
+                  ],
+                  "type": "object"
+                }
+              },
+              "required": [
+                "$replace"
+              ],
+              "type": "object"
+            }
+          ]
+        }
+      },
+      "properties": {
+        "$add": {
+          "additionalProperties": false,
+          "minProperties": 1,
+          "patternProperties": {
+            "^[a-z0-9_][a-z0-9_.]{0,63}$": {
+              "additionalProperties": false,
+              "properties": {
+                "crit_rate": {
+                  "maximum": 255,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "cures_status": {
+                  "items": {
+                    "enum": [
+                      "barrier",
+                      "blind",
+                      "chaos",
+                      "haste",
+                      "lock",
+                      "poison",
+                      "protect",
+                      "sleep",
+                      "slow",
+                      "stop"
+                    ]
+                  },
+                  "maxItems": 4294967295,
+                  "type": "array"
+                },
+                "defense_bonus": {
+                  "maximum": 32767,
+                  "minimum": -32768,
+                  "type": "integer"
+                },
+                "description": {
+                  "maxLength": 4294967295,
+                  "type": "string"
+                },
+                "equip_users": {
+                  "items": {
+                    "maxLength": 4294967295,
+                    "type": "string"
+                  },
+                  "maxItems": 4294967295,
+                  "type": "array"
+                },
+                "evade_bonus": {
+                  "maximum": 32767,
+                  "minimum": -32768,
+                  "type": "integer"
+                },
+                "grants_status": {
+                  "items": {
+                    "enum": [
+                      "barrier",
+                      "blind",
+                      "chaos",
+                      "haste",
+                      "lock",
+                      "poison",
+                      "protect",
+                      "sleep",
+                      "slow",
+                      "stop"
+                    ]
+                  },
+                  "maxItems": 4294967295,
+                  "type": "array"
+                },
+                "hit_bonus": {
+                  "maximum": 32767,
+                  "minimum": -32768,
+                  "type": "integer"
+                },
+                "kind": {
+                  "enum": [
+                    "accessory",
+                    "armor",
+                    "consumable",
+                    "helm",
+                    "key_item",
+                    "weapon"
+                  ]
+                },
+                "magic_bonus": {
+                  "maximum": 32767,
+                  "minimum": -32768,
+                  "type": "integer"
+                },
+                "magic_defense_bonus": {
+                  "maximum": 32767,
+                  "minimum": -32768,
+                  "type": "integer"
+                },
+                "mp_restore": {
+                  "maximum": 65535,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "name": {
+                  "maxLength": 4294967295,
+                  "type": "string"
+                },
+                "power": {
+                  "maximum": 65535,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "power_bonus": {
+                  "maximum": 32767,
+                  "minimum": -32768,
+                  "type": "integer"
+                },
+                "price": {
+                  "maximum": 4294967295,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "revive": {
+                  "type": "boolean"
+                },
+                "speed_bonus": {
+                  "maximum": 32767,
+                  "minimum": -32768,
+                  "type": "integer"
+                },
+                "targets_all_allies": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "kind",
+                "name"
+              ],
+              "type": "object"
+            }
+          },
+          "type": "object"
+        },
+        "$delete": {
+          "items": {
+            "pattern": "^[a-z0-9_][a-z0-9_.]{0,63}$",
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        }
+      },
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "$replace": {
+          "additionalProperties": false,
+          "patternProperties": {
+            "^[a-z0-9_][a-z0-9_.]{0,63}$": {
+              "additionalProperties": false,
+              "properties": {
+                "crit_rate": {
+                  "maximum": 255,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "cures_status": {
+                  "items": {
+                    "enum": [
+                      "barrier",
+                      "blind",
+                      "chaos",
+                      "haste",
+                      "lock",
+                      "poison",
+                      "protect",
+                      "sleep",
+                      "slow",
+                      "stop"
+                    ]
+                  },
+                  "maxItems": 4294967295,
+                  "type": "array"
+                },
+                "defense_bonus": {
+                  "maximum": 32767,
+                  "minimum": -32768,
+                  "type": "integer"
+                },
+                "description": {
+                  "maxLength": 4294967295,
+                  "type": "string"
+                },
+                "equip_users": {
+                  "items": {
+                    "maxLength": 4294967295,
+                    "type": "string"
+                  },
+                  "maxItems": 4294967295,
+                  "type": "array"
+                },
+                "evade_bonus": {
+                  "maximum": 32767,
+                  "minimum": -32768,
+                  "type": "integer"
+                },
+                "grants_status": {
+                  "items": {
+                    "enum": [
+                      "barrier",
+                      "blind",
+                      "chaos",
+                      "haste",
+                      "lock",
+                      "poison",
+                      "protect",
+                      "sleep",
+                      "slow",
+                      "stop"
+                    ]
+                  },
+                  "maxItems": 4294967295,
+                  "type": "array"
+                },
+                "hit_bonus": {
+                  "maximum": 32767,
+                  "minimum": -32768,
+                  "type": "integer"
+                },
+                "kind": {
+                  "enum": [
+                    "accessory",
+                    "armor",
+                    "consumable",
+                    "helm",
+                    "key_item",
+                    "weapon"
+                  ]
+                },
+                "magic_bonus": {
+                  "maximum": 32767,
+                  "minimum": -32768,
+                  "type": "integer"
+                },
+                "magic_defense_bonus": {
+                  "maximum": 32767,
+                  "minimum": -32768,
+                  "type": "integer"
+                },
+                "mp_restore": {
+                  "maximum": 65535,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "name": {
+                  "maxLength": 4294967295,
+                  "type": "string"
+                },
+                "power": {
+                  "maximum": 65535,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "power_bonus": {
+                  "maximum": 32767,
+                  "minimum": -32768,
+                  "type": "integer"
+                },
+                "price": {
+                  "maximum": 4294967295,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "revive": {
+                  "type": "boolean"
+                },
+                "speed_bonus": {
+                  "maximum": 32767,
+                  "minimum": -32768,
+                  "type": "integer"
+                },
+                "targets_all_allies": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "kind",
+                "name"
+              ],
+              "type": "object"
+            }
+          },
+          "type": "object"
+        }
+      },
+      "required": [
+        "$replace"
+      ],
+      "type": "object"
+    }
+  ]
+}

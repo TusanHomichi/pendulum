@@ -12,6 +12,9 @@ name = "gen-schemas"
 path = "src/bin/gen_schemas.rs"
 
 [dependencies]
+kit-diag.workspace = true
+kit-pack.workspace = true
+kit-settings.workspace = true
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true

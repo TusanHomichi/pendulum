@@ -2,6 +2,9 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use kit_pack::content::ASSETS_DIR;
+use kit_pack::manifest::{LEGACY_MANIFEST_FILES, MANIFEST_FILE};
+use pendulum_schema::PendulumExt;
 use serde::Serialize;
 use thiserror::Error;
 
@@ -142,7 +145,6 @@ pub fn export_base_pack(
     let tilesets = extract_tilesets(rom, &location_palettes)?;
     let font_8x8 = extract_font_8x8(rom)?;
     let enemy_indices: Vec<usize> = enemies
-        .0
         .keys()
         .filter_map(|id| id.strip_prefix("enemy_")?.parse::<usize>().ok())
         .collect();
@@ -150,10 +152,10 @@ pub fn export_base_pack(
     let overworld = extract_overworld_and_eras(rom, &mut maps)?;
     maps.extend(overworld.maps);
 
-    let valid_items: BTreeSet<String> = items.0.keys().cloned().collect();
-    let valid_shops: BTreeSet<String> = shops.0.keys().cloned().collect();
-    let valid_enemies: BTreeSet<String> = enemies.0.keys().cloned().collect();
-    let valid_characters: BTreeSet<String> = characters.0.keys().cloned().collect();
+    let valid_items: BTreeSet<String> = items.keys().cloned().collect();
+    let valid_shops: BTreeSet<String> = shops.keys().cloned().collect();
+    let valid_enemies: BTreeSet<String> = enemies.keys().cloned().collect();
+    let valid_characters: BTreeSet<String> = characters.keys().cloned().collect();
     let event_ctx = EventContextTables {
         valid_items: Some(&valid_items),
         valid_shops: Some(&valid_shops),
@@ -180,21 +182,28 @@ pub fn export_base_pack(
 
     let data_dir = out_dir.join("data");
     let dialogue_dir = data_dir.join("dialogue");
-    let assets_dir = out_dir.join("assets");
-    let palettes_dir = assets_dir.join("palettes");
-    let tilesets_dir = assets_dir.join("tilesets");
-    let fonts_dir = assets_dir.join("fonts");
-    let sprites_dir = assets_dir.join("sprites");
-    let audio_music_dir = assets_dir.join("audio/music");
-    let audio_sfx_dir = assets_dir.join("audio/sfx");
+    // A root pack holds its assets at their pack paths; `assets/` is the
+    // overlay replacement folder and is refused in a root.
+    let palettes_dir = out_dir.join("palettes");
+    let tilesets_dir = out_dir.join("tilesets");
+    let fonts_dir = out_dir.join("fonts");
+    let sprites_dir = out_dir.join("sprites");
+    let audio_music_dir = out_dir.join("audio/music");
+    let audio_sfx_dir = out_dir.join("audio/sfx");
     let maps_dir = out_dir.join("maps");
     let scripts_dir = out_dir.join("scripts");
 
-    let manifest_path = out_dir.join("pack.json");
-    let manifest_tmp = out_dir.join("pack.json.tmp");
+    let manifest_path = out_dir.join(MANIFEST_FILE);
+    let manifest_tmp = out_dir.join(format!("{MANIFEST_FILE}.tmp"));
 
     remove_if_exists(&manifest_path)?;
     remove_if_exists(&manifest_tmp)?;
+    // Re-exporting into a folder written before the mod.json layout replaces
+    // that layout: the importer owns every file it wrote there.
+    for legacy in LEGACY_MANIFEST_FILES {
+        remove_if_exists(&out_dir.join(legacy))?;
+    }
+    remove_dir_if_exists(&out_dir.join(ASSETS_DIR))?;
     reset_dir(&data_dir)?;
     create_dir(&dialogue_dir)?;
     reset_dir(&palettes_dir)?;
@@ -219,7 +228,7 @@ pub fn export_base_pack(
 
     let mut dialogue_entries = 0usize;
     for (stem, table) in &dialogue_tables {
-        dialogue_entries += table.0.len();
+        dialogue_entries += table.len();
         write_json(&dialogue_dir.join(format!("{stem}.json")), table)?;
     }
 
@@ -302,13 +311,15 @@ pub fn export_base_pack(
         )?;
     }
 
-    let mut manifest = base_pack_manifest(rom.info());
-    manifest.entry_map = maps
+    let entry_map = maps
         .iter()
         .find(|m| m.id == "loc_001")
         .or_else(|| maps.first())
         .map(|m| m.id.clone());
-    manifest.entry_spawn = manifest.entry_map.as_ref().map(|_| "default".to_string());
+    let manifest = base_pack_manifest(rom.info()).with_game(PendulumExt {
+        entry_spawn: entry_map.as_ref().map(|_| "default".to_string()),
+        entry_map,
+    });
 
     write_json(&manifest_tmp, &manifest)?;
     fs::rename(&manifest_tmp, &manifest_path).map_err(|source| ImportError::Io {
@@ -317,16 +328,16 @@ pub fn export_base_pack(
     })?;
 
     Ok(ExportSummary {
-        characters: characters.0.len(),
-        enemies: enemies.0.len(),
-        enemy_ai: enemy_ai.0.len(),
-        techs: techs.0.len(),
-        items: items.0.len(),
-        shops: shops.0.len(),
-        eras: overworld.eras.0.len(),
-        minigames: campaign.minigames.0.len(),
-        endings: campaign.endings.0.len(),
-        flags: campaign.flags.0.len(),
+        characters: characters.len(),
+        enemies: enemies.len(),
+        enemy_ai: enemy_ai.len(),
+        techs: techs.len(),
+        items: items.len(),
+        shops: shops.len(),
+        eras: overworld.eras.len(),
+        minigames: campaign.minigames.len(),
+        endings: campaign.endings.len(),
+        flags: campaign.flags.len(),
         dialogue_tables: dialogue_tables.len(),
         dialogue_entries,
         location_palettes: location_palettes.len(),
@@ -360,6 +371,16 @@ fn reset_dir(path: &Path) -> Result<(), ImportError> {
         })?;
     }
     create_dir(path)
+}
+
+fn remove_dir_if_exists(path: &Path) -> Result<(), ImportError> {
+    if path.exists() {
+        fs::remove_dir_all(path).map_err(|source| ImportError::Io {
+            path: path.to_path_buf(),
+            source,
+        })?;
+    }
+    Ok(())
 }
 
 fn remove_if_exists(path: &Path) -> Result<(), ImportError> {
@@ -678,22 +699,22 @@ mod tests {
         assert_eq!(summary.music_tracks, 1);
         assert_eq!(summary.sfx_banks, 2);
 
-        assert!(out_dir.join("assets/tilesets/ts_l12_000.png").is_file());
-        assert!(out_dir.join("assets/tilesets/ts_l3_00.png").is_file());
-        assert!(out_dir.join("assets/fonts/font_8x8.png").is_file());
-        assert!(out_dir.join("assets/sprites/pc_0.png").is_file());
-        assert!(out_dir.join("assets/sprites/spr_079.png").is_file());
-        assert!(out_dir.join("assets/sprites/enemy_000.anim.json").is_file());
-        assert!(out_dir.join("assets/sprites/npc_000.anim.json").is_file());
+        assert!(out_dir.join("tilesets/ts_l12_000.png").is_file());
+        assert!(out_dir.join("tilesets/ts_l3_00.png").is_file());
+        assert!(out_dir.join("fonts/font_8x8.png").is_file());
+        assert!(out_dir.join("sprites/pc_0.png").is_file());
+        assert!(out_dir.join("sprites/spr_079.png").is_file());
+        assert!(out_dir.join("sprites/enemy_000.anim.json").is_file());
+        assert!(out_dir.join("sprites/npc_000.anim.json").is_file());
         assert!(out_dir.join("scripts/loc_000.script").is_file());
-        assert!(out_dir.join("assets/audio/music/track_1e.spc").is_file());
-        assert!(out_dir.join("assets/audio/sfx/sfx_driver.spc").is_file());
-        assert!(out_dir.join("assets/audio/sfx/sfx_bank_0.bin").is_file());
-        assert!(out_dir.join("assets/audio/sfx/sfx_bank_1.bin").is_file());
-        assert!(out_dir.join("assets/audio/sfx/sfx_samples.brr").is_file());
-        assert!(out_dir.join("assets/audio/sfx/sfx_banks.json").is_file());
-        assert!(out_dir.join("pack.json").is_file());
-        assert!(!out_dir.join("pack.json.tmp").exists());
+        assert!(out_dir.join("audio/music/track_1e.spc").is_file());
+        assert!(out_dir.join("audio/sfx/sfx_driver.spc").is_file());
+        assert!(out_dir.join("audio/sfx/sfx_bank_0.bin").is_file());
+        assert!(out_dir.join("audio/sfx/sfx_bank_1.bin").is_file());
+        assert!(out_dir.join("audio/sfx/sfx_samples.brr").is_file());
+        assert!(out_dir.join("audio/sfx/sfx_banks.json").is_file());
+        assert!(out_dir.join("mod.json").is_file());
+        assert!(!out_dir.join("mod.json.tmp").exists());
 
         let validation = validate_packs([&out_dir]);
         assert_eq!(validation.error_count(), 0, "{:?}", validation.diagnostics);
@@ -706,11 +727,7 @@ mod tests {
 
         // Standalone mount without sandbox pack.
         let stack = ContentStack::mount([&out_dir]).expect("mount standalone exported pack");
-        assert!(
-            stack
-                .resolve_file("assets/audio/music/track_1e.spc")
-                .is_some()
-        );
+        assert!(stack.resolve_file("audio/music/track_1e.spc").is_some());
         let db = stack.load_database().expect("load exported database");
 
         assert!(db.characters.contains_key("pc_0"));
@@ -731,7 +748,7 @@ mod tests {
             .sprite_anims
             .get(&enemy.sprite)
             .expect("enemy_000 sprite anim linked");
-        assert_eq!(enemy_anim.sheet, "assets/sprites/spr_079.png");
+        assert_eq!(enemy_anim.sheet, "sprites/spr_079.png");
         assert!(stack.resolve_file(&enemy_anim.sheet).is_some());
         assert_eq!(enemy_anim.palette.as_deref(), Some("spr_016"));
         assert!(db.palettes.contains_key("spr_016"));
@@ -786,13 +803,13 @@ mod tests {
         let stale_files = [
             out_dir.join("data/dialogue/stale.json"),
             out_dir.join("data/stale_campaign.json"),
-            out_dir.join("assets/palettes/loc_999.json"),
-            out_dir.join("assets/tilesets/stale.png"),
-            out_dir.join("assets/sprites/stale.png"),
-            out_dir.join("assets/sprites/stale.anim.json"),
-            out_dir.join("assets/fonts/stale.png"),
-            out_dir.join("assets/audio/music/stale.spc"),
-            out_dir.join("assets/audio/sfx/stale.bin"),
+            out_dir.join("palettes/loc_999.json"),
+            out_dir.join("tilesets/stale.png"),
+            out_dir.join("sprites/stale.png"),
+            out_dir.join("sprites/stale.anim.json"),
+            out_dir.join("fonts/stale.png"),
+            out_dir.join("audio/music/stale.spc"),
+            out_dir.join("audio/sfx/stale.bin"),
             out_dir.join("maps/stale.json"),
             out_dir.join("scripts/stale.script"),
         ];
@@ -815,7 +832,7 @@ mod tests {
         fs::write(&stale_files[4], b"stale").unwrap();
         fs::write(
             &stale_files[5],
-            r#"{"id":"stale","sheet":"assets/sprites/stale.png","clips":{}}"#,
+            r#"{"id":"stale","sheet":"sprites/stale.png","clips":{}}"#,
         )
         .unwrap();
         fs::write(&stale_files[6], b"stale").unwrap();
@@ -827,6 +844,16 @@ mod tests {
         )
         .unwrap();
         fs::write(&stale_files[10], "handler init(\"stale\") {\n}\n").unwrap();
+        // A folder exported before the mod.json layout.
+        let legacy_files = [
+            out_dir.join("pack.json"),
+            out_dir.join("assets/palettes/loc_000.json"),
+            out_dir.join("assets/audio/music/track_1e.spc"),
+        ];
+        for path in &legacy_files {
+            fs::create_dir_all(path.parent().expect("parent")).unwrap();
+            fs::write(path, b"{}").unwrap();
+        }
 
         // Rejected unverified exports must leave pre-existing files untouched.
         assert!(matches!(
@@ -845,6 +872,8 @@ mod tests {
         )
         .expect("re-export synthetic pack");
         assert!(stale_files.iter().all(|p| !p.exists()));
+        assert!(legacy_files.iter().all(|p| !p.exists()));
+        assert!(!out_dir.join("assets").exists());
 
         let stack = ContentStack::mount([&out_dir]).expect("mount re-exported pack");
         let db = stack.load_database().expect("load re-exported database");
@@ -1012,7 +1041,7 @@ mod tests {
         assert_eq!(db.maps["ow_00"].kind, MapKind::Overworld);
         assert_eq!(db.maps["ow_00"].palette.as_deref(), Some("ow_00"));
         assert_eq!(db.maps["ow_00"].tileset.as_deref(), Some("ts_ow_00"));
-        assert!(out_dir.join("assets/tilesets/ts_ow_00.png").is_file());
+        assert!(out_dir.join("tilesets/ts_ow_00.png").is_file());
         assert!(db.palettes.contains_key("ow_00"));
         assert!(db.maps["ow_00"].mode7.is_some());
         assert!(
@@ -1027,7 +1056,7 @@ mod tests {
                 .iter()
                 .any(|e| e.target_map == "loc_000")
         );
-        let ts_file = fs::File::open(out_dir.join("assets/tilesets/ts_ow_00.png"))
+        let ts_file = fs::File::open(out_dir.join("tilesets/ts_ow_00.png"))
             .expect("open exported ts_ow_00.png");
         let mut decoder = png::Decoder::new(std::io::BufReader::new(ts_file));
         decoder.set_transformations(png::Transformations::IDENTITY);

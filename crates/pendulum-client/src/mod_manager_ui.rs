@@ -3,6 +3,7 @@ use bevy::prelude::*;
 use crate::ending_ui::EndingInputSet;
 use crate::input_map::GamepadInputState;
 use crate::launcher::LauncherInputSet;
+use crate::menu_state::FieldMenuState;
 use crate::mod_manager::ModManagerState;
 use crate::settings_store::SettingsState;
 use crate::ui::SettingsInputSet;
@@ -90,6 +91,7 @@ fn handle_mod_manager_input(
     mut mod_manager: ResMut<ModManagerState>,
     mut sim_res: ResMut<SimResource>,
     mut settings: ResMut<SettingsState>,
+    mut menu: ResMut<FieldMenuState>,
 ) {
     mod_manager.begin_input_frame();
     let gp = gamepad.as_deref();
@@ -97,7 +99,7 @@ fn handle_mod_manager_input(
     if keys.just_pressed(KeyCode::F3) {
         mod_manager.open = !mod_manager.open;
         if mod_manager.open {
-            mod_manager.sync_from_mounted(&sim_res.mounted_pack_dirs());
+            mod_manager.reset_draft();
         }
         mod_manager.mark_input_suppressed();
         return;
@@ -144,9 +146,9 @@ fn handle_mod_manager_input(
     {
         mod_manager.toggle_selected();
     } else if keys.just_pressed(KeyCode::KeyR) || gp.is_some_and(|g| g.rescan) {
-        mod_manager.rescan_preserving_draft(&sim_res.mounted_pack_dirs());
+        mod_manager.rescan_preserving_draft();
     } else if keys.just_pressed(KeyCode::KeyA) || gp.is_some_and(|g| g.apply) {
-        let _ = mod_manager.apply_to_sim(&mut sim_res, &mut settings);
+        let _ = mod_manager.apply_to_sim(&mut sim_res, &mut settings, &mut menu);
     }
 }
 
@@ -171,42 +173,34 @@ fn sync_mod_manager_overlay(
     *vis = Visibility::Visible;
 
     if let Ok(mut list) = list_q.single_mut() {
-        if mod_manager.entries.is_empty() {
-            list.0 = format!(
-                "  No content packs found in '{}'.",
-                mod_manager.packs_dir.display()
-            );
-        } else {
-            let mut lines = Vec::with_capacity(mod_manager.entries.len());
-            for (idx, entry) in mod_manager.entries.iter().enumerate() {
-                let cursor = if idx == mod_manager.selected_row {
-                    ">"
-                } else {
-                    " "
-                };
-                let toggle = if entry.enabled { "[x]" } else { "[ ]" };
-                let mut tags = Vec::new();
-                if entry.pack.replaces_base {
-                    tags.push("replaces-base".to_string());
-                }
-                if !entry.pack.dependencies.is_empty() {
-                    tags.push(format!("deps: {}", entry.pack.dependencies.join(", ")));
-                }
-                let tag_str = if tags.is_empty() {
-                    String::new()
-                } else {
-                    format!(" ({})", tags.join("; "))
-                };
-                lines.push(format!(
-                    "{cursor} {slot:>2}. {toggle} {} v{} — {}{tag_str}",
-                    entry.pack.id,
-                    entry.pack.version,
-                    entry.pack.name,
-                    slot = idx + 1,
-                ));
-            }
-            list.0 = lines.join("\n");
+        let mut lines = vec![format!("  Root: {}", mod_manager.root_label)];
+        if mod_manager.rows.is_empty() {
+            lines.push(format!(
+                "  No mods found in '{}'.",
+                mod_manager.dirs.packs_dir.display()
+            ));
         }
+        for (idx, row) in mod_manager.rows.iter().enumerate() {
+            let cursor = if idx == mod_manager.selected_row {
+                ">"
+            } else {
+                " "
+            };
+            let toggle = if row.enabled { "[x]" } else { "[ ]" };
+            let mut tags = vec![row.kind.to_string()];
+            if !row.requires.is_empty() {
+                tags.push(format!("requires: {}", row.requires.join(", ")));
+            }
+            lines.push(format!(
+                "{cursor} {slot:>2}. {toggle} {} v{} — {} ({})",
+                row.id,
+                row.version,
+                row.name,
+                tags.join("; "),
+                slot = idx + 1,
+            ));
+        }
+        list.0 = lines.join("\n");
     }
 
     if let Ok(mut status) = status_q.single_mut() {

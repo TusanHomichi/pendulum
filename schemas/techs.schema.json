@@ -1,131 +1,104 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "RecordTable",
-  "description": "A table of string-keyed records supporting record-level mod merging and\ntombstone deletion (`\"_delete\": true`).",
-  "type": "object",
-  "additionalProperties": {
-    "$ref": "#/$defs/RecordEntry"
-  },
   "$defs": {
     "AoeGeometry": {
       "description": "Area-of-effect shape evaluated on live 2D battle coordinates.",
       "oneOf": [
         {
-          "type": "object",
           "properties": {
             "shape": {
-              "type": "string",
-              "const": "single"
+              "const": "single",
+              "type": "string"
             }
           },
           "required": [
             "shape"
-          ]
+          ],
+          "type": "object"
         },
         {
-          "type": "object",
           "properties": {
             "radius_px": {
-              "type": "integer",
               "format": "uint16",
               "maximum": 65535,
-              "minimum": 0
+              "minimum": 0,
+              "type": "integer"
             },
             "shape": {
-              "type": "string",
-              "const": "circle"
+              "const": "circle",
+              "type": "string"
             }
           },
           "required": [
             "shape",
             "radius_px"
-          ]
+          ],
+          "type": "object"
         },
         {
-          "type": "object",
           "properties": {
             "shape": {
-              "type": "string",
-              "const": "line"
+              "const": "line",
+              "type": "string"
             },
             "width_px": {
-              "type": "integer",
               "format": "uint16",
               "maximum": 65535,
-              "minimum": 0
+              "minimum": 0,
+              "type": "integer"
             }
           },
           "required": [
             "shape",
             "width_px"
-          ]
+          ],
+          "type": "object"
         },
         {
-          "type": "object",
           "properties": {
             "radius_px": {
-              "type": "integer",
               "format": "uint16",
               "maximum": 65535,
-              "minimum": 0
+              "minimum": 0,
+              "type": "integer"
             },
             "shape": {
-              "type": "string",
-              "const": "caster_ring"
+              "const": "caster_ring",
+              "type": "string"
             }
           },
           "required": [
             "shape",
             "radius_px"
-          ]
+          ],
+          "type": "object"
         },
         {
-          "type": "object",
           "properties": {
             "shape": {
-              "type": "string",
-              "const": "all_screen"
+              "const": "all_screen",
+              "type": "string"
             }
           },
           "required": [
             "shape"
-          ]
+          ],
+          "type": "object"
         }
       ]
     },
     "Element": {
       "description": "Combat damage and resistance elements.",
-      "type": "string",
       "enum": [
         "physical",
         "lightning",
         "water",
         "fire",
         "shadow"
-      ]
-    },
-    "RecordEntry": {
-      "description": "Either a full record definition or a tombstone removing a record from earlier packs.",
-      "anyOf": [
-        {
-          "type": "object",
-          "properties": {
-            "_delete": {
-              "type": "boolean"
-            }
-          },
-          "required": [
-            "_delete"
-          ]
-        },
-        {
-          "$ref": "#/$defs/TechDef"
-        }
-      ]
+      ],
+      "type": "string"
     },
     "StatusEffect": {
       "description": "Combat status ailments and buffs shared by items, techs, and battle rules.",
-      "type": "string",
       "enum": [
         "poison",
         "sleep",
@@ -137,101 +110,101 @@
         "barrier",
         "chaos",
         "lock"
-      ]
+      ],
+      "type": "string"
     },
     "TechDef": {
       "description": "Combat technique definition (`data/techs.json`).",
-      "type": "object",
       "properties": {
         "aoe": {
           "$ref": "#/$defs/AoeGeometry"
         },
         "cures_status": {
-          "type": "array",
           "default": [],
           "items": {
             "$ref": "#/$defs/StatusEffect"
-          }
+          },
+          "type": "array"
         },
         "description": {
-          "type": "string",
-          "default": ""
+          "default": "",
+          "type": "string"
         },
         "element": {
           "$ref": "#/$defs/Element",
           "default": "physical"
         },
         "hit_count": {
-          "type": "integer",
-          "format": "uint8",
           "default": 1,
+          "format": "uint8",
           "maximum": 255,
-          "minimum": 0
+          "minimum": 0,
+          "type": "integer"
         },
         "inflicts_status": {
-          "type": "array",
           "default": [],
           "items": {
             "$ref": "#/$defs/StatusEffect"
-          }
+          },
+          "type": "array"
         },
         "is_heal": {
-          "type": "boolean",
-          "default": false
+          "default": false,
+          "type": "boolean"
         },
         "is_magic": {
-          "type": "boolean",
-          "default": false
+          "default": false,
+          "type": "boolean"
         },
         "kind": {
           "$ref": "#/$defs/TechKind"
         },
         "mp_cost": {
-          "type": "integer",
           "format": "uint16",
           "maximum": 65535,
-          "minimum": 0
+          "minimum": 0,
+          "type": "integer"
         },
         "name": {
           "type": "string"
         },
         "participant_mp_costs": {
-          "type": "array",
           "default": [],
           "items": {
-            "type": "integer",
             "format": "uint16",
             "maximum": 65535,
-            "minimum": 0
-          }
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
         },
         "participants": {
-          "type": "array",
           "default": [],
           "items": {
             "type": "string"
-          }
+          },
+          "type": "array"
         },
         "power": {
-          "type": "integer",
           "format": "uint16",
           "maximum": 65535,
-          "minimum": 0
+          "minimum": 0,
+          "type": "integer"
         },
         "required_techs": {
-          "type": "array",
           "default": [],
           "items": {
             "type": "string"
-          }
+          },
+          "type": "array"
         },
         "revive": {
-          "type": "boolean",
-          "default": false
+          "default": false,
+          "type": "boolean"
         },
         "targets_allies": {
-          "type": "boolean",
-          "default": false
+          "default": false,
+          "type": "boolean"
         }
       },
       "required": [
@@ -240,16 +213,23 @@
         "mp_cost",
         "power",
         "aoe"
-      ]
+      ],
+      "type": "object"
     },
     "TechKind": {
       "description": "Single-actor or coordinated multi-actor combo technique category.",
-      "type": "string",
       "enum": [
         "single",
         "dual",
         "triple"
-      ]
+      ],
+      "type": "string"
     }
-  }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": {
+    "$ref": "#/$defs/TechDef"
+  },
+  "title": "Map_of_TechDef",
+  "type": "object"
 }

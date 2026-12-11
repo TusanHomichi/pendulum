@@ -1,0 +1,1423 @@
+{
+  "$defs": {
+    "any": {
+      "anyOf": [
+        {
+          "type": [
+            "null",
+            "boolean",
+            "string",
+            "integer"
+          ]
+        },
+        {
+          "items": {
+            "$ref": "#/$defs/any"
+          },
+          "type": "array"
+        },
+        {
+          "additionalProperties": {
+            "$ref": "#/$defs/any"
+          },
+          "propertyNames": {
+            "not": {
+              "pattern": "^\\$"
+            }
+          },
+          "type": "object"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "anyOf": [
+    {
+      "additionalProperties": false,
+      "patternProperties": {
+        "^[a-z0-9_][a-z0-9_.]{0,63}$": {
+          "anyOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "base_stats": {
+                  "anyOf": [
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "defense": {
+                          "maximum": 65535,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "hp": {
+                          "maximum": 4294967295,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "magic": {
+                          "maximum": 65535,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "magic_defense": {
+                          "maximum": 65535,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "mp": {
+                          "maximum": 65535,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "power": {
+                          "maximum": 65535,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "speed": {
+                          "maximum": 65535,
+                          "minimum": 0,
+                          "type": "integer"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "$replace": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "defense": {
+                              "maximum": 65535,
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "hp": {
+                              "maximum": 4294967295,
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "magic": {
+                              "maximum": 65535,
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "magic_defense": {
+                              "maximum": 65535,
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "mp": {
+                              "maximum": 65535,
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "power": {
+                              "maximum": 65535,
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "speed": {
+                              "maximum": 65535,
+                              "minimum": 0,
+                              "type": "integer"
+                            }
+                          },
+                          "required": [
+                            "defense",
+                            "hp",
+                            "magic",
+                            "magic_defense",
+                            "mp",
+                            "power",
+                            "speed"
+                          ],
+                          "type": "object"
+                        }
+                      },
+                      "required": [
+                        "$replace"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                },
+                "evade": {
+                  "anyOf": [
+                    {
+                      "maximum": 65535,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "$unset": {
+                          "const": true
+                        }
+                      },
+                      "required": [
+                        "$unset"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                },
+                "exp_to_next": {
+                  "anyOf": [
+                    {
+                      "items": {
+                        "maximum": 65535,
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "maxItems": 4294967295,
+                      "type": "array"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "$unset": {
+                          "const": true
+                        }
+                      },
+                      "required": [
+                        "$unset"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                },
+                "growth": {
+                  "anyOf": [
+                    {
+                      "anyOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "anyOf": [
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "defense_rate": {
+                                  "anyOf": [
+                                    {
+                                      "maximum": 255,
+                                      "minimum": 0,
+                                      "type": "integer"
+                                    },
+                                    {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "$unset": {
+                                          "const": true
+                                        }
+                                      },
+                                      "required": [
+                                        "$unset"
+                                      ],
+                                      "type": "object"
+                                    }
+                                  ]
+                                },
+                                "evade_rate": {
+                                  "anyOf": [
+                                    {
+                                      "maximum": 255,
+                                      "minimum": 0,
+                                      "type": "integer"
+                                    },
+                                    {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "$unset": {
+                                          "const": true
+                                        }
+                                      },
+                                      "required": [
+                                        "$unset"
+                                      ],
+                                      "type": "object"
+                                    }
+                                  ]
+                                },
+                                "hit_rate": {
+                                  "anyOf": [
+                                    {
+                                      "maximum": 255,
+                                      "minimum": 0,
+                                      "type": "integer"
+                                    },
+                                    {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "$unset": {
+                                          "const": true
+                                        }
+                                      },
+                                      "required": [
+                                        "$unset"
+                                      ],
+                                      "type": "object"
+                                    }
+                                  ]
+                                },
+                                "hp_tiers": {
+                                  "anyOf": [
+                                    {
+                                      "items": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "gain": {
+                                            "maximum": 255,
+                                            "minimum": 0,
+                                            "type": "integer"
+                                          },
+                                          "max_level": {
+                                            "maximum": 255,
+                                            "minimum": 0,
+                                            "type": "integer"
+                                          }
+                                        },
+                                        "required": [
+                                          "gain",
+                                          "max_level"
+                                        ],
+                                        "type": "object"
+                                      },
+                                      "maxItems": 4294967295,
+                                      "type": "array"
+                                    },
+                                    {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "$unset": {
+                                          "const": true
+                                        }
+                                      },
+                                      "required": [
+                                        "$unset"
+                                      ],
+                                      "type": "object"
+                                    }
+                                  ]
+                                },
+                                "magic_defense_rate": {
+                                  "anyOf": [
+                                    {
+                                      "maximum": 255,
+                                      "minimum": 0,
+                                      "type": "integer"
+                                    },
+                                    {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "$unset": {
+                                          "const": true
+                                        }
+                                      },
+                                      "required": [
+                                        "$unset"
+                                      ],
+                                      "type": "object"
+                                    }
+                                  ]
+                                },
+                                "magic_rate": {
+                                  "anyOf": [
+                                    {
+                                      "maximum": 255,
+                                      "minimum": 0,
+                                      "type": "integer"
+                                    },
+                                    {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "$unset": {
+                                          "const": true
+                                        }
+                                      },
+                                      "required": [
+                                        "$unset"
+                                      ],
+                                      "type": "object"
+                                    }
+                                  ]
+                                },
+                                "mp_tiers": {
+                                  "anyOf": [
+                                    {
+                                      "items": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "gain": {
+                                            "maximum": 255,
+                                            "minimum": 0,
+                                            "type": "integer"
+                                          },
+                                          "max_level": {
+                                            "maximum": 255,
+                                            "minimum": 0,
+                                            "type": "integer"
+                                          }
+                                        },
+                                        "required": [
+                                          "gain",
+                                          "max_level"
+                                        ],
+                                        "type": "object"
+                                      },
+                                      "maxItems": 4294967295,
+                                      "type": "array"
+                                    },
+                                    {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "$unset": {
+                                          "const": true
+                                        }
+                                      },
+                                      "required": [
+                                        "$unset"
+                                      ],
+                                      "type": "object"
+                                    }
+                                  ]
+                                },
+                                "power_rate": {
+                                  "anyOf": [
+                                    {
+                                      "maximum": 255,
+                                      "minimum": 0,
+                                      "type": "integer"
+                                    },
+                                    {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "$unset": {
+                                          "const": true
+                                        }
+                                      },
+                                      "required": [
+                                        "$unset"
+                                      ],
+                                      "type": "object"
+                                    }
+                                  ]
+                                },
+                                "speed_rate": {
+                                  "anyOf": [
+                                    {
+                                      "maximum": 255,
+                                      "minimum": 0,
+                                      "type": "integer"
+                                    },
+                                    {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "$unset": {
+                                          "const": true
+                                        }
+                                      },
+                                      "required": [
+                                        "$unset"
+                                      ],
+                                      "type": "object"
+                                    }
+                                  ]
+                                }
+                              },
+                              "type": "object"
+                            },
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "$replace": {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "defense_rate": {
+                                      "maximum": 255,
+                                      "minimum": 0,
+                                      "type": "integer"
+                                    },
+                                    "evade_rate": {
+                                      "maximum": 255,
+                                      "minimum": 0,
+                                      "type": "integer"
+                                    },
+                                    "hit_rate": {
+                                      "maximum": 255,
+                                      "minimum": 0,
+                                      "type": "integer"
+                                    },
+                                    "hp_tiers": {
+                                      "items": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "gain": {
+                                            "maximum": 255,
+                                            "minimum": 0,
+                                            "type": "integer"
+                                          },
+                                          "max_level": {
+                                            "maximum": 255,
+                                            "minimum": 0,
+                                            "type": "integer"
+                                          }
+                                        },
+                                        "required": [
+                                          "gain",
+                                          "max_level"
+                                        ],
+                                        "type": "object"
+                                      },
+                                      "maxItems": 4294967295,
+                                      "type": "array"
+                                    },
+                                    "magic_defense_rate": {
+                                      "maximum": 255,
+                                      "minimum": 0,
+                                      "type": "integer"
+                                    },
+                                    "magic_rate": {
+                                      "maximum": 255,
+                                      "minimum": 0,
+                                      "type": "integer"
+                                    },
+                                    "mp_tiers": {
+                                      "items": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "gain": {
+                                            "maximum": 255,
+                                            "minimum": 0,
+                                            "type": "integer"
+                                          },
+                                          "max_level": {
+                                            "maximum": 255,
+                                            "minimum": 0,
+                                            "type": "integer"
+                                          }
+                                        },
+                                        "required": [
+                                          "gain",
+                                          "max_level"
+                                        ],
+                                        "type": "object"
+                                      },
+                                      "maxItems": 4294967295,
+                                      "type": "array"
+                                    },
+                                    "power_rate": {
+                                      "maximum": 255,
+                                      "minimum": 0,
+                                      "type": "integer"
+                                    },
+                                    "speed_rate": {
+                                      "maximum": 255,
+                                      "minimum": 0,
+                                      "type": "integer"
+                                    }
+                                  },
+                                  "type": "object"
+                                }
+                              },
+                              "required": [
+                                "$replace"
+                              ],
+                              "type": "object"
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "$unset": {
+                          "const": true
+                        }
+                      },
+                      "required": [
+                        "$unset"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                },
+                "hit": {
+                  "anyOf": [
+                    {
+                      "maximum": 65535,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "$unset": {
+                          "const": true
+                        }
+                      },
+                      "required": [
+                        "$unset"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                },
+                "learnable_techs": {
+                  "anyOf": [
+                    {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "tech_id": {
+                            "maxLength": 4294967295,
+                            "type": "string"
+                          },
+                          "tp_required": {
+                            "maximum": 65535,
+                            "minimum": 0,
+                            "type": "integer"
+                          }
+                        },
+                        "required": [
+                          "tech_id",
+                          "tp_required"
+                        ],
+                        "type": "object"
+                      },
+                      "maxItems": 4294967295,
+                      "type": "array"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "$unset": {
+                          "const": true
+                        }
+                      },
+                      "required": [
+                        "$unset"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                },
+                "level": {
+                  "anyOf": [
+                    {
+                      "maximum": 255,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "$unset": {
+                          "const": true
+                        }
+                      },
+                      "required": [
+                        "$unset"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                },
+                "name": {
+                  "maxLength": 4294967295,
+                  "type": "string"
+                },
+                "sprite": {
+                  "maxLength": 4294967295,
+                  "type": "string"
+                },
+                "starting_equipment": {
+                  "anyOf": [
+                    {
+                      "items": {
+                        "maxLength": 4294967295,
+                        "type": "string"
+                      },
+                      "maxItems": 4294967295,
+                      "type": "array"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "$unset": {
+                          "const": true
+                        }
+                      },
+                      "required": [
+                        "$unset"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                },
+                "starting_techs": {
+                  "anyOf": [
+                    {
+                      "items": {
+                        "maxLength": 4294967295,
+                        "type": "string"
+                      },
+                      "maxItems": 4294967295,
+                      "type": "array"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "$unset": {
+                          "const": true
+                        }
+                      },
+                      "required": [
+                        "$unset"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                }
+              },
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "$replace": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "base_stats": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "defense": {
+                          "maximum": 65535,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "hp": {
+                          "maximum": 4294967295,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "magic": {
+                          "maximum": 65535,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "magic_defense": {
+                          "maximum": 65535,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "mp": {
+                          "maximum": 65535,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "power": {
+                          "maximum": 65535,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "speed": {
+                          "maximum": 65535,
+                          "minimum": 0,
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "defense",
+                        "hp",
+                        "magic",
+                        "magic_defense",
+                        "mp",
+                        "power",
+                        "speed"
+                      ],
+                      "type": "object"
+                    },
+                    "evade": {
+                      "maximum": 65535,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "exp_to_next": {
+                      "items": {
+                        "maximum": 65535,
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "maxItems": 4294967295,
+                      "type": "array"
+                    },
+                    "growth": {
+                      "anyOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "defense_rate": {
+                              "maximum": 255,
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "evade_rate": {
+                              "maximum": 255,
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "hit_rate": {
+                              "maximum": 255,
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "hp_tiers": {
+                              "items": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "gain": {
+                                    "maximum": 255,
+                                    "minimum": 0,
+                                    "type": "integer"
+                                  },
+                                  "max_level": {
+                                    "maximum": 255,
+                                    "minimum": 0,
+                                    "type": "integer"
+                                  }
+                                },
+                                "required": [
+                                  "gain",
+                                  "max_level"
+                                ],
+                                "type": "object"
+                              },
+                              "maxItems": 4294967295,
+                              "type": "array"
+                            },
+                            "magic_defense_rate": {
+                              "maximum": 255,
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "magic_rate": {
+                              "maximum": 255,
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "mp_tiers": {
+                              "items": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "gain": {
+                                    "maximum": 255,
+                                    "minimum": 0,
+                                    "type": "integer"
+                                  },
+                                  "max_level": {
+                                    "maximum": 255,
+                                    "minimum": 0,
+                                    "type": "integer"
+                                  }
+                                },
+                                "required": [
+                                  "gain",
+                                  "max_level"
+                                ],
+                                "type": "object"
+                              },
+                              "maxItems": 4294967295,
+                              "type": "array"
+                            },
+                            "power_rate": {
+                              "maximum": 255,
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "speed_rate": {
+                              "maximum": 255,
+                              "minimum": 0,
+                              "type": "integer"
+                            }
+                          },
+                          "type": "object"
+                        }
+                      ]
+                    },
+                    "hit": {
+                      "maximum": 65535,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "learnable_techs": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "tech_id": {
+                            "maxLength": 4294967295,
+                            "type": "string"
+                          },
+                          "tp_required": {
+                            "maximum": 65535,
+                            "minimum": 0,
+                            "type": "integer"
+                          }
+                        },
+                        "required": [
+                          "tech_id",
+                          "tp_required"
+                        ],
+                        "type": "object"
+                      },
+                      "maxItems": 4294967295,
+                      "type": "array"
+                    },
+                    "level": {
+                      "maximum": 255,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "name": {
+                      "maxLength": 4294967295,
+                      "type": "string"
+                    },
+                    "sprite": {
+                      "maxLength": 4294967295,
+                      "type": "string"
+                    },
+                    "starting_equipment": {
+                      "items": {
+                        "maxLength": 4294967295,
+                        "type": "string"
+                      },
+                      "maxItems": 4294967295,
+                      "type": "array"
+                    },
+                    "starting_techs": {
+                      "items": {
+                        "maxLength": 4294967295,
+                        "type": "string"
+                      },
+                      "maxItems": 4294967295,
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "base_stats",
+                    "name",
+                    "sprite"
+                  ],
+                  "type": "object"
+                }
+              },
+              "required": [
+                "$replace"
+              ],
+              "type": "object"
+            }
+          ]
+        }
+      },
+      "properties": {
+        "$add": {
+          "additionalProperties": false,
+          "minProperties": 1,
+          "patternProperties": {
+            "^[a-z0-9_][a-z0-9_.]{0,63}$": {
+              "additionalProperties": false,
+              "properties": {
+                "base_stats": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "defense": {
+                      "maximum": 65535,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "hp": {
+                      "maximum": 4294967295,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "magic": {
+                      "maximum": 65535,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "magic_defense": {
+                      "maximum": 65535,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "mp": {
+                      "maximum": 65535,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "power": {
+                      "maximum": 65535,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "speed": {
+                      "maximum": 65535,
+                      "minimum": 0,
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "defense",
+                    "hp",
+                    "magic",
+                    "magic_defense",
+                    "mp",
+                    "power",
+                    "speed"
+                  ],
+                  "type": "object"
+                },
+                "evade": {
+                  "maximum": 65535,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "exp_to_next": {
+                  "items": {
+                    "maximum": 65535,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "maxItems": 4294967295,
+                  "type": "array"
+                },
+                "growth": {
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "defense_rate": {
+                          "maximum": 255,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "evade_rate": {
+                          "maximum": 255,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "hit_rate": {
+                          "maximum": 255,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "hp_tiers": {
+                          "items": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "gain": {
+                                "maximum": 255,
+                                "minimum": 0,
+                                "type": "integer"
+                              },
+                              "max_level": {
+                                "maximum": 255,
+                                "minimum": 0,
+                                "type": "integer"
+                              }
+                            },
+                            "required": [
+                              "gain",
+                              "max_level"
+                            ],
+                            "type": "object"
+                          },
+                          "maxItems": 4294967295,
+                          "type": "array"
+                        },
+                        "magic_defense_rate": {
+                          "maximum": 255,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "magic_rate": {
+                          "maximum": 255,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "mp_tiers": {
+                          "items": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "gain": {
+                                "maximum": 255,
+                                "minimum": 0,
+                                "type": "integer"
+                              },
+                              "max_level": {
+                                "maximum": 255,
+                                "minimum": 0,
+                                "type": "integer"
+                              }
+                            },
+                            "required": [
+                              "gain",
+                              "max_level"
+                            ],
+                            "type": "object"
+                          },
+                          "maxItems": 4294967295,
+                          "type": "array"
+                        },
+                        "power_rate": {
+                          "maximum": 255,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "speed_rate": {
+                          "maximum": 255,
+                          "minimum": 0,
+                          "type": "integer"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                },
+                "hit": {
+                  "maximum": 65535,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "learnable_techs": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "tech_id": {
+                        "maxLength": 4294967295,
+                        "type": "string"
+                      },
+                      "tp_required": {
+                        "maximum": 65535,
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "tech_id",
+                      "tp_required"
+                    ],
+                    "type": "object"
+                  },
+                  "maxItems": 4294967295,
+                  "type": "array"
+                },
+                "level": {
+                  "maximum": 255,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "name": {
+                  "maxLength": 4294967295,
+                  "type": "string"
+                },
+                "sprite": {
+                  "maxLength": 4294967295,
+                  "type": "string"
+                },
+                "starting_equipment": {
+                  "items": {
+                    "maxLength": 4294967295,
+                    "type": "string"
+                  },
+                  "maxItems": 4294967295,
+                  "type": "array"
+                },
+                "starting_techs": {
+                  "items": {
+                    "maxLength": 4294967295,
+                    "type": "string"
+                  },
+                  "maxItems": 4294967295,
+                  "type": "array"
+                }
+              },
+              "required": [
+                "base_stats",
+                "name",
+                "sprite"
+              ],
+              "type": "object"
+            }
+          },
+          "type": "object"
+        },
+        "$delete": {
+          "items": {
+            "pattern": "^[a-z0-9_][a-z0-9_.]{0,63}$",
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        }
+      },
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "$replace": {
+          "additionalProperties": false,
+          "patternProperties": {
+            "^[a-z0-9_][a-z0-9_.]{0,63}$": {
+              "additionalProperties": false,
+              "properties": {
+                "base_stats": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "defense": {
+                      "maximum": 65535,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "hp": {
+                      "maximum": 4294967295,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "magic": {
+                      "maximum": 65535,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "magic_defense": {
+                      "maximum": 65535,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "mp": {
+                      "maximum": 65535,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "power": {
+                      "maximum": 65535,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "speed": {
+                      "maximum": 65535,
+                      "minimum": 0,
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "defense",
+                    "hp",
+                    "magic",
+                    "magic_defense",
+                    "mp",
+                    "power",
+                    "speed"
+                  ],
+                  "type": "object"
+                },
+                "evade": {
+                  "maximum": 65535,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "exp_to_next": {
+                  "items": {
+                    "maximum": 65535,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "maxItems": 4294967295,
+                  "type": "array"
+                },
+                "growth": {
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "defense_rate": {
+                          "maximum": 255,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "evade_rate": {
+                          "maximum": 255,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "hit_rate": {
+                          "maximum": 255,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "hp_tiers": {
+                          "items": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "gain": {
+                                "maximum": 255,
+                                "minimum": 0,
+                                "type": "integer"
+                              },
+                              "max_level": {
+                                "maximum": 255,
+                                "minimum": 0,
+                                "type": "integer"
+                              }
+                            },
+                            "required": [
+                              "gain",
+                              "max_level"
+                            ],
+                            "type": "object"
+                          },
+                          "maxItems": 4294967295,
+                          "type": "array"
+                        },
+                        "magic_defense_rate": {
+                          "maximum": 255,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "magic_rate": {
+                          "maximum": 255,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "mp_tiers": {
+                          "items": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "gain": {
+                                "maximum": 255,
+                                "minimum": 0,
+                                "type": "integer"
+                              },
+                              "max_level": {
+                                "maximum": 255,
+                                "minimum": 0,
+                                "type": "integer"
+                              }
+                            },
+                            "required": [
+                              "gain",
+                              "max_level"
+                            ],
+                            "type": "object"
+                          },
+                          "maxItems": 4294967295,
+                          "type": "array"
+                        },
+                        "power_rate": {
+                          "maximum": 255,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "speed_rate": {
+                          "maximum": 255,
+                          "minimum": 0,
+                          "type": "integer"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                },
+                "hit": {
+                  "maximum": 65535,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "learnable_techs": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "tech_id": {
+                        "maxLength": 4294967295,
+                        "type": "string"
+                      },
+                      "tp_required": {
+                        "maximum": 65535,
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "tech_id",
+                      "tp_required"
+                    ],
+                    "type": "object"
+                  },
+                  "maxItems": 4294967295,
+                  "type": "array"
+                },
+                "level": {
+                  "maximum": 255,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "name": {
+                  "maxLength": 4294967295,
+                  "type": "string"
+                },
+                "sprite": {
+                  "maxLength": 4294967295,
+                  "type": "string"
+                },
+                "starting_equipment": {
+                  "items": {
+                    "maxLength": 4294967295,
+                    "type": "string"
+                  },
+                  "maxItems": 4294967295,
+                  "type": "array"
+                },
+                "starting_techs": {
+                  "items": {
+                    "maxLength": 4294967295,
+                    "type": "string"
+                  },
+                  "maxItems": 4294967295,
+                  "type": "array"
+                }
+              },
+              "required": [
+                "base_stats",
+                "name",
+                "sprite"
+              ],
+              "type": "object"
+            }
+          },
+          "type": "object"
+        }
+      },
+      "required": [
+        "$replace"
+      ],
+      "type": "object"
+    }
+  ]
+}

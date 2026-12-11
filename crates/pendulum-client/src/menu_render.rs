@@ -618,31 +618,34 @@ mod tests {
             .as_nanos();
         let overlay = std::env::temp_dir().join(format!("pendulum-legacy-combo-{nanos}"));
         let save_dir = std::env::temp_dir().join(format!("pendulum-legacy-combo-saves-{nanos}"));
-        fs::create_dir_all(overlay.join("data")).expect("create overlay data");
+        fs::create_dir_all(overlay.join("patches/data")).expect("create overlay patches");
         fs::write(
-            overlay.join("pack.json"),
+            overlay.join("mod.json"),
             r#"{
+              "schema_version": 1,
               "id": "legacy_combo_overlay",
               "name": "Legacy Combo Overlay",
               "version": "0.1.0",
-              "author": "Test",
-              "dependencies": ["sandbox"]
+              "kind": "overlay",
+              "requires": { "sandbox": "*" }
             }"#,
         )
-        .expect("write pack.json");
+        .expect("write mod.json");
         fs::write(
-            overlay.join("data/techs.json"),
+            overlay.join("patches/data/techs.json"),
             r#"{
-              "tech.legacy_dual": {
-                "name": "Legacy Dual",
-                "kind": "dual",
-                "mp_cost": 6,
-                "power": 40,
-                "aoe": { "shape": "single" },
-                "participants": ["hero.traveler", "hero.tinkerer"],
-                "required_techs": ["tech.whirlwind", "tech.spark_bolt"],
-                "element": "lightning",
-                "description": "Legacy combo."
+              "$add": {
+                "tech.legacy_dual": {
+                  "name": "Legacy Dual",
+                  "kind": "dual",
+                  "mp_cost": 6,
+                  "power": 40,
+                  "aoe": { "shape": "single" },
+                  "participants": ["hero.traveler", "hero.tinkerer"],
+                  "required_techs": ["tech.whirlwind", "tech.spark_bolt"],
+                  "element": "lightning",
+                  "description": "Legacy combo."
+                }
               }
             }"#,
         )

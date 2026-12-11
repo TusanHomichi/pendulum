@@ -1,22 +1,14 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "RecordTable",
-  "description": "A table of string-keyed records supporting record-level mod merging and\ntombstone deletion (`\"_delete\": true`).",
-  "type": "object",
-  "additionalProperties": {
-    "$ref": "#/$defs/RecordEntry"
-  },
   "$defs": {
     "EraDef": {
       "description": "Time-era / campaign-chapter definition (`data/eras.json`).",
-      "type": "object",
       "properties": {
         "default_spawn": {
+          "default": null,
           "type": [
             "string",
             "null"
-          ],
-          "default": null
+          ]
         },
         "name": {
           "type": "string"
@@ -25,46 +17,34 @@
           "type": "string"
         },
         "sort_order": {
-          "type": "integer",
+          "default": 0,
           "format": "int32",
-          "default": 0
+          "type": "integer"
         },
         "unlock_flag": {
+          "default": null,
           "description": "Optional flag that must be true before the player can time-jump directly to this era.",
           "type": [
             "string",
             "null"
-          ],
-          "default": null
+          ]
         },
         "year_label": {
-          "type": "string",
-          "default": ""
+          "default": "",
+          "type": "string"
         }
       },
       "required": [
         "name",
         "overworld_map"
-      ]
-    },
-    "RecordEntry": {
-      "description": "Either a full record definition or a tombstone removing a record from earlier packs.",
-      "anyOf": [
-        {
-          "type": "object",
-          "properties": {
-            "_delete": {
-              "type": "boolean"
-            }
-          },
-          "required": [
-            "_delete"
-          ]
-        },
-        {
-          "$ref": "#/$defs/EraDef"
-        }
-      ]
+      ],
+      "type": "object"
     }
-  }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": {
+    "$ref": "#/$defs/EraDef"
+  },
+  "title": "Map_of_EraDef",
+  "type": "object"
 }

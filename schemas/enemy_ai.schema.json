@@ -1,151 +1,143 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "RecordTable",
-  "description": "A table of string-keyed records supporting record-level mod merging and\ntombstone deletion (`\"_delete\": true`).",
-  "type": "object",
-  "additionalProperties": {
-    "$ref": "#/$defs/RecordEntry"
-  },
   "$defs": {
     "AoeGeometry": {
       "description": "Area-of-effect shape evaluated on live 2D battle coordinates.",
       "oneOf": [
         {
-          "type": "object",
           "properties": {
             "shape": {
-              "type": "string",
-              "const": "single"
+              "const": "single",
+              "type": "string"
             }
           },
           "required": [
             "shape"
-          ]
+          ],
+          "type": "object"
         },
         {
-          "type": "object",
           "properties": {
             "radius_px": {
-              "type": "integer",
               "format": "uint16",
               "maximum": 65535,
-              "minimum": 0
+              "minimum": 0,
+              "type": "integer"
             },
             "shape": {
-              "type": "string",
-              "const": "circle"
+              "const": "circle",
+              "type": "string"
             }
           },
           "required": [
             "shape",
             "radius_px"
-          ]
+          ],
+          "type": "object"
         },
         {
-          "type": "object",
           "properties": {
             "shape": {
-              "type": "string",
-              "const": "line"
+              "const": "line",
+              "type": "string"
             },
             "width_px": {
-              "type": "integer",
               "format": "uint16",
               "maximum": 65535,
-              "minimum": 0
+              "minimum": 0,
+              "type": "integer"
             }
           },
           "required": [
             "shape",
             "width_px"
-          ]
+          ],
+          "type": "object"
         },
         {
-          "type": "object",
           "properties": {
             "radius_px": {
-              "type": "integer",
               "format": "uint16",
               "maximum": 65535,
-              "minimum": 0
+              "minimum": 0,
+              "type": "integer"
             },
             "shape": {
-              "type": "string",
-              "const": "caster_ring"
+              "const": "caster_ring",
+              "type": "string"
             }
           },
           "required": [
             "shape",
             "radius_px"
-          ]
+          ],
+          "type": "object"
         },
         {
-          "type": "object",
           "properties": {
             "shape": {
-              "type": "string",
-              "const": "all_screen"
+              "const": "all_screen",
+              "type": "string"
             }
           },
           "required": [
             "shape"
-          ]
+          ],
+          "type": "object"
         }
       ]
     },
     "Element": {
       "description": "Combat damage and resistance elements.",
-      "type": "string",
       "enum": [
         "physical",
         "lightning",
         "water",
         "fire",
         "shadow"
-      ]
+      ],
+      "type": "string"
     },
     "ElementAffinity": {
       "description": "Target response to a combat element.",
-      "type": "string",
       "enum": [
         "normal",
         "weak",
         "resist",
         "immune",
         "absorb"
-      ]
+      ],
+      "type": "string"
     },
     "EnemyAiAction": {
       "description": "Action executed when an enemy AI rule fires.",
       "oneOf": [
         {
-          "type": "object",
           "properties": {
             "element": {
               "$ref": "#/$defs/Element",
               "default": "physical"
             },
             "inflicts_status": {
-              "type": "array",
               "default": [],
               "items": {
                 "$ref": "#/$defs/StatusEffect"
-              }
+              },
+              "type": "array"
             },
             "kind": {
-              "type": "string",
-              "const": "attack"
+              "const": "attack",
+              "type": "string"
             },
             "label": {
-              "type": "string",
-              "default": "Strike"
+              "default": "Strike",
+              "type": "string"
             },
             "power_pct": {
-              "type": "integer",
-              "format": "uint16",
               "default": 100,
+              "format": "uint16",
               "maximum": 65535,
-              "minimum": 0
+              "minimum": 0,
+              "type": "integer"
             },
             "target": {
               "$ref": "#/$defs/EnemyTargetPolicy",
@@ -154,10 +146,10 @@
           },
           "required": [
             "kind"
-          ]
+          ],
+          "type": "object"
         },
         {
-          "type": "object",
           "properties": {
             "aoe": {
               "$ref": "#/$defs/AoeGeometry",
@@ -170,24 +162,24 @@
               "default": "physical"
             },
             "inflicts_status": {
-              "type": "array",
               "default": [],
               "items": {
                 "$ref": "#/$defs/StatusEffect"
-              }
+              },
+              "type": "array"
             },
             "kind": {
-              "type": "string",
-              "const": "skill"
+              "const": "skill",
+              "type": "string"
             },
             "label": {
               "type": "string"
             },
             "power": {
-              "type": "integer",
               "format": "uint16",
               "maximum": 65535,
-              "minimum": 0
+              "minimum": 0,
+              "type": "integer"
             },
             "target": {
               "$ref": "#/$defs/EnemyTargetPolicy",
@@ -198,23 +190,23 @@
             "kind",
             "label",
             "power"
-          ]
+          ],
+          "type": "object"
         },
         {
-          "type": "object",
           "properties": {
             "kind": {
-              "type": "string",
-              "const": "heal"
+              "const": "heal",
+              "type": "string"
             },
             "label": {
               "type": "string"
             },
             "power": {
-              "type": "integer",
               "format": "uint16",
               "maximum": 65535,
-              "minimum": 0
+              "minimum": 0,
+              "type": "integer"
             },
             "target": {
               "$ref": "#/$defs/EnemyTargetPolicy",
@@ -225,23 +217,23 @@
             "kind",
             "label",
             "power"
-          ]
+          ],
+          "type": "object"
         },
         {
-          "type": "object",
           "properties": {
             "kind": {
-              "type": "string",
-              "const": "buff"
+              "const": "buff",
+              "type": "string"
             },
             "label": {
               "type": "string"
             },
             "statuses": {
-              "type": "array",
               "items": {
                 "$ref": "#/$defs/StatusEffect"
-              }
+              },
+              "type": "array"
             },
             "target": {
               "$ref": "#/$defs/EnemyTargetPolicy",
@@ -252,20 +244,20 @@
             "kind",
             "label",
             "statuses"
-          ]
+          ],
+          "type": "object"
         },
         {
-          "type": "object",
           "properties": {
             "changes": {
-              "type": "array",
               "items": {
                 "$ref": "#/$defs/EnemyStatChange"
-              }
+              },
+              "type": "array"
             },
             "kind": {
-              "type": "string",
-              "const": "modify_stats"
+              "const": "modify_stats",
+              "type": "string"
             },
             "label": {
               "type": "string"
@@ -279,56 +271,56 @@
             "kind",
             "label",
             "changes"
-          ]
+          ],
+          "type": "object"
         },
         {
-          "type": "object",
           "properties": {
             "fixed_hp": {
+              "format": "uint32",
+              "minimum": 0,
               "type": [
                 "integer",
                 "null"
-              ],
-              "format": "uint32",
-              "minimum": 0
+              ]
             },
             "hp_pct": {
-              "type": "integer",
-              "format": "uint8",
               "default": 100,
+              "format": "uint8",
               "maximum": 255,
-              "minimum": 0
+              "minimum": 0,
+              "type": "integer"
             },
             "kind": {
-              "type": "string",
-              "const": "revive_ally"
+              "const": "revive_ally",
+              "type": "string"
             },
             "label": {
               "type": "string"
             },
             "revive_all": {
-              "type": "boolean",
-              "default": true
+              "default": true,
+              "type": "boolean"
             }
           },
           "required": [
             "kind",
             "label"
-          ]
+          ],
+          "type": "object"
         },
         {
-          "type": "object",
           "properties": {
             "hp_pct": {
-              "type": "integer",
-              "format": "uint8",
               "default": 50,
+              "format": "uint8",
               "maximum": 255,
-              "minimum": 0
+              "minimum": 0,
+              "type": "integer"
             },
             "kind": {
-              "type": "string",
-              "const": "revive_multipart_part"
+              "const": "revive_multipart_part",
+              "type": "string"
             },
             "label": {
               "type": "string"
@@ -337,102 +329,103 @@
           "required": [
             "kind",
             "label"
-          ]
+          ],
+          "type": "object"
         },
         {
-          "type": "object",
           "properties": {
             "kind": {
-              "type": "string",
-              "const": "wait"
+              "const": "wait",
+              "type": "string"
             },
             "label": {
-              "type": "string",
-              "default": "Wait"
+              "default": "Wait",
+              "type": "string"
             }
           },
           "required": [
             "kind"
-          ]
+          ],
+          "type": "object"
         },
         {
-          "type": "object",
           "properties": {
             "kind": {
-              "type": "string",
-              "const": "flee"
+              "const": "flee",
+              "type": "string"
             },
             "label": {
-              "type": "string",
-              "default": "Flee"
+              "default": "Flee",
+              "type": "string"
             }
           },
           "required": [
             "kind"
-          ]
+          ],
+          "type": "object"
         },
         {
-          "type": "object",
           "properties": {
             "choices": {
-              "type": "array",
               "items": {
                 "$ref": "#/$defs/EnemyAiAction"
-              }
+              },
+              "type": "array"
             },
             "kind": {
-              "type": "string",
-              "const": "random_choice"
+              "const": "random_choice",
+              "type": "string"
             }
           },
           "required": [
             "kind",
             "choices"
-          ]
+          ],
+          "type": "object"
         },
         {
-          "type": "object",
           "properties": {
             "kind": {
-              "type": "string",
-              "const": "cycle"
+              "const": "cycle",
+              "type": "string"
             },
             "steps": {
-              "type": "array",
               "items": {
                 "$ref": "#/$defs/EnemyAiAction"
-              }
+              },
+              "type": "array"
             }
           },
           "required": [
             "kind",
             "steps"
-          ]
+          ],
+          "type": "object"
         },
         {
-          "type": "object",
           "properties": {
             "kind": {
-              "type": "string",
-              "const": "sequence"
+              "const": "sequence",
+              "type": "string"
             },
             "min_alive_allies": {
-              "type": "integer",
-              "format": "uint",
               "default": 0,
-              "minimum": 0
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
             },
             "steps": {
-              "type": "array",
               "items": {
                 "$ref": "#/$defs/EnemyAiAction"
-              }
+              },
+              "type": "array"
             }
           },
           "required": [
             "kind",
             "steps"
-          ]
+          ],
+          "type": "object"
         }
       ]
     },
@@ -440,290 +433,289 @@
       "description": "Predicate evaluated by data-driven enemy turn and counter AI rules.",
       "oneOf": [
         {
-          "type": "object",
           "properties": {
             "kind": {
-              "type": "string",
-              "const": "always"
+              "const": "always",
+              "type": "string"
             }
           },
           "required": [
             "kind"
-          ]
+          ],
+          "type": "object"
         },
         {
-          "type": "object",
           "properties": {
             "hp": {
-              "type": "integer",
               "format": "uint32",
-              "minimum": 0
+              "minimum": 0,
+              "type": "integer"
             },
             "kind": {
-              "type": "string",
-              "const": "hp_below"
+              "const": "hp_below",
+              "type": "string"
             }
           },
           "required": [
             "kind",
             "hp"
-          ]
+          ],
+          "type": "object"
         },
         {
-          "type": "object",
           "properties": {
             "kind": {
-              "type": "string",
-              "const": "hp_below_pct"
+              "const": "hp_below_pct",
+              "type": "string"
             },
             "pct": {
-              "type": "integer",
               "format": "uint8",
               "maximum": 255,
-              "minimum": 0
+              "minimum": 0,
+              "type": "integer"
             }
           },
           "required": [
             "kind",
             "pct"
-          ]
+          ],
+          "type": "object"
         },
         {
-          "type": "object",
           "properties": {
             "kind": {
-              "type": "string",
-              "const": "hp_at_or_above_pct"
+              "const": "hp_at_or_above_pct",
+              "type": "string"
             },
             "pct": {
-              "type": "integer",
               "format": "uint8",
               "maximum": 255,
-              "minimum": 0
+              "minimum": 0,
+              "type": "integer"
             }
           },
           "required": [
             "kind",
             "pct"
-          ]
+          ],
+          "type": "object"
         },
         {
-          "type": "object",
           "properties": {
             "every": {
-              "type": "integer",
               "format": "uint16",
               "maximum": 65535,
-              "minimum": 0
+              "minimum": 0,
+              "type": "integer"
             },
             "kind": {
-              "type": "string",
-              "const": "turn_modulo"
+              "const": "turn_modulo",
+              "type": "string"
             },
             "offset": {
-              "type": "integer",
               "format": "uint16",
               "maximum": 65535,
-              "minimum": 0
+              "minimum": 0,
+              "type": "integer"
             }
           },
           "required": [
             "kind",
             "every",
             "offset"
-          ]
+          ],
+          "type": "object"
         },
         {
-          "type": "object",
           "properties": {
             "kind": {
-              "type": "string",
-              "const": "chance_pct"
+              "const": "chance_pct",
+              "type": "string"
             },
             "pct": {
-              "type": "integer",
               "format": "uint8",
               "maximum": 255,
-              "minimum": 0
+              "minimum": 0,
+              "type": "integer"
             }
           },
           "required": [
             "kind",
             "pct"
-          ]
+          ],
+          "type": "object"
         },
         {
-          "type": "object",
           "properties": {
             "conditions": {
-              "type": "array",
               "items": {
                 "$ref": "#/$defs/EnemyAiCondition"
-              }
+              },
+              "type": "array"
             },
             "kind": {
-              "type": "string",
-              "const": "all_of"
+              "const": "all_of",
+              "type": "string"
             }
           },
           "required": [
             "kind",
             "conditions"
-          ]
+          ],
+          "type": "object"
         },
         {
-          "type": "object",
           "properties": {
             "count": {
-              "type": "integer",
               "format": "uint",
-              "minimum": 0
+              "minimum": 0,
+              "type": "integer"
             },
             "kind": {
-              "type": "string",
-              "const": "alive_allies_less_than"
+              "const": "alive_allies_less_than",
+              "type": "string"
             }
           },
           "required": [
             "kind",
             "count"
-          ]
+          ],
+          "type": "object"
         },
         {
-          "type": "object",
           "properties": {
             "enemy_id": {
               "type": "string"
             },
             "kind": {
-              "type": "string",
-              "const": "enemy_present"
+              "const": "enemy_present",
+              "type": "string"
             }
           },
           "required": [
             "kind",
             "enemy_id"
-          ]
+          ],
+          "type": "object"
         },
         {
-          "type": "object",
           "properties": {
             "enemy_id": {
               "type": "string"
             },
             "kind": {
-              "type": "string",
-              "const": "enemy_absent"
+              "const": "enemy_absent",
+              "type": "string"
             }
           },
           "required": [
             "kind",
             "enemy_id"
-          ]
+          ],
+          "type": "object"
         },
         {
-          "type": "object",
           "properties": {
             "count": {
-              "type": "integer",
               "format": "uint16",
               "maximum": 65535,
-              "minimum": 0
+              "minimum": 0,
+              "type": "integer"
             },
             "kind": {
-              "type": "string",
-              "const": "times_hit_at_least"
+              "const": "times_hit_at_least",
+              "type": "string"
             }
           },
           "required": [
             "kind",
             "count"
-          ]
+          ],
+          "type": "object"
         },
         {
-          "type": "object",
           "properties": {
             "kind": {
-              "type": "string",
-              "const": "multipart_parts_alive"
+              "const": "multipart_parts_alive",
+              "type": "string"
             },
             "min": {
-              "type": "integer",
               "format": "uint",
-              "minimum": 0
+              "minimum": 0,
+              "type": "integer"
             }
           },
           "required": [
             "kind",
             "min"
-          ]
+          ],
+          "type": "object"
         },
         {
-          "type": "object",
           "properties": {
             "kind": {
-              "type": "string",
-              "const": "multipart_parts_dead"
+              "const": "multipart_parts_dead",
+              "type": "string"
             }
           },
           "required": [
             "kind"
-          ]
+          ],
+          "type": "object"
         },
         {
-          "type": "object",
           "properties": {
             "kind": {
-              "type": "string",
-              "const": "on_damaged"
+              "const": "on_damaged",
+              "type": "string"
             }
           },
           "required": [
             "kind"
-          ]
+          ],
+          "type": "object"
         },
         {
-          "type": "object",
           "properties": {
             "kind": {
-              "type": "string",
-              "const": "on_defeated"
+              "const": "on_defeated",
+              "type": "string"
             }
           },
           "required": [
             "kind"
-          ]
+          ],
+          "type": "object"
         },
         {
-          "type": "object",
           "properties": {
             "kind": {
-              "type": "string",
-              "const": "on_physical_hit"
+              "const": "on_physical_hit",
+              "type": "string"
             }
           },
           "required": [
             "kind"
-          ]
+          ],
+          "type": "object"
         },
         {
-          "type": "object",
           "properties": {
             "kind": {
-              "type": "string",
-              "const": "on_magic_hit"
+              "const": "on_magic_hit",
+              "type": "string"
             }
           },
           "required": [
             "kind"
-          ]
+          ],
+          "type": "object"
         },
         {
-          "type": "object",
           "properties": {
             "kind": {
-              "type": "string",
-              "const": "on_tech_hit"
+              "const": "on_tech_hit",
+              "type": "string"
             },
             "tech_id": {
               "type": "string"
@@ -732,49 +724,49 @@
           "required": [
             "kind",
             "tech_id"
-          ]
+          ],
+          "type": "object"
         },
         {
-          "type": "object",
           "properties": {
             "element": {
               "$ref": "#/$defs/Element"
             },
             "kind": {
-              "type": "string",
-              "const": "on_element_hit"
+              "const": "on_element_hit",
+              "type": "string"
             }
           },
           "required": [
             "kind",
             "element"
-          ]
+          ],
+          "type": "object"
         }
       ]
     },
     "EnemyAiDef": {
       "description": "Data-driven enemy AI definition (`data/enemy_ai.json`).",
-      "type": "object",
       "properties": {
         "counter_rules": {
-          "type": "array",
           "default": [],
           "items": {
             "$ref": "#/$defs/EnemyAiRule"
-          }
+          },
+          "type": "array"
         },
         "turn_rules": {
-          "type": "array",
           "default": [],
           "items": {
             "$ref": "#/$defs/EnemyAiRule"
-          }
+          },
+          "type": "array"
         }
-      }
+      },
+      "type": "object"
     },
     "EnemyAiRule": {
       "description": "One prioritized condition-action rule inside an enemy AI script.",
-      "type": "object",
       "properties": {
         "action": {
           "$ref": "#/$defs/EnemyAiAction"
@@ -783,138 +775,138 @@
           "$ref": "#/$defs/EnemyAiCondition"
         },
         "cooldown_turns": {
-          "type": "integer",
-          "format": "uint16",
           "default": 0,
+          "format": "uint16",
           "maximum": 65535,
-          "minimum": 0
+          "minimum": 0,
+          "type": "integer"
         }
       },
       "required": [
         "condition",
         "action"
-      ]
+      ],
+      "type": "object"
     },
     "EnemyStatChange": {
       "description": "Runtime enemy battle stat or elemental affinity change applied by an enemy AI action.",
       "oneOf": [
         {
-          "type": "object",
           "properties": {
             "op": {
               "$ref": "#/$defs/EnemyStatOp"
             },
             "stat": {
-              "type": "string",
-              "const": "power"
+              "const": "power",
+              "type": "string"
             },
             "value": {
-              "type": "integer",
               "format": "uint16",
               "maximum": 65535,
-              "minimum": 0
+              "minimum": 0,
+              "type": "integer"
             }
           },
           "required": [
             "stat",
             "op",
             "value"
-          ]
+          ],
+          "type": "object"
         },
         {
-          "type": "object",
           "properties": {
             "op": {
               "$ref": "#/$defs/EnemyStatOp"
             },
             "stat": {
-              "type": "string",
-              "const": "speed"
+              "const": "speed",
+              "type": "string"
             },
             "value": {
-              "type": "integer",
               "format": "uint16",
               "maximum": 65535,
-              "minimum": 0
+              "minimum": 0,
+              "type": "integer"
             }
           },
           "required": [
             "stat",
             "op",
             "value"
-          ]
+          ],
+          "type": "object"
         },
         {
-          "type": "object",
           "properties": {
             "op": {
               "$ref": "#/$defs/EnemyStatOp"
             },
             "stat": {
-              "type": "string",
-              "const": "magic"
+              "const": "magic",
+              "type": "string"
             },
             "value": {
-              "type": "integer",
               "format": "uint16",
               "maximum": 65535,
-              "minimum": 0
+              "minimum": 0,
+              "type": "integer"
             }
           },
           "required": [
             "stat",
             "op",
             "value"
-          ]
+          ],
+          "type": "object"
         },
         {
-          "type": "object",
           "properties": {
             "op": {
               "$ref": "#/$defs/EnemyStatOp"
             },
             "stat": {
-              "type": "string",
-              "const": "defense"
+              "const": "defense",
+              "type": "string"
             },
             "value": {
-              "type": "integer",
               "format": "uint16",
               "maximum": 65535,
-              "minimum": 0
+              "minimum": 0,
+              "type": "integer"
             }
           },
           "required": [
             "stat",
             "op",
             "value"
-          ]
+          ],
+          "type": "object"
         },
         {
-          "type": "object",
           "properties": {
             "op": {
               "$ref": "#/$defs/EnemyStatOp"
             },
             "stat": {
-              "type": "string",
-              "const": "magic_defense"
+              "const": "magic_defense",
+              "type": "string"
             },
             "value": {
-              "type": "integer",
               "format": "uint16",
               "maximum": 65535,
-              "minimum": 0
+              "minimum": 0,
+              "type": "integer"
             }
           },
           "required": [
             "stat",
             "op",
             "value"
-          ]
+          ],
+          "type": "object"
         },
         {
-          "type": "object",
           "properties": {
             "affinity": {
               "$ref": "#/$defs/ElementAffinity"
@@ -923,30 +915,30 @@
               "$ref": "#/$defs/Element"
             },
             "stat": {
-              "type": "string",
-              "const": "element_affinity"
+              "const": "element_affinity",
+              "type": "string"
             }
           },
           "required": [
             "stat",
             "element",
             "affinity"
-          ]
+          ],
+          "type": "object"
         }
       ]
     },
     "EnemyStatOp": {
       "description": "Arithmetic mode used when an enemy AI action mutates a combat stat.",
-      "type": "string",
       "enum": [
         "set",
         "add",
         "sub"
-      ]
+      ],
+      "type": "string"
     },
     "EnemyTargetPolicy": {
       "description": "Target selection strategy for an enemy AI action.",
-      "type": "string",
       "enum": [
         "rotating",
         "lowest_hp",
@@ -955,30 +947,11 @@
         "all_party",
         "all_enemies",
         "dead_multipart_part"
-      ]
-    },
-    "RecordEntry": {
-      "description": "Either a full record definition or a tombstone removing a record from earlier packs.",
-      "anyOf": [
-        {
-          "type": "object",
-          "properties": {
-            "_delete": {
-              "type": "boolean"
-            }
-          },
-          "required": [
-            "_delete"
-          ]
-        },
-        {
-          "$ref": "#/$defs/EnemyAiDef"
-        }
-      ]
+      ],
+      "type": "string"
     },
     "StatusEffect": {
       "description": "Combat status ailments and buffs shared by items, techs, and battle rules.",
-      "type": "string",
       "enum": [
         "poison",
         "sleep",
@@ -990,7 +963,14 @@
         "barrier",
         "chaos",
         "lock"
-      ]
+      ],
+      "type": "string"
     }
-  }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": {
+    "$ref": "#/$defs/EnemyAiDef"
+  },
+  "title": "Map_of_EnemyAiDef",
+  "type": "object"
 }

@@ -433,8 +433,9 @@ mod tests {
                 candidates: Vec::new(),
                 status_message: String::new(),
             })
-            .insert_resource(SettingsState::load_or_default(
+            .insert_resource(SettingsState::open(
                 temp_root.join("settings.json"),
+                &kit_settings::MigrationContext::default(),
             ))
             .insert_resource(FieldMenuState::new(temp_root.join("saves")))
             .insert_resource(EndingUiState::default())

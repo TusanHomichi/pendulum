@@ -93,7 +93,7 @@ fn template_pack_validates_cleanly_plays_through_and_roundtrips_tiled() {
 
     let stack = ContentStack::mount([&sandbox, &template]).expect("mount template over sandbox");
     assert_eq!(stack.packs().len(), 1);
-    assert_eq!(stack.packs()[0].manifest.id, "template");
+    assert_eq!(stack.packs()[0].manifest.id.as_str(), "template");
 
     let db = stack.load_database().expect("load template database");
     let map: MapDef = serde_json::from_str(
@@ -376,7 +376,7 @@ fn scaffold_pack_generates_valid_tc_and_addon_packs_and_refuses_invalid_targets(
         )
         .expect_err("must reject invalid pack id");
         assert!(
-            matches!(bad_id_err, ScaffoldError::InvalidPackId(_)),
+            matches!(bad_id_err, ScaffoldError::InvalidPackId(..)),
             "{bad_id_err:?}"
         );
     }
@@ -426,7 +426,24 @@ fn scaffold_pack_generates_valid_tc_and_addon_packs_and_refuses_invalid_targets(
 }
 
 #[test]
-fn validate_packs_shadows_overridden_files_and_flags_duplicate_ids_and_table_typos() {
+fn validate_packs_points_a_legacy_folder_at_its_pack_json() {
+    let dir = temp_dir("legacy-manifest");
+    fs::write(
+        dir.join("pack.json"),
+        r#"{"id": "old", "name": "Old", "version": "0.1.0", "author": "Test"}"#,
+    )
+    .unwrap();
+    let report = validate_packs(std::slice::from_ref(&dir));
+    let _ = fs::remove_dir_all(&dir);
+    assert_eq!(report.error_count(), 1, "{report:?}");
+    let diag = &report.diagnostics[0];
+    assert_eq!(diag.code, "vfs.manifest");
+    assert_eq!(diag.file.as_deref(), Some(dir.join("pack.json").as_path()));
+    assert!(diag.message.contains("pack.json"), "{}", diag.message);
+}
+
+#[test]
+fn validate_packs_locates_broken_root_files_and_checks_overlay_patches() {
     let base_dir = temp_dir("override-base");
     let overlay_dir = temp_dir("override-top");
 
@@ -442,40 +459,56 @@ fn validate_packs_shadows_overridden_files_and_flags_duplicate_ids_and_table_typ
         },
     )
     .unwrap();
-    let clean_map = fs::read_to_string(base_dir.join("maps/opening_clearing.json")).unwrap();
-    // Corrupt the map in the base pack, then override it cleanly by filename in `overlay_dir`.
-    fs::write(
-        base_dir.join("maps/opening_clearing.json"),
-        "{ invalid json",
-    )
-    .unwrap();
+    let map_path = base_dir.join("maps/opening_clearing.json");
+    let clean_map = fs::read_to_string(&map_path).unwrap();
 
-    fs::create_dir_all(overlay_dir.join("maps")).unwrap();
+    // A broken root file is reported at its own line and column; an overlay
+    // patches documents and cannot hide one.
+    fs::write(&map_path, "{ invalid json").unwrap();
+    let broken = validate_packs([&base_dir]);
+    assert!(
+        broken.diagnostics.iter().any(|d| d.code == "vfs.json"
+            && d.file.as_deref() == Some(map_path.as_path())
+            && d.line == Some(1)),
+        "expected vfs.json in the broken map:\n{}",
+        broken.format_human()
+    );
+    fs::write(&map_path, &clean_map).unwrap();
+
     fs::write(
-        overlay_dir.join("pack.json"),
+        overlay_dir.join("mod.json"),
         r#"{
+  "schema_version": 1,
   "id": "fix_overlay",
   "name": "Fix Overlay",
   "version": "0.1.0",
-  "author": "A",
-  "replaces_base": false,
-  "dependencies": ["base_tc"]
+  "kind": "overlay",
+  "authors": ["A"],
+  "requires": {"base_tc": "*"}
 }
 "#,
     )
     .unwrap();
-    fs::write(overlay_dir.join("maps/opening_clearing.json"), &clean_map).unwrap();
-
-    let shadowed_report = validate_packs([&base_dir, &overlay_dir]);
+    fs::create_dir_all(overlay_dir.join("patches/maps")).unwrap();
+    fs::write(
+        overlay_dir.join("patches/maps/opening_clearing.json"),
+        r#"{"name": "Patched Clearing"}"#,
+    )
+    .unwrap();
+    let patched = validate_packs([&base_dir, &overlay_dir]);
     assert_eq!(
-        shadowed_report.diagnostics,
+        patched.diagnostics,
         Vec::new(),
-        "overridden map file should shadow broken lower-pack map:\n{}",
-        shadowed_report.format_human()
+        "a sparse map patch should validate cleanly:\n{}",
+        patched.format_human()
     );
 
-    // Distinct map filename declaring the same internal `id` must trigger vfs.duplicate_id.
-    fs::write(overlay_dir.join("maps/duplicate_name.json"), &clean_map).unwrap();
+    // A new map member declaring an existing internal `id` is a duplicate.
+    fs::write(
+        overlay_dir.join("patches/maps/duplicate_name.json"),
+        &clean_map,
+    )
+    .unwrap();
     let dup_report = validate_packs([&base_dir, &overlay_dir]);
     assert!(
         dup_report
@@ -486,16 +519,14 @@ fn validate_packs_shadows_overridden_files_and_flags_duplicate_ids_and_table_typ
         dup_report.format_human()
     );
 
-    // Verify minigame + ending typo hints.
-    let _ = fs::remove_file(overlay_dir.join("maps/duplicate_name.json"));
-    fs::create_dir_all(overlay_dir.join("data")).unwrap();
+    // Typo hints reach into an overlay's record patch.
+    let _ = fs::remove_file(overlay_dir.join("patches/maps/duplicate_name.json"));
+    fs::create_dir_all(overlay_dir.join("patches/data")).unwrap();
     fs::write(
-        overlay_dir.join("data/endings.json"),
+        overlay_dir.join("patches/data/endings.json"),
         r#"{
   "ending.first_horizon": {
-    "title": "Typo Ending",
-    "required_flags": ["lit_shrin"],
-    "epilogue_lines": ["Done."]
+    "required_flags": ["lit_shrin"]
   }
 }
 "#,
@@ -662,15 +693,17 @@ fn scaffold_pack_resolves_schema_paths_for_external_and_nested_dirs() {
     let settings: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(pack_dir.join(".vscode/settings.json")).unwrap())
             .unwrap();
-    let url = settings["json.schemas"][0]["url"]
-        .as_str()
-        .expect("schema url string");
-    assert_ne!(url, "../../schemas/pack.schema.json");
-    assert!(
-        pack_dir.join(url).is_file(),
-        "expected resolved schema URL '{url}' from '{}' to exist on disk",
-        pack_dir.display()
-    );
+    let mappings = settings["json.schemas"].as_array().expect("schema list");
+    assert!(!mappings.is_empty());
+    for mapping in mappings {
+        let url = mapping["url"].as_str().expect("schema url string");
+        assert!(!url.starts_with("../../schemas/"), "{url}");
+        assert!(
+            pack_dir.join(url).is_file(),
+            "expected resolved schema URL '{url}' from '{}' to exist on disk",
+            pack_dir.display()
+        );
+    }
 
     let custom_dir = root.join("custom_override");
     scaffold_pack(
@@ -691,7 +724,7 @@ fn scaffold_pack_resolves_schema_paths_for_external_and_nested_dirs() {
     .unwrap();
     assert_eq!(
         custom_settings["json.schemas"][0]["url"].as_str(),
-        Some("https://example.invalid/schemas/pack.schema.json")
+        Some("https://example.invalid/schemas/characters.schema.json")
     );
 
     let _ = fs::remove_dir_all(&root);

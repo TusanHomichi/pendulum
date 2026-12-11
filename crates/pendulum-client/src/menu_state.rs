@@ -1,7 +1,9 @@
 use std::path::PathBuf;
 
 use bevy::prelude::Resource;
-use pendulum_core::{EquipmentSlot, RpgActionError, SAVE_SLOT_COUNT, SaveStore, WorldSim};
+use pendulum_core::{
+    ContentStack, EquipmentSlot, RpgActionError, SAVE_SLOT_COUNT, SaveStore, WorldSim,
+};
 use pendulum_schema::ItemKind;
 
 /// Top-level tabs in the in-game JRPG field menu.
@@ -118,23 +120,35 @@ pub struct FieldMenuState {
     pub tab: MenuTab,
     pub focus: MenuFocus,
     pub feedback: String,
+    /// The saves folder; a pack set saves in it or in its own profile below it.
+    saves_root: PathBuf,
     pub save_store: SaveStore,
     escape_locked: bool,
     world_input_locked: bool,
 }
 
 impl FieldMenuState {
-    pub fn new(save_dir: impl Into<PathBuf>) -> Self {
+    /// A menu saving directly in `saves_root` until [`Self::follow_packs`].
+    pub fn new(saves_root: impl Into<PathBuf>) -> Self {
+        let saves_root = saves_root.into();
         Self {
             open: false,
             tab: MenuTab::Items,
             focus: MenuFocus::ItemsBrowse { item_idx: 0 },
             feedback: "Browse party items, equipment, techs, formation, and save slots."
                 .to_string(),
-            save_store: SaveStore::new(save_dir),
+            save_store: SaveStore::new(&saves_root),
+            saves_root,
             escape_locked: false,
             world_input_locked: false,
         }
+    }
+
+    /// Points the save slots at the folder the mounted packs save in: the
+    /// saves root for the base game (alone or with art-only mods), else the
+    /// profile the kit names for the packs that change the game.
+    pub fn follow_packs(&mut self, stack: &ContentStack) {
+        self.save_store = SaveStore::new(stack.save_dir(&self.saves_root));
     }
 
     pub fn open_default(&mut self) {

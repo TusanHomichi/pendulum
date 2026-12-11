@@ -8,7 +8,7 @@ This guide explains how to scaffold, validate, edit, and run custom addon mods l
 
 ## 1. Quick Start (`new-pack` and `validate`)
 
-Create a new standalone Total Conversion pack (replaces earlier packs cleanly via `"replaces_base": true`):
+Create a new standalone Total Conversion pack (it replaces the base game: `"kind": "total_conversion"`):
 
 ```sh
 cargo run -p pendulum-client -- new-pack packs/my_story \
@@ -18,7 +18,7 @@ cargo run -p pendulum-client -- new-pack packs/my_story \
   --total-conversion
 ```
 
-Or create an addon mod layered atop an existing pack (defaults to `base` unless `--dependency` is passed):
+Or create an overlay mod for an existing root (it requires `base` unless `--dependency` names another pack):
 
 ```sh
 cargo run -p pendulum-client -- new-pack packs/my_addon \
@@ -27,7 +27,7 @@ cargo run -p pendulum-client -- new-pack packs/my_addon \
   --dependency sandbox
 ```
 
-Validate one or more packs in mount order (and optionally fail on warnings with `--strict`):
+Validate one or more packs in load order (and optionally fail on warnings with `--strict`):
 
 ```sh
 cargo run -p pendulum-client -- validate packs/template
@@ -43,15 +43,45 @@ cargo run -p pendulum-client -- --pack packs/sandbox --pack packs/my_addon
 
 ---
 
-## 2. Content Pack Layout & VFS Layering
+## 2. Pack Format
 
-Every campaign or mod uses the exact same directory structure:
+Packs use the shared reborn-kit pack format: one `mod.json` descriptor,
+and a layout that depends on the pack's `kind`.
+
+### `mod.json`
+
+```json
+{
+  "schema_version": 1,
+  "id": "my_addon",
+  "name": "My Addon",
+  "version": "0.1.0",
+  "kind": "overlay",
+  "authors": ["Your Name"],
+  "description": "Cheaper tonics.",
+  "requires": { "base": "*" },
+  "load_after": [],
+  "load_before": [],
+  "conflicts": {}
+}
+```
+
+A root also names where a new game starts:
+`"game": { "pendulum": { "entry_map": "opening_clearing", "entry_spawn": "start" } }`.
+
+- `id`: lowercase letters, digits, `_` and `-`. `version` is semver; `requires` and `conflicts` take semver ranges (`"*"` for any).
+- `kind`: `base` (the game extracted from your ROM), `sandbox` (the bundled MIT demo), `total_conversion` (a root that replaces the base), or `overlay` (a mod over the active root).
+- `load_after`/`load_before` order this pack against others when both are enabled; a root cannot declare `requires` or ordering (it always loads first).
+- Unknown fields are refused, so a typo is an error rather than ignored.
+
+### Roots (`base`, `sandbox`, `total_conversion`)
+
+A root holds every document at its own path:
 
 ```text
 <pack_dir>/
-├── .vscode/
-│   └── settings.json         # Maps pack JSON files to schemas/*.schema.json
-├── pack.json                 # Manifest: id, name, dependencies, replaces_base, entry_map
+├── .vscode/settings.json     # Binds pack JSON files to schemas/*.schema.json
+├── mod.json
 ├── data/
 │   ├── characters.json       # Party members, base stats, starting/learnable techs, equipment
 │   ├── enemies.json          # Enemy stats, affinities, loot, AI refs, multi-phase transitions
@@ -63,41 +93,125 @@ Every campaign or mod uses the exact same directory structure:
 │   ├── minigames.json        # Mode 7 race and timed reflex minigames
 │   ├── endings.json          # Branching campaign endings, epilogues, credits, NG+ flags
 │   ├── flags.json            # Declared story flags and default values
-│   └── dialogue/
-│       └── *.json            # Keyed speaker + line tables for scenes & localization
-├── maps/
-│   └── <map_id>.json         # Layers (bg2/bg1/bg3), tile_animations, collision, spawns, exits, effects
-├── scripts/
-│   └── <script_id>.script    # Human-readable event handlers compiled to VM IR
-└── assets/
-    ├── palettes/*.json       # Sub-palettes and color-cycling animation ranges (GPU LUT on indexed planes)
-    ├── tilesets/*.png        # Optional tile sheets (falls back to palette swatches if absent)
-    ├── sprites/*.png         # Optional sprite sheets + *.anim.json frame metadata
-    ├── fonts/                # Optional pixel.{ttf,otf} and hd.{ttf,otf} UI font overrides
-    └── audio/{music,sfx}/    # Optional .spc/.ogg/.flac/.wav overrides
+│   └── dialogue/*.json       # Keyed speaker + line tables for scenes & localization
+├── maps/<map_id>.json        # Layers (bg2/bg1/bg3), tile_animations, collision, spawns, exits, effects
+├── palettes/*.json           # Sub-palettes and color-cycling ranges (GPU LUT on indexed planes)
+├── sprites/*.json            # Sprite animations (frames, `sheet` = a pack path like sprites/hero.png)
+├── scripts/<id>.script       # Event handlers compiled to VM IR
+├── tilesets/*.png            # Optional tile sheets (falls back to palette swatches if absent)
+├── sprites/*.png             # Optional sprite sheets
+├── fonts/                    # Optional pixel.{ttf,otf} and hd.{ttf,otf} UI font overrides
+└── audio/{music,sfx,ambient}/ # Optional .spc/.ogg/.flac/.wav overrides
 ```
 
-### How Packs Merge
+Each `data/*.json` table is an object keyed by record ID. Maps, palettes and
+sprite animations are one document per file; their file names are their IDs.
 
-1. **Dependencies & Reset (`replaces_base`)**: Packs mount left-to-right (`--pack A --pack B`). If a pack manifest sets `"replaces_base": true`, earlier packs in the stack are dropped before mounting it—ideal for standalone Total Conversions like [packs/template/pack.json](../packs/template/pack.json).
-2. **Asset Files**: Maps (`maps/*.json`), scripts (`scripts/*.script`), palettes (`assets/palettes/*.json`), sprites (`assets/sprites/*.anim.json`), and media resolve with **last pack wins by relative path**.
-3. **JSON Record Tables (`data/*.json`, `data/dialogue/*.json`)**: Entries merge **record-by-record by string ID** across mounted packs. Set `"_delete": true` on any key to tombstone an entry from an earlier pack without copying whole files.
+### Overlays
+
+An overlay changes the root (and earlier overlays) through two folders:
+
+- `patches/<path>`: a patch to the document at `<path>`, or a whole new
+  map, palette, sprite animation or dialogue file (a path no earlier pack has).
+- `assets/<path>`: a file replacing the one at `<path>` (art, audio, fonts,
+  scripts), or a new one.
+
+A table patch edits records in place, field by field; only the fields you
+write change. `$add` adds new records (this `patches/data/items.json`
+validates over the sandbox):
+
+```json
+{
+  "item.tonic": { "price": 5 },
+  "$add": { "item.mega_tonic": { "name": "Mega Tonic", "kind": "consumable", "price": 40 } }
+}
+```
+
+`"$delete": ["item.old_key"]` removes records; `pendulum validate` then
+reports anything that still refers to them (a script's `give_item`, a shop).
+
+Every mistake is refused, with its file, line and column, instead of being
+guessed at: editing an ID no earlier pack has (write it under `$add`),
+adding an ID that exists, deleting an ID that does not, an unknown field,
+and the old `"_delete": true` marker. A patch to a map or other single
+document writes only the fields it names; a whole tile or collision grid is
+replaced at once.
+
+[packs/template](../packs/template) is a total conversion; the overlay
+scaffold (`new-pack` without `--total-conversion`) shows `patches/` with `$add`.
 
 ---
 
-## 3. Standalone Starter Template (`packs/template/`)
+## 3. Load Order
 
-Pendulum includes a clean, minimal Total Conversion pack in `packs/template/` ([pack.json](../packs/template/pack.json)):
+One rule decides what loads, for the launcher, `--pack`, `validate`, the
+Load-Order Manager and saved settings alike:
 
-- Replaces earlier packs with `"replaces_base": true` and boots straight into `starlight_clearing`.
-- Includes one hero (`hero.wayfarer`), one tech, starter equipment, flags, dialogue, a two-layer clearing map with a high-priority overhang (`starlight_clearing`), and an interactive event script ([starlight_clearing.script](../packs/template/scripts/starlight_clearing.script)) leading to `ending.first_dawn`.
-- Compare with the fuller feature showcase in [packs/sandbox/pack.json](../packs/sandbox/pack.json) when adding Mode 7 overworlds, multi-part bosses, wind hazards, or shops.
+1. The root is the player's chosen root, else the extracted base, else the
+   sandbox. An enabled total conversion replaces it (at most one may be enabled).
+2. Enabled overlays load after the root in the order the player listed them,
+   moved only as far as `requires`, `load_after` and `load_before` demand.
+   A list that breaks one of those rules is refused with the order that
+   would fix it, never reordered silently.
+3. A missing or disabled requirement, a version outside a `requires` range,
+   a declared conflict, two mods with one ID, or a pack folder whose
+   `mod.json` does not open refuses the whole list, naming why; the game
+   then starts on the base (or sandbox) alone and the launcher shows why.
+4. Two overlays that write the same field must say which goes first
+   (`load_after`/`load_before`); otherwise they are refused as a conflict.
+   The later of two ordered overlays wins.
+
+Packs found in `packs/` since the list was saved start enabled (a new
+total conversion too, which then replaces the root); entries whose pack is
+gone are dropped, and the game says so. On a fresh install
+(no `settings.json`) every total conversion and overlay is listed
+disabled, so the bundled template does not replace the game.
+
+`--pack A --pack B` mounts exactly those folders in that order under the same rules.
 
 ---
 
-## 4. Editor Schema Autocomplete
+## 4. Saves
 
-Opening any scaffolded pack (or `packs/template/`) in VS Code picks up `.vscode/settings.json`, binding every pack JSON file to the generated schemas under `schemas/` (including [pack.schema.json](../schemas/pack.schema.json) and [map.schema.json](../schemas/map.schema.json)). If you extend engine structs in `pendulum-schema`, keep schemas in sync with:
+Each set of packs keeps its own save slots. The base alone, or with
+overlays that change only presentation (tileset, sprite and font images,
+music and sound), saves in `saves/`. Anything that changes content (a
+patch, a new map, palette, sprite animation or dialogue file, a script, a
+sandbox or total conversion root) saves in `saves/mods/<ids>`, so a modded
+save never lands in the base game's slots.
+
+---
+
+## 5. Upgrading from `pack.json`
+
+- **Base pack:** a base extracted by an earlier version still has
+  `pack.json` and is refused. Import your ROM again from the launcher
+  (`F2`) or with `pendulum import`; the importer writes `mod.json` and
+  removes the old files.
+- **Your own packs:** rename `pack.json` to `mod.json` and give it
+  `schema_version`, `kind`, `authors` and `requires` as above (move
+  `entry_map`/`entry_spawn` into `game.pendulum`). In a root, move
+  `assets/<dir>` up to `<dir>`. In an overlay, move edited data, maps,
+  palettes and sprite animations under `patches/` (new IDs under `$add`,
+  `"_delete": true` entries into `$delete`), and art, audio and scripts
+  under `assets/`. Sprite animation `sheet` paths drop their `assets/` prefix.
+- **Settings:** a version 1 `settings.json` is upgraded on load: the old
+  `pack_order` becomes the mod list (the first root listed becomes the
+  chosen root; folders outside `packs/` are kept as extra pack folders).
+  The original file is kept as `settings.json.v1.bak` on the first save.
+- **Sandbox saves** made before this change stay in `saves/`; the sandbox
+  now saves in `saves/mods/sandbox`. Copy slot files across to keep them.
+
+---
+
+## 6. Editor Schema Autocomplete
+
+Opening any scaffolded pack (or `packs/template/`) in VS Code picks up
+`.vscode/settings.json`, binding every root document to its schema under
+`schemas/` (for example [map.schema.json](../schemas/map.schema.json)) and
+every file under `patches/` to its patch schema (for example
+[items.patch.schema.json](../schemas/items.patch.schema.json)). If you
+extend engine structs in `pendulum-schema`, keep schemas in sync with:
 
 ```sh
 cargo run -p pendulum-schema --bin gen-schemas
@@ -105,7 +219,7 @@ cargo run -p pendulum-schema --bin gen-schemas
 
 ---
 
-## 5. Multi-Error Pack Validation & Diagnostics
+## 7. Multi-Error Pack Validation & Diagnostics
 
 `pendulum validate` checks JSON syntax, `.script` syntax, pack dependencies, entry points, database cross-references, map geometry, Mode 7 / HDMA / wind hazard bounds, and script-to-data links across the entire stack—collecting all diagnostics in one pass with source snippets and closest-match suggestions:
 
@@ -122,7 +236,7 @@ Undocumented flags tested in `if flag(...)` without a matching entry in `data/fl
 
 ---
 
-## 6. Authoring Maps in Tiled (`.tmj`)
+## 8. Authoring Maps in Tiled (`.tmj`)
 
 Export Pendulum maps to editable Tiled JSON (`.tmj`) alongside materialized tileset PNG atlases, edit visually in Tiled, and re-import cleanly:
 
@@ -136,7 +250,7 @@ cargo run -p pendulum-client -- tmj import target/tmj --out packs/my_story/maps
 
 ---
 
-## 7. `.script` DSL Reference
+## 9. `.script` DSL Reference
 
 Scripts live in `scripts/<script_id>.script`, use `#` for line comments, and group event instructions inside actor/map handlers:
 
@@ -173,7 +287,7 @@ handler custom_slot("target_id") { ... }
 
 ---
 
-## 8. Live Dev Hot-Reload (`--dev`)
+## 10. Live Dev Hot-Reload (`--dev`)
 
 Launch the client with `--dev` to watch every mounted pack directory via native OS filesystem events (event-driven; no timers or background polling):
 
@@ -181,18 +295,19 @@ Launch the client with `--dev` to watch every mounted pack directory via native 
 cargo run -p pendulum-client -- --dev --pack packs/my_story
 ```
 
-- **Crash-proof validation**: whenever files change, Pendulum validates the pack stack with `validate_packs` before swapping. Syntax or cross-reference errors appear in an on-screen toast while the active game keeps running untouched.
+- **Crash-proof validation**: whenever files change, Pendulum validates the mounted packs with `validate_packs` before swapping (a file added or removed is picked up by the reload, which mounts the folders afresh). Syntax or cross-reference errors appear in an on-screen toast while the active game keeps running untouched.
 - **State preservation**: valid reloads snapshot and restore party, flags, inventory, gold, and player coordinates (automatically repositioning to the map's spawn if a map shrinks or moving back to the entry map if the active map was deleted).
 - **Controls**: press `F5` to force a manual reload, or `F6` to pause/resume automatic reload on save.
 
 ---
 
-## 9. In-Game Mod Load-Order Manager (`F3`)
+## 11. In-Game Mod Load-Order Manager (`F3`)
 
-Press `F3` at any time (or choose **Manage Mods & Load Order [F3]** in the `F2` Launcher) to configure installed content packs visually:
+Press `F3` at any time (or choose **Manage Mods & Load Order [F3]** in the `F2` Launcher) to edit the mod list:
 
-- **Discovery**: scans `--packs-dir` (default `packs/`) plus any active CLI/base/sandbox directories for valid `pack.json` manifests.
-- **Reordering & advisories**: toggle packs with `Space`/`Enter`, move priority up/down with `Shift+Up`/`Shift+Down` or `[`/`]`, rescan with `R`, and review live warnings before applying if a dependency or `replaces_base` pack is out of order.
-- **Validation & persistence**: press `A` to run `validate_packs` on the chosen order; valid stacks swap cleanly in-game (clearing shadowed packs) and persist `pack_order` to `settings.json` for future launches without CLI `--pack` overrides.
+- **List**: the chosen root, then every total conversion and overlay found in `--packs-dir` (default `packs/`), in folders kept from earlier `--pack` runs, and in the running game, each with its kind and requirements.
+- **Editing**: toggle packs with `Space`/`Enter`, move them with `Shift+Up`/`Shift+Down` or `[`/`]`, and rescan with `R`. The panel shows what the load-order rules ([section 3](#3-load-order)) make of the list as you edit, including the order that would fix a refused one.
+- **Apply**: `A` validates the list; only an accepted list mounts. The running game swaps to it (keeping the session when nothing changes) and the list is saved to `settings.json`. A refused list leaves the game and the saved list as they were.
+- **Launcher**: *Launch Extracted Base Pack* and *Launch Sandbox Demo Pack* play that root unmodded: it becomes the chosen root and every mod is kept in the list, disabled.
 
 License: MIT — see [LICENSE](../LICENSE).

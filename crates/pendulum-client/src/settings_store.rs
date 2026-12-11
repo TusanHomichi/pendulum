@@ -1,74 +1,73 @@
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::path::Path;
 
 use bevy::prelude::*;
+use kit_settings::{MigrationContext, ModSettings, SaveOutcome, Store};
 use pendulum_schema::PlayerSettings;
+use pendulum_schema::settings_migrate::explicit_mods;
 
 use crate::input_map::{RebindAction, assign_binding, key_display_label, reset_default_bindings};
-use crate::settings_file::{self, Persistence, SettingsFileError};
 
 pub const SETTINGS_ROW_COUNT: usize = 20;
 
-/// Result of [`SettingsState::save_if_dirty`].
-#[derive(Debug, Clone)]
-pub enum SaveOutcome {
-    Clean,
-    Saved,
-    Locked(Arc<SettingsFileError>),
-    Failed(Arc<SettingsFileError>),
-}
-
-impl SaveOutcome {
-    pub fn error(&self) -> Option<&SettingsFileError> {
-        match self {
-            Self::Locked(err) | Self::Failed(err) => Some(err),
-            Self::Clean | Self::Saved => None,
-        }
+/// Why a save did not reach the disk, for a status line.
+pub fn save_problem(outcome: &SaveOutcome) -> Option<String> {
+    match outcome {
+        SaveOutcome::Locked(reason) => Some(format!("{reason}")),
+        SaveOutcome::Failed(error) => Some(format!("{error}")),
+        _ => None,
     }
 }
 
-/// Live player settings resource + settings overlay navigation state.
-#[derive(Resource, Debug, Clone)]
+fn store_from_file(store: &Store<PlayerSettings>) -> bool {
+    match store {
+        Store::Writable(store) => store.from_file(),
+        Store::Locked(store) => store.from_file(),
+    }
+}
+
+/// The player's settings for this session: the live game block and mod list
+/// every system reads, the settings overlay's navigation state, and the
+/// kit-settings store that alone reads, migrates and writes `settings.json`.
+#[derive(Resource, Debug)]
 pub struct SettingsState {
     pub settings: PlayerSettings,
-    pub path: PathBuf,
-    /// True when `settings` came from the player's file rather than defaults.
-    pub loaded_from_file: bool,
-    /// Whether changes may be written back to `path` this session.
-    pub persistence: Persistence,
-    /// Startup notice when `path` could not be used as-is.
-    pub load_notice: Option<String>,
-    /// Latest save lock or write error, retained until a subsequent save succeeds.
-    pub last_save_error: Option<Arc<SettingsFileError>>,
+    pub mods: ModSettings,
+    store: Store<PlayerSettings>,
     pub menu_open: bool,
     pub selected_row: usize,
+    /// Changes not yet handed to the store.
     pub dirty: bool,
     pub awaiting_rebind: Option<RebindAction>,
     pub status_note: Option<String>,
 }
 
 impl SettingsState {
-    /// Logs any startup settings-file load notice. Must be called after Bevy's
+    /// Logs any startup settings-file notice. Must be called after Bevy's
     /// `LogPlugin` is added so the global log subscriber is installed.
     pub fn log_load_notice(&self) {
-        if let Some(notice) = &self.load_notice {
+        if let Some(notice) = self.store.load_notice() {
             error!("{notice}");
         }
     }
 
-    /// Loads the player's settings. A missing file gives defaults; a file that
-    /// can't be used is kept (see [`settings_file::load`]) and [`Self::load_notice`]
-    /// tells the player why.
-    pub fn load_or_default(path: impl AsRef<Path>) -> Self {
-        let path = path.as_ref().to_path_buf();
-        let loaded = settings_file::load(&path);
+    /// Opens the player's settings (see [`kit_settings::load`]): a version 1
+    /// file is upgraded in memory against the packs `cx` lists, and a file
+    /// that can't be used is kept with a notice. Without a usable file the
+    /// settings are the defaults and the mod list names every total
+    /// conversion and overlay `cx` lists, disabled, so a shipped template
+    /// never replaces the game on first launch. Nothing is written until the
+    /// first save.
+    pub fn open(path: impl AsRef<Path>, cx: &MigrationContext) -> Self {
+        let store = Store::<PlayerSettings>::open(path.as_ref(), cx);
+        let mods = if store_from_file(&store) {
+            store.settings().mods.clone()
+        } else {
+            explicit_mods(&[], cx).mods
+        };
         Self {
-            settings: loaded.settings,
-            path,
-            loaded_from_file: loaded.from_file,
-            persistence: loaded.persistence,
-            load_notice: loaded.notice,
-            last_save_error: None,
+            settings: store.settings().game.clone(),
+            mods,
+            store,
             menu_open: false,
             selected_row: 0,
             dirty: false,
@@ -77,57 +76,55 @@ impl SettingsState {
         }
     }
 
-    /// Settings held only in memory, for tests that never touch disk.
+    /// Settings that no test writes, opened from a path that does not exist.
     #[cfg(test)]
-    pub fn in_memory(settings: PlayerSettings, path: impl Into<PathBuf>) -> Self {
-        Self {
-            settings,
-            path: path.into(),
-            loaded_from_file: false,
-            persistence: Persistence::Writable,
-            load_notice: None,
-            last_save_error: None,
-            menu_open: false,
-            selected_row: 0,
-            dirty: false,
-            awaiting_rebind: None,
-            status_note: None,
-        }
+    pub fn in_memory(settings: PlayerSettings, path: impl AsRef<Path>) -> Self {
+        let mut state = Self::open(path, &MigrationContext::default());
+        state.settings = settings;
+        state
     }
 
-    /// Notice shown in the Settings overlay footer when loading or saving failed.
+    /// Whether the settings came from the player's file (not defaults).
+    #[cfg(test)]
+    pub fn loaded_from_file(&self) -> bool {
+        store_from_file(&self.store)
+    }
+
+    /// What loading the file had to say, if anything.
+    pub fn load_notice(&self) -> Option<String> {
+        self.store.load_notice()
+    }
+
+    /// Notice shown in the Settings overlay footer while saving is locked or
+    /// failing, else the load notice.
     pub fn persistence_notice(&self) -> Option<String> {
-        if let Some(err) = &self.last_save_error {
-            return Some(format!("Settings not saved: {err}."));
-        }
-        self.load_notice.clone()
+        self.store
+            .status_note()
+            .or_else(|| self.store.load_notice())
     }
 
-    /// Writes pending changes. When saving is locked or the write fails, the
-    /// changes stay pending, [`Self::last_save_error`] records why, and callers
-    /// receive the typed [`SaveOutcome`].
+    /// Hands pending changes to the store and writes them. When saving is
+    /// locked or the write fails the changes stay pending and the store keeps
+    /// the reason for [`Self::persistence_notice`].
     pub fn save_if_dirty(&mut self) -> SaveOutcome {
         if !self.dirty {
             return SaveOutcome::Clean;
         }
-        if let Persistence::Locked(reason) = &self.persistence {
-            let reason = Arc::clone(reason);
-            self.last_save_error = Some(Arc::clone(&reason));
-            return SaveOutcome::Locked(reason);
-        }
-        match settings_file::save(&self.path, &self.settings) {
-            Ok(()) => {
-                self.dirty = false;
-                self.last_save_error = None;
-                SaveOutcome::Saved
-            }
-            Err(err) => {
-                error!("{err}");
-                let err = Arc::new(err);
-                self.last_save_error = Some(Arc::clone(&err));
-                SaveOutcome::Failed(err)
+        let (game, mods) = (self.settings.clone(), self.mods.clone());
+        self.store.edit(|file| {
+            file.game = game;
+            file.mods = mods;
+        });
+        let outcome = self.store.save_if_dirty();
+        match &outcome {
+            SaveOutcome::Saved | SaveOutcome::SavedWithWarning(_) => self.dirty = false,
+            other => {
+                if let Some(problem) = save_problem(other) {
+                    error!("settings not saved: {problem}");
+                }
             }
         }
+        outcome
     }
 
     pub fn move_selection(&mut self, delta: isize) {
@@ -285,7 +282,12 @@ fn step_clamped(current: u8, step: i16, min: i16, max: i16, delta: i8) -> u8 {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
+    use kit_pack::manifest::{PackId, PackKind};
+    use kit_settings::KnownPack;
     use pendulum_schema::{AspectMode, ShaderPreset};
+    use serde_json::Value;
 
     use super::*;
 
@@ -308,6 +310,37 @@ mod tests {
             .collect()
     }
 
+    fn packs() -> MigrationContext {
+        let known = |id: &str, kind| KnownPack {
+            id: PackId::new(id).unwrap(),
+            kind,
+            path: PathBuf::from(format!("/game/packs/{id}")),
+            enabled_by_default: true,
+        };
+        MigrationContext {
+            packs: vec![
+                known("sandbox", PackKind::Sandbox),
+                known("template", PackKind::TotalConversion),
+                known("hard_mode", PackKind::Overlay),
+            ],
+        }
+    }
+
+    fn saved(path: &Path) -> Value {
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn a_missing_file_gives_defaults_without_creating_it() {
+        let dir = scratch_dir("missing");
+        let path = dir.join("settings.json");
+        let state = SettingsState::open(&path, &packs());
+        assert!(!state.loaded_from_file());
+        assert_eq!(state.settings, PlayerSettings::default());
+        assert!(state.load_notice().is_none());
+        assert!(!path.exists());
+    }
+
     #[test]
     fn a_damaged_settings_file_survives_a_settings_change() {
         let dir = scratch_dir("damaged");
@@ -315,10 +348,9 @@ mod tests {
         let damaged = b"{\"version\": 1, \"input\": {\"confirm\": \"KeyZ\",}}";
         std::fs::write(&path, damaged).unwrap();
 
-        let mut state = SettingsState::load_or_default(&path);
-        assert!(state.load_notice.is_some(), "the player is told");
+        let mut state = SettingsState::open(&path, &packs());
+        assert!(state.load_notice().is_some(), "the player is told");
         assert!(state.persistence_notice().is_some());
-        assert!(matches!(state.persistence, Persistence::Writable));
 
         state.move_selection(1);
         assert!(
@@ -332,40 +364,24 @@ mod tests {
         assert!(!state.dirty);
 
         assert_eq!(files_holding(&dir, damaged).len(), 1, "original bytes kept");
-        let saved: PlayerSettings =
-            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(saved.audio.master_volume, 10);
+        assert_eq!(saved(&path)["game"]["audio"]["master_volume"], 10);
     }
 
     #[test]
     fn a_newer_builds_settings_file_is_never_overwritten() {
         let dir = scratch_dir("newer");
         let path = dir.join("settings.json");
-        let newer = format!(
-            "{{\"version\": {}, \"future_field\": [1, 2, 3]}}",
-            pendulum_schema::PLAYER_SETTINGS_VERSION + 1
-        );
-        std::fs::write(&path, &newer).unwrap();
+        let newer = r#"{"format_version": 99, "game": {"future_field": [1, 2, 3]}}"#;
+        std::fs::write(&path, newer).unwrap();
 
-        let mut state = SettingsState::load_or_default(&path);
-        assert!(matches!(
-            &state.persistence,
-            Persistence::Locked(err) if matches!(**err, SettingsFileError::NewerVersion { .. })
-        ));
+        let mut state = SettingsState::open(&path, &packs());
         state.settings.audio.master_volume = 10;
         state.dirty = true;
         let outcome = state.save_if_dirty();
 
-        assert!(matches!(
-            outcome,
-            SaveOutcome::Locked(ref err) if matches!(**err, SettingsFileError::NewerVersion { .. })
-        ));
+        assert!(matches!(outcome, SaveOutcome::Locked(_)), "{outcome:?}");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), newer);
         assert!(state.dirty, "the change is still pending");
-        assert!(matches!(
-            state.last_save_error.as_deref(),
-            Some(SettingsFileError::NewerVersion { .. })
-        ));
         assert!(state.persistence_notice().is_some(), "the player is told");
     }
 
@@ -373,11 +389,7 @@ mod tests {
     fn a_failed_save_is_reported_and_stays_pending() {
         let dir = scratch_dir("failed-write");
         let missing_sub = dir.join("sub");
-        let mut state = SettingsState::load_or_default(missing_sub.join("settings.json"));
-        assert!(
-            matches!(state.persistence, Persistence::Writable),
-            "missing file must start writable so save_if_dirty exercises the write path"
-        );
+        let mut state = SettingsState::open(missing_sub.join("settings.json"), &packs());
 
         // Replace the yet-to-be-created directory with a regular file so save fails on write.
         std::fs::write(&missing_sub, b"blocker").unwrap();
@@ -385,29 +397,88 @@ mod tests {
         state.dirty = true;
         let outcome = state.save_if_dirty();
 
-        assert!(matches!(
-            outcome,
-            SaveOutcome::Failed(ref err) if matches!(**err, SettingsFileError::Write { .. })
-        ));
+        assert!(matches!(outcome, SaveOutcome::Failed(_)), "{outcome:?}");
         assert!(state.dirty, "the change is still pending");
-        assert!(matches!(
-            state.last_save_error.as_deref(),
-            Some(SettingsFileError::Write { .. })
-        ));
         assert!(state.persistence_notice().is_some(), "the player is told");
+    }
+
+    #[test]
+    fn a_version_1_file_upgrades_keeping_every_setting() {
+        let dir = scratch_dir("v1");
+        let path = dir.join("settings.json");
+        let v1 = r#"{
+  "version": 1,
+  "graphics": {"fullscreen": true},
+  "audio": {"master_volume": 30},
+  "input": {"confirm": "Space"},
+  "pack_order": ["sandbox", "hard_mode"]
+}"#;
+        std::fs::write(&path, v1).unwrap();
+
+        let mut state = SettingsState::open(&path, &packs());
+        assert!(state.loaded_from_file());
+        assert!(state.settings.graphics.fullscreen);
+        assert_eq!(state.settings.audio.master_volume, 30);
+        assert_eq!(state.settings.input.confirm, "Space");
+        assert_eq!(
+            state.mods.root.as_ref().map(PackId::as_str),
+            Some("sandbox")
+        );
+        let entries: Vec<(&str, bool)> = state
+            .mods
+            .entries
+            .iter()
+            .map(|e| (e.id.as_str(), e.enabled))
+            .collect();
+        assert_eq!(entries, [("hard_mode", true), ("template", false)]);
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            v1,
+            "loading writes nothing"
+        );
+
+        state.dirty = true;
+        assert!(matches!(state.save_if_dirty(), SaveOutcome::Saved));
+        assert_eq!(saved(&path)["format_version"], 2);
+        assert_eq!(
+            files_holding(&dir, v1.as_bytes()).len(),
+            1,
+            "the version 1 file is kept on the first save"
+        );
+    }
+
+    #[test]
+    fn a_version_1_file_naming_a_missing_pack_keeps_its_settings() {
+        let dir = scratch_dir("v1-missing");
+        let path = dir.join("settings.json");
+        let v1 =
+            r#"{"version": 1, "audio": {"master_volume": 30}, "pack_order": ["base", "gone_mod"]}"#;
+        std::fs::write(&path, v1).unwrap();
+
+        let state = SettingsState::open(&path, &packs());
+        assert!(state.loaded_from_file(), "not set aside as damaged");
+        assert_eq!(state.settings.audio.master_volume, 30);
+        let listed: Vec<&str> = state
+            .mods
+            .entries
+            .iter()
+            .filter(|e| e.enabled)
+            .map(|e| e.id.as_str())
+            .collect();
+        assert_eq!(
+            listed,
+            ["base", "gone_mod"],
+            "left for the resolver to report"
+        );
     }
 
     #[test]
     fn rebind_note_survives_a_locked_save_attempt() {
         let dir = scratch_dir("locked-rebind");
         let path = dir.join("settings.json");
-        let newer = format!(
-            "{{\"version\": {}}}",
-            pendulum_schema::PLAYER_SETTINGS_VERSION + 1
-        );
-        std::fs::write(&path, &newer).unwrap();
+        std::fs::write(&path, r#"{"format_version": 99}"#).unwrap();
 
-        let mut state = SettingsState::load_or_default(&path);
+        let mut state = SettingsState::open(&path, &packs());
         state.selected_row = 16;
         assert!(state.begin_rebind());
         assert!(state.apply_rebind_key(KeyCode::Space));

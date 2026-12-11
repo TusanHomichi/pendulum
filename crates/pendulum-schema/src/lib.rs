@@ -3,87 +3,62 @@ pub mod map;
 pub mod pack;
 pub mod palette;
 pub mod settings;
+pub mod settings_migrate;
+pub mod spec;
 pub mod sprite;
+
+use std::collections::{BTreeMap, BTreeSet};
 
 pub use data::{
     AoeGeometry, CharacterDef, CharacterGrowth, CharacterStats, DialogueEntry, DialogueTable,
     Element, ElementAffinity, EndingDef, EnemyAiAction, EnemyAiCondition, EnemyAiDef, EnemyAiRule,
     EnemyDef, EnemyPhaseTransition, EnemyPhaseTrigger, EnemyStatChange, EnemyStatOp,
     EnemyTargetPolicy, EraDef, FlagDef, ItemDef, ItemKind, LevelGrowthTier, MinigameDef,
-    MinigameKind, Mode7RaceConfig, MultipartRole, RecordEntry, RecordTable, ShopDef, StatusEffect,
-    TechDef, TechKind, TechLearnEntry, TimedReflexConfig,
+    MinigameKind, Mode7RaceConfig, MultipartRole, ShopDef, StatusEffect, TechDef, TechKind,
+    TechLearnEntry, TimedReflexConfig,
 };
 pub use map::{
     ActorSpawn, BlendMode, HdmaEffectConfig, HdmaPreset, LandingZone, MapDef, MapExit, MapKind,
     MapLayer, MapSpawn, Mode7Config, TileAnimationDef, TileAnimationFrame, TileCell, TileZone,
     WindHazardConfig,
 };
-pub use pack::PackManifest;
+pub use pack::{ModFile, PackManifest, PendulumExt};
 pub use palette::{PaletteCycle, PaletteDef, PaletteKeyframeAnim, Rgba8};
 pub use settings::{
     AspectMode, AudioSettings, AudioSource, ControllerGlyphs, FontStyle, FramePacing,
-    GameplaySettings, GraphicsSettings, InputBindings, PLAYER_SETTINGS_VERSION, PlayerSettings,
-    ScalingFilter, ShaderPreset,
+    GameplaySettings, GraphicsSettings, InputBindings, PlayerSettings, ScalingFilter, ShaderPreset,
 };
 pub use sprite::{SpriteAnimDef, SpriteClip, SpriteFrame, SpriteHitbox};
 
-/// Returns `(filename, pretty_json)` pairs for every public mod-pack JSON Schema.
-pub fn generated_schemas() -> Vec<(&'static str, String)> {
-    let entries: Vec<(&'static str, schemars::Schema)> = vec![
-        ("pack.schema.json", schemars::schema_for!(PackManifest)),
-        ("map.schema.json", schemars::schema_for!(MapDef)),
-        ("palette.schema.json", schemars::schema_for!(PaletteDef)),
-        (
-            "settings.schema.json",
-            schemars::schema_for!(PlayerSettings),
-        ),
-        (
-            "characters.schema.json",
-            schemars::schema_for!(RecordTable<CharacterDef>),
-        ),
-        (
-            "enemies.schema.json",
-            schemars::schema_for!(RecordTable<EnemyDef>),
-        ),
-        (
-            "enemy_ai.schema.json",
-            schemars::schema_for!(RecordTable<EnemyAiDef>),
-        ),
-        (
-            "techs.schema.json",
-            schemars::schema_for!(RecordTable<TechDef>),
-        ),
-        (
-            "items.schema.json",
-            schemars::schema_for!(RecordTable<ItemDef>),
-        ),
-        (
-            "shops.schema.json",
-            schemars::schema_for!(RecordTable<ShopDef>),
-        ),
-        (
-            "eras.schema.json",
-            schemars::schema_for!(RecordTable<EraDef>),
-        ),
-        (
-            "minigames.schema.json",
-            schemars::schema_for!(RecordTable<MinigameDef>),
-        ),
-        (
-            "endings.schema.json",
-            schemars::schema_for!(RecordTable<EndingDef>),
-        ),
-        (
-            "flags.schema.json",
-            schemars::schema_for!(RecordTable<FlagDef>),
-        ),
-        ("dialogue.schema.json", schemars::schema_for!(DialogueTable)),
-        (
-            "sprite_anim.schema.json",
-            schemars::schema_for!(SpriteAnimDef),
-        ),
+/// Returns `(filename, pretty_json)` pairs for every public JSON Schema: one
+/// `<doc>.schema.json` per root-pack file (the serde types' own schemas) and
+/// one `<doc>.patch.schema.json` per overlay patch of it (the pack engine's
+/// patch language over the same types).
+pub fn generated_schemas() -> Vec<(String, String)> {
+    let mut entries: Vec<(String, serde_json::Value)> = vec![
+        root::<MapDef>("map"),
+        root::<PaletteDef>("palette"),
+        root::<SpriteAnimDef>("sprite_anim"),
+        root::<PlayerSettings>("settings"),
+        root::<BTreeMap<String, CharacterDef>>("characters"),
+        root::<BTreeMap<String, EnemyDef>>("enemies"),
+        root::<BTreeMap<String, EnemyAiDef>>("enemy_ai"),
+        root::<BTreeMap<String, TechDef>>("techs"),
+        root::<BTreeMap<String, ItemDef>>("items"),
+        root::<BTreeMap<String, ShopDef>>("shops"),
+        root::<BTreeMap<String, EraDef>>("eras"),
+        root::<BTreeMap<String, MinigameDef>>("minigames"),
+        root::<BTreeMap<String, EndingDef>>("endings"),
+        root::<BTreeMap<String, FlagDef>>("flags"),
+        root::<DialogueTable>("dialogue"),
     ];
-
+    let no_caps = BTreeSet::new();
+    for (doc, spec) in &spec::pack_spec().docs {
+        entries.push((
+            format!("{}.patch.schema.json", schema_stem(doc)),
+            kit_pack::schema::patch_schema(spec, &no_caps),
+        ));
+    }
     entries
         .into_iter()
         .map(|(name, schema)| {
@@ -93,6 +68,23 @@ pub fn generated_schemas() -> Vec<(&'static str, String)> {
             (name, text)
         })
         .collect()
+}
+
+/// The schema file stem of a document (families are named per member).
+pub fn schema_stem(doc: &str) -> &str {
+    match doc {
+        "maps" => "map",
+        "palettes" => "palette",
+        "sprite_anims" => "sprite_anim",
+        other => other,
+    }
+}
+
+fn root<T: schemars::JsonSchema>(stem: &str) -> (String, serde_json::Value) {
+    (
+        format!("{stem}.schema.json"),
+        schemars::schema_for!(T).to_value(),
+    )
 }
 
 #[cfg(test)]
@@ -106,8 +98,25 @@ mod tests {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../..")
             .join("schemas");
-        for (filename, expected) in generated_schemas() {
-            let path = root.join(filename);
+        let generated = generated_schemas();
+        let mut committed: Vec<String> = std::fs::read_dir(&root)
+            .expect("schemas/ exists")
+            .map(|e| {
+                e.expect("list schemas/")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        committed.sort();
+        let mut expected_names: Vec<String> = generated.iter().map(|(n, _)| n.clone()).collect();
+        expected_names.sort();
+        assert_eq!(
+            committed, expected_names,
+            "schemas/ holds a stale or missing file; run `cargo run -p pendulum-schema --bin gen-schemas`"
+        );
+        for (filename, expected) in generated {
+            let path = root.join(&filename);
             let actual = std::fs::read_to_string(&path).unwrap_or_else(|err| {
                 panic!(
                     "missing schema {} ({err}); run `cargo run -p pendulum-schema --bin gen-schemas`",

@@ -52,11 +52,19 @@ impl SimResource {
         self.stack
             .packs()
             .iter()
-            .map(|pack| pack.manifest.id.clone())
+            .map(|pack| pack.manifest.id.to_string())
             .collect()
     }
 
-    pub fn apply_pack_swap(&mut self, stack: ContentStack, sim: WorldSim) {
+    /// Activates a newly mounted stack; the field menu's save slots follow
+    /// it, so saves made under one pack set never land in another's folder.
+    pub fn apply_pack_swap(
+        &mut self,
+        stack: ContentStack,
+        sim: WorldSim,
+        menu: &mut FieldMenuState,
+    ) {
+        menu.follow_packs(&stack);
         self.sim = sim;
         self.stack = stack;
         self.pack_generation = self.pack_generation.wrapping_add(1);

@@ -667,29 +667,30 @@ fn verify_audio_assets(
     let mut music_tracks_verified = 0usize;
     let mut music_peak_abs = 0.0f32;
 
-    if let Ok(dir_spcs) = stack.collect_dir_files("assets/audio/music", "spc") {
-        // Sample up to 6 music tracks spanning early, middle, and late track IDs.
-        let paths: Vec<PathBuf> = dir_spcs.into_values().collect();
-        let step = (paths.len() / 6).max(1);
-        for path in paths.into_iter().step_by(step).take(6) {
-            match fs::read(&path).and_then(|b| {
-                SpcApu::from_spc_bytes(&b).map_err(|e| std::io::Error::other(e.to_string()))
-            }) {
-                Ok(mut apu) => {
-                    let mut pcm = vec![0.0f32; VERIFY_SPC_FRAMES * 2];
-                    apu.render_stereo(&mut pcm);
-                    if pcm.iter().any(|s| !s.is_finite()) {
-                        issues.push(format!("non-finite SPC sample in {}", path.display()));
-                        continue;
-                    }
-                    let peak = pcm.iter().fold(0.0f32, |m, &s| m.max(s.abs()));
-                    if peak > 0.0 {
-                        music_tracks_verified += 1;
-                        music_peak_abs = music_peak_abs.max(peak);
-                    }
+    // Sample up to 6 music tracks spanning early, middle, and late track IDs.
+    let paths: Vec<PathBuf> = stack
+        .asset_files("audio/music", "spc")
+        .into_values()
+        .collect();
+    let step = (paths.len() / 6).max(1);
+    for path in paths.into_iter().step_by(step).take(6) {
+        match fs::read(&path).and_then(|b| {
+            SpcApu::from_spc_bytes(&b).map_err(|e| std::io::Error::other(e.to_string()))
+        }) {
+            Ok(mut apu) => {
+                let mut pcm = vec![0.0f32; VERIFY_SPC_FRAMES * 2];
+                apu.render_stereo(&mut pcm);
+                if pcm.iter().any(|s| !s.is_finite()) {
+                    issues.push(format!("non-finite SPC sample in {}", path.display()));
+                    continue;
                 }
-                Err(err) => issues.push(format!("failed to load SPC {}: {err}", path.display())),
+                let peak = pcm.iter().fold(0.0f32, |m, &s| m.max(s.abs()));
+                if peak > 0.0 {
+                    music_tracks_verified += 1;
+                    music_peak_abs = music_peak_abs.max(peak);
+                }
             }
+            Err(err) => issues.push(format!("failed to load SPC {}: {err}", path.display())),
         }
     }
 

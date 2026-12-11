@@ -18,7 +18,6 @@ mod pixel_font_ttf;
 mod ppu_material;
 mod ppu_png;
 mod ppu_render;
-mod settings_file;
 mod settings_store;
 mod smoke;
 mod ui;
@@ -33,7 +32,7 @@ use clap::{Parser, Subcommand};
 use hot_reload::DevHotReloadState;
 use launcher::LauncherState;
 use menu_state::{FieldMenuState, ShopUiState};
-use mod_manager::ModManagerState;
+use mod_manager::{ModManagerState, PackDirs};
 use pendulum_core::{
     BattleMode, ScaffoldOptions, export_map_file_to_tmj, export_maps_dir_to_tmj,
     import_tmj_dir_to_maps, import_tmj_file_to_map, scaffold_pack, validate_packs,
@@ -177,7 +176,7 @@ enum Command {
         /// Pack author name.
         #[arg(long, default_value = "Pendulum Creator")]
         author: String,
-        /// Scaffold a standalone Total Conversion (`replaces_base: true`).
+        /// Scaffold a standalone Total Conversion (`"kind": "total_conversion"`).
         #[arg(long)]
         total_conversion: bool,
         /// Base/parent dependency ID for addon packs (default: `base`).
@@ -408,32 +407,25 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let paths = resolve_runtime_paths(&cli, &cwd, exe_dir.as_deref());
-    let mut settings = SettingsState::load_or_default(&paths.settings);
-    let has_saved_settings = settings.loaded_from_file;
-    let mut boot = mod_manager::boot_with_settings_or_fallback(
-        &cli.packs,
-        &paths.packs_dir,
-        &paths.base_dir,
-        &paths.sandbox_dir,
-        &settings.settings.pack_order,
-        has_saved_settings,
-    )?;
+    let dirs = PackDirs {
+        packs_dir: paths.packs_dir.clone(),
+        base_dir: paths.base_dir.clone(),
+        sandbox_dir: paths.sandbox_dir.clone(),
+        extra: cli.packs.clone(),
+    };
+    let mut settings = SettingsState::open(
+        &paths.settings,
+        &mod_manager::migration_context(&dirs.scan()),
+    );
+    let dirs = dirs.with_settings_extra(&settings);
+    let mut boot = mod_manager::boot_with_settings_or_fallback(&cli.packs, &dirs, &mut settings)?;
     boot.sim
         .set_battle_mode(if settings.settings.gameplay.wait_mode_atb {
             BattleMode::Wait
         } else {
             BattleMode::Active
         });
-    if cli.packs.is_empty() && !has_saved_settings {
-        settings.settings.pack_order = boot
-            .stack
-            .packs()
-            .iter()
-            .map(|p| p.manifest.id.clone())
-            .collect();
-    }
 
-    let active_dirs: Vec<PathBuf> = boot.stack.packs().iter().map(|p| p.root.clone()).collect();
     let mut launcher_state = LauncherState::new(
         boot.open_launcher,
         paths.base_dir.clone(),
@@ -447,20 +439,17 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             launcher_state.status_message = notice;
         }
     }
-    if let Some(settings_notice) = &settings.load_notice {
+    if let Some(settings_notice) = settings.load_notice() {
         if launcher_state.status_message.is_empty() {
-            launcher_state.status_message = settings_notice.clone();
+            launcher_state.status_message = settings_notice;
         } else {
             launcher_state.status_message.push('\n');
-            launcher_state.status_message.push_str(settings_notice);
+            launcher_state.status_message.push_str(&settings_notice);
         }
     }
-    let mod_manager_state = ModManagerState::new(
-        paths.packs_dir,
-        paths.base_dir,
-        paths.sandbox_dir,
-        &active_dirs,
-    );
+    let mod_manager_state = ModManagerState::new(dirs, &boot.mods);
+    let mut field_menu = FieldMenuState::new(paths.save_dir);
+    field_menu.follow_packs(&boot.stack);
     let hot_reload_state = DevHotReloadState::new(cli.dev);
 
     let present_mode = if settings.settings.graphics.vsync {
@@ -498,7 +487,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         .insert_resource(mod_manager_state)
         .insert_resource(hot_reload_state)
         .insert_resource(TurboState::default())
-        .insert_resource(FieldMenuState::new(paths.save_dir))
+        .insert_resource(field_menu)
         .insert_resource(ShopUiState::default())
         .insert_resource(SimResource {
             sim: boot.sim,
@@ -812,7 +801,9 @@ mod tests {
         .expect("scaffold default-dependency addon pack");
         let custom_settings =
             fs::read_to_string(default_addon_dir.join(".vscode/settings.json")).unwrap();
-        assert!(custom_settings.contains("https://example.invalid/schemas/pack.schema.json"));
+        assert!(
+            custom_settings.contains("https://example.invalid/schemas/items.patch.schema.json")
+        );
         assert!(default_addon_msg.contains(&format!(
             "  pendulum validate packs/base {}",
             default_addon_dir.display()

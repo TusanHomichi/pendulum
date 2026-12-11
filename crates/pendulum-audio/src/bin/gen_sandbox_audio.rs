@@ -4,8 +4,7 @@ use std::path::PathBuf;
 use pendulum_audio::sandbox_synth::generate_sandbox_audio_files;
 
 fn main() {
-    let base_dir =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../packs/sandbox/assets/audio");
+    let base_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../packs/sandbox/audio");
 
     let files = generate_sandbox_audio_files();
     for (rel_path, bytes) in &files {

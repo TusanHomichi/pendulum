@@ -4,12 +4,15 @@ mod tables;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
+use kit_pack::FileRole;
+use kit_pack::report::KitPackErrorKind;
+use kit_pack::source::RelPath;
+use pendulum_schema::spec::{DIALOGUE, FAMILIES, TABLES};
 use pendulum_schema::{
     CharacterDef, DialogueEntry, EndingDef, EnemyAiDef, EnemyDef, EraDef, FlagDef, ItemDef, MapDef,
-    MinigameDef, PackManifest, PaletteDef, RecordEntry, RecordTable, ShopDef, SpriteAnimDef,
-    TechDef,
+    MinigameDef, PackManifest, PaletteDef, ShopDef, SpriteAnimDef, TechDef,
 };
 use serde::de::DeserializeOwned;
 
@@ -17,6 +20,7 @@ use crate::diagnostics::{Diagnostic, ValidationReport, suggest_closest};
 use crate::script::{
     ScriptHandlerKind, SpannedHandlerTarget, SpannedScriptOp, parse_spanned_with_diagnostics,
 };
+use crate::vfs::{ContentError, ContentStack, PackFinding, PackSet, describe_plan, family_docs};
 
 use maps::{validate_entry_points, validate_maps};
 use script_refs::{
@@ -29,12 +33,13 @@ use tables::{
 };
 
 pub(super) struct PackInput {
-    pub(super) root: PathBuf,
     pub(super) manifest_path: PathBuf,
     pub(super) manifest_text: String,
     pub(super) manifest: PackManifest,
 }
 
+/// A merged record with the file that last wrote it (for locating rule
+/// diagnostics).
 pub(super) struct SourcedRecord<T> {
     pub(super) value: T,
     pub(super) file: PathBuf,
@@ -62,8 +67,14 @@ pub(super) struct ParsedScriptFile {
     pub(super) handler_targets: Vec<SpannedHandlerTarget>,
 }
 
-/// Validates an ordered list of content packs and collects all structural, syntax, and
-/// cross-reference diagnostics without stopping at the first error.
+/// Validates an ordered list of content packs and collects all structural,
+/// syntax, and cross-reference diagnostics without stopping at the first
+/// error.
+///
+/// The packs mount exactly as the game mounts them ([`PackSet`], the kit's
+/// resolver and loader); the kit's checker reports every pack-level error
+/// (manifests, layout, JSON, shapes, `$add`/`$delete`, conflicts), and when
+/// the packs compose, Pendulum's rules run on the merged tables.
 pub fn validate_packs<I, P>(pack_dirs: I) -> ValidationReport
 where
     I: IntoIterator<Item = P>,
@@ -84,125 +95,176 @@ where
             diagnostics: diags,
         };
     }
-
-    let mut packs: Vec<PackInput> = Vec::new();
-    for root in dirs {
-        let manifest_path = root.join("pack.json");
-        let Some((manifest_text, manifest)) =
-            read_json_diag::<PackManifest>(&manifest_path, &mut diags)
-        else {
-            continue;
-        };
-
-        if !is_safe_pack_id(&manifest.id) {
-            diags.push(diag_at_json_key(
-                "vfs.invalid_pack_id",
-                format!(
-                    "pack id '{}' must be non-empty and contain no path separators",
-                    manifest.id
-                ),
-                &manifest_path,
-                &manifest_text,
-                "id",
-                None,
-            ));
+    let set = match PackSet::open_dirs(&dirs) {
+        Ok(set) => set,
+        Err(err) => {
+            diags.extend(content_error_diagnostics(err));
+            return ValidationReport {
+                pack_ids: Vec::new(),
+                diagnostics: diags,
+            };
         }
+    };
+    let plan = set.plan_in_order();
+    validate_plan(set, &plan).0
+}
 
-        if manifest.replaces_base {
-            packs.clear();
+/// Validates `plan` over `set` as [`validate_packs`] does, and hands back the
+/// mounted stack when the packs compose (whether or not Pendulum's rules
+/// pass), so a caller can mount exactly what it validated.
+pub fn validate_plan(
+    set: PackSet,
+    plan: &kit_pack::resolver::ResolvedPlan,
+) -> (ValidationReport, Option<ContentStack>) {
+    let mut diags = Vec::new();
+    let pack_ids: Vec<String> = if plan.load_order.is_empty() {
+        set.found()
+            .iter()
+            .map(|f| f.pack.manifest.id.to_string())
+            .collect()
+    } else {
+        plan.load_order.iter().map(ToString::to_string).collect()
+    };
+    let stack = match set.check(plan) {
+        Ok(stack) => stack,
+        Err(err) => {
+            diags.extend(content_error_diagnostics(err));
+            let report = ValidationReport {
+                pack_ids,
+                diagnostics: diags,
+            };
+            return (report, None);
         }
+    };
+    validate_rules(&stack, &mut diags);
+    let report = ValidationReport {
+        pack_ids,
+        diagnostics: diags,
+    };
+    (report, Some(stack))
+}
 
-        let mounted_ids: Vec<&str> = packs.iter().map(|p| p.manifest.id.as_str()).collect();
-        for dep in &manifest.dependencies {
-            if !mounted_ids.contains(&dep.as_str()) {
-                let help = suggest_closest(dep, mounted_ids.iter().copied())
-                    .map(|m| format!("did you mean `{m}`?"));
-                diags.push(diag_at_json_key(
-                    "vfs.missing_dependency",
-                    format!(
-                        "pack '{}' depends on missing earlier pack '{dep}'",
-                        manifest.id
-                    ),
-                    &manifest_path,
-                    &manifest_text,
-                    "dependencies",
-                    help,
-                ));
+/// Diagnostics for a mount the kit refused.
+fn content_error_diagnostics(err: ContentError) -> Vec<Diagnostic> {
+    match err {
+        ContentError::Open { dir, error } => {
+            let file = match *error.kind {
+                KitPackErrorKind::LegacyManifest { found } => found,
+                _ => kit_pack::manifest::MANIFEST_FILE,
+            };
+            vec![
+                Diagnostic::error(pack_code(&error.kind), error.to_string())
+                    .with_file(dir.join(file)),
+            ]
+        }
+        ContentError::LoadOrder { plan, .. } => {
+            vec![Diagnostic::error("vfs.load_order", describe_plan(&plan))]
+        }
+        ContentError::Pack { findings, .. } => findings.into_iter().map(finding).collect(),
+        other => vec![Diagnostic::error("vfs.pack", other.to_string())],
+    }
+}
+
+fn finding(f: PackFinding) -> Diagnostic {
+    let mut diag = Diagnostic::error(pack_code(&f.error.kind), f.error.to_string());
+    if let Some(file) = f.file {
+        diag = diag.with_file(file);
+    }
+    if let (Some(line), Some(column)) = (f.line, f.column) {
+        diag = diag.with_location(line, column, 1, f.source_line);
+    }
+    diag
+}
+
+/// A stable diagnostic code for each kind of pack-engine error.
+fn pack_code(kind: &KitPackErrorKind) -> &'static str {
+    use kit_pack::error::PatchErrorKind as P;
+    match kind {
+        KitPackErrorKind::Source(_) => "vfs.io",
+        KitPackErrorKind::Syntax(_) => "vfs.json",
+        KitPackErrorKind::Decode(_) => "vfs.schema",
+        KitPackErrorKind::InvalidPackId { .. } => "vfs.invalid_pack_id",
+        KitPackErrorKind::MissingManifest
+        | KitPackErrorKind::LegacyManifest { .. }
+        | KitPackErrorKind::ManifestNotObject
+        | KitPackErrorKind::UnsupportedSchemaVersion { .. }
+        | KitPackErrorKind::InvalidVersion { .. }
+        | KitPackErrorKind::GameBlockNotObject
+        | KitPackErrorKind::WrongGame { .. }
+        | KitPackErrorKind::Relation { .. } => "vfs.manifest",
+        KitPackErrorKind::BadLoadOrder { .. } => "vfs.load_order",
+        KitPackErrorKind::UnknownPatchTarget { .. }
+        | KitPackErrorKind::DocumentAsAsset { .. }
+        | KitPackErrorKind::UnexpectedFile { .. }
+        | KitPackErrorKind::MissingRequiredDoc { .. } => "vfs.layout",
+        KitPackErrorKind::Patch(P::UnknownKey | P::UnknownDeleteKey) => "vfs.unknown_id",
+        KitPackErrorKind::Patch(P::AddExisting { .. }) => "vfs.add_existing",
+        KitPackErrorKind::Patch(P::DuplicateKeyAcrossFiles(_) | P::DuplicateKey) => {
+            "vfs.duplicate_id"
+        }
+        KitPackErrorKind::Patch(_) => "vfs.schema",
+        KitPackErrorKind::Conflict { .. } => "vfs.conflict",
+        KitPackErrorKind::Constraint(_) => "vfs.missing_reference",
+        _ => "vfs.pack",
+    }
+}
+
+/// Pendulum's rules over the composed tables, each finding located in the
+/// file that last wrote the record.
+fn validate_rules(stack: &ContentStack, diags: &mut Vec<Diagnostic>) {
+    let packs: Vec<PackInput> = stack
+        .packs()
+        .iter()
+        .map(|p| {
+            let manifest_path = p.root.join(kit_pack::manifest::MANIFEST_FILE);
+            PackInput {
+                manifest_text: fs::read_to_string(&manifest_path).unwrap_or_default(),
+                manifest_path,
+                manifest: p.manifest.clone(),
             }
-        }
+        })
+        .collect();
 
-        packs.push(PackInput {
-            root,
-            manifest_path,
-            manifest_text,
-            manifest,
-        });
-    }
+    let characters: LoadedTable<CharacterDef> = load_record_table(stack, "characters", diags);
+    let enemies: LoadedTable<EnemyDef> = load_record_table(stack, "enemies", diags);
+    let enemy_ai: LoadedTable<EnemyAiDef> = load_record_table(stack, "enemy_ai", diags);
+    let techs: LoadedTable<TechDef> = load_record_table(stack, "techs", diags);
+    let items: LoadedTable<ItemDef> = load_record_table(stack, "items", diags);
+    let shops: LoadedTable<ShopDef> = load_record_table(stack, "shops", diags);
+    let eras: LoadedTable<EraDef> = load_record_table(stack, "eras", diags);
+    let minigames: LoadedTable<MinigameDef> = load_record_table(stack, "minigames", diags);
+    let endings: LoadedTable<EndingDef> = load_record_table(stack, "endings", diags);
+    let flags: LoadedTable<FlagDef> = load_record_table(stack, "flags", diags);
+    let dialogue: LoadedTable<DialogueEntry> = load_record_table(stack, DIALOGUE.0, diags);
 
-    let pack_ids: Vec<String> = packs.iter().map(|p| p.manifest.id.clone()).collect();
-    if packs.is_empty() {
-        return ValidationReport {
-            pack_ids,
-            diagnostics: diags,
-        };
-    }
-
-    let characters: LoadedTable<CharacterDef> =
-        load_record_table(&packs, "data/characters.json", &mut diags);
-    let enemies: LoadedTable<EnemyDef> = load_record_table(&packs, "data/enemies.json", &mut diags);
-    let enemy_ai: LoadedTable<EnemyAiDef> =
-        load_record_table(&packs, "data/enemy_ai.json", &mut diags);
-    let techs: LoadedTable<TechDef> = load_record_table(&packs, "data/techs.json", &mut diags);
-    let items: LoadedTable<ItemDef> = load_record_table(&packs, "data/items.json", &mut diags);
-    let shops: LoadedTable<ShopDef> = load_record_table(&packs, "data/shops.json", &mut diags);
-    let eras: LoadedTable<EraDef> = load_record_table(&packs, "data/eras.json", &mut diags);
-    let minigames: LoadedTable<MinigameDef> =
-        load_record_table(&packs, "data/minigames.json", &mut diags);
-    let endings: LoadedTable<EndingDef> =
-        load_record_table(&packs, "data/endings.json", &mut diags);
-    let flags: LoadedTable<FlagDef> = load_record_table(&packs, "data/flags.json", &mut diags);
-    let dialogue = load_dialogue_dir(&packs, "data/dialogue", &mut diags);
-
-    let maps = load_dir_records(
-        &packs,
-        "maps",
-        "json",
-        "map",
-        |_| true,
-        |m: &MapDef| m.id.clone(),
-        &mut diags,
-    );
-    let palettes = load_dir_records(
-        &packs,
-        "assets/palettes",
-        "json",
+    let maps = load_family(stack, "maps", "map", |m: &MapDef| m.id.clone(), diags);
+    let palettes = load_family(
+        stack,
+        "palettes",
         "palette",
-        |_| true,
         |p: &PaletteDef| p.id.clone(),
-        &mut diags,
+        diags,
     );
-    let _sprite_anims = load_dir_records(
-        &packs,
-        "assets/sprites",
-        "json",
+    let _sprite_anims = load_family(
+        stack,
+        "sprite_anims",
         "sprite animation",
-        |stem| stem.ends_with(".anim"),
         |anim: &SpriteAnimDef| anim.id.clone(),
-        &mut diags,
+        diags,
     );
 
-    let scripts = load_scripts(&packs, &mut diags);
+    let scripts = load_scripts(stack, diags);
 
-    validate_entry_points(&packs, &maps, &mut diags);
-    validate_characters(&characters, &techs, &items, &mut diags);
-    validate_techs(&techs, &characters, &mut diags);
-    validate_enemies(&enemies, &enemy_ai, &items, &mut diags);
-    validate_enemy_ai(&enemy_ai, &enemies, &techs, &mut diags);
-    validate_shops(&shops, &items, &mut diags);
-    validate_maps(&maps, &eras, &palettes, &scripts, &mut diags);
-    validate_eras(&eras, &maps, &mut diags);
-    validate_minigames_multi(&minigames, &items, &maps, &mut diags);
-    validate_endings_multi(&endings, &characters, &flags, &mut diags);
+    validate_entry_points(&packs, &maps, diags);
+    validate_characters(&characters, &techs, &items, diags);
+    validate_techs(&techs, &characters, diags);
+    validate_enemies(&enemies, &enemy_ai, &items, diags);
+    validate_enemy_ai(&enemy_ai, &enemies, &techs, diags);
+    validate_shops(&shops, &items, diags);
+    validate_maps(&maps, &eras, &palettes, &scripts, diags);
+    validate_eras(&eras, &maps, diags);
+    validate_minigames_multi(&minigames, &items, &maps, diags);
+    validate_endings_multi(&endings, &characters, &flags, diags);
 
     let mut known_flags: BTreeSet<String> = flags.entries.keys().cloned().collect();
     for era in eras.entries.values() {
@@ -258,229 +320,107 @@ where
             ops,
         };
         let bound = bound_by_script.get(script_id);
-        validate_script_ast(&ast, &db, bound, &mut diags);
-    }
-
-    ValidationReport {
-        pack_ids,
-        diagnostics: diags,
+        validate_script_ast(&ast, &db, bound, diags);
     }
 }
 
-fn is_safe_pack_id(id: &str) -> bool {
-    if id.is_empty()
-        || id.trim() != id
-        || id.contains('/')
-        || id.contains('\\')
-        || id.contains('\0')
-    {
-        return false;
+/// The files that wrote document targets matching `owns`, latest pack
+/// first: overlay patches (and added family members), then the root's own
+/// files.
+fn writer_files(stack: &ContentStack, owns: impl Fn(&RelPath) -> bool) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for (pack, files) in stack.packs().iter().zip(&stack.content().packs).rev() {
+        let mut layer: Vec<PathBuf> = files
+            .files
+            .iter()
+            .filter(|f| matches!(f.role, FileRole::Doc | FileRole::Patch | FileRole::Added))
+            .filter(|f| owns(&f.target))
+            .map(|f| pack.root.join(f.path.as_str()))
+            .collect();
+        layer.sort();
+        out.extend(layer);
     }
-    let mut comps = Path::new(id).components();
-    matches!(
-        (comps.next(), comps.next()),
-        (Some(Component::Normal(_)), None)
-    )
+    out
 }
 
-fn read_json_diag<T: DeserializeOwned>(
-    path: &Path,
-    diags: &mut Vec<Diagnostic>,
-) -> Option<(String, T)> {
-    let text = match fs::read_to_string(path) {
-        Ok(t) => t,
-        Err(err) => {
-            diags.push(
-                Diagnostic::error(
-                    "vfs.io",
-                    format!("failed to read {}: {err}", path.display()),
-                )
-                .with_file(path),
-            );
-            return None;
-        }
-    };
-    match serde_json::from_str(&text) {
-        Ok(parsed) => Some((text, parsed)),
-        Err(err) => {
-            let line = err.line().max(1);
-            let col = err.column().max(1);
-            let src_line = text.lines().nth(line - 1).map(str::to_string);
-            diags.push(
-                Diagnostic::error("vfs.json", format!("failed to parse JSON: {err}"))
-                    .with_file(path)
-                    .with_location(line, col, 1, src_line),
-            );
-            None
-        }
-    }
+fn read_json(path: &Path) -> Option<(String, serde_json::Value)> {
+    let text = fs::read_to_string(path).ok()?;
+    let value = serde_json::from_str(text.strip_prefix('\u{feff}').unwrap_or(&text)).ok()?;
+    Some((text, value))
 }
 
-fn list_sorted_ext_files(
-    dir: &Path,
-    ext: &str,
-    diags: &mut Vec<Diagnostic>,
-) -> Option<Vec<PathBuf>> {
-    if !dir.exists() {
-        return Some(Vec::new());
-    }
-    let read_dir = match fs::read_dir(dir) {
-        Ok(rd) => rd,
-        Err(err) => {
-            diags.push(
-                Diagnostic::error(
-                    "vfs.io",
-                    format!("failed to read directory {}: {err}", dir.display()),
-                )
-                .with_file(dir),
-            );
-            return None;
-        }
-    };
-    let mut files = Vec::new();
-    for entry in read_dir {
-        match entry {
-            Ok(e) => {
-                let p = e.path();
-                if p.is_file() && p.extension().and_then(|s| s.to_str()) == Some(ext) {
-                    files.push(p);
-                }
-            }
-            Err(err) => {
-                diags.push(
-                    Diagnostic::error(
-                        "vfs.io",
-                        format!("failed to enumerate {}: {err}", dir.display()),
-                    )
-                    .with_file(dir),
-                );
-            }
-        }
-    }
-    files.sort();
-    Some(files)
-}
-
-fn apply_table_with_source<T>(
-    target: &mut BTreeMap<String, SourcedRecord<T>>,
-    table: RecordTable<T>,
-    path: &Path,
-    text: &str,
-) {
-    for (id, entry) in table.0 {
-        match entry {
-            RecordEntry::Delete { delete: true } => {
-                target.remove(&id);
-            }
-            RecordEntry::Delete { delete: false } => {}
-            RecordEntry::Value(value) => {
-                target.insert(
-                    id,
-                    SourcedRecord {
-                        value,
-                        file: path.to_path_buf(),
-                        text: text.to_string(),
-                    },
-                );
-            }
-        }
-    }
+/// Whether a table file or patch writes record `id` (directly, or under
+/// `$add`).
+fn writes_record(value: &serde_json::Value, id: &str) -> bool {
+    value.get(id).is_some() || value.get("$add").and_then(|a| a.get(id)).is_some()
 }
 
 fn load_record_table<T: DeserializeOwned>(
-    packs: &[PackInput],
-    rel_path: &str,
+    stack: &ContentStack,
+    doc: &str,
     diags: &mut Vec<Diagnostic>,
 ) -> LoadedTable<T> {
     let mut table = LoadedTable::default();
-    for pack in packs {
-        let path = pack.root.join(rel_path);
-        if !path.exists() {
-            continue;
-        }
-        let Some((text, parsed)) = read_json_diag::<RecordTable<T>>(&path, diags) else {
+    let records: BTreeMap<String, T> = match crate::vfs::table(stack.content(), doc) {
+        Ok(records) => records,
+        Err(err) => {
+            diags.push(Diagnostic::error("vfs.schema", err.to_string()));
             table.ok = false;
-            continue;
-        };
-        apply_table_with_source(&mut table.entries, parsed, &path, &text);
+            return table;
+        }
+    };
+    let placement = TABLES
+        .iter()
+        .find(|(name, _)| *name == doc)
+        .map(|(_, file)| *file);
+    let files: Vec<(PathBuf, String, serde_json::Value)> =
+        writer_files(stack, |target| match placement {
+            Some(file) => target.as_str() == file,
+            None => target.strip_dir(DIALOGUE.1).is_some(),
+        })
+        .into_iter()
+        .filter_map(|path| read_json(&path).map(|(text, value)| (path, text, value)))
+        .collect();
+    for (id, value) in records {
+        let (file, text) = files
+            .iter()
+            .find(|(_, _, json)| writes_record(json, &id))
+            .map(|(path, text, _)| (path.clone(), text.clone()))
+            .unwrap_or_default();
+        table
+            .entries
+            .insert(id, SourcedRecord { value, file, text });
     }
     table
 }
 
-fn load_dialogue_dir(
-    packs: &[PackInput],
-    rel_dir: &str,
-    diags: &mut Vec<Diagnostic>,
-) -> LoadedTable<DialogueEntry> {
-    let mut table = LoadedTable::default();
-    for pack in packs {
-        let dir = pack.root.join(rel_dir);
-        let Some(files) = list_sorted_ext_files(&dir, "json", diags) else {
-            table.ok = false;
-            continue;
-        };
-        for path in files {
-            let Some((text, parsed)) = read_json_diag::<RecordTable<DialogueEntry>>(&path, diags)
-            else {
-                table.ok = false;
-                continue;
-            };
-            apply_table_with_source(&mut table.entries, parsed, &path, &text);
-        }
-    }
-    table
-}
-
-fn collect_winning_pack_files<S>(
-    packs: &[PackInput],
-    rel_dir: &str,
-    ext: &str,
-    stem_filter: S,
-    diags: &mut Vec<Diagnostic>,
-) -> (BTreeMap<String, PathBuf>, bool)
-where
-    S: Fn(&str) -> bool,
-{
-    let mut winning = BTreeMap::new();
-    let mut ok = true;
-    for pack in packs {
-        let dir = pack.root.join(rel_dir);
-        let Some(files) = list_sorted_ext_files(&dir, ext, diags) else {
-            ok = false;
-            continue;
-        };
-        for path in files {
-            if let Some(stem) = path.file_stem().and_then(|s| s.to_str())
-                && stem_filter(stem)
-            {
-                winning.insert(stem.to_string(), path);
-            }
-        }
-    }
-    (winning, ok)
-}
-
-fn load_dir_records<T, S, F>(
-    packs: &[PackInput],
-    rel_dir: &str,
-    ext: &str,
+fn load_family<T, F>(
+    stack: &ContentStack,
+    family: &str,
     id_label: &str,
-    stem_filter: S,
     key_fn: F,
     diags: &mut Vec<Diagnostic>,
 ) -> LoadedTable<T>
 where
     T: DeserializeOwned,
-    S: Fn(&str) -> bool,
     F: Fn(&T) -> String,
 {
-    let (winning, mut ok) = collect_winning_pack_files(packs, rel_dir, ext, stem_filter, diags);
+    debug_assert!(FAMILIES.iter().any(|(doc, _)| *doc == family));
     let mut table = LoadedTable::default();
-    for path in winning.into_values() {
-        let Some((text, value)) = read_json_diag::<T>(&path, diags) else {
-            ok = false;
-            continue;
-        };
+    let docs: Vec<(String, T)> = match family_docs(stack.content(), family) {
+        Ok(docs) => docs,
+        Err(err) => {
+            diags.push(Diagnostic::error("vfs.schema", err.to_string()));
+            table.ok = false;
+            return table;
+        }
+    };
+    for (doc, value) in docs {
+        let file = writer_files(stack, |target| target.as_str() == doc)
+            .into_iter()
+            .next()
+            .unwrap_or_default();
+        let text = fs::read_to_string(&file).unwrap_or_default();
         let id = key_fn(&value);
         if let Some(prev) = table.entries.get(&id) {
             diags.push(diag_at_json_key(
@@ -489,34 +429,26 @@ where
                     "duplicate {id_label} id '{id}' also defined in '{}'",
                     prev.file.display()
                 ),
-                &path,
+                &file,
                 &text,
                 "id",
                 None,
             ));
             continue;
         }
-        table.entries.insert(
-            id,
-            SourcedRecord {
-                value,
-                file: path,
-                text,
-            },
-        );
+        table
+            .entries
+            .insert(id, SourcedRecord { value, file, text });
     }
-    table.ok = ok;
     table
 }
 
 fn load_scripts(
-    packs: &[PackInput],
+    stack: &ContentStack,
     diags: &mut Vec<Diagnostic>,
 ) -> BTreeMap<String, ParsedScriptFile> {
-    let (paths, _) = collect_winning_pack_files(packs, "scripts", "script", |_| true, diags);
-
     let mut scripts = BTreeMap::new();
-    for (stem, path) in paths {
+    for (stem, path) in stack.asset_files(pendulum_schema::spec::SCRIPTS_DIR, "script") {
         let src = match fs::read_to_string(&path) {
             Ok(s) => s,
             Err(err) => {
