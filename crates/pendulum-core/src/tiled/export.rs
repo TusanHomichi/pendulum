@@ -24,7 +24,7 @@ fn encode_cell_gid(cell: TileCell, firstgid: u32) -> u32 {
 fn default_tileset_image_path(tileset_id: Option<&str>, map_id: &str, index: usize) -> String {
     match tileset_id {
         Some(ts) if ts.ends_with(".png") => ts.to_string(),
-        Some(ts) => format!("assets/tilesets/{ts}.png"),
+        Some(ts) => format!("tilesets/{ts}.png"),
         None if index == 0 => format!("{map_id}_tileset.png"),
         None => format!("{map_id}_tileset_{index}.png"),
     }

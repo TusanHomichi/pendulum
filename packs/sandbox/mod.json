@@ -1,12 +1,17 @@
 {
+  "schema_version": 1,
   "id": "sandbox",
   "name": "Pendulum Sandbox",
   "version": "0.2.0",
-  "author": "Pendulum Contributors",
+  "kind": "sandbox",
+  "authors": [
+    "Pendulum Contributors"
+  ],
   "description": "Original MIT-licensed demo pack verifying multi-layer maps, scripting, dialogue, and live graphics options with no external ROM required.",
-  "schema_version": 1,
-  "replaces_base": false,
-  "dependencies": [],
-  "entry_map": "clockwork_square",
-  "entry_spawn": "default"
+  "game": {
+    "pendulum": {
+      "entry_map": "clockwork_square",
+      "entry_spawn": "default"
+    }
+  }
 }

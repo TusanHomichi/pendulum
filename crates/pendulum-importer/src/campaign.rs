@@ -2,8 +2,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use pendulum_schema::{
     BlendMode, EndingDef, EraDef, FlagDef, LandingZone, MapDef, MapExit, MapKind, MapLayer,
-    MapSpawn, MinigameDef, MinigameKind, Mode7Config, Mode7RaceConfig, PaletteDef, RecordEntry,
-    RecordTable, TimedReflexConfig,
+    MapSpawn, MinigameDef, MinigameKind, Mode7Config, Mode7RaceConfig, PaletteDef,
+    TimedReflexConfig,
 };
 
 use crate::export::ImportError;
@@ -40,7 +40,7 @@ const MAX_CAMPAIGN_RECORDS: usize = 16;
 #[derive(Debug, Clone, Default)]
 pub struct ExtractedOverworld {
     pub maps: Vec<MapDef>,
-    pub eras: RecordTable<EraDef>,
+    pub eras: BTreeMap<String, EraDef>,
     pub palettes: Vec<PaletteDef>,
     pub tilesets: Vec<IndexedImage>,
 }
@@ -48,9 +48,9 @@ pub struct ExtractedOverworld {
 /// Extracted `data/minigames.json`, `data/endings.json`, and `data/flags.json` tables.
 #[derive(Debug, Clone, Default)]
 pub struct ExtractedCampaignTables {
-    pub minigames: RecordTable<MinigameDef>,
-    pub endings: RecordTable<EndingDef>,
-    pub flags: RecordTable<FlagDef>,
+    pub minigames: BTreeMap<String, MinigameDef>,
+    pub endings: BTreeMap<String, EndingDef>,
+    pub flags: BTreeMap<String, FlagDef>,
 }
 
 /// Extracts retail Bank `$06` Mode 7 overworld maps (`ow_00`..`ow_06`), matching time-era
@@ -182,14 +182,14 @@ pub fn extract_overworld_and_eras(
 
         eras.insert(
             era_id,
-            RecordEntry::Value(EraDef {
+            EraDef {
                 name: format!("Era {idx:02}"),
                 year_label: format!("Epoch {idx:02}"),
                 overworld_map: map_id,
                 default_spawn: Some("default".to_string()),
                 unlock_flag: None,
                 sort_order: idx as i32,
-            }),
+            },
         );
     }
 
@@ -204,7 +204,7 @@ pub fn extract_overworld_and_eras(
 
     Ok(ExtractedOverworld {
         maps,
-        eras: RecordTable(eras),
+        eras,
         palettes,
         tilesets,
     })
@@ -479,14 +479,12 @@ pub fn extract_campaign_tables(
     maps: &[MapDef],
     valid_items: &BTreeSet<String>,
     valid_characters: &BTreeSet<String>,
-    eras: &RecordTable<EraDef>,
+    eras: &BTreeMap<String, EraDef>,
     event_flags: &BTreeSet<String>,
 ) -> Result<ExtractedCampaignTables, ImportError> {
     let mut all_flags: BTreeSet<String> = event_flags.iter().cloned().collect();
-    for entry in eras.0.values() {
-        if let RecordEntry::Value(era) = entry
-            && let Some(flag) = &era.unlock_flag
-        {
+    for era in eras.values() {
+        if let Some(flag) = &era.unlock_flag {
             all_flags.insert(flag.clone());
         }
     }
@@ -570,7 +568,7 @@ pub fn extract_campaign_tables(
 
             minigames.insert(
                 format!("minigame_{idx:02}"),
-                RecordEntry::Value(MinigameDef {
+                MinigameDef {
                     name: format!("Challenge {idx:02}"),
                     description: format!("Campaign minigame challenge {idx:02}."),
                     music: None,
@@ -581,7 +579,7 @@ pub fn extract_campaign_tables(
                     reward_item_count: 1,
                     first_win_only_item,
                     kind,
-                }),
+                },
             );
         }
     }
@@ -631,7 +629,7 @@ pub fn extract_campaign_tables(
 
             endings.insert(
                 format!("ending_{idx:02}"),
-                RecordEntry::Value(EndingDef {
+                EndingDef {
                     title: format!("Ending {code:02}"),
                     subtitle: format!("Timeline Branch {idx:02}"),
                     priority,
@@ -643,7 +641,7 @@ pub fn extract_campaign_tables(
                     credits: vec!["Pendulum Clean-Room Engine".to_string()],
                     music: None,
                     unlocks_new_game_plus: rec[10] != 0,
-                }),
+                },
             );
         }
     }
@@ -658,18 +656,18 @@ pub fn extract_campaign_tables(
         };
         flags.insert(
             flag_id,
-            RecordEntry::Value(FlagDef {
+            FlagDef {
                 description,
                 default_value: false,
                 legacy_address,
-            }),
+            },
         );
     }
 
     Ok(ExtractedCampaignTables {
-        minigames: RecordTable(minigames),
-        endings: RecordTable(endings),
-        flags: RecordTable(flags),
+        minigames,
+        endings,
+        flags,
     })
 }
 
@@ -930,7 +928,7 @@ pub(crate) mod tests {
         assert_eq!(ow.tilesets.len(), 1);
         assert_eq!(ow.tilesets[0].id, "ts_ow_00");
         assert_eq!((ow.tilesets[0].width, ow.tilesets[0].height), (128, 512));
-        assert_eq!(ow.eras.0.len(), 1);
+        assert_eq!(ow.eras.len(), 1);
 
         // Verify metatile expansion on bg1 (grass at 0,0 -> tile 2, pal 2; ocean at 2,0 -> tile 4, pal 2)
         // and bg2 (landmark at 10,12 -> tile 3, pal 2, flip_x).
@@ -987,35 +985,27 @@ pub(crate) mod tests {
         )
         .expect("extract campaign tables");
 
-        assert_eq!(campaign.minigames.0.len(), 2);
-        let RecordEntry::Value(m0) = &campaign.minigames.0["minigame_00"] else {
-            panic!("minigame_00");
-        };
+        assert_eq!(campaign.minigames.len(), 2);
+        let m0 = &campaign.minigames["minigame_00"];
         assert_eq!(m0.reward_item.as_deref(), Some("item_001"));
         assert!(matches!(m0.kind, MinigameKind::Mode7Race(_)));
-        let RecordEntry::Value(m1) = &campaign.minigames.0["minigame_01"] else {
-            panic!("minigame_01");
-        };
+        let m1 = &campaign.minigames["minigame_01"];
         assert!(matches!(m1.kind, MinigameKind::TimedReflex(_)));
 
-        assert_eq!(campaign.endings.0.len(), 2);
-        assert!(!campaign.endings.0.contains_key("ending_02"));
-        let RecordEntry::Value(e1) = &campaign.endings.0["ending_01"] else {
-            panic!("ending_01");
-        };
+        assert_eq!(campaign.endings.len(), 2);
+        assert!(!campaign.endings.contains_key("ending_02"));
+        let e1 = &campaign.endings["ending_01"];
         assert_eq!(e1.priority, 20);
         assert_eq!(e1.required_flags, vec!["rom_7f0130_b0"]);
         assert_eq!(e1.forbidden_flags, vec!["rom_7f0132_b0"]);
         assert_eq!(e1.required_party, vec!["pc_0", "pc_1"]);
 
-        let RecordEntry::Value(flag_entry) = &campaign.flags.0["rom_7f0140_b2"] else {
-            panic!("rom_7f0140_b2");
-        };
+        let flag_entry = &campaign.flags["rom_7f0140_b2"];
         assert_eq!(flag_entry.legacy_address.as_deref(), Some("0x7F0140:2"));
-        assert!(campaign.flags.0.contains_key("minigame_00_result"));
-        assert!(campaign.flags.0.contains_key("rom_7f0130_b0"));
-        assert!(campaign.flags.0.contains_key("rom_7f0132_b0"));
-        assert!(!campaign.flags.0.contains_key("rom_7f0134_b0"));
+        assert!(campaign.flags.contains_key("minigame_00_result"));
+        assert!(campaign.flags.contains_key("rom_7f0130_b0"));
+        assert!(campaign.flags.contains_key("rom_7f0132_b0"));
+        assert!(!campaign.flags.contains_key("rom_7f0134_b0"));
     }
 
     #[test]

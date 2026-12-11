@@ -1,0 +1,569 @@
+{
+  "$defs": {
+    "any": {
+      "anyOf": [
+        {
+          "type": [
+            "null",
+            "boolean",
+            "string",
+            "integer"
+          ]
+        },
+        {
+          "items": {
+            "$ref": "#/$defs/any"
+          },
+          "type": "array"
+        },
+        {
+          "additionalProperties": {
+            "$ref": "#/$defs/any"
+          },
+          "propertyNames": {
+            "not": {
+              "pattern": "^\\$"
+            }
+          },
+          "type": "object"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "anyOf": [
+    {
+      "additionalProperties": false,
+      "patternProperties": {
+        "^[a-z0-9_][a-z0-9_.]{0,63}$": {
+          "anyOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "credits": {
+                  "anyOf": [
+                    {
+                      "items": {
+                        "maxLength": 4294967295,
+                        "type": "string"
+                      },
+                      "maxItems": 4294967295,
+                      "type": "array"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "$unset": {
+                          "const": true
+                        }
+                      },
+                      "required": [
+                        "$unset"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                },
+                "epilogue_lines": {
+                  "anyOf": [
+                    {
+                      "items": {
+                        "maxLength": 4294967295,
+                        "type": "string"
+                      },
+                      "maxItems": 4294967295,
+                      "type": "array"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "$unset": {
+                          "const": true
+                        }
+                      },
+                      "required": [
+                        "$unset"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                },
+                "forbidden_flags": {
+                  "anyOf": [
+                    {
+                      "items": {
+                        "maxLength": 4294967295,
+                        "type": "string"
+                      },
+                      "maxItems": 4294967295,
+                      "type": "array"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "$unset": {
+                          "const": true
+                        }
+                      },
+                      "required": [
+                        "$unset"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                },
+                "min_clear_count": {
+                  "anyOf": [
+                    {
+                      "maximum": 255,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "$unset": {
+                          "const": true
+                        }
+                      },
+                      "required": [
+                        "$unset"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                },
+                "music": {
+                  "anyOf": [
+                    {
+                      "anyOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "maxLength": 4294967295,
+                          "type": "string"
+                        }
+                      ]
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "$unset": {
+                          "const": true
+                        }
+                      },
+                      "required": [
+                        "$unset"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                },
+                "priority": {
+                  "anyOf": [
+                    {
+                      "maximum": 2147483647,
+                      "minimum": -2147483648,
+                      "type": "integer"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "$unset": {
+                          "const": true
+                        }
+                      },
+                      "required": [
+                        "$unset"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                },
+                "required_flags": {
+                  "anyOf": [
+                    {
+                      "items": {
+                        "maxLength": 4294967295,
+                        "type": "string"
+                      },
+                      "maxItems": 4294967295,
+                      "type": "array"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "$unset": {
+                          "const": true
+                        }
+                      },
+                      "required": [
+                        "$unset"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                },
+                "required_party": {
+                  "anyOf": [
+                    {
+                      "items": {
+                        "maxLength": 4294967295,
+                        "type": "string"
+                      },
+                      "maxItems": 4294967295,
+                      "type": "array"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "$unset": {
+                          "const": true
+                        }
+                      },
+                      "required": [
+                        "$unset"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                },
+                "subtitle": {
+                  "anyOf": [
+                    {
+                      "maxLength": 4294967295,
+                      "type": "string"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "$unset": {
+                          "const": true
+                        }
+                      },
+                      "required": [
+                        "$unset"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                },
+                "title": {
+                  "maxLength": 4294967295,
+                  "type": "string"
+                },
+                "unlocks_new_game_plus": {
+                  "anyOf": [
+                    {
+                      "type": "boolean"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "$unset": {
+                          "const": true
+                        }
+                      },
+                      "required": [
+                        "$unset"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                }
+              },
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "$replace": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "credits": {
+                      "items": {
+                        "maxLength": 4294967295,
+                        "type": "string"
+                      },
+                      "maxItems": 4294967295,
+                      "type": "array"
+                    },
+                    "epilogue_lines": {
+                      "items": {
+                        "maxLength": 4294967295,
+                        "type": "string"
+                      },
+                      "maxItems": 4294967295,
+                      "type": "array"
+                    },
+                    "forbidden_flags": {
+                      "items": {
+                        "maxLength": 4294967295,
+                        "type": "string"
+                      },
+                      "maxItems": 4294967295,
+                      "type": "array"
+                    },
+                    "min_clear_count": {
+                      "maximum": 255,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "music": {
+                      "anyOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "maxLength": 4294967295,
+                          "type": "string"
+                        }
+                      ]
+                    },
+                    "priority": {
+                      "maximum": 2147483647,
+                      "minimum": -2147483648,
+                      "type": "integer"
+                    },
+                    "required_flags": {
+                      "items": {
+                        "maxLength": 4294967295,
+                        "type": "string"
+                      },
+                      "maxItems": 4294967295,
+                      "type": "array"
+                    },
+                    "required_party": {
+                      "items": {
+                        "maxLength": 4294967295,
+                        "type": "string"
+                      },
+                      "maxItems": 4294967295,
+                      "type": "array"
+                    },
+                    "subtitle": {
+                      "maxLength": 4294967295,
+                      "type": "string"
+                    },
+                    "title": {
+                      "maxLength": 4294967295,
+                      "type": "string"
+                    },
+                    "unlocks_new_game_plus": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "title"
+                  ],
+                  "type": "object"
+                }
+              },
+              "required": [
+                "$replace"
+              ],
+              "type": "object"
+            }
+          ]
+        }
+      },
+      "properties": {
+        "$add": {
+          "additionalProperties": false,
+          "minProperties": 1,
+          "patternProperties": {
+            "^[a-z0-9_][a-z0-9_.]{0,63}$": {
+              "additionalProperties": false,
+              "properties": {
+                "credits": {
+                  "items": {
+                    "maxLength": 4294967295,
+                    "type": "string"
+                  },
+                  "maxItems": 4294967295,
+                  "type": "array"
+                },
+                "epilogue_lines": {
+                  "items": {
+                    "maxLength": 4294967295,
+                    "type": "string"
+                  },
+                  "maxItems": 4294967295,
+                  "type": "array"
+                },
+                "forbidden_flags": {
+                  "items": {
+                    "maxLength": 4294967295,
+                    "type": "string"
+                  },
+                  "maxItems": 4294967295,
+                  "type": "array"
+                },
+                "min_clear_count": {
+                  "maximum": 255,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "music": {
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "maxLength": 4294967295,
+                      "type": "string"
+                    }
+                  ]
+                },
+                "priority": {
+                  "maximum": 2147483647,
+                  "minimum": -2147483648,
+                  "type": "integer"
+                },
+                "required_flags": {
+                  "items": {
+                    "maxLength": 4294967295,
+                    "type": "string"
+                  },
+                  "maxItems": 4294967295,
+                  "type": "array"
+                },
+                "required_party": {
+                  "items": {
+                    "maxLength": 4294967295,
+                    "type": "string"
+                  },
+                  "maxItems": 4294967295,
+                  "type": "array"
+                },
+                "subtitle": {
+                  "maxLength": 4294967295,
+                  "type": "string"
+                },
+                "title": {
+                  "maxLength": 4294967295,
+                  "type": "string"
+                },
+                "unlocks_new_game_plus": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "title"
+              ],
+              "type": "object"
+            }
+          },
+          "type": "object"
+        },
+        "$delete": {
+          "items": {
+            "pattern": "^[a-z0-9_][a-z0-9_.]{0,63}$",
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        }
+      },
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "$replace": {
+          "additionalProperties": false,
+          "patternProperties": {
+            "^[a-z0-9_][a-z0-9_.]{0,63}$": {
+              "additionalProperties": false,
+              "properties": {
+                "credits": {
+                  "items": {
+                    "maxLength": 4294967295,
+                    "type": "string"
+                  },
+                  "maxItems": 4294967295,
+                  "type": "array"
+                },
+                "epilogue_lines": {
+                  "items": {
+                    "maxLength": 4294967295,
+                    "type": "string"
+                  },
+                  "maxItems": 4294967295,
+                  "type": "array"
+                },
+                "forbidden_flags": {
+                  "items": {
+                    "maxLength": 4294967295,
+                    "type": "string"
+                  },
+                  "maxItems": 4294967295,
+                  "type": "array"
+                },
+                "min_clear_count": {
+                  "maximum": 255,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "music": {
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "maxLength": 4294967295,
+                      "type": "string"
+                    }
+                  ]
+                },
+                "priority": {
+                  "maximum": 2147483647,
+                  "minimum": -2147483648,
+                  "type": "integer"
+                },
+                "required_flags": {
+                  "items": {
+                    "maxLength": 4294967295,
+                    "type": "string"
+                  },
+                  "maxItems": 4294967295,
+                  "type": "array"
+                },
+                "required_party": {
+                  "items": {
+                    "maxLength": 4294967295,
+                    "type": "string"
+                  },
+                  "maxItems": 4294967295,
+                  "type": "array"
+                },
+                "subtitle": {
+                  "maxLength": 4294967295,
+                  "type": "string"
+                },
+                "title": {
+                  "maxLength": 4294967295,
+                  "type": "string"
+                },
+                "unlocks_new_game_plus": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "title"
+              ],
+              "type": "object"
+            }
+          },
+          "type": "object"
+        }
+      },
+      "required": [
+        "$replace"
+      ],
+      "type": "object"
+    }
+  ]
+}

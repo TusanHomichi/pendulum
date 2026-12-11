@@ -241,7 +241,7 @@ fn find_pack_tileset_png(pack_root: &Path, tileset_id: &str) -> Option<PathBuf> 
         return None;
     }
     let candidates = [
-        pack_root.join(format!("assets/tilesets/{tileset_id}.png")),
+        pack_root.join(format!("tilesets/{tileset_id}.png")),
         pack_root.join(tileset_id),
     ];
     candidates.into_iter().find(|p| p.is_file())
@@ -249,7 +249,7 @@ fn find_pack_tileset_png(pack_root: &Path, tileset_id: &str) -> Option<PathBuf> 
 
 fn load_pack_palette(pack_root: &Path, palette_id: &str) -> Option<PaletteDef> {
     validate_map_id(palette_id).ok()?;
-    let dir = pack_root.join("assets/palettes");
+    let dir = pack_root.join("palettes");
     let direct = dir.join(format!("{palette_id}.json"));
     if let Ok(text) = fs::read_to_string(&direct)
         && let Ok(pal) = serde_json::from_str::<PaletteDef>(&text)

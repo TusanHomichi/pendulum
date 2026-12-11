@@ -143,17 +143,18 @@ impl AudioRouter {
             .flat_map(|stem| {
                 ["wav", "ogg", "flac"]
                     .into_iter()
-                    .map(move |ext| format!("assets/audio/sfx/{stem}.{ext}"))
+                    .map(move |ext| format!("audio/sfx/{stem}.{ext}"))
             })
             .collect();
-        let external =
-            resolve_first_by_pack_priority(stack, &external_candidates).map(ResolvedSfx::External);
+        let external = stack
+            .resolve_latest(&external_candidates)
+            .map(ResolvedSfx::External);
 
         let spc_candidates: Vec<String> = stems
             .iter()
-            .map(|stem| format!("assets/audio/sfx/{stem}.spc"))
+            .map(|stem| format!("audio/sfx/{stem}.spc"))
             .collect();
-        let spc = resolve_first_by_pack_priority(stack, &spc_candidates).map(ResolvedSfx::Spc);
+        let spc = stack.resolve_latest(&spc_candidates).map(ResolvedSfx::Spc);
 
         let spc_bank = resolve_spc_bank_sfx(stack, sfx_id);
         let brr_bank = resolve_brr_bank_sfx(stack, sfx_id);
@@ -165,34 +166,19 @@ impl AudioRouter {
     }
 }
 
-fn resolve_first_by_pack_priority(
-    stack: &ContentStack,
-    rel_candidates: &[String],
-) -> Option<PathBuf> {
-    for pack in stack.packs().iter().rev() {
-        for rel in rel_candidates {
-            let candidate = pack.root.join(rel);
-            if candidate.is_file() {
-                return Some(candidate);
-            }
-        }
-    }
-    None
-}
-
 fn is_safe_audio_id(id: &str) -> bool {
     !id.is_empty() && !id.contains("..") && !id.contains('/') && !id.contains('\\')
 }
 
 fn resolve_spc_bank_sfx(stack: &ContentStack, sfx_id: &str) -> Option<ResolvedSfx> {
-    let manifest_path = stack.resolve_file("assets/audio/sfx/sfx_banks.json")?;
+    let manifest_path = stack.resolve_file("audio/sfx/sfx_banks.json")?;
     let raw = fs::read_to_string(&manifest_path).ok()?;
     let manifest: SfxBanksManifest = serde_json::from_str(&raw).ok()?;
     let driver_file = manifest.driver_file.as_deref()?;
     if !is_safe_audio_id(driver_file) || manifest.banks.is_empty() {
         return None;
     }
-    let driver_path = stack.resolve_file(format!("assets/audio/sfx/{driver_file}"))?;
+    let driver_path = stack.resolve_file(format!("audio/sfx/{driver_file}"))?;
 
     let (preferred_bank, desired_id) = sfx_bank_and_id(sfx_id);
     let bank_rec = manifest
@@ -203,7 +189,7 @@ fn resolve_spc_bank_sfx(stack: &ContentStack, sfx_id: &str) -> Option<ResolvedSf
     if !is_safe_audio_id(&bank_rec.file) {
         return None;
     }
-    let bank_path = stack.resolve_file(format!("assets/audio/sfx/{}", bank_rec.file))?;
+    let bank_path = stack.resolve_file(format!("audio/sfx/{}", bank_rec.file))?;
     let bank_bytes = fs::read(&bank_path).ok()?;
     let resolved_id = select_populated_sfx_id(&bank_bytes, desired_id)?;
 
@@ -261,13 +247,13 @@ fn select_populated_sfx_id(bank_bytes: &[u8], desired: u8) -> Option<u8> {
 }
 
 fn resolve_brr_bank_sfx(stack: &ContentStack, sfx_id: &str) -> Option<ResolvedSfx> {
-    let manifest_path = stack.resolve_file("assets/audio/sfx/sfx_banks.json")?;
+    let manifest_path = stack.resolve_file("audio/sfx/sfx_banks.json")?;
     let raw = fs::read_to_string(&manifest_path).ok()?;
     let manifest: SfxBanksManifest = serde_json::from_str(&raw).ok()?;
     if !is_safe_audio_id(&manifest.samples_file) {
         return None;
     }
-    let samples_path = stack.resolve_file(format!("assets/audio/sfx/{}", manifest.samples_file))?;
+    let samples_path = stack.resolve_file(format!("audio/sfx/{}", manifest.samples_file))?;
 
     let valid: Vec<&SfxSampleEntry> = manifest
         .samples
@@ -341,12 +327,13 @@ fn resolve_looping_track(
     }
     let external_candidates: Vec<String> = ["ogg", "flac", "wav"]
         .into_iter()
-        .map(|ext| format!("assets/audio/{subdir}/{track_id}.{ext}"))
+        .map(|ext| format!("audio/{subdir}/{track_id}.{ext}"))
         .collect();
-    let external =
-        resolve_first_by_pack_priority(stack, &external_candidates).map(ResolvedTrack::External);
+    let external = stack
+        .resolve_latest(&external_candidates)
+        .map(ResolvedTrack::External);
     let spc = stack
-        .resolve_file(format!("assets/audio/{subdir}/{track_id}.spc"))
+        .resolve_file(format!("audio/{subdir}/{track_id}.spc"))
         .map(ResolvedTrack::Spc);
 
     match settings.source {
@@ -387,23 +374,23 @@ mod tests {
             .expect("clock after epoch")
             .as_nanos();
         let dir = std::env::temp_dir().join(format!("pendulum-audio-{nanos}"));
-        fs::create_dir_all(dir.join("assets/audio/music")).unwrap();
-        fs::create_dir_all(dir.join("assets/audio/sfx")).unwrap();
+        fs::create_dir_all(dir.join("audio/music")).unwrap();
+        fs::create_dir_all(dir.join("audio/sfx")).unwrap();
         fs::write(
-            dir.join("pack.json"),
-            r#"{"id":"audio_test","name":"Audio Test","version":"0.1.0","author":"Test"}"#,
+            dir.join("mod.json"),
+            r#"{"schema_version":1,"id":"audio_test","name":"Audio Test","version":"0.1.0","kind":"base"}"#,
         )
         .unwrap();
-        fs::write(dir.join("assets/audio/music/town.spc"), b"spc").unwrap();
-        fs::write(dir.join("assets/audio/music/town.ogg"), b"ogg").unwrap();
-        fs::write(dir.join("assets/audio/sfx/cursor.wav"), b"wav").unwrap();
+        fs::write(dir.join("audio/music/town.spc"), b"spc").unwrap();
+        fs::write(dir.join("audio/music/town.ogg"), b"ogg").unwrap();
+        fs::write(dir.join("audio/sfx/cursor.wav"), b"wav").unwrap();
         fs::write(
-            dir.join("assets/audio/sfx/sfx_samples.brr"),
+            dir.join("audio/sfx/sfx_samples.brr"),
             [0xB1, 1, 2, 3, 4, 5, 6, 7, 8],
         )
         .unwrap();
         fs::write(
-            dir.join("assets/audio/sfx/sfx_banks.json"),
+            dir.join("audio/sfx/sfx_banks.json"),
             r#"{"samples_file":"sfx_samples.brr","samples_aram_addr":18176,"samples":[{"index":0,"start_aram":18176,"loop_aram":18176,"pitch":4096,"adsr":57599}]}"#,
         )
         .unwrap();
@@ -442,7 +429,7 @@ mod tests {
     #[test]
     fn committed_sandbox_audio_assets_stay_fresh_and_render_cleanly() {
         let sandbox_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packs/sandbox");
-        let audio_dir = sandbox_dir.join("assets/audio");
+        let audio_dir = sandbox_dir.join("audio");
 
         let expected = generate_sandbox_audio_files();
         assert!(!expected.is_empty());
@@ -553,28 +540,29 @@ mod tests {
         let lower_pack = root.join("lower");
         let upper_pack = root.join("upper");
 
-        fs::create_dir_all(lower_pack.join("assets/audio/music")).unwrap();
-        fs::create_dir_all(lower_pack.join("assets/audio/sfx")).unwrap();
-        fs::create_dir_all(upper_pack.join("assets/audio/music")).unwrap();
-        fs::create_dir_all(upper_pack.join("assets/audio/sfx")).unwrap();
-
+        fs::create_dir_all(&lower_pack).unwrap();
+        fs::create_dir_all(&upper_pack).unwrap();
         fs::write(
-            lower_pack.join("pack.json"),
-            r#"{"id":"lower","name":"Lower","version":"0.1.0","author":"Test"}"#,
+            lower_pack.join("mod.json"),
+            r#"{"schema_version":1,"id":"lower","name":"Lower","version":"0.1.0","kind":"base"}"#,
         )
         .unwrap();
         fs::write(
-            upper_pack.join("pack.json"),
-            r#"{"id":"upper","name":"Upper","version":"0.1.0","author":"Test"}"#,
+            upper_pack.join("mod.json"),
+            r#"{"schema_version":1,"id":"upper","name":"Upper","version":"0.1.0","kind":"overlay","requires":{"lower":"*"}}"#,
         )
         .unwrap();
 
-        let lower_music = lower_pack.join("assets/audio/music/town.ogg");
+        // The root holds assets at their pack paths; the overlay replaces
+        // them under `assets/`.
+        let lower_music = lower_pack.join("audio/music/town.ogg");
         let upper_music = upper_pack.join("assets/audio/music/town.wav");
-        let lower_sfx_ext = lower_pack.join("assets/audio/sfx/sfx.cursor.wav");
+        let lower_sfx_ext = lower_pack.join("audio/sfx/sfx.cursor.wav");
         let upper_sfx_ext = upper_pack.join("assets/audio/sfx/cursor.ogg");
-        let lower_sfx_spc = lower_pack.join("assets/audio/sfx/sfx.cursor.spc");
+        let lower_sfx_spc = lower_pack.join("audio/sfx/sfx.cursor.spc");
         let upper_sfx_spc = upper_pack.join("assets/audio/sfx/cursor.spc");
+        let lower_ambient_spc = lower_pack.join("audio/ambient/wind.spc");
+        let upper_ambient_ogg = upper_pack.join("assets/audio/ambient/wind.ogg");
 
         for p in [
             &lower_music,
@@ -583,7 +571,10 @@ mod tests {
             &upper_sfx_ext,
             &lower_sfx_spc,
             &upper_sfx_spc,
+            &lower_ambient_spc,
+            &upper_ambient_ogg,
         ] {
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
             fs::write(p, b"audio").unwrap();
         }
 
@@ -610,13 +601,6 @@ mod tests {
             AudioRouter::resolve_sfx(&stack, "sfx.cursor", &spc_pref),
             Some(ResolvedSfx::Spc(upper_sfx_spc))
         );
-
-        fs::create_dir_all(lower_pack.join("assets/audio/ambient")).unwrap();
-        fs::create_dir_all(upper_pack.join("assets/audio/ambient")).unwrap();
-        let lower_ambient_spc = lower_pack.join("assets/audio/ambient/wind.spc");
-        let upper_ambient_ogg = upper_pack.join("assets/audio/ambient/wind.ogg");
-        fs::write(&lower_ambient_spc, b"audio").unwrap();
-        fs::write(&upper_ambient_ogg, b"audio").unwrap();
         assert_eq!(
             AudioRouter::resolve_ambient(&stack, "wind", &mod_pref),
             Some(ResolvedTrack::External(upper_ambient_ogg))
@@ -625,6 +609,7 @@ mod tests {
             AudioRouter::resolve_ambient(&stack, "wind", &spc_pref),
             Some(ResolvedTrack::Spc(lower_ambient_spc))
         );
+        assert_eq!(stack.save_plan().art_only.len(), 1);
 
         let _ = fs::remove_dir_all(&root);
     }
@@ -636,15 +621,15 @@ mod tests {
             .expect("clock after epoch")
             .as_nanos();
         let dir = std::env::temp_dir().join(format!("pendulum-sfx-bank-{nanos}"));
-        fs::create_dir_all(dir.join("assets/audio/sfx")).unwrap();
+        fs::create_dir_all(dir.join("audio/sfx")).unwrap();
         fs::write(
-            dir.join("pack.json"),
-            r#"{"id":"sfx_bank_test","name":"SFX Bank Test","version":"0.1.0","author":"Test"}"#,
+            dir.join("mod.json"),
+            r#"{"schema_version":1,"id":"sfx_bank_test","name":"SFX Bank Test","version":"0.1.0","kind":"base"}"#,
         )
         .unwrap();
-        fs::write(dir.join("assets/audio/sfx/sfx_driver.spc"), b"driver").unwrap();
+        fs::write(dir.join("audio/sfx/sfx_driver.spc"), b"driver").unwrap();
         fs::write(
-            dir.join("assets/audio/sfx/sfx_samples.brr"),
+            dir.join("audio/sfx/sfx_samples.brr"),
             [0xB1, 1, 2, 3, 4, 5, 6, 7, 8],
         )
         .unwrap();
@@ -653,10 +638,10 @@ mod tests {
         bank0[0x1A * 4..0x1A * 4 + 2].copy_from_slice(&0x3400u16.to_le_bytes()); // id 0x1A
         let mut bank1 = vec![0u8; 0x100];
         bank1[0x05 * 4..0x05 * 4 + 2].copy_from_slice(&0x334Cu16.to_le_bytes()); // id 0x05
-        fs::write(dir.join("assets/audio/sfx/sfx_bank_0.bin"), &bank0).unwrap();
-        fs::write(dir.join("assets/audio/sfx/sfx_bank_1.bin"), &bank1).unwrap();
+        fs::write(dir.join("audio/sfx/sfx_bank_0.bin"), &bank0).unwrap();
+        fs::write(dir.join("audio/sfx/sfx_bank_1.bin"), &bank1).unwrap();
         fs::write(
-            dir.join("assets/audio/sfx/sfx_banks.json"),
+            dir.join("audio/sfx/sfx_banks.json"),
             r#"{
               "driver_file":"sfx_driver.spc",
               "samples_file":"sfx_samples.brr",
@@ -680,8 +665,8 @@ mod tests {
         assert_eq!(
             AudioRouter::resolve_sfx(&stack, "sfx_1a", &spc_pref),
             Some(ResolvedSfx::SpcBank {
-                driver_path: dir.join("assets/audio/sfx/sfx_driver.spc"),
-                bank_path: dir.join("assets/audio/sfx/sfx_bank_0.bin"),
+                driver_path: dir.join("audio/sfx/sfx_driver.spc"),
+                bank_path: dir.join("audio/sfx/sfx_bank_0.bin"),
                 bank_aram_addr: 0x2F00,
                 sfx_id: 0x1A,
             })
@@ -690,8 +675,8 @@ mod tests {
         assert_eq!(
             AudioRouter::resolve_sfx(&stack, "sfx.attack", &spc_pref),
             Some(ResolvedSfx::SpcBank {
-                driver_path: dir.join("assets/audio/sfx/sfx_driver.spc"),
-                bank_path: dir.join("assets/audio/sfx/sfx_bank_1.bin"),
+                driver_path: dir.join("audio/sfx/sfx_driver.spc"),
+                bank_path: dir.join("audio/sfx/sfx_bank_1.bin"),
                 bank_aram_addr: 0x2F00,
                 sfx_id: 0x05,
             })

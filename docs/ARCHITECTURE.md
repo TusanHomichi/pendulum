@@ -48,9 +48,10 @@ pendulum/
 ```
 
 ### Crate Dependency Rules
-* `pendulum-schema` → `serde`, `serde_json`, `schemars` only. Zero engine or Bevy deps.
-* `pendulum-core` → depends on `pendulum-schema` only. **Never depends on Bevy.**
-* `pendulum-importer` → depends on `pendulum-schema` (plus `sha2`, `png`). Callable both from CLI and directly inside the client launcher.
+* reborn-kit's `kit-diag`, `kit-pack` and `kit-settings` (pinned by commit in the workspace `Cargo.toml`) own the pack format, load order, save scoping and the settings file; they depend on no Pendulum crate.
+* `pendulum-schema` → `serde`, `serde_json`, `schemars` and the kit crates only. Zero engine or Bevy deps.
+* `pendulum-core` → depends on `pendulum-schema`, `kit-diag` and `kit-pack` only. **Never depends on Bevy.**
+* `pendulum-importer` → depends on `pendulum-schema` and `kit-pack` (plus `sha2`, `png`). Callable both from CLI and directly inside the client launcher.
 * `pendulum-audio` → pure-Rust MIT/BSD-compatible SPC700 + S-DSP core plus standard audio decoding for mod track overrides.
 * `pendulum-client` → thin Bevy 0.20 presentation/input shell binding `pendulum-core`, `pendulum-importer`, and `pendulum-audio`.
 * A dev-only `pendulum-oracle` crate joins the workspace in Milestone 3 for automated emulator parity verification (never shipped in release builds).
@@ -59,11 +60,11 @@ pendulum/
 
 ## 3. Content Pack Format & Layered Modding (VFS)
 
-Every campaign or mod—including an extracted `base` pack—uses the exact same folder layout:
+Every campaign or mod—including an extracted `base` pack—is a pack in the shared reborn-kit format (the `kit-pack` crate): a `mod.json` descriptor (`id`, `version`, `kind`, `requires`, `load_after`/`load_before`, `conflicts`, and Pendulum's `game.pendulum` entry point), with roots holding their documents at their own paths:
 
 ```text
 <pack_name>/
-├── pack.json                   # Metadata: id, name, version, author, replaces_base, dependencies
+├── mod.json                    # Descriptor: id, version, kind, requires, ordering rules, entry point
 ├── data/
 │   ├── characters.json         # Base stats, growth curves, sprite refs, tech lists
 │   ├── enemies.json            # Stats, resistances, drops, AI rule refs, multi-part links
@@ -77,20 +78,19 @@ Every campaign or mod—including an extracted `base` pack—uses the exact same
 │   └── <map_id>.json           # 3 visual tile layers, tile priority/flip flags, collision, exits, spawns
 ├── scripts/
 │   └── <scene_id>.script       # Human-readable event scripts (compiled to deterministic VM IR)
-└── assets/
-    ├── tilesets/*.png          # Indexed PNG (palette cycling) or RGBA PNG (mods)
-    ├── sprites/*.png           # Sprite sheets + companion *.anim.json frame/hitbox metadata
-    ├── palettes/*.json         # Named 16-color/256-color palettes & cycling definitions
-    ├── fonts/                  # Pixel bitmap font + optional TTF/OTF HD font
-    └── audio/
-        ├── music/              # Extracted .spc / N-SPC banks OR mod .ogg/.flac overrides
-        └── sfx/                # Extracted BRR/SPC SFX OR mod .wav/.ogg overrides
+├── tilesets/*.png              # Indexed PNG (palette cycling) or RGBA PNG (mods)
+├── sprites/                    # Sprite sheets (*.png) + animation documents (*.json)
+├── palettes/*.json             # Named 16-color/256-color palettes & cycling definitions
+├── fonts/                      # Pixel bitmap font + optional TTF/OTF HD font
+└── audio/
+    ├── music/                  # Extracted .spc / N-SPC banks OR mod .ogg/.flac overrides
+    └── sfx/                    # Extracted BRR/SPC SFX OR mod .wav/.ogg overrides
 ```
 
 ### How Pack Layering Works
-Packs mount into a layered Virtual File System in user-configured order: `base` → `mod_a` → `mod_b` (or a Total Conversion pack with `"replaces_base": true`).
-* **Asset files (`.png`, `.script`, `.ogg`, `.spc`, `maps/*.json`)**: Last pack wins by relative path.
-* **Data tables (`data/*.json`)**: **Record-level merge by string ID** (plus optional `"_delete": true` tombstones), so independent mods tweaking different enemies, items, or dialogue lines compose cleanly.
+The kit's resolver alone decides the load order: the root (base, sandbox, or an enabled total conversion replacing it), then enabled overlays in the player's order, moved only as far as their rules demand; a list breaking a rule, missing a requirement, or naming two packs with one ID is refused with the reason (see [MODDING.md](MODDING.md#3-load-order)). `pendulum-core` describes Pendulum's content to the kit (tables, dialogue, the open map/palette/sprite-animation families, record-key rules) and decodes what the kit composes:
+* **Overlays** change earlier packs through `patches/<path>` (sparse, field-level patches with `$add`/`$delete`; a new family member or dialogue file is added whole) and `assets/<path>` (file replacements). Edits to an unknown ID, `$add` of an existing one, `$delete` of a missing one, and two unordered overlays writing one field are refused, located to file, line and column.
+* **Saves** are kept per pack set: the kit's save plan keeps the base (with presentation-only overlays) in `saves/` and anything that changes content in `saves/mods/<ids>`.
 * **Modder DX**: `cargo run -p pendulum-schema --bin gen-schemas` regenerates `schemas/*.schema.json` directly from Rust structs so modders get instant autocomplete and validation in editors like VS Code.
 * **Map Authoring**: Keep `maps/<map_id>.json` layer arrays structurally aligned with Tiled's `.tmj` JSON format so a thin converter lets story creators author maps visually in Tiled.
 
@@ -110,7 +110,7 @@ Structured as a 3-stage pipeline in Bevy 0.20 (`wgpu` / WGSL / WESL) so every di
 
 ### Stage 2 — Display & Post-Processing Pass
 All exposed live in the in-game Settings overlay (persisted to `settings.json`):
-* **Persistence**: a missing `settings.json` means defaults (first run). A file this build can't use is never overwritten: damaged JSON (including invalid UTF-8) is atomically moved to `settings.json.damaged` (`.damaged-2`, ... if taken) before starting on defaults, and an unreadable file or one written by a newer build (higher `version`, even if its layout fails to parse) stays untouched while saving is off for the session. Startup load and save failures are logged, shown in the Settings overlay footer (and launcher on startup), and reported as session-only when switching packs. Saves follow symlinks, refuse read-only files, preserve permissions, and write a unique sibling temporary file before renaming over the target.
+* **Persistence**: a missing `settings.json` means defaults (first run). A file this build can't use is never overwritten: damaged JSON (including invalid UTF-8) is atomically moved to `settings.json.damaged` (`.damaged-2`, ... if taken) before starting on defaults, and an unreadable file or one written by a newer build (higher `format_version`, even if its layout fails to parse) stays untouched while saving is off for the session. A version 1 file is upgraded in memory (its `pack_order` becomes the `mods` list) and kept as `settings.json.v1.bak` on the first save. The file's shape (`format_version`, `mods`, `game`) and its loading, migration and saving are reborn-kit's `kit-settings`. Startup load and save failures are logged, shown in the Settings overlay footer (and launcher on startup), and reported as session-only when switching packs. Saves follow symlinks, refuse read-only files, preserve permissions, and write a unique sibling temporary file before renaming over the target.
 * **Aspect Ratio**: `4:3 Square (1:1 PAR)` | `4:3 SNES CRT (8:7 PAR)` | `Widescreen (16:9 / 16:10 / Auto-Fill)`
 * **Scaling**: `Integer Sharp` | `Sharp-Bilinear` (pixel-aware anti-shimmer for non-integer screens such as 1080p or 800p handhelds)
 * **Display Shader**: `Crisp Raw` | `CRT Subtle` | `CRT Classic` (scanlines, phosphor mask, optional curvature)

@@ -1,0 +1,344 @@
+{
+  "$defs": {
+    "any": {
+      "anyOf": [
+        {
+          "type": [
+            "null",
+            "boolean",
+            "string",
+            "integer"
+          ]
+        },
+        {
+          "items": {
+            "$ref": "#/$defs/any"
+          },
+          "type": "array"
+        },
+        {
+          "additionalProperties": {
+            "$ref": "#/$defs/any"
+          },
+          "propertyNames": {
+            "not": {
+              "pattern": "^\\$"
+            }
+          },
+          "type": "object"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "anyOf": [
+    {
+      "additionalProperties": false,
+      "patternProperties": {
+        "^[a-z0-9_][a-z0-9_.]{0,63}$": {
+          "anyOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "default_spawn": {
+                  "anyOf": [
+                    {
+                      "anyOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "maxLength": 4294967295,
+                          "type": "string"
+                        }
+                      ]
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "$unset": {
+                          "const": true
+                        }
+                      },
+                      "required": [
+                        "$unset"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                },
+                "name": {
+                  "maxLength": 4294967295,
+                  "type": "string"
+                },
+                "overworld_map": {
+                  "maxLength": 4294967295,
+                  "type": "string"
+                },
+                "sort_order": {
+                  "anyOf": [
+                    {
+                      "maximum": 2147483647,
+                      "minimum": -2147483648,
+                      "type": "integer"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "$unset": {
+                          "const": true
+                        }
+                      },
+                      "required": [
+                        "$unset"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                },
+                "unlock_flag": {
+                  "anyOf": [
+                    {
+                      "anyOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "maxLength": 4294967295,
+                          "type": "string"
+                        }
+                      ]
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "$unset": {
+                          "const": true
+                        }
+                      },
+                      "required": [
+                        "$unset"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                },
+                "year_label": {
+                  "anyOf": [
+                    {
+                      "maxLength": 4294967295,
+                      "type": "string"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "$unset": {
+                          "const": true
+                        }
+                      },
+                      "required": [
+                        "$unset"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                }
+              },
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "$replace": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "default_spawn": {
+                      "anyOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "maxLength": 4294967295,
+                          "type": "string"
+                        }
+                      ]
+                    },
+                    "name": {
+                      "maxLength": 4294967295,
+                      "type": "string"
+                    },
+                    "overworld_map": {
+                      "maxLength": 4294967295,
+                      "type": "string"
+                    },
+                    "sort_order": {
+                      "maximum": 2147483647,
+                      "minimum": -2147483648,
+                      "type": "integer"
+                    },
+                    "unlock_flag": {
+                      "anyOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "maxLength": 4294967295,
+                          "type": "string"
+                        }
+                      ]
+                    },
+                    "year_label": {
+                      "maxLength": 4294967295,
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "name",
+                    "overworld_map"
+                  ],
+                  "type": "object"
+                }
+              },
+              "required": [
+                "$replace"
+              ],
+              "type": "object"
+            }
+          ]
+        }
+      },
+      "properties": {
+        "$add": {
+          "additionalProperties": false,
+          "minProperties": 1,
+          "patternProperties": {
+            "^[a-z0-9_][a-z0-9_.]{0,63}$": {
+              "additionalProperties": false,
+              "properties": {
+                "default_spawn": {
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "maxLength": 4294967295,
+                      "type": "string"
+                    }
+                  ]
+                },
+                "name": {
+                  "maxLength": 4294967295,
+                  "type": "string"
+                },
+                "overworld_map": {
+                  "maxLength": 4294967295,
+                  "type": "string"
+                },
+                "sort_order": {
+                  "maximum": 2147483647,
+                  "minimum": -2147483648,
+                  "type": "integer"
+                },
+                "unlock_flag": {
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "maxLength": 4294967295,
+                      "type": "string"
+                    }
+                  ]
+                },
+                "year_label": {
+                  "maxLength": 4294967295,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "name",
+                "overworld_map"
+              ],
+              "type": "object"
+            }
+          },
+          "type": "object"
+        },
+        "$delete": {
+          "items": {
+            "pattern": "^[a-z0-9_][a-z0-9_.]{0,63}$",
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        }
+      },
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "$replace": {
+          "additionalProperties": false,
+          "patternProperties": {
+            "^[a-z0-9_][a-z0-9_.]{0,63}$": {
+              "additionalProperties": false,
+              "properties": {
+                "default_spawn": {
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "maxLength": 4294967295,
+                      "type": "string"
+                    }
+                  ]
+                },
+                "name": {
+                  "maxLength": 4294967295,
+                  "type": "string"
+                },
+                "overworld_map": {
+                  "maxLength": 4294967295,
+                  "type": "string"
+                },
+                "sort_order": {
+                  "maximum": 2147483647,
+                  "minimum": -2147483648,
+                  "type": "integer"
+                },
+                "unlock_flag": {
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "maxLength": 4294967295,
+                      "type": "string"
+                    }
+                  ]
+                },
+                "year_label": {
+                  "maxLength": 4294967295,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "name",
+                "overworld_map"
+              ],
+              "type": "object"
+            }
+          },
+          "type": "object"
+        }
+      },
+      "required": [
+        "$replace"
+      ],
+      "type": "object"
+    }
+  ]
+}

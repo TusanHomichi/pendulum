@@ -1,0 +1,2118 @@
+{
+  "$defs": {
+    "any": {
+      "anyOf": [
+        {
+          "type": [
+            "null",
+            "boolean",
+            "string",
+            "number"
+          ]
+        },
+        {
+          "items": {
+            "$ref": "#/$defs/any"
+          },
+          "type": "array"
+        },
+        {
+          "additionalProperties": {
+            "$ref": "#/$defs/any"
+          },
+          "propertyNames": {
+            "not": {
+              "pattern": "^\\$"
+            }
+          },
+          "type": "object"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "anyOf": [
+    {
+      "additionalProperties": false,
+      "patternProperties": {
+        "^[a-z0-9_][a-z0-9_.]{0,63}$": {
+          "anyOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "ai_script": {
+                  "anyOf": [
+                    {
+                      "anyOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "maxLength": 4294967295,
+                          "type": "string"
+                        }
+                      ]
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "$unset": {
+                          "const": true
+                        }
+                      },
+                      "required": [
+                        "$unset"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                },
+                "charm_item": {
+                  "anyOf": [
+                    {
+                      "anyOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "maxLength": 4294967295,
+                          "type": "string"
+                        }
+                      ]
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "$unset": {
+                          "const": true
+                        }
+                      },
+                      "required": [
+                        "$unset"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                },
+                "drop_item": {
+                  "anyOf": [
+                    {
+                      "anyOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "maxLength": 4294967295,
+                          "type": "string"
+                        }
+                      ]
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "$unset": {
+                          "const": true
+                        }
+                      },
+                      "required": [
+                        "$unset"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                },
+                "elemental_affinities": {
+                  "anyOf": [
+                    {
+                      "anyOf": [
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "fire": {
+                              "anyOf": [
+                                {
+                                  "enum": [
+                                    "absorb",
+                                    "immune",
+                                    "normal",
+                                    "resist",
+                                    "weak"
+                                  ]
+                                },
+                                {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "$unset": {
+                                      "const": true
+                                    }
+                                  },
+                                  "required": [
+                                    "$unset"
+                                  ],
+                                  "type": "object"
+                                }
+                              ]
+                            },
+                            "lightning": {
+                              "anyOf": [
+                                {
+                                  "enum": [
+                                    "absorb",
+                                    "immune",
+                                    "normal",
+                                    "resist",
+                                    "weak"
+                                  ]
+                                },
+                                {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "$unset": {
+                                      "const": true
+                                    }
+                                  },
+                                  "required": [
+                                    "$unset"
+                                  ],
+                                  "type": "object"
+                                }
+                              ]
+                            },
+                            "physical": {
+                              "anyOf": [
+                                {
+                                  "enum": [
+                                    "absorb",
+                                    "immune",
+                                    "normal",
+                                    "resist",
+                                    "weak"
+                                  ]
+                                },
+                                {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "$unset": {
+                                      "const": true
+                                    }
+                                  },
+                                  "required": [
+                                    "$unset"
+                                  ],
+                                  "type": "object"
+                                }
+                              ]
+                            },
+                            "shadow": {
+                              "anyOf": [
+                                {
+                                  "enum": [
+                                    "absorb",
+                                    "immune",
+                                    "normal",
+                                    "resist",
+                                    "weak"
+                                  ]
+                                },
+                                {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "$unset": {
+                                      "const": true
+                                    }
+                                  },
+                                  "required": [
+                                    "$unset"
+                                  ],
+                                  "type": "object"
+                                }
+                              ]
+                            },
+                            "water": {
+                              "anyOf": [
+                                {
+                                  "enum": [
+                                    "absorb",
+                                    "immune",
+                                    "normal",
+                                    "resist",
+                                    "weak"
+                                  ]
+                                },
+                                {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "$unset": {
+                                      "const": true
+                                    }
+                                  },
+                                  "required": [
+                                    "$unset"
+                                  ],
+                                  "type": "object"
+                                }
+                              ]
+                            }
+                          },
+                          "type": "object"
+                        },
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "$replace": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "fire": {
+                                  "enum": [
+                                    "absorb",
+                                    "immune",
+                                    "normal",
+                                    "resist",
+                                    "weak"
+                                  ]
+                                },
+                                "lightning": {
+                                  "enum": [
+                                    "absorb",
+                                    "immune",
+                                    "normal",
+                                    "resist",
+                                    "weak"
+                                  ]
+                                },
+                                "physical": {
+                                  "enum": [
+                                    "absorb",
+                                    "immune",
+                                    "normal",
+                                    "resist",
+                                    "weak"
+                                  ]
+                                },
+                                "shadow": {
+                                  "enum": [
+                                    "absorb",
+                                    "immune",
+                                    "normal",
+                                    "resist",
+                                    "weak"
+                                  ]
+                                },
+                                "water": {
+                                  "enum": [
+                                    "absorb",
+                                    "immune",
+                                    "normal",
+                                    "resist",
+                                    "weak"
+                                  ]
+                                }
+                              },
+                              "type": "object"
+                            }
+                          },
+                          "required": [
+                            "$replace"
+                          ],
+                          "type": "object"
+                        }
+                      ]
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "$unset": {
+                          "const": true
+                        }
+                      },
+                      "required": [
+                        "$unset"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                },
+                "evade": {
+                  "anyOf": [
+                    {
+                      "maximum": 65535,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "$unset": {
+                          "const": true
+                        }
+                      },
+                      "required": [
+                        "$unset"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                },
+                "exp": {
+                  "maximum": 4294967295,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "gold": {
+                  "maximum": 4294967295,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "hit": {
+                  "anyOf": [
+                    {
+                      "maximum": 65535,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "$unset": {
+                          "const": true
+                        }
+                      },
+                      "required": [
+                        "$unset"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                },
+                "level": {
+                  "anyOf": [
+                    {
+                      "maximum": 255,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "$unset": {
+                          "const": true
+                        }
+                      },
+                      "required": [
+                        "$unset"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                },
+                "multipart_group": {
+                  "anyOf": [
+                    {
+                      "anyOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "maxLength": 4294967295,
+                          "type": "string"
+                        }
+                      ]
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "$unset": {
+                          "const": true
+                        }
+                      },
+                      "required": [
+                        "$unset"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                },
+                "multipart_role": {
+                  "anyOf": [
+                    {
+                      "enum": [
+                        "core",
+                        "part",
+                        "standard"
+                      ]
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "$unset": {
+                          "const": true
+                        }
+                      },
+                      "required": [
+                        "$unset"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                },
+                "name": {
+                  "maxLength": 4294967295,
+                  "type": "string"
+                },
+                "phase_transitions": {
+                  "anyOf": [
+                    {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "banner": {
+                            "maxLength": 4294967295,
+                            "type": "string"
+                          },
+                          "clear_statuses": {
+                            "type": "boolean"
+                          },
+                          "hdma_effect": {
+                            "anyOf": [
+                              {
+                                "type": "null"
+                              },
+                              {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "bottom_tint": {
+                                    "items": {
+                                      "maximum": 255,
+                                      "minimum": 0,
+                                      "type": "integer"
+                                    },
+                                    "maxItems": 4,
+                                    "type": "array"
+                                  },
+                                  "preset": {
+                                    "enum": [
+                                      "heat_wave",
+                                      "none",
+                                      "spotlight_window",
+                                      "vertical_gradient",
+                                      "water_shimmer"
+                                    ]
+                                  },
+                                  "tint_strength": {
+                                    "maximum": 3.4028234663852886e+38,
+                                    "minimum": -3.4028234663852886e+38,
+                                    "type": "number"
+                                  },
+                                  "top_tint": {
+                                    "items": {
+                                      "maximum": 255,
+                                      "minimum": 0,
+                                      "type": "integer"
+                                    },
+                                    "maxItems": 4,
+                                    "type": "array"
+                                  },
+                                  "wave_amplitude_px": {
+                                    "maximum": 3.4028234663852886e+38,
+                                    "minimum": -3.4028234663852886e+38,
+                                    "type": "number"
+                                  },
+                                  "wave_frequency": {
+                                    "maximum": 3.4028234663852886e+38,
+                                    "minimum": -3.4028234663852886e+38,
+                                    "type": "number"
+                                  },
+                                  "wave_speed": {
+                                    "maximum": 3.4028234663852886e+38,
+                                    "minimum": -3.4028234663852886e+38,
+                                    "type": "number"
+                                  },
+                                  "window_radius": {
+                                    "maximum": 3.4028234663852886e+38,
+                                    "minimum": -3.4028234663852886e+38,
+                                    "type": "number"
+                                  },
+                                  "window_softness": {
+                                    "maximum": 3.4028234663852886e+38,
+                                    "minimum": -3.4028234663852886e+38,
+                                    "type": "number"
+                                  }
+                                },
+                                "type": "object"
+                              }
+                            ]
+                          },
+                          "heal_to_full": {
+                            "type": "boolean"
+                          },
+                          "music": {
+                            "anyOf": [
+                              {
+                                "type": "null"
+                              },
+                              {
+                                "maxLength": 4294967295,
+                                "type": "string"
+                              }
+                            ]
+                          },
+                          "next_enemy_id": {
+                            "maxLength": 4294967295,
+                            "type": "string"
+                          },
+                          "shake_intensity_px": {
+                            "maximum": 255,
+                            "minimum": 0,
+                            "type": "integer"
+                          },
+                          "spawn_enemies": {
+                            "items": {
+                              "maxLength": 4294967295,
+                              "type": "string"
+                            },
+                            "maxItems": 4294967295,
+                            "type": "array"
+                          },
+                          "trigger": {
+                            "anyOf": [
+                              {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "kind": {
+                                    "const": "after_turns"
+                                  },
+                                  "turns": {
+                                    "maximum": 65535,
+                                    "minimum": 0,
+                                    "type": "integer"
+                                  }
+                                },
+                                "required": [
+                                  "kind",
+                                  "turns"
+                                ],
+                                "type": "object"
+                              },
+                              {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "kind": {
+                                    "const": "hp_at_or_below_pct"
+                                  },
+                                  "pct": {
+                                    "maximum": 255,
+                                    "minimum": 0,
+                                    "type": "integer"
+                                  }
+                                },
+                                "required": [
+                                  "kind",
+                                  "pct"
+                                ],
+                                "type": "object"
+                              },
+                              {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "kind": {
+                                    "const": "multipart_parts_dead"
+                                  }
+                                },
+                                "required": [
+                                  "kind"
+                                ],
+                                "type": "object"
+                              },
+                              {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "kind": {
+                                    "const": "on_defeat"
+                                  }
+                                },
+                                "required": [
+                                  "kind"
+                                ],
+                                "type": "object"
+                              }
+                            ]
+                          }
+                        },
+                        "required": [
+                          "banner",
+                          "next_enemy_id",
+                          "trigger"
+                        ],
+                        "type": "object"
+                      },
+                      "maxItems": 4294967295,
+                      "type": "array"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "$unset": {
+                          "const": true
+                        }
+                      },
+                      "required": [
+                        "$unset"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                },
+                "protected_while_parts_alive": {
+                  "anyOf": [
+                    {
+                      "type": "boolean"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "$unset": {
+                          "const": true
+                        }
+                      },
+                      "required": [
+                        "$unset"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                },
+                "sprite": {
+                  "maxLength": 4294967295,
+                  "type": "string"
+                },
+                "stats": {
+                  "anyOf": [
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "defense": {
+                          "maximum": 65535,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "hp": {
+                          "maximum": 4294967295,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "magic": {
+                          "maximum": 65535,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "magic_defense": {
+                          "maximum": 65535,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "mp": {
+                          "maximum": 65535,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "power": {
+                          "maximum": 65535,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "speed": {
+                          "maximum": 65535,
+                          "minimum": 0,
+                          "type": "integer"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "$replace": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "defense": {
+                              "maximum": 65535,
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "hp": {
+                              "maximum": 4294967295,
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "magic": {
+                              "maximum": 65535,
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "magic_defense": {
+                              "maximum": 65535,
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "mp": {
+                              "maximum": 65535,
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "power": {
+                              "maximum": 65535,
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "speed": {
+                              "maximum": 65535,
+                              "minimum": 0,
+                              "type": "integer"
+                            }
+                          },
+                          "required": [
+                            "defense",
+                            "hp",
+                            "magic",
+                            "magic_defense",
+                            "mp",
+                            "power",
+                            "speed"
+                          ],
+                          "type": "object"
+                        }
+                      },
+                      "required": [
+                        "$replace"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                },
+                "status_immunities": {
+                  "anyOf": [
+                    {
+                      "items": {
+                        "enum": [
+                          "barrier",
+                          "blind",
+                          "chaos",
+                          "haste",
+                          "lock",
+                          "poison",
+                          "protect",
+                          "sleep",
+                          "slow",
+                          "stop"
+                        ]
+                      },
+                      "maxItems": 4294967295,
+                      "type": "array"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "$unset": {
+                          "const": true
+                        }
+                      },
+                      "required": [
+                        "$unset"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                },
+                "tech_points": {
+                  "maximum": 65535,
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "$replace": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "ai_script": {
+                      "anyOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "maxLength": 4294967295,
+                          "type": "string"
+                        }
+                      ]
+                    },
+                    "charm_item": {
+                      "anyOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "maxLength": 4294967295,
+                          "type": "string"
+                        }
+                      ]
+                    },
+                    "drop_item": {
+                      "anyOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "maxLength": 4294967295,
+                          "type": "string"
+                        }
+                      ]
+                    },
+                    "elemental_affinities": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "fire": {
+                          "enum": [
+                            "absorb",
+                            "immune",
+                            "normal",
+                            "resist",
+                            "weak"
+                          ]
+                        },
+                        "lightning": {
+                          "enum": [
+                            "absorb",
+                            "immune",
+                            "normal",
+                            "resist",
+                            "weak"
+                          ]
+                        },
+                        "physical": {
+                          "enum": [
+                            "absorb",
+                            "immune",
+                            "normal",
+                            "resist",
+                            "weak"
+                          ]
+                        },
+                        "shadow": {
+                          "enum": [
+                            "absorb",
+                            "immune",
+                            "normal",
+                            "resist",
+                            "weak"
+                          ]
+                        },
+                        "water": {
+                          "enum": [
+                            "absorb",
+                            "immune",
+                            "normal",
+                            "resist",
+                            "weak"
+                          ]
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "evade": {
+                      "maximum": 65535,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "exp": {
+                      "maximum": 4294967295,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "gold": {
+                      "maximum": 4294967295,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "hit": {
+                      "maximum": 65535,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "level": {
+                      "maximum": 255,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "multipart_group": {
+                      "anyOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "maxLength": 4294967295,
+                          "type": "string"
+                        }
+                      ]
+                    },
+                    "multipart_role": {
+                      "enum": [
+                        "core",
+                        "part",
+                        "standard"
+                      ]
+                    },
+                    "name": {
+                      "maxLength": 4294967295,
+                      "type": "string"
+                    },
+                    "phase_transitions": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "banner": {
+                            "maxLength": 4294967295,
+                            "type": "string"
+                          },
+                          "clear_statuses": {
+                            "type": "boolean"
+                          },
+                          "hdma_effect": {
+                            "anyOf": [
+                              {
+                                "type": "null"
+                              },
+                              {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "bottom_tint": {
+                                    "items": {
+                                      "maximum": 255,
+                                      "minimum": 0,
+                                      "type": "integer"
+                                    },
+                                    "maxItems": 4,
+                                    "type": "array"
+                                  },
+                                  "preset": {
+                                    "enum": [
+                                      "heat_wave",
+                                      "none",
+                                      "spotlight_window",
+                                      "vertical_gradient",
+                                      "water_shimmer"
+                                    ]
+                                  },
+                                  "tint_strength": {
+                                    "maximum": 3.4028234663852886e+38,
+                                    "minimum": -3.4028234663852886e+38,
+                                    "type": "number"
+                                  },
+                                  "top_tint": {
+                                    "items": {
+                                      "maximum": 255,
+                                      "minimum": 0,
+                                      "type": "integer"
+                                    },
+                                    "maxItems": 4,
+                                    "type": "array"
+                                  },
+                                  "wave_amplitude_px": {
+                                    "maximum": 3.4028234663852886e+38,
+                                    "minimum": -3.4028234663852886e+38,
+                                    "type": "number"
+                                  },
+                                  "wave_frequency": {
+                                    "maximum": 3.4028234663852886e+38,
+                                    "minimum": -3.4028234663852886e+38,
+                                    "type": "number"
+                                  },
+                                  "wave_speed": {
+                                    "maximum": 3.4028234663852886e+38,
+                                    "minimum": -3.4028234663852886e+38,
+                                    "type": "number"
+                                  },
+                                  "window_radius": {
+                                    "maximum": 3.4028234663852886e+38,
+                                    "minimum": -3.4028234663852886e+38,
+                                    "type": "number"
+                                  },
+                                  "window_softness": {
+                                    "maximum": 3.4028234663852886e+38,
+                                    "minimum": -3.4028234663852886e+38,
+                                    "type": "number"
+                                  }
+                                },
+                                "type": "object"
+                              }
+                            ]
+                          },
+                          "heal_to_full": {
+                            "type": "boolean"
+                          },
+                          "music": {
+                            "anyOf": [
+                              {
+                                "type": "null"
+                              },
+                              {
+                                "maxLength": 4294967295,
+                                "type": "string"
+                              }
+                            ]
+                          },
+                          "next_enemy_id": {
+                            "maxLength": 4294967295,
+                            "type": "string"
+                          },
+                          "shake_intensity_px": {
+                            "maximum": 255,
+                            "minimum": 0,
+                            "type": "integer"
+                          },
+                          "spawn_enemies": {
+                            "items": {
+                              "maxLength": 4294967295,
+                              "type": "string"
+                            },
+                            "maxItems": 4294967295,
+                            "type": "array"
+                          },
+                          "trigger": {
+                            "anyOf": [
+                              {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "kind": {
+                                    "const": "after_turns"
+                                  },
+                                  "turns": {
+                                    "maximum": 65535,
+                                    "minimum": 0,
+                                    "type": "integer"
+                                  }
+                                },
+                                "required": [
+                                  "kind",
+                                  "turns"
+                                ],
+                                "type": "object"
+                              },
+                              {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "kind": {
+                                    "const": "hp_at_or_below_pct"
+                                  },
+                                  "pct": {
+                                    "maximum": 255,
+                                    "minimum": 0,
+                                    "type": "integer"
+                                  }
+                                },
+                                "required": [
+                                  "kind",
+                                  "pct"
+                                ],
+                                "type": "object"
+                              },
+                              {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "kind": {
+                                    "const": "multipart_parts_dead"
+                                  }
+                                },
+                                "required": [
+                                  "kind"
+                                ],
+                                "type": "object"
+                              },
+                              {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "kind": {
+                                    "const": "on_defeat"
+                                  }
+                                },
+                                "required": [
+                                  "kind"
+                                ],
+                                "type": "object"
+                              }
+                            ]
+                          }
+                        },
+                        "required": [
+                          "banner",
+                          "next_enemy_id",
+                          "trigger"
+                        ],
+                        "type": "object"
+                      },
+                      "maxItems": 4294967295,
+                      "type": "array"
+                    },
+                    "protected_while_parts_alive": {
+                      "type": "boolean"
+                    },
+                    "sprite": {
+                      "maxLength": 4294967295,
+                      "type": "string"
+                    },
+                    "stats": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "defense": {
+                          "maximum": 65535,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "hp": {
+                          "maximum": 4294967295,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "magic": {
+                          "maximum": 65535,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "magic_defense": {
+                          "maximum": 65535,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "mp": {
+                          "maximum": 65535,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "power": {
+                          "maximum": 65535,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "speed": {
+                          "maximum": 65535,
+                          "minimum": 0,
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "defense",
+                        "hp",
+                        "magic",
+                        "magic_defense",
+                        "mp",
+                        "power",
+                        "speed"
+                      ],
+                      "type": "object"
+                    },
+                    "status_immunities": {
+                      "items": {
+                        "enum": [
+                          "barrier",
+                          "blind",
+                          "chaos",
+                          "haste",
+                          "lock",
+                          "poison",
+                          "protect",
+                          "sleep",
+                          "slow",
+                          "stop"
+                        ]
+                      },
+                      "maxItems": 4294967295,
+                      "type": "array"
+                    },
+                    "tech_points": {
+                      "maximum": 65535,
+                      "minimum": 0,
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "exp",
+                    "gold",
+                    "name",
+                    "sprite",
+                    "stats",
+                    "tech_points"
+                  ],
+                  "type": "object"
+                }
+              },
+              "required": [
+                "$replace"
+              ],
+              "type": "object"
+            }
+          ]
+        }
+      },
+      "properties": {
+        "$add": {
+          "additionalProperties": false,
+          "minProperties": 1,
+          "patternProperties": {
+            "^[a-z0-9_][a-z0-9_.]{0,63}$": {
+              "additionalProperties": false,
+              "properties": {
+                "ai_script": {
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "maxLength": 4294967295,
+                      "type": "string"
+                    }
+                  ]
+                },
+                "charm_item": {
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "maxLength": 4294967295,
+                      "type": "string"
+                    }
+                  ]
+                },
+                "drop_item": {
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "maxLength": 4294967295,
+                      "type": "string"
+                    }
+                  ]
+                },
+                "elemental_affinities": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "fire": {
+                      "enum": [
+                        "absorb",
+                        "immune",
+                        "normal",
+                        "resist",
+                        "weak"
+                      ]
+                    },
+                    "lightning": {
+                      "enum": [
+                        "absorb",
+                        "immune",
+                        "normal",
+                        "resist",
+                        "weak"
+                      ]
+                    },
+                    "physical": {
+                      "enum": [
+                        "absorb",
+                        "immune",
+                        "normal",
+                        "resist",
+                        "weak"
+                      ]
+                    },
+                    "shadow": {
+                      "enum": [
+                        "absorb",
+                        "immune",
+                        "normal",
+                        "resist",
+                        "weak"
+                      ]
+                    },
+                    "water": {
+                      "enum": [
+                        "absorb",
+                        "immune",
+                        "normal",
+                        "resist",
+                        "weak"
+                      ]
+                    }
+                  },
+                  "type": "object"
+                },
+                "evade": {
+                  "maximum": 65535,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "exp": {
+                  "maximum": 4294967295,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "gold": {
+                  "maximum": 4294967295,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "hit": {
+                  "maximum": 65535,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "level": {
+                  "maximum": 255,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "multipart_group": {
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "maxLength": 4294967295,
+                      "type": "string"
+                    }
+                  ]
+                },
+                "multipart_role": {
+                  "enum": [
+                    "core",
+                    "part",
+                    "standard"
+                  ]
+                },
+                "name": {
+                  "maxLength": 4294967295,
+                  "type": "string"
+                },
+                "phase_transitions": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "banner": {
+                        "maxLength": 4294967295,
+                        "type": "string"
+                      },
+                      "clear_statuses": {
+                        "type": "boolean"
+                      },
+                      "hdma_effect": {
+                        "anyOf": [
+                          {
+                            "type": "null"
+                          },
+                          {
+                            "additionalProperties": false,
+                            "properties": {
+                              "bottom_tint": {
+                                "items": {
+                                  "maximum": 255,
+                                  "minimum": 0,
+                                  "type": "integer"
+                                },
+                                "maxItems": 4,
+                                "type": "array"
+                              },
+                              "preset": {
+                                "enum": [
+                                  "heat_wave",
+                                  "none",
+                                  "spotlight_window",
+                                  "vertical_gradient",
+                                  "water_shimmer"
+                                ]
+                              },
+                              "tint_strength": {
+                                "maximum": 3.4028234663852886e+38,
+                                "minimum": -3.4028234663852886e+38,
+                                "type": "number"
+                              },
+                              "top_tint": {
+                                "items": {
+                                  "maximum": 255,
+                                  "minimum": 0,
+                                  "type": "integer"
+                                },
+                                "maxItems": 4,
+                                "type": "array"
+                              },
+                              "wave_amplitude_px": {
+                                "maximum": 3.4028234663852886e+38,
+                                "minimum": -3.4028234663852886e+38,
+                                "type": "number"
+                              },
+                              "wave_frequency": {
+                                "maximum": 3.4028234663852886e+38,
+                                "minimum": -3.4028234663852886e+38,
+                                "type": "number"
+                              },
+                              "wave_speed": {
+                                "maximum": 3.4028234663852886e+38,
+                                "minimum": -3.4028234663852886e+38,
+                                "type": "number"
+                              },
+                              "window_radius": {
+                                "maximum": 3.4028234663852886e+38,
+                                "minimum": -3.4028234663852886e+38,
+                                "type": "number"
+                              },
+                              "window_softness": {
+                                "maximum": 3.4028234663852886e+38,
+                                "minimum": -3.4028234663852886e+38,
+                                "type": "number"
+                              }
+                            },
+                            "type": "object"
+                          }
+                        ]
+                      },
+                      "heal_to_full": {
+                        "type": "boolean"
+                      },
+                      "music": {
+                        "anyOf": [
+                          {
+                            "type": "null"
+                          },
+                          {
+                            "maxLength": 4294967295,
+                            "type": "string"
+                          }
+                        ]
+                      },
+                      "next_enemy_id": {
+                        "maxLength": 4294967295,
+                        "type": "string"
+                      },
+                      "shake_intensity_px": {
+                        "maximum": 255,
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "spawn_enemies": {
+                        "items": {
+                          "maxLength": 4294967295,
+                          "type": "string"
+                        },
+                        "maxItems": 4294967295,
+                        "type": "array"
+                      },
+                      "trigger": {
+                        "anyOf": [
+                          {
+                            "additionalProperties": false,
+                            "properties": {
+                              "kind": {
+                                "const": "after_turns"
+                              },
+                              "turns": {
+                                "maximum": 65535,
+                                "minimum": 0,
+                                "type": "integer"
+                              }
+                            },
+                            "required": [
+                              "kind",
+                              "turns"
+                            ],
+                            "type": "object"
+                          },
+                          {
+                            "additionalProperties": false,
+                            "properties": {
+                              "kind": {
+                                "const": "hp_at_or_below_pct"
+                              },
+                              "pct": {
+                                "maximum": 255,
+                                "minimum": 0,
+                                "type": "integer"
+                              }
+                            },
+                            "required": [
+                              "kind",
+                              "pct"
+                            ],
+                            "type": "object"
+                          },
+                          {
+                            "additionalProperties": false,
+                            "properties": {
+                              "kind": {
+                                "const": "multipart_parts_dead"
+                              }
+                            },
+                            "required": [
+                              "kind"
+                            ],
+                            "type": "object"
+                          },
+                          {
+                            "additionalProperties": false,
+                            "properties": {
+                              "kind": {
+                                "const": "on_defeat"
+                              }
+                            },
+                            "required": [
+                              "kind"
+                            ],
+                            "type": "object"
+                          }
+                        ]
+                      }
+                    },
+                    "required": [
+                      "banner",
+                      "next_enemy_id",
+                      "trigger"
+                    ],
+                    "type": "object"
+                  },
+                  "maxItems": 4294967295,
+                  "type": "array"
+                },
+                "protected_while_parts_alive": {
+                  "type": "boolean"
+                },
+                "sprite": {
+                  "maxLength": 4294967295,
+                  "type": "string"
+                },
+                "stats": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "defense": {
+                      "maximum": 65535,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "hp": {
+                      "maximum": 4294967295,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "magic": {
+                      "maximum": 65535,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "magic_defense": {
+                      "maximum": 65535,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "mp": {
+                      "maximum": 65535,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "power": {
+                      "maximum": 65535,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "speed": {
+                      "maximum": 65535,
+                      "minimum": 0,
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "defense",
+                    "hp",
+                    "magic",
+                    "magic_defense",
+                    "mp",
+                    "power",
+                    "speed"
+                  ],
+                  "type": "object"
+                },
+                "status_immunities": {
+                  "items": {
+                    "enum": [
+                      "barrier",
+                      "blind",
+                      "chaos",
+                      "haste",
+                      "lock",
+                      "poison",
+                      "protect",
+                      "sleep",
+                      "slow",
+                      "stop"
+                    ]
+                  },
+                  "maxItems": 4294967295,
+                  "type": "array"
+                },
+                "tech_points": {
+                  "maximum": 65535,
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "exp",
+                "gold",
+                "name",
+                "sprite",
+                "stats",
+                "tech_points"
+              ],
+              "type": "object"
+            }
+          },
+          "type": "object"
+        },
+        "$delete": {
+          "items": {
+            "pattern": "^[a-z0-9_][a-z0-9_.]{0,63}$",
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        }
+      },
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "$replace": {
+          "additionalProperties": false,
+          "patternProperties": {
+            "^[a-z0-9_][a-z0-9_.]{0,63}$": {
+              "additionalProperties": false,
+              "properties": {
+                "ai_script": {
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "maxLength": 4294967295,
+                      "type": "string"
+                    }
+                  ]
+                },
+                "charm_item": {
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "maxLength": 4294967295,
+                      "type": "string"
+                    }
+                  ]
+                },
+                "drop_item": {
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "maxLength": 4294967295,
+                      "type": "string"
+                    }
+                  ]
+                },
+                "elemental_affinities": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "fire": {
+                      "enum": [
+                        "absorb",
+                        "immune",
+                        "normal",
+                        "resist",
+                        "weak"
+                      ]
+                    },
+                    "lightning": {
+                      "enum": [
+                        "absorb",
+                        "immune",
+                        "normal",
+                        "resist",
+                        "weak"
+                      ]
+                    },
+                    "physical": {
+                      "enum": [
+                        "absorb",
+                        "immune",
+                        "normal",
+                        "resist",
+                        "weak"
+                      ]
+                    },
+                    "shadow": {
+                      "enum": [
+                        "absorb",
+                        "immune",
+                        "normal",
+                        "resist",
+                        "weak"
+                      ]
+                    },
+                    "water": {
+                      "enum": [
+                        "absorb",
+                        "immune",
+                        "normal",
+                        "resist",
+                        "weak"
+                      ]
+                    }
+                  },
+                  "type": "object"
+                },
+                "evade": {
+                  "maximum": 65535,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "exp": {
+                  "maximum": 4294967295,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "gold": {
+                  "maximum": 4294967295,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "hit": {
+                  "maximum": 65535,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "level": {
+                  "maximum": 255,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "multipart_group": {
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "maxLength": 4294967295,
+                      "type": "string"
+                    }
+                  ]
+                },
+                "multipart_role": {
+                  "enum": [
+                    "core",
+                    "part",
+                    "standard"
+                  ]
+                },
+                "name": {
+                  "maxLength": 4294967295,
+                  "type": "string"
+                },
+                "phase_transitions": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "banner": {
+                        "maxLength": 4294967295,
+                        "type": "string"
+                      },
+                      "clear_statuses": {
+                        "type": "boolean"
+                      },
+                      "hdma_effect": {
+                        "anyOf": [
+                          {
+                            "type": "null"
+                          },
+                          {
+                            "additionalProperties": false,
+                            "properties": {
+                              "bottom_tint": {
+                                "items": {
+                                  "maximum": 255,
+                                  "minimum": 0,
+                                  "type": "integer"
+                                },
+                                "maxItems": 4,
+                                "type": "array"
+                              },
+                              "preset": {
+                                "enum": [
+                                  "heat_wave",
+                                  "none",
+                                  "spotlight_window",
+                                  "vertical_gradient",
+                                  "water_shimmer"
+                                ]
+                              },
+                              "tint_strength": {
+                                "maximum": 3.4028234663852886e+38,
+                                "minimum": -3.4028234663852886e+38,
+                                "type": "number"
+                              },
+                              "top_tint": {
+                                "items": {
+                                  "maximum": 255,
+                                  "minimum": 0,
+                                  "type": "integer"
+                                },
+                                "maxItems": 4,
+                                "type": "array"
+                              },
+                              "wave_amplitude_px": {
+                                "maximum": 3.4028234663852886e+38,
+                                "minimum": -3.4028234663852886e+38,
+                                "type": "number"
+                              },
+                              "wave_frequency": {
+                                "maximum": 3.4028234663852886e+38,
+                                "minimum": -3.4028234663852886e+38,
+                                "type": "number"
+                              },
+                              "wave_speed": {
+                                "maximum": 3.4028234663852886e+38,
+                                "minimum": -3.4028234663852886e+38,
+                                "type": "number"
+                              },
+                              "window_radius": {
+                                "maximum": 3.4028234663852886e+38,
+                                "minimum": -3.4028234663852886e+38,
+                                "type": "number"
+                              },
+                              "window_softness": {
+                                "maximum": 3.4028234663852886e+38,
+                                "minimum": -3.4028234663852886e+38,
+                                "type": "number"
+                              }
+                            },
+                            "type": "object"
+                          }
+                        ]
+                      },
+                      "heal_to_full": {
+                        "type": "boolean"
+                      },
+                      "music": {
+                        "anyOf": [
+                          {
+                            "type": "null"
+                          },
+                          {
+                            "maxLength": 4294967295,
+                            "type": "string"
+                          }
+                        ]
+                      },
+                      "next_enemy_id": {
+                        "maxLength": 4294967295,
+                        "type": "string"
+                      },
+                      "shake_intensity_px": {
+                        "maximum": 255,
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "spawn_enemies": {
+                        "items": {
+                          "maxLength": 4294967295,
+                          "type": "string"
+                        },
+                        "maxItems": 4294967295,
+                        "type": "array"
+                      },
+                      "trigger": {
+                        "anyOf": [
+                          {
+                            "additionalProperties": false,
+                            "properties": {
+                              "kind": {
+                                "const": "after_turns"
+                              },
+                              "turns": {
+                                "maximum": 65535,
+                                "minimum": 0,
+                                "type": "integer"
+                              }
+                            },
+                            "required": [
+                              "kind",
+                              "turns"
+                            ],
+                            "type": "object"
+                          },
+                          {
+                            "additionalProperties": false,
+                            "properties": {
+                              "kind": {
+                                "const": "hp_at_or_below_pct"
+                              },
+                              "pct": {
+                                "maximum": 255,
+                                "minimum": 0,
+                                "type": "integer"
+                              }
+                            },
+                            "required": [
+                              "kind",
+                              "pct"
+                            ],
+                            "type": "object"
+                          },
+                          {
+                            "additionalProperties": false,
+                            "properties": {
+                              "kind": {
+                                "const": "multipart_parts_dead"
+                              }
+                            },
+                            "required": [
+                              "kind"
+                            ],
+                            "type": "object"
+                          },
+                          {
+                            "additionalProperties": false,
+                            "properties": {
+                              "kind": {
+                                "const": "on_defeat"
+                              }
+                            },
+                            "required": [
+                              "kind"
+                            ],
+                            "type": "object"
+                          }
+                        ]
+                      }
+                    },
+                    "required": [
+                      "banner",
+                      "next_enemy_id",
+                      "trigger"
+                    ],
+                    "type": "object"
+                  },
+                  "maxItems": 4294967295,
+                  "type": "array"
+                },
+                "protected_while_parts_alive": {
+                  "type": "boolean"
+                },
+                "sprite": {
+                  "maxLength": 4294967295,
+                  "type": "string"
+                },
+                "stats": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "defense": {
+                      "maximum": 65535,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "hp": {
+                      "maximum": 4294967295,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "magic": {
+                      "maximum": 65535,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "magic_defense": {
+                      "maximum": 65535,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "mp": {
+                      "maximum": 65535,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "power": {
+                      "maximum": 65535,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "speed": {
+                      "maximum": 65535,
+                      "minimum": 0,
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "defense",
+                    "hp",
+                    "magic",
+                    "magic_defense",
+                    "mp",
+                    "power",
+                    "speed"
+                  ],
+                  "type": "object"
+                },
+                "status_immunities": {
+                  "items": {
+                    "enum": [
+                      "barrier",
+                      "blind",
+                      "chaos",
+                      "haste",
+                      "lock",
+                      "poison",
+                      "protect",
+                      "sleep",
+                      "slow",
+                      "stop"
+                    ]
+                  },
+                  "maxItems": 4294967295,
+                  "type": "array"
+                },
+                "tech_points": {
+                  "maximum": 65535,
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "exp",
+                "gold",
+                "name",
+                "sprite",
+                "stats",
+                "tech_points"
+              ],
+              "type": "object"
+            }
+          },
+          "type": "object"
+        }
+      },
+      "required": [
+        "$replace"
+      ],
+      "type": "object"
+    }
+  ]
+}

@@ -67,7 +67,7 @@ const DRIVER_HOOK_ARAM: usize = 0x0299;
 const DRIVER_HOOK_EXPECTED: [u8; 3] = [0x3F, 0x96, 0x0B];
 const TRAMPOLINE_ARAM: usize = 0xFF80;
 
-/// Extracted self-contained `.spc` music snapshot ready to write to `assets/audio/music/`.
+/// Extracted self-contained `.spc` music snapshot ready to write to `audio/music/`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExtractedSpcTrack {
     pub id: String,
@@ -105,7 +105,7 @@ pub struct SfxBanksManifest {
     pub samples: Vec<SfxSampleEntry>,
 }
 
-/// Extracted SFX binary blobs and JSON manifest for `assets/audio/sfx/`.
+/// Extracted SFX binary blobs and JSON manifest for `audio/sfx/`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExtractedSfxData {
     pub driver_spc: Vec<u8>,

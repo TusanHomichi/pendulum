@@ -8,6 +8,8 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+kit-diag.workspace = true
+kit-pack.workspace = true
 pendulum-schema.workspace = true
 serde.workspace = true
 serde_json.workspace = true

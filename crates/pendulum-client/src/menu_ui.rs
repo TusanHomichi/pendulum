@@ -430,7 +430,10 @@ mod tests {
         save.gold = 100;
         sim.restore_save(&save).unwrap();
 
-        let settings = SettingsState::load_or_default(temp_root.join("settings.json"));
+        let settings = SettingsState::open(
+            temp_root.join("settings.json"),
+            &kit_settings::MigrationContext::default(),
+        );
         let menu = FieldMenuState::new(temp_root.join("saves"));
 
         let mut app = App::new();

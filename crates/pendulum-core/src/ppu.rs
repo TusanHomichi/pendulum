@@ -1212,7 +1212,7 @@ mod tests {
 
         let anim = SpriteAnimDef {
             id: "pc_0".to_string(),
-            sheet: "assets/sprites/pc_0.png".to_string(),
+            sheet: "sprites/pc_0.png".to_string(),
             palette: Some("spr_000".to_string()),
             hitbox: None,
             clips,

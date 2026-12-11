@@ -5,29 +5,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::map::HdmaEffectConfig;
 
-/// A table of string-keyed records supporting record-level mod merging and
-/// tombstone deletion (`"_delete": true`).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(transparent)]
-pub struct RecordTable<T>(pub BTreeMap<String, RecordEntry<T>>);
-
-impl<T> Default for RecordTable<T> {
-    fn default() -> Self {
-        Self(BTreeMap::new())
-    }
-}
-
-/// Either a full record definition or a tombstone removing a record from earlier packs.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(untagged)]
-pub enum RecordEntry<T> {
-    Delete {
-        #[serde(rename = "_delete")]
-        delete: bool,
-    },
-    Value(T),
-}
-
 /// Base attributes for a playable character or enemy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct CharacterStats {
@@ -590,7 +567,7 @@ pub struct DialogueEntry {
 }
 
 /// Keyed dialogue table supporting record-level mod merging (`data/dialogue/*.json`).
-pub type DialogueTable = RecordTable<DialogueEntry>;
+pub type DialogueTable = BTreeMap<String, DialogueEntry>;
 
 /// Shop inventory definition (`data/shops.json`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

@@ -10,6 +10,7 @@ use pendulum_core::validate_packs;
 use pendulum_schema::MapDef;
 
 use crate::launcher::{LauncherInputSet, LauncherState};
+use crate::menu_state::FieldMenuState;
 use crate::mod_manager::{ModManagerState, summarize_report_failure};
 use crate::mod_manager_ui::ModManagerInputSet;
 use crate::settings_store::SettingsState;
@@ -170,9 +171,14 @@ impl DevHotReloadState {
     }
 
     /// Validates, remounts, and hot-swaps the active packs while keeping gameplay crash-proof.
-    pub fn trigger_reload(&mut self, sim_res: &mut SimResource, reason: &str) {
+    pub fn trigger_reload(
+        &mut self,
+        sim_res: &mut SimResource,
+        menu: &mut FieldMenuState,
+        reason: &str,
+    ) {
         let pack_dirs = sim_res.mounted_pack_dirs();
-        match reload_sim_preserving_state(&pack_dirs, sim_res) {
+        match reload_sim_preserving_state(&pack_dirs, sim_res, menu) {
             Ok(outcome) => {
                 self.reload_count += 1;
                 self.last_error = None;
@@ -254,6 +260,7 @@ fn find_safe_recovery_tile(map: &MapDef) -> Option<(u16, u16)> {
 pub fn reload_sim_preserving_state(
     pack_dirs: &[PathBuf],
     sim_res: &mut SimResource,
+    menu: &mut FieldMenuState,
 ) -> Result<ReloadOutcome, String> {
     let report = validate_packs(pack_dirs);
     if !report.is_ok() {
@@ -326,7 +333,7 @@ pub fn reload_sim_preserving_state(
         false
     };
 
-    sim_res.apply_pack_swap(stack, new_sim);
+    sim_res.apply_pack_swap(stack, new_sim, menu);
     Ok(ReloadOutcome {
         warnings: report.warning_count(),
         state_preserved,
@@ -381,6 +388,7 @@ fn handle_dev_hot_reload(
     settings: Res<SettingsState>,
     mut hot_reload: ResMut<DevHotReloadState>,
     mut sim_res: ResMut<SimResource>,
+    mut menu: ResMut<FieldMenuState>,
 ) {
     if !hot_reload.enabled {
         return;
@@ -405,9 +413,9 @@ fn handle_dev_hot_reload(
     let file_changed = hot_reload.drain_relevant_events();
 
     if manual_reload {
-        hot_reload.trigger_reload(&mut sim_res, "Manual [F5]");
+        hot_reload.trigger_reload(&mut sim_res, &mut menu, "Manual [F5]");
     } else if file_changed && hot_reload.auto_reload {
-        hot_reload.trigger_reload(&mut sim_res, "File change");
+        hot_reload.trigger_reload(&mut sim_res, &mut menu, "File change");
     }
 }
 
@@ -450,8 +458,9 @@ mod tests {
     use std::fs;
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+    use kit_pack::manifest::{MANIFEST_FILE, PackKind};
     use notify::event::{AccessKind, AccessMode, CreateKind, DataChange, MetadataKind};
-    use pendulum_schema::{DialogueEntry, MapDef, MapKind, MapSpawn, PackManifest};
+    use pendulum_schema::{DialogueEntry, MapDef, MapKind, MapSpawn, ModFile, PendulumExt};
 
     use super::*;
 
@@ -468,20 +477,13 @@ mod tests {
     fn write_test_pack(dir: &Path, width: u16, height: u16, dialogue_line: &str) {
         fs::create_dir_all(dir.join("maps")).unwrap();
         fs::create_dir_all(dir.join("data/dialogue")).unwrap();
-        let manifest = PackManifest {
-            id: "hot_test".to_string(),
-            name: "Hot Test".to_string(),
-            version: "0.1.0".to_string(),
-            author: "Tester".to_string(),
-            description: String::new(),
-            schema_version: 1,
-            replaces_base: false,
-            dependencies: Vec::new(),
-            entry_map: Some("room".to_string()),
-            entry_spawn: Some("start".to_string()),
-        };
+        let manifest =
+            ModFile::new("hot_test", "Hot Test", "0.1.0", PackKind::Base).with_game(PendulumExt {
+                entry_map: Some("room".to_string()),
+                entry_spawn: Some("start".to_string()),
+            });
         fs::write(
-            dir.join("pack.json"),
+            dir.join(MANIFEST_FILE),
             serde_json::to_string_pretty(&manifest).unwrap(),
         )
         .unwrap();
@@ -588,10 +590,11 @@ mod tests {
             queued_cancel: false,
         };
         let mut hot_reload = DevHotReloadState::new(true);
+        let mut menu = FieldMenuState::new(root.join("saves"));
 
         // 1. Valid edit preserves live gold, flags, and player position while updating dialogue.
         write_test_pack(&root, 6, 6, "Updated dialogue!");
-        hot_reload.trigger_reload(&mut sim_res, "Test edit");
+        hot_reload.trigger_reload(&mut sim_res, &mut menu, "Test edit");
         assert!(hot_reload.last_error.is_none());
         assert_eq!(hot_reload.reload_count, 1);
         assert_eq!(sim_res.pack_generation, 1);
@@ -608,7 +611,7 @@ mod tests {
 
         // 2. Syntax error rejects reload and preserves active simulation completely.
         fs::write(root.join("data/dialogue/intro.json"), "{broken json").unwrap();
-        hot_reload.trigger_reload(&mut sim_res, "Broken edit");
+        hot_reload.trigger_reload(&mut sim_res, &mut menu, "Broken edit");
         assert!(hot_reload.last_error.is_some());
         assert_eq!(hot_reload.reload_count, 1);
         assert_eq!(sim_res.pack_generation, 1);
@@ -619,7 +622,7 @@ mod tests {
 
         // 3. Shrinking map so saved player tile (3, 4) goes out of bounds repositions to spawn (0, 0).
         write_test_pack(&root, 2, 2, "Smaller room");
-        hot_reload.trigger_reload(&mut sim_res, "Shrink map");
+        hot_reload.trigger_reload(&mut sim_res, &mut menu, "Shrink map");
         assert!(hot_reload.last_error.is_none());
         assert_eq!(hot_reload.reload_count, 2);
         assert_eq!(sim_res.pack_generation, 2);
@@ -631,20 +634,13 @@ mod tests {
 
         // 4. Removing the current map gracefully resets to the entry map without error.
         fs::remove_file(root.join("maps/room.json")).unwrap();
-        let alt_manifest = PackManifest {
-            id: "hot_test".to_string(),
-            name: "Hot Test".to_string(),
-            version: "0.1.0".to_string(),
-            author: "Tester".to_string(),
-            description: String::new(),
-            schema_version: 1,
-            replaces_base: false,
-            dependencies: Vec::new(),
-            entry_map: Some("hall".to_string()),
-            entry_spawn: Some("start".to_string()),
-        };
+        let alt_manifest =
+            ModFile::new("hot_test", "Hot Test", "0.1.0", PackKind::Base).with_game(PendulumExt {
+                entry_map: Some("hall".to_string()),
+                entry_spawn: Some("start".to_string()),
+            });
         fs::write(
-            root.join("pack.json"),
+            root.join(MANIFEST_FILE),
             serde_json::to_string_pretty(&alt_manifest).unwrap(),
         )
         .unwrap();
@@ -681,7 +677,7 @@ mod tests {
         )
         .unwrap();
 
-        hot_reload.trigger_reload(&mut sim_res, "Removed room");
+        hot_reload.trigger_reload(&mut sim_res, &mut menu, "Removed room");
         assert!(hot_reload.last_error.is_none());
         assert_eq!(sim_res.sim.current_map().id, "hall");
 
@@ -703,6 +699,7 @@ mod tests {
             queued_cancel: false,
         };
         let mut hot_reload = DevHotReloadState::new(true);
+        let mut menu = FieldMenuState::new(root.join("saves"));
         hot_reload.sync_watch_roots(std::slice::from_ref(&root), 0);
         assert!(hot_reload.last_error.is_none());
 
@@ -728,7 +725,7 @@ mod tests {
         };
         assert!(saw_relevant, "expected native filesystem event on write");
 
-        hot_reload.trigger_reload(&mut sim_res, "File change");
+        hot_reload.trigger_reload(&mut sim_res, &mut menu, "File change");
         assert_eq!(sim_res.pack_generation, 1);
         assert_eq!(
             sim_res.sim.db().dialogue["dlg.greet"].lines,
@@ -760,22 +757,17 @@ mod tests {
             queued_confirm: false,
             queued_cancel: false,
         };
+        let mut menu = FieldMenuState::new(root.join("saves"));
 
         let write_room = |collision: Vec<bool>, spawns: Vec<MapSpawn>, entry: &str| {
-            let manifest = PackManifest {
-                id: "hot_test".to_string(),
-                name: "Hot Test".to_string(),
-                version: "0.1.0".to_string(),
-                author: "Tester".to_string(),
-                description: String::new(),
-                schema_version: 1,
-                replaces_base: false,
-                dependencies: Vec::new(),
-                entry_map: Some(entry.to_string()),
-                entry_spawn: Some("start".to_string()),
-            };
+            let manifest = ModFile::new("hot_test", "Hot Test", "0.1.0", PackKind::Base).with_game(
+                PendulumExt {
+                    entry_map: Some(entry.to_string()),
+                    entry_spawn: Some("start".to_string()),
+                },
+            );
             fs::write(
-                root.join("pack.json"),
+                root.join(MANIFEST_FILE),
                 serde_json::to_string_pretty(&manifest).unwrap(),
             )
             .unwrap();
@@ -827,8 +819,9 @@ mod tests {
             ],
             "room",
         );
-        let outcome = reload_sim_preserving_state(std::slice::from_ref(&root), &mut sim_res)
-            .expect("reload recovers to second walkable spawn");
+        let outcome =
+            reload_sim_preserving_state(std::slice::from_ref(&root), &mut sim_res, &mut menu)
+                .expect("reload recovers to second walkable spawn");
         assert!(outcome.state_preserved);
         assert_eq!(sim_res.sim.gold(), 321);
         assert!(sim_res.sim.flag("flag.safe"));
@@ -855,8 +848,9 @@ mod tests {
             ],
             "room",
         );
-        let tile_outcome = reload_sim_preserving_state(std::slice::from_ref(&root), &mut sim_res)
-            .expect("reload recovers to open tile (1, 1)");
+        let tile_outcome =
+            reload_sim_preserving_state(std::slice::from_ref(&root), &mut sim_res, &mut menu)
+                .expect("reload recovers to open tile (1, 1)");
         assert!(tile_outcome.state_preserved);
         assert_eq!(sim_res.sim.gold(), 321);
         let tile_save = sim_res.sim.to_save_data();
@@ -907,8 +901,9 @@ mod tests {
             "hall",
         );
 
-        let reset_outcome = reload_sim_preserving_state(std::slice::from_ref(&root), &mut sim_res)
-            .expect("all-solid current map triggers entry-map reset");
+        let reset_outcome =
+            reload_sim_preserving_state(std::slice::from_ref(&root), &mut sim_res, &mut menu)
+                .expect("all-solid current map triggers entry-map reset");
         assert!(!reset_outcome.state_preserved);
         assert!(
             reset_outcome

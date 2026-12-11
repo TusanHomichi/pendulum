@@ -1,0 +1,1235 @@
+{
+  "$defs": {
+    "any": {
+      "anyOf": [
+        {
+          "type": [
+            "null",
+            "boolean",
+            "string",
+            "integer"
+          ]
+        },
+        {
+          "items": {
+            "$ref": "#/$defs/any"
+          },
+          "type": "array"
+        },
+        {
+          "additionalProperties": {
+            "$ref": "#/$defs/any"
+          },
+          "propertyNames": {
+            "not": {
+              "pattern": "^\\$"
+            }
+          },
+          "type": "object"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "anyOf": [
+    {
+      "additionalProperties": false,
+      "patternProperties": {
+        "^[a-z0-9_][a-z0-9_.]{0,63}$": {
+          "anyOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "aoe": {
+                  "anyOf": [
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "$replace": {
+                          "anyOf": [
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "shape": {
+                                  "const": "all_screen"
+                                }
+                              },
+                              "required": [
+                                "shape"
+                              ],
+                              "type": "object"
+                            },
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "radius_px": {
+                                  "maximum": 65535,
+                                  "minimum": 0,
+                                  "type": "integer"
+                                },
+                                "shape": {
+                                  "const": "caster_ring"
+                                }
+                              },
+                              "required": [
+                                "shape",
+                                "radius_px"
+                              ],
+                              "type": "object"
+                            },
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "radius_px": {
+                                  "maximum": 65535,
+                                  "minimum": 0,
+                                  "type": "integer"
+                                },
+                                "shape": {
+                                  "const": "circle"
+                                }
+                              },
+                              "required": [
+                                "shape",
+                                "radius_px"
+                              ],
+                              "type": "object"
+                            },
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "shape": {
+                                  "const": "line"
+                                },
+                                "width_px": {
+                                  "maximum": 65535,
+                                  "minimum": 0,
+                                  "type": "integer"
+                                }
+                              },
+                              "required": [
+                                "shape",
+                                "width_px"
+                              ],
+                              "type": "object"
+                            },
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "shape": {
+                                  "const": "single"
+                                }
+                              },
+                              "required": [
+                                "shape"
+                              ],
+                              "type": "object"
+                            }
+                          ]
+                        }
+                      },
+                      "required": [
+                        "$replace"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "shape": {
+                          "const": "all_screen"
+                        }
+                      },
+                      "required": [
+                        "shape"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "radius_px": {
+                          "maximum": 65535,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "shape": {
+                          "const": "caster_ring"
+                        }
+                      },
+                      "required": [
+                        "shape",
+                        "radius_px"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "radius_px": {
+                          "maximum": 65535,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "shape": {
+                          "const": "circle"
+                        }
+                      },
+                      "required": [
+                        "shape",
+                        "radius_px"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "shape": {
+                          "const": "line"
+                        },
+                        "width_px": {
+                          "maximum": 65535,
+                          "minimum": 0,
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "shape",
+                        "width_px"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "shape": {
+                          "const": "single"
+                        }
+                      },
+                      "required": [
+                        "shape"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {},
+                      "type": "object"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "radius_px": {
+                          "maximum": 65535,
+                          "minimum": 0,
+                          "type": "integer"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "radius_px": {
+                          "maximum": 65535,
+                          "minimum": 0,
+                          "type": "integer"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "width_px": {
+                          "maximum": 65535,
+                          "minimum": 0,
+                          "type": "integer"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {},
+                      "type": "object"
+                    }
+                  ]
+                },
+                "cures_status": {
+                  "anyOf": [
+                    {
+                      "items": {
+                        "enum": [
+                          "barrier",
+                          "blind",
+                          "chaos",
+                          "haste",
+                          "lock",
+                          "poison",
+                          "protect",
+                          "sleep",
+                          "slow",
+                          "stop"
+                        ]
+                      },
+                      "maxItems": 4294967295,
+                      "type": "array"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "$unset": {
+                          "const": true
+                        }
+                      },
+                      "required": [
+                        "$unset"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                },
+                "description": {
+                  "anyOf": [
+                    {
+                      "maxLength": 4294967295,
+                      "type": "string"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "$unset": {
+                          "const": true
+                        }
+                      },
+                      "required": [
+                        "$unset"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                },
+                "element": {
+                  "anyOf": [
+                    {
+                      "enum": [
+                        "fire",
+                        "lightning",
+                        "physical",
+                        "shadow",
+                        "water"
+                      ]
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "$unset": {
+                          "const": true
+                        }
+                      },
+                      "required": [
+                        "$unset"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                },
+                "hit_count": {
+                  "anyOf": [
+                    {
+                      "maximum": 255,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "$unset": {
+                          "const": true
+                        }
+                      },
+                      "required": [
+                        "$unset"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                },
+                "inflicts_status": {
+                  "anyOf": [
+                    {
+                      "items": {
+                        "enum": [
+                          "barrier",
+                          "blind",
+                          "chaos",
+                          "haste",
+                          "lock",
+                          "poison",
+                          "protect",
+                          "sleep",
+                          "slow",
+                          "stop"
+                        ]
+                      },
+                      "maxItems": 4294967295,
+                      "type": "array"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "$unset": {
+                          "const": true
+                        }
+                      },
+                      "required": [
+                        "$unset"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                },
+                "is_heal": {
+                  "anyOf": [
+                    {
+                      "type": "boolean"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "$unset": {
+                          "const": true
+                        }
+                      },
+                      "required": [
+                        "$unset"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                },
+                "is_magic": {
+                  "anyOf": [
+                    {
+                      "type": "boolean"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "$unset": {
+                          "const": true
+                        }
+                      },
+                      "required": [
+                        "$unset"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                },
+                "kind": {
+                  "enum": [
+                    "dual",
+                    "single",
+                    "triple"
+                  ]
+                },
+                "mp_cost": {
+                  "maximum": 65535,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "name": {
+                  "maxLength": 4294967295,
+                  "type": "string"
+                },
+                "participant_mp_costs": {
+                  "anyOf": [
+                    {
+                      "items": {
+                        "maximum": 65535,
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "maxItems": 4294967295,
+                      "type": "array"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "$unset": {
+                          "const": true
+                        }
+                      },
+                      "required": [
+                        "$unset"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                },
+                "participants": {
+                  "anyOf": [
+                    {
+                      "items": {
+                        "maxLength": 4294967295,
+                        "type": "string"
+                      },
+                      "maxItems": 4294967295,
+                      "type": "array"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "$unset": {
+                          "const": true
+                        }
+                      },
+                      "required": [
+                        "$unset"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                },
+                "power": {
+                  "maximum": 65535,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "required_techs": {
+                  "anyOf": [
+                    {
+                      "items": {
+                        "maxLength": 4294967295,
+                        "type": "string"
+                      },
+                      "maxItems": 4294967295,
+                      "type": "array"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "$unset": {
+                          "const": true
+                        }
+                      },
+                      "required": [
+                        "$unset"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                },
+                "revive": {
+                  "anyOf": [
+                    {
+                      "type": "boolean"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "$unset": {
+                          "const": true
+                        }
+                      },
+                      "required": [
+                        "$unset"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                },
+                "targets_allies": {
+                  "anyOf": [
+                    {
+                      "type": "boolean"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "$unset": {
+                          "const": true
+                        }
+                      },
+                      "required": [
+                        "$unset"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                }
+              },
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "$replace": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "aoe": {
+                      "anyOf": [
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "shape": {
+                              "const": "all_screen"
+                            }
+                          },
+                          "required": [
+                            "shape"
+                          ],
+                          "type": "object"
+                        },
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "radius_px": {
+                              "maximum": 65535,
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "shape": {
+                              "const": "caster_ring"
+                            }
+                          },
+                          "required": [
+                            "shape",
+                            "radius_px"
+                          ],
+                          "type": "object"
+                        },
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "radius_px": {
+                              "maximum": 65535,
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "shape": {
+                              "const": "circle"
+                            }
+                          },
+                          "required": [
+                            "shape",
+                            "radius_px"
+                          ],
+                          "type": "object"
+                        },
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "shape": {
+                              "const": "line"
+                            },
+                            "width_px": {
+                              "maximum": 65535,
+                              "minimum": 0,
+                              "type": "integer"
+                            }
+                          },
+                          "required": [
+                            "shape",
+                            "width_px"
+                          ],
+                          "type": "object"
+                        },
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "shape": {
+                              "const": "single"
+                            }
+                          },
+                          "required": [
+                            "shape"
+                          ],
+                          "type": "object"
+                        }
+                      ]
+                    },
+                    "cures_status": {
+                      "items": {
+                        "enum": [
+                          "barrier",
+                          "blind",
+                          "chaos",
+                          "haste",
+                          "lock",
+                          "poison",
+                          "protect",
+                          "sleep",
+                          "slow",
+                          "stop"
+                        ]
+                      },
+                      "maxItems": 4294967295,
+                      "type": "array"
+                    },
+                    "description": {
+                      "maxLength": 4294967295,
+                      "type": "string"
+                    },
+                    "element": {
+                      "enum": [
+                        "fire",
+                        "lightning",
+                        "physical",
+                        "shadow",
+                        "water"
+                      ]
+                    },
+                    "hit_count": {
+                      "maximum": 255,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "inflicts_status": {
+                      "items": {
+                        "enum": [
+                          "barrier",
+                          "blind",
+                          "chaos",
+                          "haste",
+                          "lock",
+                          "poison",
+                          "protect",
+                          "sleep",
+                          "slow",
+                          "stop"
+                        ]
+                      },
+                      "maxItems": 4294967295,
+                      "type": "array"
+                    },
+                    "is_heal": {
+                      "type": "boolean"
+                    },
+                    "is_magic": {
+                      "type": "boolean"
+                    },
+                    "kind": {
+                      "enum": [
+                        "dual",
+                        "single",
+                        "triple"
+                      ]
+                    },
+                    "mp_cost": {
+                      "maximum": 65535,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "name": {
+                      "maxLength": 4294967295,
+                      "type": "string"
+                    },
+                    "participant_mp_costs": {
+                      "items": {
+                        "maximum": 65535,
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "maxItems": 4294967295,
+                      "type": "array"
+                    },
+                    "participants": {
+                      "items": {
+                        "maxLength": 4294967295,
+                        "type": "string"
+                      },
+                      "maxItems": 4294967295,
+                      "type": "array"
+                    },
+                    "power": {
+                      "maximum": 65535,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "required_techs": {
+                      "items": {
+                        "maxLength": 4294967295,
+                        "type": "string"
+                      },
+                      "maxItems": 4294967295,
+                      "type": "array"
+                    },
+                    "revive": {
+                      "type": "boolean"
+                    },
+                    "targets_allies": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "aoe",
+                    "kind",
+                    "mp_cost",
+                    "name",
+                    "power"
+                  ],
+                  "type": "object"
+                }
+              },
+              "required": [
+                "$replace"
+              ],
+              "type": "object"
+            }
+          ]
+        }
+      },
+      "properties": {
+        "$add": {
+          "additionalProperties": false,
+          "minProperties": 1,
+          "patternProperties": {
+            "^[a-z0-9_][a-z0-9_.]{0,63}$": {
+              "additionalProperties": false,
+              "properties": {
+                "aoe": {
+                  "anyOf": [
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "shape": {
+                          "const": "all_screen"
+                        }
+                      },
+                      "required": [
+                        "shape"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "radius_px": {
+                          "maximum": 65535,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "shape": {
+                          "const": "caster_ring"
+                        }
+                      },
+                      "required": [
+                        "shape",
+                        "radius_px"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "radius_px": {
+                          "maximum": 65535,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "shape": {
+                          "const": "circle"
+                        }
+                      },
+                      "required": [
+                        "shape",
+                        "radius_px"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "shape": {
+                          "const": "line"
+                        },
+                        "width_px": {
+                          "maximum": 65535,
+                          "minimum": 0,
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "shape",
+                        "width_px"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "shape": {
+                          "const": "single"
+                        }
+                      },
+                      "required": [
+                        "shape"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                },
+                "cures_status": {
+                  "items": {
+                    "enum": [
+                      "barrier",
+                      "blind",
+                      "chaos",
+                      "haste",
+                      "lock",
+                      "poison",
+                      "protect",
+                      "sleep",
+                      "slow",
+                      "stop"
+                    ]
+                  },
+                  "maxItems": 4294967295,
+                  "type": "array"
+                },
+                "description": {
+                  "maxLength": 4294967295,
+                  "type": "string"
+                },
+                "element": {
+                  "enum": [
+                    "fire",
+                    "lightning",
+                    "physical",
+                    "shadow",
+                    "water"
+                  ]
+                },
+                "hit_count": {
+                  "maximum": 255,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "inflicts_status": {
+                  "items": {
+                    "enum": [
+                      "barrier",
+                      "blind",
+                      "chaos",
+                      "haste",
+                      "lock",
+                      "poison",
+                      "protect",
+                      "sleep",
+                      "slow",
+                      "stop"
+                    ]
+                  },
+                  "maxItems": 4294967295,
+                  "type": "array"
+                },
+                "is_heal": {
+                  "type": "boolean"
+                },
+                "is_magic": {
+                  "type": "boolean"
+                },
+                "kind": {
+                  "enum": [
+                    "dual",
+                    "single",
+                    "triple"
+                  ]
+                },
+                "mp_cost": {
+                  "maximum": 65535,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "name": {
+                  "maxLength": 4294967295,
+                  "type": "string"
+                },
+                "participant_mp_costs": {
+                  "items": {
+                    "maximum": 65535,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "maxItems": 4294967295,
+                  "type": "array"
+                },
+                "participants": {
+                  "items": {
+                    "maxLength": 4294967295,
+                    "type": "string"
+                  },
+                  "maxItems": 4294967295,
+                  "type": "array"
+                },
+                "power": {
+                  "maximum": 65535,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "required_techs": {
+                  "items": {
+                    "maxLength": 4294967295,
+                    "type": "string"
+                  },
+                  "maxItems": 4294967295,
+                  "type": "array"
+                },
+                "revive": {
+                  "type": "boolean"
+                },
+                "targets_allies": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "aoe",
+                "kind",
+                "mp_cost",
+                "name",
+                "power"
+              ],
+              "type": "object"
+            }
+          },
+          "type": "object"
+        },
+        "$delete": {
+          "items": {
+            "pattern": "^[a-z0-9_][a-z0-9_.]{0,63}$",
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        }
+      },
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "$replace": {
+          "additionalProperties": false,
+          "patternProperties": {
+            "^[a-z0-9_][a-z0-9_.]{0,63}$": {
+              "additionalProperties": false,
+              "properties": {
+                "aoe": {
+                  "anyOf": [
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "shape": {
+                          "const": "all_screen"
+                        }
+                      },
+                      "required": [
+                        "shape"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "radius_px": {
+                          "maximum": 65535,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "shape": {
+                          "const": "caster_ring"
+                        }
+                      },
+                      "required": [
+                        "shape",
+                        "radius_px"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "radius_px": {
+                          "maximum": 65535,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "shape": {
+                          "const": "circle"
+                        }
+                      },
+                      "required": [
+                        "shape",
+                        "radius_px"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "shape": {
+                          "const": "line"
+                        },
+                        "width_px": {
+                          "maximum": 65535,
+                          "minimum": 0,
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "shape",
+                        "width_px"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "shape": {
+                          "const": "single"
+                        }
+                      },
+                      "required": [
+                        "shape"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                },
+                "cures_status": {
+                  "items": {
+                    "enum": [
+                      "barrier",
+                      "blind",
+                      "chaos",
+                      "haste",
+                      "lock",
+                      "poison",
+                      "protect",
+                      "sleep",
+                      "slow",
+                      "stop"
+                    ]
+                  },
+                  "maxItems": 4294967295,
+                  "type": "array"
+                },
+                "description": {
+                  "maxLength": 4294967295,
+                  "type": "string"
+                },
+                "element": {
+                  "enum": [
+                    "fire",
+                    "lightning",
+                    "physical",
+                    "shadow",
+                    "water"
+                  ]
+                },
+                "hit_count": {
+                  "maximum": 255,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "inflicts_status": {
+                  "items": {
+                    "enum": [
+                      "barrier",
+                      "blind",
+                      "chaos",
+                      "haste",
+                      "lock",
+                      "poison",
+                      "protect",
+                      "sleep",
+                      "slow",
+                      "stop"
+                    ]
+                  },
+                  "maxItems": 4294967295,
+                  "type": "array"
+                },
+                "is_heal": {
+                  "type": "boolean"
+                },
+                "is_magic": {
+                  "type": "boolean"
+                },
+                "kind": {
+                  "enum": [
+                    "dual",
+                    "single",
+                    "triple"
+                  ]
+                },
+                "mp_cost": {
+                  "maximum": 65535,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "name": {
+                  "maxLength": 4294967295,
+                  "type": "string"
+                },
+                "participant_mp_costs": {
+                  "items": {
+                    "maximum": 65535,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "maxItems": 4294967295,
+                  "type": "array"
+                },
+                "participants": {
+                  "items": {
+                    "maxLength": 4294967295,
+                    "type": "string"
+                  },
+                  "maxItems": 4294967295,
+                  "type": "array"
+                },
+                "power": {
+                  "maximum": 65535,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "required_techs": {
+                  "items": {
+                    "maxLength": 4294967295,
+                    "type": "string"
+                  },
+                  "maxItems": 4294967295,
+                  "type": "array"
+                },
+                "revive": {
+                  "type": "boolean"
+                },
+                "targets_allies": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "aoe",
+                "kind",
+                "mp_cost",
+                "name",
+                "power"
+              ],
+              "type": "object"
+            }
+          },
+          "type": "object"
+        }
+      },
+      "required": [
+        "$replace"
+      ],
+      "type": "object"
+    }
+  ]
+}

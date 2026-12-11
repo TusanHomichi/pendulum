@@ -314,15 +314,12 @@ impl Default for InputBindings {
     }
 }
 
-/// Newest `settings.json` layout this build reads and writes. A file with a higher
-/// `version` came from a newer build and must not be rewritten by this one.
-pub const PLAYER_SETTINGS_VERSION: u32 = 1;
-
-/// Root player configuration persisted to `settings.json`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+/// Pendulum's block (`"game"`) of the shared `settings.json`. The mod list
+/// beside it (`"mods"`) and the file's version, migration and fail-closed
+/// persistence are reborn-kit's (`kit-settings`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct PlayerSettings {
-    #[serde(default = "default_settings_version")]
-    pub version: u32,
     #[serde(default)]
     pub graphics: GraphicsSettings,
     #[serde(default)]
@@ -331,22 +328,11 @@ pub struct PlayerSettings {
     pub gameplay: GameplaySettings,
     #[serde(default)]
     pub input: InputBindings,
-    /// Ordered list of active pack directories or pack IDs (earliest = lowest priority).
-    #[serde(default = "default_pack_order")]
-    pub pack_order: Vec<String>,
-}
-
-impl Default for PlayerSettings {
-    fn default() -> Self {
-        Self {
-            version: default_settings_version(),
-            graphics: GraphicsSettings::default(),
-            audio: AudioSettings::default(),
-            gameplay: GameplaySettings::default(),
-            input: InputBindings::default(),
-            pack_order: default_pack_order(),
-        }
-    }
+    /// Pack folders outside the packs directory that the mod list may name
+    /// (packs mounted with `--pack` from elsewhere), so they are found again
+    /// at the next launch. Load order is the mod list's alone.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_pack_dirs: Vec<String>,
 }
 
 const fn default_true() -> bool {
@@ -365,10 +351,6 @@ const fn default_turbo() -> u8 {
     2
 }
 
-const fn default_settings_version() -> u32 {
-    PLAYER_SETTINGS_VERSION
-}
-
 fn default_confirm() -> String {
     "KeyZ".to_string()
 }
@@ -383,8 +365,4 @@ fn default_menu() -> String {
 
 fn default_settings() -> String {
     "Escape".to_string()
-}
-
-fn default_pack_order() -> Vec<String> {
-    vec!["sandbox".to_string()]
 }

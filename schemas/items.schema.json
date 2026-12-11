@@ -1,141 +1,133 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "RecordTable",
-  "description": "A table of string-keyed records supporting record-level mod merging and\ntombstone deletion (`\"_delete\": true`).",
-  "type": "object",
-  "additionalProperties": {
-    "$ref": "#/$defs/RecordEntry"
-  },
   "$defs": {
     "ItemDef": {
       "description": "Inventory item definition (`data/items.json`).",
-      "type": "object",
       "properties": {
         "crit_rate": {
-          "type": "integer",
-          "format": "uint8",
           "default": 0,
+          "format": "uint8",
           "maximum": 255,
-          "minimum": 0
+          "minimum": 0,
+          "type": "integer"
         },
         "cures_status": {
-          "type": "array",
           "default": [],
           "items": {
             "$ref": "#/$defs/StatusEffect"
-          }
+          },
+          "type": "array"
         },
         "defense_bonus": {
-          "type": "integer",
-          "format": "int16",
           "default": 0,
+          "format": "int16",
           "maximum": 32767,
-          "minimum": -32768
+          "minimum": -32768,
+          "type": "integer"
         },
         "description": {
-          "type": "string",
-          "default": ""
+          "default": "",
+          "type": "string"
         },
         "equip_users": {
-          "description": "Restricted character IDs allowed to equip this item (empty means any character).",
-          "type": "array",
           "default": [],
+          "description": "Restricted character IDs allowed to equip this item (empty means any character).",
           "items": {
             "type": "string"
-          }
+          },
+          "type": "array"
         },
         "evade_bonus": {
-          "type": "integer",
-          "format": "int16",
           "default": 0,
+          "format": "int16",
           "maximum": 32767,
-          "minimum": -32768
+          "minimum": -32768,
+          "type": "integer"
         },
         "grants_status": {
-          "type": "array",
           "default": [],
           "items": {
             "$ref": "#/$defs/StatusEffect"
-          }
+          },
+          "type": "array"
         },
         "hit_bonus": {
-          "type": "integer",
-          "format": "int16",
           "default": 0,
+          "format": "int16",
           "maximum": 32767,
-          "minimum": -32768
+          "minimum": -32768,
+          "type": "integer"
         },
         "kind": {
           "$ref": "#/$defs/ItemKind"
         },
         "magic_bonus": {
-          "type": "integer",
-          "format": "int16",
           "default": 0,
+          "format": "int16",
           "maximum": 32767,
-          "minimum": -32768
+          "minimum": -32768,
+          "type": "integer"
         },
         "magic_defense_bonus": {
-          "type": "integer",
-          "format": "int16",
           "default": 0,
+          "format": "int16",
           "maximum": 32767,
-          "minimum": -32768
+          "minimum": -32768,
+          "type": "integer"
         },
         "mp_restore": {
-          "type": "integer",
-          "format": "uint16",
           "default": 0,
+          "format": "uint16",
           "maximum": 65535,
-          "minimum": 0
+          "minimum": 0,
+          "type": "integer"
         },
         "name": {
           "type": "string"
         },
         "power": {
-          "type": "integer",
-          "format": "uint16",
           "default": 0,
+          "format": "uint16",
           "maximum": 65535,
-          "minimum": 0
+          "minimum": 0,
+          "type": "integer"
         },
         "power_bonus": {
-          "type": "integer",
-          "format": "int16",
           "default": 0,
+          "format": "int16",
           "maximum": 32767,
-          "minimum": -32768
+          "minimum": -32768,
+          "type": "integer"
         },
         "price": {
-          "type": "integer",
-          "format": "uint32",
           "default": 0,
-          "minimum": 0
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
         },
         "revive": {
-          "type": "boolean",
-          "default": false
+          "default": false,
+          "type": "boolean"
         },
         "speed_bonus": {
-          "type": "integer",
-          "format": "int16",
           "default": 0,
+          "format": "int16",
           "maximum": 32767,
-          "minimum": -32768
+          "minimum": -32768,
+          "type": "integer"
         },
         "targets_all_allies": {
-          "type": "boolean",
-          "default": false
+          "default": false,
+          "type": "boolean"
         }
       },
       "required": [
         "name",
         "kind"
-      ]
+      ],
+      "type": "object"
     },
     "ItemKind": {
       "description": "Item category (`data/items.json`).",
-      "type": "string",
       "enum": [
         "consumable",
         "weapon",
@@ -143,30 +135,11 @@
         "helm",
         "accessory",
         "key_item"
-      ]
-    },
-    "RecordEntry": {
-      "description": "Either a full record definition or a tombstone removing a record from earlier packs.",
-      "anyOf": [
-        {
-          "type": "object",
-          "properties": {
-            "_delete": {
-              "type": "boolean"
-            }
-          },
-          "required": [
-            "_delete"
-          ]
-        },
-        {
-          "$ref": "#/$defs/ItemDef"
-        }
-      ]
+      ],
+      "type": "string"
     },
     "StatusEffect": {
       "description": "Combat status ailments and buffs shared by items, techs, and battle rules.",
-      "type": "string",
       "enum": [
         "poison",
         "sleep",
@@ -178,7 +151,14 @@
         "barrier",
         "chaos",
         "lock"
-      ]
+      ],
+      "type": "string"
     }
-  }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": {
+    "$ref": "#/$defs/ItemDef"
+  },
+  "title": "Map_of_ItemDef",
+  "type": "object"
 }

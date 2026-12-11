@@ -2,33 +2,15 @@
   "json.schemas": [
     {
       "fileMatch": [
-        "/pack.json"
-      ],
-      "url": "../../schemas/pack.schema.json"
-    },
-    {
-      "fileMatch": [
-        "/maps/*.json"
-      ],
-      "url": "../../schemas/map.schema.json"
-    },
-    {
-      "fileMatch": [
-        "/assets/palettes/*.json"
-      ],
-      "url": "../../schemas/palette.schema.json"
-    },
-    {
-      "fileMatch": [
-        "/assets/sprites/*.anim.json"
-      ],
-      "url": "../../schemas/sprite_anim.schema.json"
-    },
-    {
-      "fileMatch": [
         "/data/characters.json"
       ],
       "url": "../../schemas/characters.schema.json"
+    },
+    {
+      "fileMatch": [
+        "/patches/data/characters.json"
+      ],
+      "url": "../../schemas/characters.patch.schema.json"
     },
     {
       "fileMatch": [
@@ -38,9 +20,21 @@
     },
     {
       "fileMatch": [
+        "/patches/data/enemies.json"
+      ],
+      "url": "../../schemas/enemies.patch.schema.json"
+    },
+    {
+      "fileMatch": [
         "/data/enemy_ai.json"
       ],
       "url": "../../schemas/enemy_ai.schema.json"
+    },
+    {
+      "fileMatch": [
+        "/patches/data/enemy_ai.json"
+      ],
+      "url": "../../schemas/enemy_ai.patch.schema.json"
     },
     {
       "fileMatch": [
@@ -50,9 +44,21 @@
     },
     {
       "fileMatch": [
+        "/patches/data/techs.json"
+      ],
+      "url": "../../schemas/techs.patch.schema.json"
+    },
+    {
+      "fileMatch": [
         "/data/items.json"
       ],
       "url": "../../schemas/items.schema.json"
+    },
+    {
+      "fileMatch": [
+        "/patches/data/items.json"
+      ],
+      "url": "../../schemas/items.patch.schema.json"
     },
     {
       "fileMatch": [
@@ -62,9 +68,21 @@
     },
     {
       "fileMatch": [
+        "/patches/data/shops.json"
+      ],
+      "url": "../../schemas/shops.patch.schema.json"
+    },
+    {
+      "fileMatch": [
         "/data/eras.json"
       ],
       "url": "../../schemas/eras.schema.json"
+    },
+    {
+      "fileMatch": [
+        "/patches/data/eras.json"
+      ],
+      "url": "../../schemas/eras.patch.schema.json"
     },
     {
       "fileMatch": [
@@ -74,9 +92,21 @@
     },
     {
       "fileMatch": [
+        "/patches/data/minigames.json"
+      ],
+      "url": "../../schemas/minigames.patch.schema.json"
+    },
+    {
+      "fileMatch": [
         "/data/endings.json"
       ],
       "url": "../../schemas/endings.schema.json"
+    },
+    {
+      "fileMatch": [
+        "/patches/data/endings.json"
+      ],
+      "url": "../../schemas/endings.patch.schema.json"
     },
     {
       "fileMatch": [
@@ -86,9 +116,57 @@
     },
     {
       "fileMatch": [
+        "/patches/data/flags.json"
+      ],
+      "url": "../../schemas/flags.patch.schema.json"
+    },
+    {
+      "fileMatch": [
         "/data/dialogue/*.json"
       ],
       "url": "../../schemas/dialogue.schema.json"
+    },
+    {
+      "fileMatch": [
+        "/patches/data/dialogue/*.json"
+      ],
+      "url": "../../schemas/dialogue.patch.schema.json"
+    },
+    {
+      "fileMatch": [
+        "/maps/*.json"
+      ],
+      "url": "../../schemas/map.schema.json"
+    },
+    {
+      "fileMatch": [
+        "/patches/maps/*.json"
+      ],
+      "url": "../../schemas/map.patch.schema.json"
+    },
+    {
+      "fileMatch": [
+        "/palettes/*.json"
+      ],
+      "url": "../../schemas/palette.schema.json"
+    },
+    {
+      "fileMatch": [
+        "/patches/palettes/*.json"
+      ],
+      "url": "../../schemas/palette.patch.schema.json"
+    },
+    {
+      "fileMatch": [
+        "/sprites/*.json"
+      ],
+      "url": "../../schemas/sprite_anim.schema.json"
+    },
+    {
+      "fileMatch": [
+        "/patches/sprites/*.json"
+      ],
+      "url": "../../schemas/sprite_anim.patch.schema.json"
     }
   ]
 }

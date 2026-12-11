@@ -3,11 +3,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use bevy::prelude::*;
-use pendulum_core::{ContentStack, WorldSim};
+use pendulum_core::{ContentStack, PackSet, WorldSim};
 use pendulum_importer::{ExportOptions, RomImage, export_base_pack};
-use pendulum_schema::PackManifest;
 
 use crate::input_map::GamepadInputState;
+use crate::menu_state::FieldMenuState;
 use crate::mod_manager::ModManagerState;
 use crate::settings_store::SettingsState;
 use crate::world::{SimResource, mount_sim};
@@ -30,10 +30,11 @@ pub enum LauncherAction {
     LaunchSandbox,
 }
 
-/// Outcome returned when a launcher action requests switching packs or opening the mod manager.
+/// Outcome returned when a launcher action requests playing a root pack or opening the mod manager.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LauncherOutcome {
-    SwitchPacks(Vec<PathBuf>),
+    /// Play this base or sandbox folder unmodded.
+    LaunchRoot(PathBuf),
     OpenModManager,
 }
 
@@ -63,16 +64,17 @@ struct LauncherListText;
 #[derive(Component)]
 struct LauncherStatusText;
 
-/// Returns `true` when `pack_dir` contains a valid `pack.json` and entry map file.
+/// Returns `true` when `pack_dir` opens as a pack (a valid `mod.json`) and
+/// holds its entry map (or, naming none, any map).
 pub fn has_bootable_manifest(pack_dir: &Path) -> bool {
-    let Ok(text) = fs::read_to_string(pack_dir.join("pack.json")) else {
+    let Ok(set) = PackSet::open_dirs([pack_dir]) else {
         return false;
     };
-    let Ok(manifest) = serde_json::from_str::<PackManifest>(&text) else {
+    let Some(found) = set.found().first() else {
         return false;
     };
     let maps_dir = pack_dir.join("maps");
-    if let Some(entry_map) = manifest.entry_map {
+    if let Some(entry_map) = &found.pack.manifest.game.entry_map {
         return maps_dir.join(format!("{entry_map}.json")).is_file();
     }
     fs::read_dir(maps_dir).is_ok_and(|entries| {
@@ -85,6 +87,12 @@ pub fn has_bootable_manifest(pack_dir: &Path) -> bool {
                     .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
         })
     })
+}
+
+/// Whether `pack_dir` holds a base pack extracted before `mod.json`
+/// (its `pack.json` is refused; importing the ROM again replaces it).
+pub fn has_legacy_manifest(pack_dir: &Path) -> bool {
+    PackSet::open_dirs([pack_dir]).is_err_and(|err| err.is_legacy_manifest())
 }
 
 /// Resolves initial content pack directories and whether the first-launch overlay opens on boot.
@@ -208,7 +216,7 @@ impl LauncherState {
         }
         let verified_count = self.candidates.iter().filter(|c| c.verified_us_v1).count();
         let unverified_count = self.candidates.len() - verified_count;
-        self.status_message = if self.base_ready {
+        let roms = if self.base_ready {
             format!(
                 "Extracted base pack ready at '{}'. Choose an option or press [Esc] to play.",
                 self.base_dir.display()
@@ -232,6 +240,14 @@ impl LauncherState {
                 "No 4 MiB .sfc/.smc ROM found in '{}'. Copy a ROM there and press [R], or launch Sandbox.",
                 self.rom_dir.display()
             )
+        };
+        self.status_message = if has_legacy_manifest(&self.base_dir) {
+            format!(
+                "The base pack at '{}' was extracted by an older version (pack.json); import the ROM again to update it.\n{roms}",
+                self.base_dir.display()
+            )
+        } else {
+            roms
         };
     }
 
@@ -293,7 +309,7 @@ impl LauncherState {
             LauncherAction::LaunchBase => {
                 self.open = false;
                 self.status_message = "Switched to extracted base pack.".to_string();
-                Some(LauncherOutcome::SwitchPacks(vec![self.base_dir.clone()]))
+                Some(LauncherOutcome::LaunchRoot(self.base_dir.clone()))
             }
             LauncherAction::ImportRom(idx) => {
                 let Some(candidate) = self.candidates.get(idx).cloned() else {
@@ -313,7 +329,7 @@ impl LauncherState {
                             "Imported {} maps, {} sprites, and {} music tracks.",
                             summary.maps, summary.sprites, summary.music_tracks
                         );
-                        Some(LauncherOutcome::SwitchPacks(vec![self.base_dir.clone()]))
+                        Some(LauncherOutcome::LaunchRoot(self.base_dir.clone()))
                     }
                     Err(err) => {
                         self.open = true;
@@ -333,7 +349,7 @@ impl LauncherState {
             LauncherAction::LaunchSandbox => {
                 self.open = false;
                 self.status_message = "Launched MIT Sandbox demo pack.".to_string();
-                Some(LauncherOutcome::SwitchPacks(vec![self.sandbox_dir.clone()]))
+                Some(LauncherOutcome::LaunchRoot(self.sandbox_dir.clone()))
             }
         }
     }
@@ -397,6 +413,7 @@ fn handle_launcher_input(
     mut mod_manager: ResMut<ModManagerState>,
     mut launcher: ResMut<LauncherState>,
     mut sim_res: ResMut<SimResource>,
+    mut menu: ResMut<FieldMenuState>,
 ) {
     if mod_manager.blocks_other_input() || (!launcher.open && settings.menu_open) {
         return;
@@ -437,33 +454,26 @@ fn handle_launcher_input(
         || gp.is_some_and(|g| g.confirm)
     {
         match launcher.activate_selected() {
-            Some(LauncherOutcome::SwitchPacks(pack_dirs)) => {
-                if let Err(err) = apply_pack_switch(&pack_dirs, &mut sim_res) {
-                    launcher.open = true;
-                    launcher.status_message = format!("Failed to mount pack: {err}");
-                } else {
-                    mod_manager.sync_from_mounted(&sim_res.mounted_pack_dirs());
-                    settings.settings.pack_order = sim_res.mounted_pack_ids();
-                    settings.dirty = true;
-                    if let Some(err) = settings.save_if_dirty().error() {
+            Some(LauncherOutcome::LaunchRoot(dir)) => {
+                match mod_manager.launch_root(&dir, &mut sim_res, &mut settings, &mut menu) {
+                    Ok(None) => {}
+                    Ok(Some(err)) => {
                         launcher.status_message =
                             format!("Switched pack (session-only: settings not saved: {err}).");
+                    }
+                    Err(err) => {
+                        launcher.open = true;
+                        launcher.status_message = format!("Failed to mount pack: {err}");
                     }
                 }
             }
             Some(LauncherOutcome::OpenModManager) => {
                 mod_manager.open = true;
-                mod_manager.sync_from_mounted(&sim_res.mounted_pack_dirs());
+                mod_manager.reset_draft();
             }
             None => {}
         }
     }
-}
-
-fn apply_pack_switch(pack_dirs: &[PathBuf], sim_res: &mut SimResource) -> Result<(), String> {
-    let (stack, sim) = mount_sim(pack_dirs)?;
-    sim_res.apply_pack_swap(stack, sim);
-    Ok(())
 }
 
 type LauncherListQuery<'w, 's> =
@@ -511,8 +521,9 @@ fn sync_launcher_overlay(
 mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
+    use kit_pack::manifest::{MANIFEST_FILE, PackKind};
     use pendulum_importer::HIROM_4MB_SIZE;
-    use pendulum_schema::{MapDef, MapKind, MapSpawn};
+    use pendulum_schema::{MapDef, MapKind, MapSpawn, ModFile, PendulumExt};
 
     use super::*;
 
@@ -528,18 +539,16 @@ mod tests {
 
     fn write_minimal_pack(dir: &Path, id: &str) {
         fs::create_dir_all(dir.join("maps")).unwrap();
-        let manifest = PackManifest {
-            id: id.to_string(),
-            name: format!("Test {id}"),
-            version: "0.1.0".to_string(),
-            author: "Test".to_string(),
-            description: String::new(),
-            schema_version: 1,
-            replaces_base: false,
-            dependencies: Vec::new(),
-            entry_map: Some("room".to_string()),
-            entry_spawn: Some("default".to_string()),
+        let kind = if id == "sandbox" {
+            PackKind::Sandbox
+        } else {
+            PackKind::Base
         };
+        let manifest =
+            ModFile::new(id, &format!("Test {id}"), "0.1.0", kind).with_game(PendulumExt {
+                entry_map: Some("room".to_string()),
+                entry_spawn: Some("default".to_string()),
+            });
         let map = MapDef {
             id: "room".to_string(),
             name: "Room".to_string(),
@@ -568,7 +577,7 @@ mod tests {
             actors: Vec::new(),
         };
         fs::write(
-            dir.join("pack.json"),
+            dir.join(MANIFEST_FILE),
             serde_json::to_string_pretty(&manifest).unwrap(),
         )
         .unwrap();
@@ -598,12 +607,27 @@ mod tests {
             (vec![sandbox.clone()], true)
         );
 
-        // Partial directory with only pack.json and no entry map falls back to recovery launcher.
+        // A base extracted before mod.json still has pack.json: it is refused
+        // (not read as a pack), so startup falls back to the recovery launcher.
         fs::write(
             base.join("pack.json"),
             r#"{"id":"base","name":"Base","version":"0.1.0","author":"Test","entry_map":"room"}"#,
         )
         .unwrap();
+        assert!(has_legacy_manifest(&base));
+        assert_eq!(
+            select_startup_packs(&[], &base, &sandbox),
+            (vec![sandbox.clone()], true)
+        );
+        fs::remove_file(base.join("pack.json")).unwrap();
+
+        // A valid mod.json whose entry map is missing is not bootable either.
+        fs::write(
+            base.join(MANIFEST_FILE),
+            r#"{"schema_version":1,"id":"base","name":"Base","version":"0.1.0","kind":"base","game":{"pendulum":{"entry_map":"room"}}}"#,
+        )
+        .unwrap();
+        assert!(!has_legacy_manifest(&base));
         assert_eq!(
             select_startup_packs(&[], &base, &sandbox),
             (vec![sandbox.clone()], true)
@@ -686,11 +710,11 @@ mod tests {
         assert!(!state.open);
         state.open = true;
 
-        // LaunchSandbox row returns SwitchPacks([sandbox]) and closes the launcher.
+        // LaunchSandbox row returns LaunchRoot(sandbox) and closes the launcher.
         state.selected_row = state.rows().len() - 1;
         assert_eq!(
             state.activate_selected(),
-            Some(LauncherOutcome::SwitchPacks(vec![sandbox.clone()]))
+            Some(LauncherOutcome::LaunchRoot(sandbox.clone()))
         );
         assert!(!state.open);
 
@@ -703,7 +727,7 @@ mod tests {
         assert_eq!(state.rows()[0].1, LauncherAction::LaunchBase);
         assert_eq!(
             state.activate_selected(),
-            Some(LauncherOutcome::SwitchPacks(vec![base]))
+            Some(LauncherOutcome::LaunchRoot(base))
         );
         assert!(!state.open);
 
@@ -723,7 +747,7 @@ mod tests {
         // Valid base pack boots without opening the recovery launcher.
         let (stack, _sim, open, notice) =
             boot_startup_sim(&[], &base, &sandbox).expect("boot valid base");
-        assert_eq!(stack.packs()[0].manifest.id, "base");
+        assert_eq!(stack.packs()[0].manifest.id.as_str(), "base");
         assert!(!open);
         assert!(notice.is_none());
 
@@ -732,7 +756,7 @@ mod tests {
         fs::write(base.join("data/items.json"), "{not-valid-json").unwrap();
         let (stack, _sim, open, notice) =
             boot_startup_sim(&[], &base, &sandbox).expect("recover via sandbox");
-        assert_eq!(stack.packs()[0].manifest.id, "sandbox");
+        assert_eq!(stack.packs()[0].manifest.id.as_str(), "sandbox");
         assert!(open);
         let msg = notice.expect("recovery notice");
         assert!(msg.contains("recovery"));

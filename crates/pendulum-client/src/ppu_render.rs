@@ -203,7 +203,7 @@ fn sync_map_ppu_planes(
             }
             let path = sim_res
                 .stack
-                .resolve_file(format!("assets/tilesets/{ts_id}.png"))
+                .resolve_file(format!("tilesets/{ts_id}.png"))
                 .or_else(|| sim_res.stack.resolve_file(&ts_id));
             if let Some(path) = path {
                 let bpp = if ts_id.contains("_l3_") { 2 } else { 4 };

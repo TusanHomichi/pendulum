@@ -56,6 +56,9 @@ pub use tiled::{
     import_tmj_dir_to_maps, import_tmj_file_to_map, map_def_to_tiled, tiled_to_map_def,
     tiled_to_map_def_with_defaults,
 };
-pub use validate::validate_packs;
-pub use vfs::{ContentError, ContentStack, GameDatabase, MountedPack};
+pub use validate::{validate_packs, validate_plan};
+pub use vfs::{
+    ContentError, ContentStack, FoundPack, GameDatabase, MountedPack, PRESENTATION, PackSet,
+    describe_adjustments, describe_plan,
+};
 pub use viewport::{ViewportMetrics, ViewportRect, clamp_camera, compute_viewport};

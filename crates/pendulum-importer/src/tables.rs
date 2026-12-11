@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 
 use pendulum_schema::{
     AoeGeometry, CharacterDef, CharacterGrowth, CharacterStats, Element, ElementAffinity, EnemyDef,
-    ItemDef, ItemKind, LevelGrowthTier, MultipartRole, RecordEntry, RecordTable, ShopDef,
-    StatusEffect, TechDef, TechKind, TechLearnEntry,
+    ItemDef, ItemKind, LevelGrowthTier, MultipartRole, ShopDef, StatusEffect, TechDef, TechKind,
+    TechLearnEntry,
 };
 
 use crate::export::ImportError;
@@ -60,7 +60,7 @@ const MAX_SHOP_ITEMS: usize = 64;
 const BANK_0C_BASE: usize = 0x0C_0000;
 
 /// Extracts the 7 playable characters (`pc_0`..`pc_6`) and their starting stats, growth, EXP curve, and equipment.
-pub fn extract_characters(rom: &RomImage) -> Result<RecordTable<CharacterDef>, ImportError> {
+pub fn extract_characters(rom: &RomImage) -> Result<BTreeMap<String, CharacterDef>, ImportError> {
     let mut records = BTreeMap::new();
     let exp_to_next = extract_exp_table(rom)?;
 
@@ -88,7 +88,7 @@ pub fn extract_characters(rom: &RomImage) -> Result<RecordTable<CharacterDef>, I
 
         records.insert(
             format!("pc_{i}"),
-            RecordEntry::Value(CharacterDef {
+            CharacterDef {
                 name,
                 sprite: format!("pc_{i}"),
                 level: c[18],
@@ -108,18 +108,18 @@ pub fn extract_characters(rom: &RomImage) -> Result<RecordTable<CharacterDef>, I
                 starting_equipment,
                 growth,
                 exp_to_next: exp_to_next.clone(),
-            }),
+            },
         );
     }
 
-    Ok(RecordTable(records))
+    Ok(records)
 }
 
 /// Extracts all non-empty items (`item_001`..`item_241`) with categories, stats, bonuses, user masks, and descriptions.
 pub fn extract_items(
     rom: &RomImage,
     dict: &SubstringDictionary,
-) -> Result<RecordTable<ItemDef>, ImportError> {
+) -> Result<BTreeMap<String, ItemDef>, ImportError> {
     let mut records = BTreeMap::new();
 
     for idx in 1..ITEM_COUNT {
@@ -184,17 +184,17 @@ pub fn extract_items(
             }
         }
 
-        records.insert(format!("item_{idx:03}"), RecordEntry::Value(item));
+        records.insert(format!("item_{idx:03}"), item);
     }
 
-    Ok(RecordTable(records))
+    Ok(records)
 }
 
 /// Extracts all 116 player single, dual, and triple techs (`tech_001`..`tech_116`).
 pub fn extract_techs(
     rom: &RomImage,
     dict: &SubstringDictionary,
-) -> Result<RecordTable<TechDef>, ImportError> {
+) -> Result<BTreeMap<String, TechDef>, ImportError> {
     let mut records = BTreeMap::new();
 
     for idx in 1..=TECH_COUNT {
@@ -246,7 +246,7 @@ pub fn extract_techs(
 
         records.insert(
             format!("tech_{idx:03}"),
-            RecordEntry::Value(TechDef {
+            TechDef {
                 name,
                 kind,
                 mp_cost,
@@ -264,15 +264,15 @@ pub fn extract_techs(
                 targets_allies: decoded.targets_allies,
                 is_magic: decoded.is_magic,
                 hit_count: decoded.hit_count,
-            }),
+            },
         );
     }
 
-    Ok(RecordTable(records))
+    Ok(records)
 }
 
 /// Extracts all non-empty enemy records (`enemy_000`..`enemy_255`) and drop/charm links.
-pub fn extract_enemies(rom: &RomImage) -> Result<RecordTable<EnemyDef>, ImportError> {
+pub fn extract_enemies(rom: &RomImage) -> Result<BTreeMap<String, EnemyDef>, ImportError> {
     let mut records = BTreeMap::new();
 
     for idx in 0..ENEMY_COUNT {
@@ -299,7 +299,7 @@ pub fn extract_enemies(rom: &RomImage) -> Result<RecordTable<EnemyDef>, ImportEr
 
         records.insert(
             id.clone(),
-            RecordEntry::Value(EnemyDef {
+            EnemyDef {
                 name,
                 sprite: id,
                 level: stats[2],
@@ -326,15 +326,15 @@ pub fn extract_enemies(rom: &RomImage) -> Result<RecordTable<EnemyDef>, ImportEr
                 multipart_role: MultipartRole::Standard,
                 protected_while_parts_alive: false,
                 phase_transitions: Vec::new(),
-            }),
+            },
         );
     }
 
-    Ok(RecordTable(records))
+    Ok(records)
 }
 
 /// Extracts all non-empty shop inventories (`shop_00`..`shop_23`).
-pub fn extract_shops(rom: &RomImage) -> Result<RecordTable<ShopDef>, ImportError> {
+pub fn extract_shops(rom: &RomImage) -> Result<BTreeMap<String, ShopDef>, ImportError> {
     let mut records = BTreeMap::new();
 
     for idx in 0..SHOP_COUNT {
@@ -356,14 +356,14 @@ pub fn extract_shops(rom: &RomImage) -> Result<RecordTable<ShopDef>, ImportError
         }
         records.insert(
             format!("shop_{idx:02}"),
-            RecordEntry::Value(ShopDef {
+            ShopDef {
                 name: format!("Shop {idx:02}"),
                 items,
-            }),
+            },
         );
     }
 
-    Ok(RecordTable(records))
+    Ok(records)
 }
 
 fn read_bank_0c_compressed(
@@ -1071,10 +1071,8 @@ mod tests {
         let dict = SubstringDictionary::default();
 
         let chars = extract_characters(&rom).expect("characters");
-        assert_eq!(chars.0.len(), 7);
-        let RecordEntry::Value(pc0) = &chars.0["pc_0"] else {
-            panic!("expected pc_0");
-        };
+        assert_eq!(chars.len(), 7);
+        let pc0 = &chars["pc_0"];
         assert_eq!(pc0.name, "Hero");
         assert_eq!(pc0.level, 1);
         assert_eq!(pc0.base_stats.hp, 70);
@@ -1118,9 +1116,7 @@ mod tests {
                 },
             ]
         );
-        let RecordEntry::Value(pc3) = &chars.0["pc_3"] else {
-            panic!("expected pc_3");
-        };
+        let pc3 = &chars["pc_3"];
         assert_eq!(pc3.starting_techs, vec!["tech_025", "tech_026"]);
         assert_eq!(
             pc3.learnable_techs,
@@ -1131,10 +1127,8 @@ mod tests {
         );
 
         let items = extract_items(&rom, &dict).expect("items");
-        assert_eq!(items.0.len(), 7);
-        let RecordEntry::Value(weapon) = &items.0["item_001"] else {
-            panic!("expected item_001");
-        };
+        assert_eq!(items.len(), 7);
+        let weapon = &items["item_001"];
         assert_eq!(weapon.name, "Wood Blade");
         assert_eq!(weapon.kind, ItemKind::Weapon);
         assert_eq!(weapon.power, 3);
@@ -1144,50 +1138,36 @@ mod tests {
         assert_eq!(weapon.price, 100);
         assert_eq!(weapon.description, "Light blade");
 
-        let RecordEntry::Value(armor) = &items.0["item_091"] else {
-            panic!("expected item_091");
-        };
+        let armor = &items["item_091"];
         assert!(armor.equip_users.is_empty());
 
-        let RecordEntry::Value(acc) = &items.0["item_148"] else {
-            panic!("expected item_148");
-        };
+        let acc = &items["item_148"];
         assert_eq!(acc.kind, ItemKind::Accessory);
         assert_eq!(acc.power, 0);
         assert_eq!(acc.power_bonus, 10);
         assert_eq!(acc.defense_bonus, 10);
 
-        let RecordEntry::Value(potion) = &items.0["item_189"] else {
-            panic!("expected item_189");
-        };
+        let potion = &items["item_189"];
         assert_eq!(potion.kind, ItemKind::Consumable);
         assert_eq!(potion.power, 50);
         assert_eq!(potion.price, 10);
         assert!(!potion.targets_all_allies);
 
-        let RecordEntry::Value(panacea) = &items.0["item_198"] else {
-            panic!("expected item_198");
-        };
+        let panacea = &items["item_198"];
         assert_eq!(panacea.cures_status.len(), 7);
 
-        let RecordEntry::Value(revive_herb) = &items.0["item_199"] else {
-            panic!("expected item_199");
-        };
+        let revive_herb = &items["item_199"];
         assert!(revive_herb.revive);
         assert_eq!(revive_herb.power, 50);
 
-        let RecordEntry::Value(party_elixir) = &items.0["item_200"] else {
-            panic!("expected item_200");
-        };
+        let party_elixir = &items["item_200"];
         assert!(party_elixir.targets_all_allies);
         assert_eq!(party_elixir.power, 999);
         assert_eq!(party_elixir.mp_restore, 99);
 
         let techs = extract_techs(&rom, &dict).expect("techs");
-        assert_eq!(techs.0.len(), 116);
-        let RecordEntry::Value(t1) = &techs.0["tech_001"] else {
-            panic!("expected tech_001");
-        };
+        assert_eq!(techs.len(), 116);
+        let t1 = &techs["tech_001"];
         assert_eq!(t1.name, "Spin");
         assert_eq!(t1.kind, TechKind::Single);
         assert_eq!(t1.mp_cost, 2);
@@ -1197,38 +1177,28 @@ mod tests {
         assert_eq!(t1.hit_count, 1);
         assert_eq!(t1.aoe, AoeGeometry::CasterRing { radius_px: 48 });
 
-        let RecordEntry::Value(t2) = &techs.0["tech_002"] else {
-            panic!("expected tech_002");
-        };
+        let t2 = &techs["tech_002"];
         assert_eq!(t2.element, Element::Lightning);
         assert!(t2.is_magic);
         assert_eq!(t2.power, 14);
 
-        let RecordEntry::Value(t6) = &techs.0["tech_006"] else {
-            panic!("expected tech_006");
-        };
+        let t6 = &techs["tech_006"];
         assert!(t6.revive);
         assert!(t6.is_heal);
         assert!(t6.targets_allies);
         assert_eq!(t6.power, 80);
         assert_eq!(t6.cures_status.len(), 7);
 
-        let RecordEntry::Value(t7) = &techs.0["tech_007"] else {
-            panic!("expected tech_007");
-        };
+        let t7 = &techs["tech_007"];
         assert_eq!(t7.hit_count, 4);
         assert_eq!(t7.power, 29);
 
-        let RecordEntry::Value(t9) = &techs.0["tech_009"] else {
-            panic!("expected tech_009");
-        };
+        let t9 = &techs["tech_009"];
         assert!(t9.is_heal);
         assert!(t9.targets_allies);
         assert_eq!(t9.power, 40);
 
-        let RecordEntry::Value(t57) = &techs.0["tech_057"] else {
-            panic!("expected tech_057");
-        };
+        let t57 = &techs["tech_057"];
         assert_eq!(t57.kind, TechKind::Dual);
         assert_eq!(t57.participants, vec!["pc_0", "pc_1"]);
         assert_eq!(t57.mp_cost, 5);
@@ -1237,23 +1207,17 @@ mod tests {
         assert!(t57.is_magic);
         assert_eq!(t57.aoe, AoeGeometry::AllScreen);
 
-        let RecordEntry::Value(t102) = &techs.0["tech_102"] else {
-            panic!("expected tech_102");
-        };
+        let t102 = &techs["tech_102"];
         assert_eq!(t102.kind, TechKind::Triple);
         assert_eq!(t102.participants, vec!["pc_0", "pc_1", "pc_2"]);
         assert_eq!(t102.mp_cost, 9);
 
-        let RecordEntry::Value(t112) = &techs.0["tech_112"] else {
-            panic!("expected tech_112");
-        };
+        let t112 = &techs["tech_112"];
         assert_eq!(t112.mp_cost, 0);
 
         let enemies = extract_enemies(&rom).expect("enemies");
-        assert_eq!(enemies.0.len(), 1);
-        let RecordEntry::Value(slime) = &enemies.0["enemy_000"] else {
-            panic!("expected enemy_000");
-        };
+        assert_eq!(enemies.len(), 1);
+        let slime = &enemies["enemy_000"];
         assert_eq!(slime.name, "Slime");
         assert_eq!(slime.level, 3);
         assert_eq!(slime.stats.hp, 120);
@@ -1287,10 +1251,8 @@ mod tests {
         assert_eq!(decode_element_affinity(0x04), ElementAffinity::Normal);
 
         let shops = extract_shops(&rom).expect("shops");
-        assert_eq!(shops.0.len(), 1);
-        let RecordEntry::Value(s0) = &shops.0["shop_00"] else {
-            panic!("expected shop_00");
-        };
+        assert_eq!(shops.len(), 1);
+        let s0 = &shops["shop_00"];
         assert_eq!(s0.items, vec!["item_001", "item_189"]);
     }
 }

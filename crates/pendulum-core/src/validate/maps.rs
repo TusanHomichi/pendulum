@@ -21,7 +21,7 @@ pub(super) fn validate_entry_points(
     let explicit_map = packs
         .iter()
         .rev()
-        .find_map(|p| p.manifest.entry_map.as_ref().map(|m| (p, m)));
+        .find_map(|p| p.manifest.game.entry_map.as_ref().map(|m| (p, m)));
     let entry_map_id = explicit_map
         .map(|(_, m)| m.clone())
         .or_else(|| maps.entries.keys().next().cloned());
@@ -53,7 +53,7 @@ pub(super) fn validate_entry_points(
     if let Some((pack, spawn_id)) = packs
         .iter()
         .rev()
-        .find_map(|p| p.manifest.entry_spawn.as_ref().map(|s| (p, s)))
+        .find_map(|p| p.manifest.game.entry_spawn.as_ref().map(|s| (p, s)))
         && !map.value.spawns.iter().any(|sp| sp.id == *spawn_id)
     {
         let help = suggest_help(spawn_id, map.value.spawns.iter().map(|sp| sp.id.as_str()));

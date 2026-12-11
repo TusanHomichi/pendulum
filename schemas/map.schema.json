@@ -1,36 +1,670 @@
 {
+  "$defs": {
+    "ActorSpawn": {
+      "description": "Interactive actor (NPC, prop, trigger) placed on a map.",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "solid": {
+          "default": true,
+          "type": "boolean"
+        },
+        "sprite": {
+          "type": "string"
+        },
+        "tile_x": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tile_y": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tint": {
+          "default": [
+            235,
+            195,
+            95,
+            255
+          ],
+          "description": "RGBA accent color used when rendering placeholder/untextured sandbox sprites.",
+          "items": {
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 4,
+          "minItems": 4,
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "sprite",
+        "tile_x",
+        "tile_y"
+      ],
+      "type": "object"
+    },
+    "BlendMode": {
+      "description": "Blend semantics mirroring SNES PPU color math while remaining mod-friendly.",
+      "enum": [
+        "normal",
+        "additive",
+        "subtractive",
+        "alpha_half"
+      ],
+      "type": "string"
+    },
+    "HdmaEffectConfig": {
+      "description": "Per-scanline HDMA scroll, vertical gradient tint, and spotlight window settings.",
+      "properties": {
+        "bottom_tint": {
+          "default": [
+            16,
+            40,
+            112,
+            255
+          ],
+          "items": {
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 4,
+          "minItems": 4,
+          "type": "array"
+        },
+        "preset": {
+          "$ref": "#/$defs/HdmaPreset",
+          "default": "none"
+        },
+        "tint_strength": {
+          "default": 0.18000000715255737,
+          "format": "float",
+          "type": "number"
+        },
+        "top_tint": {
+          "default": [
+            40,
+            110,
+            210,
+            255
+          ],
+          "items": {
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 4,
+          "minItems": 4,
+          "type": "array"
+        },
+        "wave_amplitude_px": {
+          "default": 2.0,
+          "format": "float",
+          "type": "number"
+        },
+        "wave_frequency": {
+          "default": 4.0,
+          "format": "float",
+          "type": "number"
+        },
+        "wave_speed": {
+          "default": 2.5,
+          "format": "float",
+          "type": "number"
+        },
+        "window_radius": {
+          "default": 0.41999998688697815,
+          "format": "float",
+          "type": "number"
+        },
+        "window_softness": {
+          "default": 0.1599999964237213,
+          "format": "float",
+          "type": "number"
+        }
+      },
+      "type": "object"
+    },
+    "HdmaPreset": {
+      "description": "Stage-1 HDMA per-scanline visual effect preset for overworld/interior maps and battles.",
+      "enum": [
+        "none",
+        "water_shimmer",
+        "heat_wave",
+        "vertical_gradient",
+        "spotlight_window"
+      ],
+      "type": "string"
+    },
+    "LandingZone": {
+      "description": "Designated airship landing zone rectangle in tile coordinates.",
+      "properties": {
+        "height": {
+          "default": 1,
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "id": {
+          "type": "string"
+        },
+        "tile_x": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tile_y": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "width": {
+          "default": 1,
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "tile_x",
+        "tile_y"
+      ],
+      "type": "object"
+    },
+    "MapExit": {
+      "description": "Rectangular exit trigger warping the party to another map and spawn point.",
+      "properties": {
+        "height": {
+          "default": 1,
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "id": {
+          "type": "string"
+        },
+        "target_map": {
+          "type": "string"
+        },
+        "target_spawn": {
+          "type": "string"
+        },
+        "tile_x": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tile_y": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "width": {
+          "default": 1,
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "tile_x",
+        "tile_y",
+        "target_map",
+        "target_spawn"
+      ],
+      "type": "object"
+    },
+    "MapKind": {
+      "description": "Map traversal & rendering category (`maps/<map_id>.json`).",
+      "enum": [
+        "interior",
+        "overworld"
+      ],
+      "type": "string"
+    },
+    "MapLayer": {
+      "description": "One SNES-semantic background layer (`bg1`, `bg2`, `bg3`).",
+      "properties": {
+        "blend": {
+          "$ref": "#/$defs/BlendMode",
+          "default": "normal"
+        },
+        "name": {
+          "type": "string"
+        },
+        "opacity": {
+          "default": 1.0,
+          "format": "float",
+          "type": "number"
+        },
+        "parallax_x": {
+          "default": 1.0,
+          "format": "float",
+          "type": "number"
+        },
+        "parallax_y": {
+          "default": 1.0,
+          "format": "float",
+          "type": "number"
+        },
+        "tiles": {
+          "description": "Row-major `width * height` cells (one value to the pack engine: a\npatch replaces the whole layer grid).",
+          "items": {
+            "$ref": "#/$defs/TileCell"
+          },
+          "type": "array",
+          "x-pendulum-opaque": true
+        },
+        "tileset": {
+          "default": null,
+          "description": "Optional layer-specific tileset override (e.g. a 2bpp `bg3` tileset).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "z_order": {
+          "format": "int16",
+          "maximum": 32767,
+          "minimum": -32768,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "name",
+        "z_order",
+        "tiles"
+      ],
+      "type": "object"
+    },
+    "MapSpawn": {
+      "description": "Named entry point on a map.",
+      "properties": {
+        "facing": {
+          "default": "down",
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "tile_x": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tile_y": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "tile_x",
+        "tile_y"
+      ],
+      "type": "object"
+    },
+    "Mode7Config": {
+      "description": "Mode 7 planar perspective projection & flight settings for an overworld map.",
+      "properties": {
+        "cruise_altitude_px": {
+          "default": 44.0,
+          "format": "float",
+          "type": "number"
+        },
+        "focal_length": {
+          "default": 1.149999976158142,
+          "format": "float",
+          "type": "number"
+        },
+        "fog_strength": {
+          "default": 0.6499999761581421,
+          "format": "float",
+          "type": "number"
+        },
+        "horizon_fraction": {
+          "default": 0.3400000035762787,
+          "format": "float",
+          "type": "number"
+        },
+        "landing_zones": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/LandingZone"
+          },
+          "type": "array"
+        },
+        "sky_horizon": {
+          "default": [
+            156,
+            198,
+            236,
+            255
+          ],
+          "items": {
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 4,
+          "minItems": 4,
+          "type": "array"
+        },
+        "sky_top": {
+          "default": [
+            28,
+            56,
+            128,
+            255
+          ],
+          "items": {
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 4,
+          "minItems": 4,
+          "type": "array"
+        },
+        "vehicle_name": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "vehicle_spawn": {
+          "default": null,
+          "items": {
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "wrap_edges": {
+          "default": true,
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "TileAnimationDef": {
+      "description": "Deterministic background tile animation replacing `tile_id` across `frames`.",
+      "properties": {
+        "frames": {
+          "description": "Ordered 1-based tile frames cycled by simulation tick.",
+          "items": {
+            "$ref": "#/$defs/TileAnimationFrame"
+          },
+          "type": "array"
+        },
+        "tile_id": {
+          "description": "1-based base tile ID placed in `MapLayer.tiles` (`0` is invalid).",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tileset": {
+          "description": "Optional tileset ID this animation targets (`None` targets the map's primary tileset).",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "tile_id",
+        "frames"
+      ],
+      "type": "object"
+    },
+    "TileAnimationFrame": {
+      "description": "One frame of a deterministic 60Hz animated background tile sequence.",
+      "properties": {
+        "duration_ticks": {
+          "default": 12,
+          "description": "Duration of this frame in 60Hz ticks (must be >= 1; default 12).",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tile": {
+          "description": "1-based replacement tile ID (`0` is invalid).",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "tile"
+      ],
+      "type": "object"
+    },
+    "TileCell": {
+      "description": "A single tile cell in a map layer.",
+      "properties": {
+        "flip_x": {
+          "default": false,
+          "type": "boolean"
+        },
+        "flip_y": {
+          "default": false,
+          "type": "boolean"
+        },
+        "high_priority": {
+          "default": false,
+          "description": "High-priority tiles render above standard actors (bridges, overhangs, roofs).",
+          "type": "boolean"
+        },
+        "palette": {
+          "default": 0,
+          "description": "SNES background sub-palette index (`0..=7`).",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tile": {
+          "description": "Zero means empty/transparent; non-zero indexes into the map's tileset (1-based).",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "tile"
+      ],
+      "type": "object"
+    },
+    "TileZone": {
+      "description": "Rectangular zone in tile coordinates used by wind shelter and cliff slip triggers.",
+      "properties": {
+        "height": {
+          "default": 1,
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "id": {
+          "type": "string"
+        },
+        "tile_x": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tile_y": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "width": {
+          "default": 1,
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "tile_x",
+        "tile_y"
+      ],
+      "type": "object"
+    },
+    "WindHazardConfig": {
+      "description": "Periodic wind-gust and cliff-slip hazard configuration for mountain/ridge maps.",
+      "properties": {
+        "calm_flag": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "calm_ticks": {
+          "default": 120,
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "gust_ticks": {
+          "default": 90,
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "push_x_subpx": {
+          "default": 0,
+          "format": "int16",
+          "maximum": 32767,
+          "minimum": -32768,
+          "type": "integer"
+        },
+        "push_y_subpx": {
+          "default": 32,
+          "format": "int16",
+          "maximum": 32767,
+          "minimum": -32768,
+          "type": "integer"
+        },
+        "shelter_zones": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/TileZone"
+          },
+          "type": "array"
+        },
+        "slip_reset_map": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "slip_reset_spawn": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "slip_zones": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/TileZone"
+          },
+          "type": "array"
+        },
+        "warning_ticks": {
+          "default": 45,
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    }
+  },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "MapDef",
   "description": "Complete map definition (`maps/<map_id>.json`).",
-  "type": "object",
   "properties": {
     "actors": {
-      "type": "array",
       "default": [],
       "items": {
         "$ref": "#/$defs/ActorSpawn"
-      }
+      },
+      "type": "array"
     },
     "collision": {
-      "description": "Row-major `width * height` solidity flags (`true` blocks movement).",
-      "type": "array",
+      "description": "Row-major `width * height` solidity flags (`true` blocks movement; one\nvalue to the pack engine, so a patch replaces the whole grid).",
       "items": {
         "type": "boolean"
-      }
+      },
+      "type": "array",
+      "x-pendulum-opaque": true
     },
     "era": {
+      "default": null,
       "type": [
         "string",
         "null"
-      ],
-      "default": null
+      ]
     },
     "exits": {
-      "type": "array",
       "default": [],
       "items": {
         "$ref": "#/$defs/MapExit"
-      }
+      },
+      "type": "array"
     },
     "hdma": {
       "anyOf": [
@@ -44,10 +678,10 @@
       "default": null
     },
     "height": {
-      "type": "integer",
       "format": "uint16",
       "maximum": 65535,
-      "minimum": 0
+      "minimum": 0,
+      "type": "integer"
     },
     "id": {
       "type": "string"
@@ -57,10 +691,10 @@
       "default": "interior"
     },
     "layers": {
-      "type": "array",
       "items": {
         "$ref": "#/$defs/MapLayer"
-      }
+      },
+      "type": "array"
     },
     "mode7": {
       "anyOf": [
@@ -74,61 +708,61 @@
       "default": null
     },
     "music": {
+      "default": null,
       "type": [
         "string",
         "null"
-      ],
-      "default": null
+      ]
     },
     "name": {
       "type": "string"
     },
     "palette": {
+      "default": null,
       "type": [
         "string",
         "null"
-      ],
-      "default": null
+      ]
     },
     "script": {
+      "default": null,
       "type": [
         "string",
         "null"
-      ],
-      "default": null
+      ]
     },
     "spawns": {
-      "type": "array",
       "default": [],
       "items": {
         "$ref": "#/$defs/MapSpawn"
-      }
+      },
+      "type": "array"
     },
     "tile_animations": {
-      "type": "array",
       "items": {
         "$ref": "#/$defs/TileAnimationDef"
-      }
+      },
+      "type": "array"
     },
     "tile_size": {
-      "type": "integer",
-      "format": "uint16",
       "default": 16,
+      "format": "uint16",
       "maximum": 65535,
-      "minimum": 0
+      "minimum": 0,
+      "type": "integer"
     },
     "tileset": {
+      "default": null,
       "type": [
         "string",
         "null"
-      ],
-      "default": null
+      ]
     },
     "width": {
-      "type": "integer",
       "format": "uint16",
       "maximum": 65535,
-      "minimum": 0
+      "minimum": 0,
+      "type": "integer"
     },
     "wind_hazard": {
       "anyOf": [
@@ -150,638 +784,6 @@
     "layers",
     "collision"
   ],
-  "$defs": {
-    "ActorSpawn": {
-      "description": "Interactive actor (NPC, prop, trigger) placed on a map.",
-      "type": "object",
-      "properties": {
-        "id": {
-          "type": "string"
-        },
-        "name": {
-          "type": "string"
-        },
-        "solid": {
-          "type": "boolean",
-          "default": true
-        },
-        "sprite": {
-          "type": "string"
-        },
-        "tile_x": {
-          "type": "integer",
-          "format": "uint16",
-          "maximum": 65535,
-          "minimum": 0
-        },
-        "tile_y": {
-          "type": "integer",
-          "format": "uint16",
-          "maximum": 65535,
-          "minimum": 0
-        },
-        "tint": {
-          "description": "RGBA accent color used when rendering placeholder/untextured sandbox sprites.",
-          "type": "array",
-          "default": [
-            235,
-            195,
-            95,
-            255
-          ],
-          "items": {
-            "type": "integer",
-            "format": "uint8",
-            "maximum": 255,
-            "minimum": 0
-          },
-          "maxItems": 4,
-          "minItems": 4
-        }
-      },
-      "required": [
-        "id",
-        "name",
-        "sprite",
-        "tile_x",
-        "tile_y"
-      ]
-    },
-    "BlendMode": {
-      "description": "Blend semantics mirroring SNES PPU color math while remaining mod-friendly.",
-      "type": "string",
-      "enum": [
-        "normal",
-        "additive",
-        "subtractive",
-        "alpha_half"
-      ]
-    },
-    "HdmaEffectConfig": {
-      "description": "Per-scanline HDMA scroll, vertical gradient tint, and spotlight window settings.",
-      "type": "object",
-      "properties": {
-        "bottom_tint": {
-          "type": "array",
-          "default": [
-            16,
-            40,
-            112,
-            255
-          ],
-          "items": {
-            "type": "integer",
-            "format": "uint8",
-            "maximum": 255,
-            "minimum": 0
-          },
-          "maxItems": 4,
-          "minItems": 4
-        },
-        "preset": {
-          "$ref": "#/$defs/HdmaPreset",
-          "default": "none"
-        },
-        "tint_strength": {
-          "type": "number",
-          "format": "float",
-          "default": 0.18000000715255737
-        },
-        "top_tint": {
-          "type": "array",
-          "default": [
-            40,
-            110,
-            210,
-            255
-          ],
-          "items": {
-            "type": "integer",
-            "format": "uint8",
-            "maximum": 255,
-            "minimum": 0
-          },
-          "maxItems": 4,
-          "minItems": 4
-        },
-        "wave_amplitude_px": {
-          "type": "number",
-          "format": "float",
-          "default": 2.0
-        },
-        "wave_frequency": {
-          "type": "number",
-          "format": "float",
-          "default": 4.0
-        },
-        "wave_speed": {
-          "type": "number",
-          "format": "float",
-          "default": 2.5
-        },
-        "window_radius": {
-          "type": "number",
-          "format": "float",
-          "default": 0.41999998688697815
-        },
-        "window_softness": {
-          "type": "number",
-          "format": "float",
-          "default": 0.1599999964237213
-        }
-      }
-    },
-    "HdmaPreset": {
-      "description": "Stage-1 HDMA per-scanline visual effect preset for overworld/interior maps and battles.",
-      "type": "string",
-      "enum": [
-        "none",
-        "water_shimmer",
-        "heat_wave",
-        "vertical_gradient",
-        "spotlight_window"
-      ]
-    },
-    "LandingZone": {
-      "description": "Designated airship landing zone rectangle in tile coordinates.",
-      "type": "object",
-      "properties": {
-        "height": {
-          "type": "integer",
-          "format": "uint16",
-          "default": 1,
-          "maximum": 65535,
-          "minimum": 0
-        },
-        "id": {
-          "type": "string"
-        },
-        "tile_x": {
-          "type": "integer",
-          "format": "uint16",
-          "maximum": 65535,
-          "minimum": 0
-        },
-        "tile_y": {
-          "type": "integer",
-          "format": "uint16",
-          "maximum": 65535,
-          "minimum": 0
-        },
-        "width": {
-          "type": "integer",
-          "format": "uint16",
-          "default": 1,
-          "maximum": 65535,
-          "minimum": 0
-        }
-      },
-      "required": [
-        "id",
-        "tile_x",
-        "tile_y"
-      ]
-    },
-    "MapExit": {
-      "description": "Rectangular exit trigger warping the party to another map and spawn point.",
-      "type": "object",
-      "properties": {
-        "height": {
-          "type": "integer",
-          "format": "uint16",
-          "default": 1,
-          "maximum": 65535,
-          "minimum": 0
-        },
-        "id": {
-          "type": "string"
-        },
-        "target_map": {
-          "type": "string"
-        },
-        "target_spawn": {
-          "type": "string"
-        },
-        "tile_x": {
-          "type": "integer",
-          "format": "uint16",
-          "maximum": 65535,
-          "minimum": 0
-        },
-        "tile_y": {
-          "type": "integer",
-          "format": "uint16",
-          "maximum": 65535,
-          "minimum": 0
-        },
-        "width": {
-          "type": "integer",
-          "format": "uint16",
-          "default": 1,
-          "maximum": 65535,
-          "minimum": 0
-        }
-      },
-      "required": [
-        "id",
-        "tile_x",
-        "tile_y",
-        "target_map",
-        "target_spawn"
-      ]
-    },
-    "MapKind": {
-      "description": "Map traversal & rendering category (`maps/<map_id>.json`).",
-      "type": "string",
-      "enum": [
-        "interior",
-        "overworld"
-      ]
-    },
-    "MapLayer": {
-      "description": "One SNES-semantic background layer (`bg1`, `bg2`, `bg3`).",
-      "type": "object",
-      "properties": {
-        "blend": {
-          "$ref": "#/$defs/BlendMode",
-          "default": "normal"
-        },
-        "name": {
-          "type": "string"
-        },
-        "opacity": {
-          "type": "number",
-          "format": "float",
-          "default": 1.0
-        },
-        "parallax_x": {
-          "type": "number",
-          "format": "float",
-          "default": 1.0
-        },
-        "parallax_y": {
-          "type": "number",
-          "format": "float",
-          "default": 1.0
-        },
-        "tiles": {
-          "description": "Row-major `width * height` cells.",
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/TileCell"
-          }
-        },
-        "tileset": {
-          "description": "Optional layer-specific tileset override (e.g. a 2bpp `bg3` tileset).",
-          "type": [
-            "string",
-            "null"
-          ],
-          "default": null
-        },
-        "z_order": {
-          "type": "integer",
-          "format": "int16",
-          "maximum": 32767,
-          "minimum": -32768
-        }
-      },
-      "required": [
-        "name",
-        "z_order",
-        "tiles"
-      ]
-    },
-    "MapSpawn": {
-      "description": "Named entry point on a map.",
-      "type": "object",
-      "properties": {
-        "facing": {
-          "type": "string",
-          "default": "down"
-        },
-        "id": {
-          "type": "string"
-        },
-        "tile_x": {
-          "type": "integer",
-          "format": "uint16",
-          "maximum": 65535,
-          "minimum": 0
-        },
-        "tile_y": {
-          "type": "integer",
-          "format": "uint16",
-          "maximum": 65535,
-          "minimum": 0
-        }
-      },
-      "required": [
-        "id",
-        "tile_x",
-        "tile_y"
-      ]
-    },
-    "Mode7Config": {
-      "description": "Mode 7 planar perspective projection & flight settings for an overworld map.",
-      "type": "object",
-      "properties": {
-        "cruise_altitude_px": {
-          "type": "number",
-          "format": "float",
-          "default": 44.0
-        },
-        "focal_length": {
-          "type": "number",
-          "format": "float",
-          "default": 1.149999976158142
-        },
-        "fog_strength": {
-          "type": "number",
-          "format": "float",
-          "default": 0.6499999761581421
-        },
-        "horizon_fraction": {
-          "type": "number",
-          "format": "float",
-          "default": 0.3400000035762787
-        },
-        "landing_zones": {
-          "type": "array",
-          "default": [],
-          "items": {
-            "$ref": "#/$defs/LandingZone"
-          }
-        },
-        "sky_horizon": {
-          "type": "array",
-          "default": [
-            156,
-            198,
-            236,
-            255
-          ],
-          "items": {
-            "type": "integer",
-            "format": "uint8",
-            "maximum": 255,
-            "minimum": 0
-          },
-          "maxItems": 4,
-          "minItems": 4
-        },
-        "sky_top": {
-          "type": "array",
-          "default": [
-            28,
-            56,
-            128,
-            255
-          ],
-          "items": {
-            "type": "integer",
-            "format": "uint8",
-            "maximum": 255,
-            "minimum": 0
-          },
-          "maxItems": 4,
-          "minItems": 4
-        },
-        "vehicle_name": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "default": null
-        },
-        "vehicle_spawn": {
-          "type": [
-            "array",
-            "null"
-          ],
-          "default": null,
-          "items": {
-            "type": "integer",
-            "format": "uint16",
-            "maximum": 65535,
-            "minimum": 0
-          },
-          "maxItems": 2,
-          "minItems": 2
-        },
-        "wrap_edges": {
-          "type": "boolean",
-          "default": true
-        }
-      }
-    },
-    "TileAnimationDef": {
-      "description": "Deterministic background tile animation replacing `tile_id` across `frames`.",
-      "type": "object",
-      "properties": {
-        "frames": {
-          "description": "Ordered 1-based tile frames cycled by simulation tick.",
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/TileAnimationFrame"
-          }
-        },
-        "tile_id": {
-          "description": "1-based base tile ID placed in `MapLayer.tiles` (`0` is invalid).",
-          "type": "integer",
-          "format": "uint16",
-          "maximum": 65535,
-          "minimum": 0
-        },
-        "tileset": {
-          "description": "Optional tileset ID this animation targets (`None` targets the map's primary tileset).",
-          "type": [
-            "string",
-            "null"
-          ]
-        }
-      },
-      "required": [
-        "tile_id",
-        "frames"
-      ]
-    },
-    "TileAnimationFrame": {
-      "description": "One frame of a deterministic 60Hz animated background tile sequence.",
-      "type": "object",
-      "properties": {
-        "duration_ticks": {
-          "description": "Duration of this frame in 60Hz ticks (must be >= 1; default 12).",
-          "type": "integer",
-          "format": "uint16",
-          "default": 12,
-          "maximum": 65535,
-          "minimum": 0
-        },
-        "tile": {
-          "description": "1-based replacement tile ID (`0` is invalid).",
-          "type": "integer",
-          "format": "uint16",
-          "maximum": 65535,
-          "minimum": 0
-        }
-      },
-      "required": [
-        "tile"
-      ]
-    },
-    "TileCell": {
-      "description": "A single tile cell in a map layer.",
-      "type": "object",
-      "properties": {
-        "flip_x": {
-          "type": "boolean",
-          "default": false
-        },
-        "flip_y": {
-          "type": "boolean",
-          "default": false
-        },
-        "high_priority": {
-          "description": "High-priority tiles render above standard actors (bridges, overhangs, roofs).",
-          "type": "boolean",
-          "default": false
-        },
-        "palette": {
-          "description": "SNES background sub-palette index (`0..=7`).",
-          "type": "integer",
-          "format": "uint8",
-          "default": 0,
-          "maximum": 255,
-          "minimum": 0
-        },
-        "tile": {
-          "description": "Zero means empty/transparent; non-zero indexes into the map's tileset (1-based).",
-          "type": "integer",
-          "format": "uint16",
-          "maximum": 65535,
-          "minimum": 0
-        }
-      },
-      "required": [
-        "tile"
-      ]
-    },
-    "TileZone": {
-      "description": "Rectangular zone in tile coordinates used by wind shelter and cliff slip triggers.",
-      "type": "object",
-      "properties": {
-        "height": {
-          "type": "integer",
-          "format": "uint16",
-          "default": 1,
-          "maximum": 65535,
-          "minimum": 0
-        },
-        "id": {
-          "type": "string"
-        },
-        "tile_x": {
-          "type": "integer",
-          "format": "uint16",
-          "maximum": 65535,
-          "minimum": 0
-        },
-        "tile_y": {
-          "type": "integer",
-          "format": "uint16",
-          "maximum": 65535,
-          "minimum": 0
-        },
-        "width": {
-          "type": "integer",
-          "format": "uint16",
-          "default": 1,
-          "maximum": 65535,
-          "minimum": 0
-        }
-      },
-      "required": [
-        "id",
-        "tile_x",
-        "tile_y"
-      ]
-    },
-    "WindHazardConfig": {
-      "description": "Periodic wind-gust and cliff-slip hazard configuration for mountain/ridge maps.",
-      "type": "object",
-      "properties": {
-        "calm_flag": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "default": null
-        },
-        "calm_ticks": {
-          "type": "integer",
-          "format": "uint16",
-          "default": 120,
-          "maximum": 65535,
-          "minimum": 0
-        },
-        "gust_ticks": {
-          "type": "integer",
-          "format": "uint16",
-          "default": 90,
-          "maximum": 65535,
-          "minimum": 0
-        },
-        "push_x_subpx": {
-          "type": "integer",
-          "format": "int16",
-          "default": 0,
-          "maximum": 32767,
-          "minimum": -32768
-        },
-        "push_y_subpx": {
-          "type": "integer",
-          "format": "int16",
-          "default": 32,
-          "maximum": 32767,
-          "minimum": -32768
-        },
-        "shelter_zones": {
-          "type": "array",
-          "default": [],
-          "items": {
-            "$ref": "#/$defs/TileZone"
-          }
-        },
-        "slip_reset_map": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "default": null
-        },
-        "slip_reset_spawn": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "default": null
-        },
-        "slip_zones": {
-          "type": "array",
-          "default": [],
-          "items": {
-            "$ref": "#/$defs/TileZone"
-          }
-        },
-        "warning_ticks": {
-          "type": "integer",
-          "format": "uint16",
-          "default": 45,
-          "maximum": 65535,
-          "minimum": 0
-        }
-      }
-    }
-  }
+  "title": "MapDef",
+  "type": "object"
 }

@@ -190,7 +190,7 @@ fn load_map_tilesets(
     let mut tilesets = BTreeMap::new();
     for ts_id in needed {
         let Some(path) = stack
-            .resolve_file(format!("assets/tilesets/{ts_id}.png"))
+            .resolve_file(format!("tilesets/{ts_id}.png"))
             .or_else(|| stack.resolve_file(&ts_id))
         else {
             continue;
@@ -360,10 +360,7 @@ fn check_spc_audio(
         candidates.push(path);
     }
 
-    let dir_spcs = stack
-        .collect_dir_files("assets/audio/music", "spc")
-        .map_err(|err| err.to_string())?;
-    for path in dir_spcs.into_values() {
+    for path in stack.asset_files("audio/music", "spc").into_values() {
         if candidates.len() >= SMOKE_SPC_CANDIDATES + usize::from(entry_music.is_some()) {
             break;
         }

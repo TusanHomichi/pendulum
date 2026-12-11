@@ -24,6 +24,11 @@ pendulum-schema = { path = "crates/pendulum-schema" }
 pendulum-core = { path = "crates/pendulum-core" }
 pendulum-importer = { path = "crates/pendulum-importer" }
 pendulum-audio = { path = "crates/pendulum-audio" }
+# reborn-kit is pinned by commit: Renovate moves `rev` (and Cargo.lock) for all
+# three crates together, and crane vendors it offline from the lockfile.
+kit-diag = { git = "https://github.com/TusanHomichi/reborn-kit.git", rev = "fca77c96ce667b0bbc2f7d21f83d3eebaa78c095" }
+kit-pack = { git = "https://github.com/TusanHomichi/reborn-kit.git", rev = "fca77c96ce667b0bbc2f7d21f83d3eebaa78c095" }
+kit-settings = { git = "https://github.com/TusanHomichi/reborn-kit.git", rev = "fca77c96ce667b0bbc2f7d21f83d3eebaa78c095" }
 
 # Pinned to one Bevy release; renovate.json holds major/minor bumps until chosen.
 bevy = { version = "0.20.1", default-features = false, features = ["2d", "ui", "vorbis", "flac", "wav"] }

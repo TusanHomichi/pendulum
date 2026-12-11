@@ -1,0 +1,490 @@
+//! Pendulum content on reborn-kit's pack engine.
+//!
+//! One path serves the game, `validate`, the mod manager and hot reload:
+//! [`PackSet`] opens pack folders and asks the kit's resolver for the load
+//! order (the only owner of order and precedence), [`PackSet::mount`] loads
+//! that order through the kit (`mod.json`, root files, overlay `patches/`
+//! and `assets/`, `$add`/`$delete`, shapes, unordered conflicts), and
+//! [`ContentStack::load_database`] decodes the composed documents and runs
+//! Pendulum's own rules (`vfs_validate`) on the merged tables.
+
+mod decode;
+#[cfg(test)]
+mod kit_tests;
+mod packs;
+#[cfg(test)]
+mod tests;
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use kit_diag::SourceMap;
+use kit_pack::FileRole;
+use kit_pack::loader::Content;
+use kit_pack::report::{KitPackError, KitPackErrorKind, Report};
+use kit_pack::resolver::ResolvedPlan;
+use kit_pack::saves::{AssetPattern, PresentationPolicy, SavePlan, save_plan};
+use kit_pack::source::RelPath;
+use pendulum_schema::spec::SCRIPTS_DIR;
+use pendulum_schema::{
+    CharacterDef, DialogueEntry, EndingDef, EnemyAiDef, EnemyDef, EraDef, FlagDef, ItemDef, MapDef,
+    MinigameDef, PackManifest, PaletteDef, ShopDef, SpriteAnimDef, TechDef,
+};
+use thiserror::Error;
+
+use crate::script::{ScriptError, ScriptProgram};
+use crate::vfs_validate::{
+    validate_database_tables, validate_endings, validate_eras_and_maps, validate_map_hdma,
+    validate_map_mode7, validate_map_tile_animations, validate_map_wind_hazard,
+    validate_map_wind_hazard_targets, validate_minigames, validate_script_references,
+};
+
+pub use packs::{FoundPack, PackSet, describe_adjustments, describe_plan};
+
+pub(crate) use decode::{family_docs, table};
+
+#[derive(Debug, Error)]
+pub enum ContentError {
+    /// A folder given as a pack has no valid `mod.json` (a legacy `pack.json`
+    /// is named as such).
+    #[error("pack folder {dir}: {error}")]
+    Open {
+        dir: PathBuf,
+        error: Box<KitPackError>,
+    },
+    /// One or more JSON documents sit in a nested subfolder under a flat
+    /// document directory (`data/dialogue`, `maps`, `palettes`, or `sprites`).
+    #[error("{}", format_nested_documents(files))]
+    NestedDocuments { files: Vec<(PathBuf, String)> },
+    /// The resolver refused the load order (dependencies, conflicts, rule
+    /// violations, more than one root).
+    #[error("{message}")]
+    LoadOrder {
+        plan: Box<ResolvedPlan>,
+        message: String,
+    },
+    /// The pack engine refused the packs: layout, JSON syntax, shapes,
+    /// `$add` of an existing id, an edit or `$delete` of a missing one,
+    /// unordered conflicts. Every error, located.
+    #[error("{rendered}")]
+    Pack {
+        findings: Vec<PackFinding>,
+        rendered: String,
+    },
+    /// A composed document does not decode as Pendulum's type.
+    #[error("document '{doc}' does not decode: {message}")]
+    Decode { doc: String, message: String },
+    /// Two documents of one family declare the same `id`.
+    #[error("{doc} '{id}' is declared by more than one file")]
+    DuplicateId { doc: String, id: String },
+    #[error("failed to read {path}: {source}")]
+    Io {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("failed to parse script {path}: {source}")]
+    Script {
+        path: PathBuf,
+        #[source]
+        source: ScriptError,
+    },
+    #[error("entry map '{0}' was not found in any mounted pack")]
+    MissingEntryMap(String),
+    #[error("character '{character}' references missing tech '{tech}'")]
+    MissingTech { character: String, tech: String },
+    #[error("character '{character}' cannot learn tech '{tech}' via TP progression")]
+    InvalidLearnableTech { character: String, tech: String },
+    #[error("tech '{tech}' requires missing tech '{required}'")]
+    MissingRequiredTech { tech: String, required: String },
+    #[error("tech '{tech}' references missing participant '{character}'")]
+    MissingTechParticipant { tech: String, character: String },
+    #[error("tech '{tech}' lists duplicate participant '{character}'")]
+    DuplicateTechParticipant { tech: String, character: String },
+    #[error("tech '{tech}' participant_mp_costs length does not match participants length")]
+    InvalidTechMpCosts { tech: String },
+    #[error("character '{character}' references missing starting equipment '{item}'")]
+    MissingStartingEquipment { character: String, item: String },
+    #[error("character '{character}' cannot equip starting equipment '{item}'")]
+    InvalidStartingEquipment { character: String, item: String },
+    #[error("enemy '{enemy}' references missing item '{item}'")]
+    MissingDropItem { enemy: String, item: String },
+    #[error("enemy '{enemy}' references missing AI script '{ai_script}'")]
+    MissingEnemyAi { enemy: String, ai_script: String },
+    #[error("enemy AI '{ai_script}' has invalid rule: {reason}")]
+    InvalidEnemyAi { ai_script: String, reason: String },
+    #[error("shop '{shop}' references missing item '{item}'")]
+    MissingShopItem { shop: String, item: String },
+    #[error("script '{script}' encounter '{encounter}' references missing enemy '{enemy}'")]
+    MissingEnemy {
+        script: String,
+        encounter: String,
+        enemy: String,
+    },
+    #[error("script '{script}' references missing shop '{shop}'")]
+    MissingShop { script: String, shop: String },
+    #[error("era '{era}' references missing overworld map '{map}'")]
+    MissingEraMap { era: String, map: String },
+    #[error("era '{era}' references missing spawn '{spawn}' on map '{map}'")]
+    MissingEraSpawn {
+        era: String,
+        map: String,
+        spawn: String,
+    },
+    #[error("map '{map}' references unknown era '{era}'")]
+    UnknownMapEra { map: String, era: String },
+    #[error("script '{script}' references missing era '{era}'")]
+    MissingEra { script: String, era: String },
+    #[error("map '{map}' has invalid Mode 7 configuration: {reason}")]
+    InvalidMode7Config { map: String, reason: String },
+    #[error("map '{map}' has invalid wind hazard configuration: {reason}")]
+    InvalidWindHazardConfig { map: String, reason: String },
+    #[error("minigame '{minigame}' is invalid: {reason}")]
+    InvalidMinigame { minigame: String, reason: String },
+    #[error("script '{script}' references missing minigame '{minigame}'")]
+    MissingMinigame { script: String, minigame: String },
+    #[error("enemy '{enemy}' has invalid phase transition: {reason}")]
+    InvalidEnemyPhase { enemy: String, reason: String },
+    #[error("HDMA target '{target}' has invalid configuration: {reason}")]
+    InvalidHdmaConfig { target: String, reason: String },
+    #[error("ending '{ending}' is invalid: {reason}")]
+    InvalidEnding { ending: String, reason: String },
+    #[error("script '{script}' references missing ending '{ending}'")]
+    MissingEnding { script: String, ending: String },
+    #[error("map '{map}' has invalid tile animation: {reason}")]
+    InvalidTileAnimation { map: String, reason: String },
+}
+
+impl ContentError {
+    /// Whether a folder was refused for still holding the old `pack.json`.
+    pub fn is_legacy_manifest(&self) -> bool {
+        matches!(self, Self::Open { error, .. }
+            if matches!(*error.kind, KitPackErrorKind::LegacyManifest { .. }))
+    }
+
+    pub(crate) fn pack(report: Report, sources: &SourceMap) -> Self {
+        let rendered = report.render(sources);
+        let findings = report
+            .errors
+            .into_iter()
+            .map(|error| PackFinding::locate(error, sources))
+            .collect();
+        Self::Pack { findings, rendered }
+    }
+}
+
+fn format_nested_documents(files: &[(PathBuf, String)]) -> String {
+    files
+        .iter()
+        .map(|(file, message)| format!("{}: {message}", file.display()))
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+/// One error of the pack engine with the file, line and column it names.
+#[derive(Debug, Clone)]
+pub struct PackFinding {
+    pub error: KitPackError,
+    pub file: Option<PathBuf>,
+    pub line: Option<usize>,
+    pub column: Option<usize>,
+    pub source_line: Option<String>,
+}
+
+impl PackFinding {
+    fn locate(error: KitPackError, sources: &SourceMap) -> Self {
+        let at = error
+            .at
+            .as_ref()
+            .and_then(|at| Some((at, sources.file(at.file)?)));
+        let Some((at, file)) = at else {
+            return Self {
+                error,
+                file: None,
+                line: None,
+                column: None,
+                source_line: None,
+            };
+        };
+        let (line, column) = kit_diag::line_col(&file.text, at.span.start);
+        Self {
+            file: Some(Path::new(&file.source_label).join(&file.path)),
+            line: Some(line),
+            column: Some(column),
+            source_line: file.text.lines().nth(line - 1).map(str::to_owned),
+            error,
+        }
+    }
+}
+
+/// One mounted pack: its folder and `mod.json`.
+#[derive(Debug, Clone)]
+pub struct MountedPack {
+    pub root: PathBuf,
+    pub manifest: PackManifest,
+}
+
+/// Mounted content: the packs in load order (root first) and what the kit
+/// composed from them.
+#[derive(Debug)]
+pub struct ContentStack {
+    packs: Vec<MountedPack>,
+    content: Content,
+    sources: SourceMap,
+}
+
+/// Merged, ready-to-simulate database produced by [`ContentStack::load_database`].
+#[derive(Debug, Clone)]
+pub struct GameDatabase {
+    pub pack_ids: Vec<String>,
+    pub entry_map: String,
+    pub entry_spawn: Option<String>,
+    pub characters: BTreeMap<String, CharacterDef>,
+    pub enemies: BTreeMap<String, EnemyDef>,
+    pub enemy_ai: BTreeMap<String, EnemyAiDef>,
+    pub techs: BTreeMap<String, TechDef>,
+    pub items: BTreeMap<String, ItemDef>,
+    pub shops: BTreeMap<String, ShopDef>,
+    pub eras: BTreeMap<String, EraDef>,
+    pub minigames: BTreeMap<String, MinigameDef>,
+    pub endings: BTreeMap<String, EndingDef>,
+    pub flags: BTreeMap<String, FlagDef>,
+    pub dialogue: BTreeMap<String, DialogueEntry>,
+    pub maps: BTreeMap<String, MapDef>,
+    pub scripts: BTreeMap<String, ScriptProgram>,
+    pub palettes: BTreeMap<String, PaletteDef>,
+    pub sprite_anims: BTreeMap<String, SpriteAnimDef>,
+}
+
+/// Assets that only change how the game looks or sounds: an overlay made
+/// of nothing else keeps the player's vanilla save folder.
+pub const PRESENTATION: PresentationPolicy = PresentationPolicy {
+    patterns: &[
+        AssetPattern {
+            dir: "tilesets",
+            extensions: &["png"],
+        },
+        AssetPattern {
+            dir: "sprites",
+            extensions: &["png"],
+        },
+        AssetPattern {
+            dir: "fonts",
+            extensions: &["ttf", "otf", "png"],
+        },
+        AssetPattern {
+            dir: "audio/music",
+            extensions: &["spc", "ogg", "flac", "wav"],
+        },
+        AssetPattern {
+            dir: "audio/ambient",
+            extensions: &["spc", "ogg", "flac", "wav"],
+        },
+        // The SPC sound-effect banks and their manifest only feed the audio
+        // router.
+        AssetPattern {
+            dir: "audio/sfx",
+            extensions: &["spc", "ogg", "flac", "wav", "brr", "bin", "json"],
+        },
+    ],
+};
+
+impl ContentStack {
+    /// Mounts pack folders in the player's order: a base or sandbox folder is
+    /// the root, a total conversion replaces it, and overlays load in the
+    /// order given, subject to the resolver's rules (a folder breaking one is
+    /// refused with the suggested order).
+    pub fn mount<I, P>(pack_dirs: I) -> Result<Self, ContentError>
+    where
+        I: IntoIterator<Item = P>,
+        P: AsRef<Path>,
+    {
+        let set = PackSet::open_dirs(pack_dirs)?;
+        let plan = set.plan_in_order();
+        set.mount(&plan)
+    }
+
+    /// Packs in load order, root first.
+    pub fn packs(&self) -> &[MountedPack] {
+        &self.packs
+    }
+
+    /// The kit's composed content (documents, assets, provenance).
+    pub fn content(&self) -> &Content {
+        &self.content
+    }
+
+    /// Files the kit read, for rendering locations.
+    pub fn sources(&self) -> &SourceMap {
+        &self.sources
+    }
+
+    /// The folder holding the asset at pack path `rel` in the latest pack
+    /// that supplies it (a root's own file, or an overlay's `assets/<rel>`).
+    pub fn resolve_file(&self, rel_path: impl AsRef<Path>) -> Option<PathBuf> {
+        let rel = RelPath::parse(rel_path.as_ref().to_str()?).ok()?;
+        let source = self.content.assets.get(&rel)?;
+        let files = self.content.packs.get(source.layer)?;
+        let file = files
+            .files
+            .iter()
+            .find(|f| f.role == FileRole::Asset && f.target == rel)?;
+        Some(self.packs[source.layer].root.join(file.path.as_str()))
+    }
+
+    /// Every pack's file for the asset at pack path `rel`, latest pack first,
+    /// as `(layer, file)`: for callers that fall back to an earlier pack's
+    /// copy when the latest one turns out unusable.
+    pub fn asset_layers(&self, rel_path: &str) -> Vec<(usize, PathBuf)> {
+        let Ok(rel) = RelPath::parse(rel_path) else {
+            return Vec::new();
+        };
+        let mut found = Vec::new();
+        for (layer, pack) in self.content.packs.iter().enumerate().rev() {
+            for file in &pack.files {
+                if file.role == FileRole::Asset && file.target == rel {
+                    found.push((layer, self.packs[layer].root.join(file.path.as_str())));
+                }
+            }
+        }
+        found
+    }
+
+    /// The first of `candidates` (asset pack paths in preference order) that
+    /// the latest pack supplies: a later pack's file beats an earlier pack's
+    /// even when the earlier file is a preferred candidate.
+    pub fn resolve_latest<S: AsRef<str>>(&self, candidates: &[S]) -> Option<PathBuf> {
+        let (_, _, rel) = candidates
+            .iter()
+            .enumerate()
+            .filter_map(|(rank, rel)| {
+                let path = RelPath::parse(rel.as_ref()).ok()?;
+                let layer = self.content.assets.get(&path)?.layer;
+                Some((layer, std::cmp::Reverse(rank), rel.as_ref()))
+            })
+            .max()?;
+        self.resolve_file(rel)
+    }
+
+    /// Every asset directly under `dir` with extension `ext`, by file stem,
+    /// each from the latest pack that supplies it.
+    pub fn asset_files(&self, dir: &str, ext: &str) -> BTreeMap<String, PathBuf> {
+        self.content
+            .assets
+            .keys()
+            .filter_map(|path| {
+                let rest = path.strip_dir(dir)?;
+                let name = rest.as_str();
+                let stem = name.strip_suffix(ext)?.strip_suffix('.')?;
+                (!stem.contains('/')).then(|| (stem.to_owned(), path))
+            })
+            .filter_map(|(stem, path)| Some((stem, self.resolve_file(path.as_str())?)))
+            .collect()
+    }
+
+    /// Where this pack set's saves belong, decided by the kit from what the
+    /// packs actually touched: the vanilla folder for the base alone (or with
+    /// art-only overlays), an isolated profile otherwise.
+    pub fn save_plan(&self) -> SavePlan {
+        save_plan(&self.content, &PRESENTATION)
+    }
+
+    /// The save folder for this pack set below `saves_root`.
+    pub fn save_dir(&self, saves_root: &Path) -> PathBuf {
+        kit_pack::saves::save_dir(saves_root, &self.save_plan().scope)
+    }
+
+    /// Decodes every composed document and runs Pendulum's rules on them.
+    pub fn load_database(&self) -> Result<GameDatabase, ContentError> {
+        let c = &self.content;
+        let characters: BTreeMap<String, CharacterDef> = decode::table(c, "characters")?;
+        let enemies: BTreeMap<String, EnemyDef> = decode::table(c, "enemies")?;
+        let enemy_ai: BTreeMap<String, EnemyAiDef> = decode::table(c, "enemy_ai")?;
+        let techs: BTreeMap<String, TechDef> = decode::table(c, "techs")?;
+        let items: BTreeMap<String, ItemDef> = decode::table(c, "items")?;
+        let shops: BTreeMap<String, ShopDef> = decode::table(c, "shops")?;
+        let eras: BTreeMap<String, EraDef> = decode::table(c, "eras")?;
+        let minigames: BTreeMap<String, MinigameDef> = decode::table(c, "minigames")?;
+        let endings: BTreeMap<String, EndingDef> = decode::table(c, "endings")?;
+        let flags: BTreeMap<String, FlagDef> = decode::table(c, "flags")?;
+        let dialogue: BTreeMap<String, DialogueEntry> = decode::table(c, "dialogue")?;
+
+        validate_database_tables(&characters, &enemies, &enemy_ai, &techs, &items, &shops)?;
+        validate_endings(&endings, &characters, &flags)?;
+
+        let maps: BTreeMap<String, MapDef> =
+            decode::family_values(c, "maps", |m: &MapDef| m.id.clone())?;
+        for map in maps.values() {
+            validate_map_mode7(map)?;
+            validate_map_wind_hazard(map)?;
+            validate_map_hdma(map)?;
+            validate_map_tile_animations(map)?;
+        }
+        validate_eras_and_maps(&eras, &maps)?;
+        validate_map_wind_hazard_targets(&maps)?;
+        validate_minigames(&minigames, &items, &maps)?;
+
+        let mut scripts = BTreeMap::new();
+        for (stem, path) in self.asset_files(SCRIPTS_DIR, "script") {
+            let src = std::fs::read_to_string(&path).map_err(|source| ContentError::Io {
+                path: path.clone(),
+                source,
+            })?;
+            let program = ScriptProgram::parse(&src)
+                .map_err(|source| ContentError::Script { path, source })?;
+            scripts.insert(stem, program);
+        }
+        for (script_id, program) in &scripts {
+            for ops in program.handlers().values() {
+                validate_script_references(
+                    script_id, ops, &enemies, &shops, &eras, &minigames, &maps, &endings,
+                )?;
+            }
+        }
+
+        let palettes = decode::family_values(c, "palettes", |p: &PaletteDef| p.id.clone())?;
+        let sprite_anims =
+            decode::family_values(c, "sprite_anims", |a: &SpriteAnimDef| a.id.clone())?;
+
+        let entry_map = self
+            .packs
+            .iter()
+            .rev()
+            .find_map(|p| p.manifest.game.entry_map.clone())
+            .or_else(|| maps.keys().next().cloned())
+            .ok_or_else(|| ContentError::MissingEntryMap("<none>".to_string()))?;
+        if !maps.contains_key(&entry_map) {
+            return Err(ContentError::MissingEntryMap(entry_map));
+        }
+        let entry_spawn = self
+            .packs
+            .iter()
+            .rev()
+            .find_map(|p| p.manifest.game.entry_spawn.clone());
+
+        Ok(GameDatabase {
+            pack_ids: self
+                .packs
+                .iter()
+                .map(|p| p.manifest.id.to_string())
+                .collect(),
+            entry_map,
+            entry_spawn,
+            characters,
+            enemies,
+            enemy_ai,
+            techs,
+            items,
+            shops,
+            eras,
+            minigames,
+            endings,
+            flags,
+            dialogue,
+            maps,
+            scripts,
+            palettes,
+            sprite_anims,
+        })
+    }
+}

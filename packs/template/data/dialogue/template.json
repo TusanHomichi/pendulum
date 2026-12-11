@@ -9,7 +9,7 @@
   "guide.again": {
     "speaker": "Clearing Guide",
     "lines": [
-      "This pack replaces earlier base packs with replaces_base: true.",
+      "This pack replaces the base game: its mod.json says kind: total_conversion.",
       "Open packs/template in VS Code or run `pendulum validate packs/template` as you edit."
     ]
   },

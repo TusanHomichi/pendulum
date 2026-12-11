@@ -1,141 +1,141 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "PaletteDef",
-  "description": "Indexed palette definition (`assets/palettes/*.json`).",
-  "type": "object",
-  "properties": {
-    "colors": {
-      "type": "array",
-      "items": {
-        "$ref": "#/$defs/Rgba8"
-      }
-    },
-    "cycles": {
-      "type": "array",
-      "default": [],
-      "items": {
-        "$ref": "#/$defs/PaletteCycle"
-      }
-    },
-    "id": {
-      "type": "string"
-    },
-    "keyframes": {
-      "type": "array",
-      "items": {
-        "$ref": "#/$defs/PaletteKeyframeAnim"
-      }
-    }
-  },
-  "required": [
-    "id",
-    "colors"
-  ],
   "$defs": {
     "PaletteCycle": {
       "description": "Optional SNES-style animated palette color cycling range.",
-      "type": "object",
       "properties": {
         "end_index": {
-          "type": "integer",
           "format": "uint8",
           "maximum": 255,
-          "minimum": 0
+          "minimum": 0,
+          "type": "integer"
         },
         "interval_ticks": {
           "description": "Number of 60Hz ticks between shifts.",
-          "type": "integer",
           "format": "uint16",
           "maximum": 65535,
-          "minimum": 0
+          "minimum": 0,
+          "type": "integer"
         },
         "reverse": {
-          "type": "boolean",
-          "default": false
+          "default": false,
+          "type": "boolean"
         },
         "start_index": {
-          "type": "integer",
           "format": "uint8",
           "maximum": 255,
-          "minimum": 0
+          "minimum": 0,
+          "type": "integer"
         }
       },
       "required": [
         "start_index",
         "end_index",
         "interval_ticks"
-      ]
+      ],
+      "type": "object"
     },
     "PaletteKeyframeAnim": {
       "description": "SNES-style keyframe palette animation replacing a contiguous CGRAM color range each frame.",
-      "type": "object",
       "properties": {
         "frames": {
           "description": "Ordered sequence of replacement color slices written starting at `start_index`.",
-          "type": "array",
           "items": {
-            "type": "array",
             "items": {
               "$ref": "#/$defs/Rgba8"
-            }
-          }
+            },
+            "type": "array"
+          },
+          "type": "array"
         },
         "interval_ticks": {
           "description": "Number of 60Hz ticks each keyframe remains active.",
-          "type": "integer",
           "format": "uint16",
           "maximum": 65535,
-          "minimum": 0
+          "minimum": 0,
+          "type": "integer"
         },
         "start_index": {
           "description": "First CGRAM palette index replaced (`0..=255`).",
-          "type": "integer",
           "format": "uint8",
           "maximum": 255,
-          "minimum": 0
+          "minimum": 0,
+          "type": "integer"
         }
       },
       "required": [
         "start_index",
         "interval_ticks",
         "frames"
-      ]
+      ],
+      "type": "object"
     },
     "Rgba8": {
       "description": "8-bit RGBA color entry.",
-      "type": "object",
       "properties": {
         "a": {
-          "type": "integer",
-          "format": "uint8",
           "default": 255,
+          "format": "uint8",
           "maximum": 255,
-          "minimum": 0
+          "minimum": 0,
+          "type": "integer"
         },
         "b": {
-          "type": "integer",
           "format": "uint8",
           "maximum": 255,
-          "minimum": 0
+          "minimum": 0,
+          "type": "integer"
         },
         "g": {
-          "type": "integer",
           "format": "uint8",
           "maximum": 255,
-          "minimum": 0
+          "minimum": 0,
+          "type": "integer"
         },
         "r": {
-          "type": "integer",
           "format": "uint8",
           "maximum": 255,
-          "minimum": 0
+          "minimum": 0,
+          "type": "integer"
         }
       },
       "required": [
         "r",
         "g",
         "b"
-      ]
+      ],
+      "type": "object"
     }
-  }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Indexed palette definition (`palettes/*.json`).",
+  "properties": {
+    "colors": {
+      "items": {
+        "$ref": "#/$defs/Rgba8"
+      },
+      "type": "array"
+    },
+    "cycles": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/PaletteCycle"
+      },
+      "type": "array"
+    },
+    "id": {
+      "type": "string"
+    },
+    "keyframes": {
+      "items": {
+        "$ref": "#/$defs/PaletteKeyframeAnim"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "id",
+    "colors"
+  ],
+  "title": "PaletteDef",
+  "type": "object"
 }

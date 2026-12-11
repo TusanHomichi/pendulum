@@ -10,8 +10,8 @@ use crate::pixel_font_ttf::build_classic_pixel_ttf;
 use crate::settings_store::SettingsState;
 use crate::world::SimResource;
 
-const PIXEL_FONT_CANDIDATES: &[&str] = &["assets/fonts/pixel.ttf", "assets/fonts/pixel.otf"];
-const HD_FONT_CANDIDATES: &[&str] = &["assets/fonts/hd.ttf", "assets/fonts/hd.otf"];
+const PIXEL_FONT_CANDIDATES: &[&str] = &["fonts/pixel.ttf", "fonts/pixel.otf"];
+const HD_FONT_CANDIDATES: &[&str] = &["fonts/hd.ttf", "fonts/hd.otf"];
 
 /// Runtime font handles backing `FontStyle::ClassicPixel` and `FontStyle::ModernHd`.
 #[derive(Resource, Debug, Clone)]
@@ -131,41 +131,47 @@ fn resolve_pack_font_override(
     candidates: &[&str],
     fonts: &mut Assets<Font>,
 ) -> Option<(PathBuf, Handle<Font>)> {
-    for pack in stack.packs().iter().rev() {
-        for rel_path in candidates {
-            let path = pack.root.join(rel_path);
-            if !path.is_file() {
+    // The latest pack's font wins; within one pack, candidates in order.
+    let mut files: Vec<(usize, usize, PathBuf)> = candidates
+        .iter()
+        .enumerate()
+        .flat_map(|(rank, rel_path)| {
+            stack
+                .asset_layers(rel_path)
+                .into_iter()
+                .map(move |(layer, path)| (layer, rank, path))
+        })
+        .collect();
+    files.sort_by_key(|(layer, rank, _)| (std::cmp::Reverse(*layer), *rank));
+    for (_, _, path) in files {
+        let bytes = match fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                warn!("failed to read pack font {}: {err}", path.display());
                 continue;
             }
-            let bytes = match fs::read(&path) {
-                Ok(bytes) => bytes,
-                Err(err) => {
-                    warn!("failed to read pack font {}: {err}", path.display());
-                    continue;
-                }
-            };
-            if !has_sfnt_magic(&bytes) {
-                warn!(
-                    "ignoring pack font {} without a valid TTF/OTF header",
-                    path.display()
-                );
-                continue;
-            }
-            let font = Font::from_bytes(bytes);
-            let mut probe_cx = FontCx::default();
-            if probe_cx
-                .collection
-                .register_fonts(font.data.clone(), None)
-                .is_empty()
-            {
-                warn!(
-                    "ignoring corrupt or empty pack font {}; keeping fallback",
-                    path.display()
-                );
-                continue;
-            }
-            return Some((path, fonts.add(font)));
+        };
+        if !has_sfnt_magic(&bytes) {
+            warn!(
+                "ignoring pack font {} without a valid TTF/OTF header",
+                path.display()
+            );
+            continue;
         }
+        let font = Font::from_bytes(bytes);
+        let mut probe_cx = FontCx::default();
+        if probe_cx
+            .collection
+            .register_fonts(font.data.clone(), None)
+            .is_empty()
+        {
+            warn!(
+                "ignoring corrupt or empty pack font {}; keeping fallback",
+                path.display()
+            );
+            continue;
+        }
+        return Some((path, fonts.add(font)));
     }
     None
 }
@@ -178,6 +184,13 @@ mod tests {
     use pendulum_schema::PlayerSettings;
 
     use super::*;
+
+    /// An overlay on the sandbox: fonts go under its `assets/`.
+    fn overlay_manifest(id: &str) -> String {
+        format!(
+            r#"{{"schema_version":1,"id":"{id}","name":"{id}","version":"0.1.0","kind":"overlay","requires":{{"sandbox":"*"}}}}"#
+        )
+    }
 
     fn temp_dir(label: &str) -> PathBuf {
         let nanos = SystemTime::now()
@@ -246,11 +259,7 @@ mod tests {
         fs::create_dir_all(&fonts_dir).expect("create fonts dir");
 
         let sandbox = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packs/sandbox");
-        fs::write(
-            dir.join("pack.json"),
-            r#"{"id":"font-mod","name":"Font Mod","version":"0.1.0","author":"Test"}"#,
-        )
-        .expect("write manifest");
+        fs::write(dir.join("mod.json"), overlay_manifest("font-mod")).expect("write manifest");
 
         // Corrupt font bytes must warn and fall back cleanly to built-in fonts.
         fs::write(fonts_dir.join("pixel.ttf"), b"not-a-font").expect("write bad pixel font");
@@ -275,10 +284,12 @@ mod tests {
         );
         assert_eq!(lib.font_source(FontStyle::ModernHd), FontSource::default());
 
-        // Valid TrueType bytes in assets/fonts/pixel.ttf & hd.ttf replace active handles.
+        // Valid TrueType bytes in assets/fonts/pixel.ttf & hd.ttf replace
+        // active handles once the packs are remounted (as a reload does).
         let _ = fs::remove_file(fonts_dir.join("hd.otf"));
         fs::write(fonts_dir.join("pixel.ttf"), build_classic_pixel_ttf()).expect("write pixel.ttf");
         fs::write(fonts_dir.join("hd.ttf"), build_classic_pixel_ttf()).expect("write hd.ttf");
+        let stack = ContentStack::mount([&sandbox, &dir]).expect("remount stack");
         lib.reload_from_stack(&stack, 2, &mut fonts);
         assert_eq!(lib.loaded_pack_generation, Some(2));
         let px_ov = lib.pixel_override.clone().expect("pixel override");
@@ -304,16 +315,10 @@ mod tests {
         fs::create_dir_all(low_dir.join("assets/fonts")).expect("create low fonts");
         fs::create_dir_all(high_dir.join("assets/fonts")).expect("create high fonts");
 
-        fs::write(
-            low_dir.join("pack.json"),
-            r#"{"id":"low-font","name":"Low Font","version":"0.1.0","author":"Test"}"#,
-        )
-        .expect("write low manifest");
-        fs::write(
-            high_dir.join("pack.json"),
-            r#"{"id":"high-font","name":"High Font","version":"0.1.0","author":"Test"}"#,
-        )
-        .expect("write high manifest");
+        fs::write(low_dir.join("mod.json"), overlay_manifest("low-font"))
+            .expect("write low manifest");
+        fs::write(high_dir.join("mod.json"), overlay_manifest("high-font"))
+            .expect("write high manifest");
 
         let sandbox = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packs/sandbox");
         let valid_ttf = build_classic_pixel_ttf();

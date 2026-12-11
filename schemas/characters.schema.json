@@ -1,34 +1,26 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "RecordTable",
-  "description": "A table of string-keyed records supporting record-level mod merging and\ntombstone deletion (`\"_delete\": true`).",
-  "type": "object",
-  "additionalProperties": {
-    "$ref": "#/$defs/RecordEntry"
-  },
   "$defs": {
     "CharacterDef": {
       "description": "Playable party member definition (`data/characters.json`).",
-      "type": "object",
       "properties": {
         "base_stats": {
           "$ref": "#/$defs/CharacterStats"
         },
         "evade": {
-          "type": "integer",
-          "format": "uint16",
           "default": 0,
+          "format": "uint16",
           "maximum": 65535,
-          "minimum": 0
+          "minimum": 0,
+          "type": "integer"
         },
         "exp_to_next": {
-          "type": "array",
           "items": {
-            "type": "integer",
             "format": "uint16",
             "maximum": 65535,
-            "minimum": 0
-          }
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
         },
         "growth": {
           "anyOf": [
@@ -41,25 +33,25 @@
           ]
         },
         "hit": {
-          "type": "integer",
-          "format": "uint16",
           "default": 0,
+          "format": "uint16",
           "maximum": 65535,
-          "minimum": 0
+          "minimum": 0,
+          "type": "integer"
         },
         "learnable_techs": {
-          "type": "array",
           "default": [],
           "items": {
             "$ref": "#/$defs/TechLearnEntry"
-          }
+          },
+          "type": "array"
         },
         "level": {
-          "type": "integer",
-          "format": "uint8",
           "default": 0,
+          "format": "uint8",
           "maximum": 255,
-          "minimum": 0
+          "minimum": 0,
+          "type": "integer"
         },
         "name": {
           "type": "string"
@@ -68,139 +60,139 @@
           "type": "string"
         },
         "starting_equipment": {
-          "type": "array",
           "default": [],
           "items": {
             "type": "string"
-          }
+          },
+          "type": "array"
         },
         "starting_techs": {
-          "type": "array",
           "default": [],
           "items": {
             "type": "string"
-          }
+          },
+          "type": "array"
         }
       },
       "required": [
         "name",
         "sprite",
         "base_stats"
-      ]
+      ],
+      "type": "object"
     },
     "CharacterGrowth": {
       "description": "Per-character level-up growth curves (`hp_tiers`, `mp_tiers`, and 1/100 stat growth rates).",
-      "type": "object",
       "properties": {
         "defense_rate": {
-          "type": "integer",
-          "format": "uint8",
           "default": 0,
+          "format": "uint8",
           "maximum": 255,
-          "minimum": 0
+          "minimum": 0,
+          "type": "integer"
         },
         "evade_rate": {
-          "type": "integer",
-          "format": "uint8",
           "default": 0,
+          "format": "uint8",
           "maximum": 255,
-          "minimum": 0
+          "minimum": 0,
+          "type": "integer"
         },
         "hit_rate": {
-          "type": "integer",
-          "format": "uint8",
           "default": 0,
+          "format": "uint8",
           "maximum": 255,
-          "minimum": 0
+          "minimum": 0,
+          "type": "integer"
         },
         "hp_tiers": {
-          "type": "array",
           "default": [],
           "items": {
             "$ref": "#/$defs/LevelGrowthTier"
-          }
+          },
+          "type": "array"
         },
         "magic_defense_rate": {
-          "type": "integer",
-          "format": "uint8",
           "default": 0,
+          "format": "uint8",
           "maximum": 255,
-          "minimum": 0
+          "minimum": 0,
+          "type": "integer"
         },
         "magic_rate": {
-          "type": "integer",
-          "format": "uint8",
           "default": 0,
+          "format": "uint8",
           "maximum": 255,
-          "minimum": 0
+          "minimum": 0,
+          "type": "integer"
         },
         "mp_tiers": {
-          "type": "array",
           "default": [],
           "items": {
             "$ref": "#/$defs/LevelGrowthTier"
-          }
+          },
+          "type": "array"
         },
         "power_rate": {
-          "type": "integer",
-          "format": "uint8",
           "default": 0,
+          "format": "uint8",
           "maximum": 255,
-          "minimum": 0
+          "minimum": 0,
+          "type": "integer"
         },
         "speed_rate": {
-          "type": "integer",
-          "format": "uint8",
           "default": 0,
+          "format": "uint8",
           "maximum": 255,
-          "minimum": 0
+          "minimum": 0,
+          "type": "integer"
         }
-      }
+      },
+      "type": "object"
     },
     "CharacterStats": {
       "description": "Base attributes for a playable character or enemy.",
-      "type": "object",
       "properties": {
         "defense": {
-          "type": "integer",
           "format": "uint16",
           "maximum": 65535,
-          "minimum": 0
+          "minimum": 0,
+          "type": "integer"
         },
         "hp": {
-          "type": "integer",
           "format": "uint32",
-          "minimum": 0
+          "minimum": 0,
+          "type": "integer"
         },
         "magic": {
-          "type": "integer",
           "format": "uint16",
           "maximum": 65535,
-          "minimum": 0
+          "minimum": 0,
+          "type": "integer"
         },
         "magic_defense": {
-          "type": "integer",
           "format": "uint16",
           "maximum": 65535,
-          "minimum": 0
+          "minimum": 0,
+          "type": "integer"
         },
         "mp": {
-          "type": "integer",
           "format": "uint16",
           "maximum": 65535,
-          "minimum": 0
+          "minimum": 0,
+          "type": "integer"
         },
         "power": {
-          "type": "integer",
           "format": "uint16",
           "maximum": 65535,
-          "minimum": 0
+          "minimum": 0,
+          "type": "integer"
         },
         "speed": {
-          "type": "integer",
           "format": "uint16",
           "maximum": 65535,
-          "minimum": 0
+          "minimum": 0,
+          "type": "integer"
         }
       },
       "required": [
@@ -211,67 +203,55 @@
         "magic",
         "defense",
         "magic_defense"
-      ]
+      ],
+      "type": "object"
     },
     "LevelGrowthTier": {
       "description": "Per-level HP or MP gain applied while leveling up to `max_level`.",
-      "type": "object",
       "properties": {
         "gain": {
-          "type": "integer",
           "format": "uint8",
           "maximum": 255,
-          "minimum": 0
+          "minimum": 0,
+          "type": "integer"
         },
         "max_level": {
-          "type": "integer",
           "format": "uint8",
           "maximum": 255,
-          "minimum": 0
+          "minimum": 0,
+          "type": "integer"
         }
       },
       "required": [
         "max_level",
         "gain"
-      ]
-    },
-    "RecordEntry": {
-      "description": "Either a full record definition or a tombstone removing a record from earlier packs.",
-      "anyOf": [
-        {
-          "type": "object",
-          "properties": {
-            "_delete": {
-              "type": "boolean"
-            }
-          },
-          "required": [
-            "_delete"
-          ]
-        },
-        {
-          "$ref": "#/$defs/CharacterDef"
-        }
-      ]
+      ],
+      "type": "object"
     },
     "TechLearnEntry": {
       "description": "Playable party member learning progression entry.",
-      "type": "object",
       "properties": {
         "tech_id": {
           "type": "string"
         },
         "tp_required": {
-          "type": "integer",
           "format": "uint16",
           "maximum": 65535,
-          "minimum": 0
+          "minimum": 0,
+          "type": "integer"
         }
       },
       "required": [
         "tech_id",
         "tp_required"
-      ]
+      ],
+      "type": "object"
     }
-  }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": {
+    "$ref": "#/$defs/CharacterDef"
+  },
+  "title": "Map_of_CharacterDef",
+  "type": "object"
 }

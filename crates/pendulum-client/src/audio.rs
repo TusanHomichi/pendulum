@@ -656,8 +656,11 @@ mod tests {
 
     #[test]
     fn ambient_playback_resolves_map_wind_era_and_routes_ambient_gain() {
+        use kit_pack::manifest::{MANIFEST_FILE, PackKind};
         use pendulum_core::{ContentStack, WorldSim};
-        use pendulum_schema::{EraDef, MapDef, MapKind, MapSpawn, PackManifest, WindHazardConfig};
+        use pendulum_schema::{
+            EraDef, MapDef, MapKind, MapSpawn, ModFile, PendulumExt, WindHazardConfig,
+        };
 
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -666,22 +669,16 @@ mod tests {
         let root = std::env::temp_dir().join(format!("pendulum-ambient-test-{nanos}"));
         fs::create_dir_all(root.join("maps")).unwrap();
         fs::create_dir_all(root.join("data")).unwrap();
-        fs::create_dir_all(root.join("assets/audio/ambient")).unwrap();
+        fs::create_dir_all(root.join("audio/ambient")).unwrap();
 
-        let manifest = PackManifest {
-            id: "amb_test".to_string(),
-            name: "Ambient Test".to_string(),
-            version: "0.1.0".to_string(),
-            author: "Tester".to_string(),
-            description: String::new(),
-            schema_version: 1,
-            replaces_base: false,
-            dependencies: Vec::new(),
-            entry_map: Some("ridge".to_string()),
-            entry_spawn: Some("start".to_string()),
-        };
+        let manifest = ModFile::new("amb_test", "Ambient Test", "0.1.0", PackKind::Base).with_game(
+            PendulumExt {
+                entry_map: Some("ridge".to_string()),
+                entry_spawn: Some("start".to_string()),
+            },
+        );
         fs::write(
-            root.join("pack.json"),
+            root.join(MANIFEST_FILE),
             serde_json::to_string_pretty(&manifest).unwrap(),
         )
         .unwrap();
@@ -739,24 +736,29 @@ mod tests {
 
         let wav_bytes =
             pendulum_audio::sandbox_synth::encode_wav_pcm16_mono(&[1_000, -1_000], 22_050);
-        let era_wav = root.join("assets/audio/ambient/antiquity.wav");
-        let wind_wav = root.join("assets/audio/ambient/wind.wav");
-        let map_wav = root.join("assets/audio/ambient/ridge.wav");
+        let era_wav = root.join("audio/ambient/antiquity.wav");
+        let wind_wav = root.join("audio/ambient/wind.wav");
+        let map_wav = root.join("audio/ambient/ridge.wav");
         fs::write(&era_wav, &wav_bytes).unwrap();
         fs::write(&wind_wav, &wav_bytes).unwrap();
         fs::write(&map_wav, &wav_bytes).unwrap();
 
-        let stack = ContentStack::mount(std::slice::from_ref(&root)).unwrap();
-        let db = stack.load_database().unwrap();
-        let sim = WorldSim::new(db).unwrap();
-        let sim_res = SimResource {
-            sim,
-            stack,
-            pack_generation: 0,
-            rendered_map_id: String::new(),
-            queued_confirm: false,
-            queued_cancel: false,
+        // The packs' files are listed when they mount, so each removal below
+        // is followed by a remount, as a reload does.
+        let mount = || {
+            let stack = ContentStack::mount(std::slice::from_ref(&root)).unwrap();
+            let db = stack.load_database().unwrap();
+            let sim = WorldSim::new(db).unwrap();
+            SimResource {
+                sim,
+                stack,
+                pack_generation: 0,
+                rendered_map_id: String::new(),
+                queued_confirm: false,
+                queued_cancel: false,
+            }
         };
+        let sim_res = mount();
         let audio_settings = AudioSettings {
             master_volume: 50,
             ambient_volume: 40,
@@ -770,11 +772,13 @@ mod tests {
             Some(ResolvedTrack::External(map_wav.clone()))
         );
         fs::remove_file(&map_wav).unwrap();
+        let sim_res = mount();
         assert_eq!(
             resolve_active_ambient(&sim_res, &audio_settings),
             Some(ResolvedTrack::External(wind_wav.clone()))
         );
         fs::remove_file(&wind_wav).unwrap();
+        let sim_res = mount();
         assert_eq!(
             resolve_active_ambient(&sim_res, &audio_settings),
             Some(ResolvedTrack::External(era_wav.clone()))

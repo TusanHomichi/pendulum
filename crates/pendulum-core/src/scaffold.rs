@@ -2,10 +2,11 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
+use kit_pack::manifest::{MANIFEST_FILE, PackId, PackIdError, PackKind};
 use pendulum_schema::{
     ActorSpawn, BlendMode, CharacterDef, CharacterStats, DialogueEntry, EndingDef, FlagDef,
-    ItemDef, ItemKind, MapDef, MapKind, MapLayer, MapSpawn, PackManifest, PaletteCycle, PaletteDef,
-    RecordEntry, RecordTable, Rgba8, TechDef, TechKind,
+    ItemDef, ItemKind, MapDef, MapKind, MapLayer, MapSpawn, ModFile, PaletteCycle, PaletteDef,
+    PendulumExt, Rgba8, TechDef, TechKind,
 };
 use serde::Serialize;
 use thiserror::Error;
@@ -31,12 +32,12 @@ pub struct ScaffoldOutcome {
 
 #[derive(Debug, Error)]
 pub enum ScaffoldError {
-    #[error("invalid pack id '{0}': use lowercase letters, digits, '_' or '-' only")]
-    InvalidPackId(String),
+    #[error("invalid pack id '{0}': {1}")]
+    InvalidPackId(String, #[source] PackIdError),
     #[error("pack name must not be empty")]
     EmptyPackName,
-    #[error("invalid dependency pack id '{0}'")]
-    InvalidDependency(String),
+    #[error("invalid dependency pack id '{0}': {1}")]
+    InvalidDependency(String, #[source] PackIdError),
     #[error("--dependency cannot be combined with total_conversion")]
     DependencyOnTotalConversion,
     #[error("target directory '{}' already contains files", .0.display())]
@@ -53,8 +54,8 @@ pub enum ScaffoldError {
 
 /// Scaffolds a new Pendulum content pack (total conversion or layered addon) with VS Code schemas.
 pub fn scaffold_pack(dir: &Path, opts: &ScaffoldOptions) -> Result<ScaffoldOutcome, ScaffoldError> {
-    if !is_valid_id(&opts.id) {
-        return Err(ScaffoldError::InvalidPackId(opts.id.clone()));
+    if let Err(error) = PackId::new(&opts.id) {
+        return Err(ScaffoldError::InvalidPackId(opts.id.clone(), error));
     }
     if opts.name.trim().is_empty() {
         return Err(ScaffoldError::EmptyPackName);
@@ -71,8 +72,8 @@ pub fn scaffold_pack(dir: &Path, opts: &ScaffoldOptions) -> Result<ScaffoldOutco
             .unwrap_or("base")
             .trim()
             .to_string();
-        if !is_valid_id(&d) {
-            return Err(ScaffoldError::InvalidDependency(d));
+        if let Err(error) = PackId::new(&d) {
+            return Err(ScaffoldError::InvalidDependency(d, error));
         }
         Some(d)
     };
@@ -147,7 +148,7 @@ fn resolve_default_schemas_path(pack_dir: &Path) -> String {
         .ancestors()
         .chain(cwd_canonical.iter().flat_map(|dir| dir.ancestors()))
         .map(|ancestor| ancestor.join("schemas"))
-        .find(|candidate| candidate.join("pack.schema.json").is_file())
+        .find(|candidate| candidate.join("map.schema.json").is_file())
         .and_then(|candidate| fs::canonicalize(candidate).ok());
 
     match found_schemas {
@@ -189,33 +190,29 @@ fn relative_posix_path(from: &Path, to: &Path) -> String {
 /// Renders `.vscode/settings.json` mapping pack file patterns to generated JSON Schemas.
 pub fn vscode_settings_json(schemas_rel_path: &str) -> String {
     let base = schemas_rel_path.trim_end_matches(['/', '\\']);
-    let mappings: &[(&str, &str)] = &[
-        ("pack.schema.json", "/pack.json"),
-        ("map.schema.json", "/maps/*.json"),
-        ("palette.schema.json", "/assets/palettes/*.json"),
-        ("sprite_anim.schema.json", "/assets/sprites/*.anim.json"),
-        ("characters.schema.json", "/data/characters.json"),
-        ("enemies.schema.json", "/data/enemies.json"),
-        ("enemy_ai.schema.json", "/data/enemy_ai.json"),
-        ("techs.schema.json", "/data/techs.json"),
-        ("items.schema.json", "/data/items.json"),
-        ("shops.schema.json", "/data/shops.json"),
-        ("eras.schema.json", "/data/eras.json"),
-        ("minigames.schema.json", "/data/minigames.json"),
-        ("endings.schema.json", "/data/endings.json"),
-        ("flags.schema.json", "/data/flags.json"),
-        ("dialogue.schema.json", "/data/dialogue/*.json"),
-    ];
-
-    let entries: Vec<serde_json::Value> = mappings
+    // Root packs hold documents at their pack paths; overlays hold patches
+    // of the same documents under `patches/`.
+    let mut documents: Vec<(&str, String)> = pendulum_schema::spec::TABLES
         .iter()
-        .map(|(schema, pattern)| {
-            serde_json::json!({
-                "fileMatch": [pattern],
-                "url": format!("{base}/{schema}")
-            })
-        })
+        .map(|(doc, file)| (*doc, format!("/{file}")))
         .collect();
+    let (dialogue, dialogue_dir) = pendulum_schema::spec::DIALOGUE;
+    documents.push((dialogue, format!("/{dialogue_dir}/*.json")));
+    for (doc, dir) in pendulum_schema::spec::FAMILIES {
+        documents.push((doc, format!("/{dir}/*.json")));
+    }
+    let mut entries: Vec<serde_json::Value> = Vec::new();
+    for (doc, pattern) in &documents {
+        let stem = pendulum_schema::schema_stem(doc);
+        entries.push(serde_json::json!({
+            "fileMatch": [pattern],
+            "url": format!("{base}/{stem}.schema.json")
+        }));
+        entries.push(serde_json::json!({
+            "fileMatch": [format!("/{}{pattern}", kit_pack::content::PATCHES_DIR)],
+            "url": format!("{base}/{stem}.patch.schema.json")
+        }));
+    }
 
     let doc = serde_json::json!({
         "json.schemas": entries
@@ -230,19 +227,14 @@ fn scaffold_total_conversion(
     opts: &ScaffoldOptions,
     written: &mut Vec<PathBuf>,
 ) -> Result<(), ScaffoldError> {
-    let manifest = PackManifest {
-        id: opts.id.clone(),
-        name: opts.name.clone(),
-        version: "0.1.0".to_string(),
-        author: opts.author.clone(),
-        description: format!("{} — Total Conversion campaign pack.", opts.name),
-        schema_version: 1,
-        replaces_base: true,
-        dependencies: Vec::new(),
-        entry_map: Some("opening_clearing".to_string()),
-        entry_spawn: Some("start".to_string()),
-    };
-    write_json(&dir.join("pack.json"), &manifest, written)?;
+    let mut manifest = ModFile::new(&opts.id, &opts.name, "0.1.0", PackKind::TotalConversion)
+        .with_game(PendulumExt {
+            entry_map: Some("opening_clearing".to_string()),
+            entry_spawn: Some("start".to_string()),
+        });
+    manifest.authors = vec![opts.author.clone()];
+    manifest.description = Some(format!("{} — Total Conversion campaign pack.", opts.name));
+    write_json(&dir.join(MANIFEST_FILE), &manifest, written)?;
 
     let palette = PaletteDef {
         id: "starter_grove".to_string(),
@@ -298,12 +290,12 @@ fn scaffold_total_conversion(
         }],
         keyframes: Vec::new(),
     };
-    write_json(&dir.join("assets/palettes/starter.json"), &palette, written)?;
+    write_json(&dir.join("palettes/starter.json"), &palette, written)?;
 
-    let mut techs = RecordTable::default();
-    techs.0.insert(
+    let mut techs = BTreeMap::new();
+    techs.insert(
         "tech.ember_arc".to_string(),
-        RecordEntry::Value(TechDef {
+        TechDef {
             name: "Ember Arc".to_string(),
             kind: TechKind::Single,
             mp_cost: 2,
@@ -321,14 +313,14 @@ fn scaffold_total_conversion(
             inflicts_status: Vec::new(),
             cures_status: Vec::new(),
             description: "Sweeping lantern spark striking one enemy.".to_string(),
-        }),
+        },
     );
     write_json(&dir.join("data/techs.json"), &techs, written)?;
 
-    let mut items = RecordTable::default();
-    items.0.insert(
+    let mut items = BTreeMap::new();
+    items.insert(
         "item.wooden_staff".to_string(),
-        RecordEntry::Value(ItemDef {
+        ItemDef {
             name: "Ashwood Staff".to_string(),
             kind: ItemKind::Weapon,
             price: 30,
@@ -337,11 +329,11 @@ fn scaffold_total_conversion(
             equip_users: vec!["hero.voyager".to_string()],
             description: "Carved ashwood staff balanced for travel.".to_string(),
             ..ItemDef::default()
-        }),
+        },
     );
-    items.0.insert(
+    items.insert(
         "item.traveler_tunic".to_string(),
-        RecordEntry::Value(ItemDef {
+        ItemDef {
             name: "Woven Cloak".to_string(),
             kind: ItemKind::Armor,
             price: 25,
@@ -349,34 +341,34 @@ fn scaffold_total_conversion(
             defense_bonus: 1,
             description: "Lightweight wool cloak for misty evenings.".to_string(),
             ..ItemDef::default()
-        }),
+        },
     );
-    items.0.insert(
+    items.insert(
         "item.meadow_tonic".to_string(),
-        RecordEntry::Value(ItemDef {
+        ItemDef {
             name: "Meadow Tonic".to_string(),
             kind: ItemKind::Consumable,
             price: 15,
             power: 50,
             description: "Restores 50 HP to one ally.".to_string(),
             ..ItemDef::default()
-        }),
+        },
     );
-    items.0.insert(
+    items.insert(
         "item.beacon_crest".to_string(),
-        RecordEntry::Value(ItemDef {
+        ItemDef {
             name: "Beacon Crest".to_string(),
             kind: ItemKind::KeyItem,
             description: "Luminous stone token entrusted by the Clearing Guide.".to_string(),
             ..ItemDef::default()
-        }),
+        },
     );
     write_json(&dir.join("data/items.json"), &items, written)?;
 
-    let mut chars = RecordTable::default();
-    chars.0.insert(
+    let mut chars = BTreeMap::new();
+    chars.insert(
         "hero.voyager".to_string(),
-        RecordEntry::Value(CharacterDef {
+        CharacterDef {
             name: "Aria".to_string(),
             sprite: "sprites/voyager".to_string(),
             level: 1,
@@ -399,33 +391,33 @@ fn scaffold_total_conversion(
             ],
             growth: None,
             exp_to_next: Vec::new(),
-        }),
+        },
     );
     write_json(&dir.join("data/characters.json"), &chars, written)?;
 
-    let mut flags = RecordTable::default();
-    flags.0.insert(
+    let mut flags = BTreeMap::new();
+    flags.insert(
         "met_guide".to_string(),
-        RecordEntry::Value(FlagDef {
+        FlagDef {
             description: "Player spoke with the Clearing Guide.".to_string(),
             default_value: false,
             legacy_address: None,
-        }),
+        },
     );
-    flags.0.insert(
+    flags.insert(
         "lit_shrine".to_string(),
-        RecordEntry::Value(FlagDef {
+        FlagDef {
             description: "Player ignited the opening waystone.".to_string(),
             default_value: false,
             legacy_address: None,
-        }),
+        },
     );
     write_json(&dir.join("data/flags.json"), &flags, written)?;
 
-    let mut endings = RecordTable::default();
-    endings.0.insert(
+    let mut endings = BTreeMap::new();
+    endings.insert(
         "ending.first_horizon".to_string(),
-        RecordEntry::Value(EndingDef {
+        EndingDef {
             title: "Lanterns at First Light".to_string(),
             subtitle: format!("{} — Starter Finale", opts.name),
             priority: 10,
@@ -443,11 +435,11 @@ fn scaffold_total_conversion(
             ],
             music: None,
             unlocks_new_game_plus: true,
-        }),
+        },
     );
     write_json(&dir.join("data/endings.json"), &endings, written)?;
 
-    let mut dialogue = RecordTable::default();
+    let mut dialogue = BTreeMap::new();
     for (key, speaker, lines) in [
         (
             "guide.greeting",
@@ -484,13 +476,13 @@ fn scaffold_total_conversion(
             vec!["A clear amber flame blossoms across the clearing!".to_string()],
         ),
     ] {
-        dialogue.0.insert(
+        dialogue.insert(
             key.to_string(),
-            RecordEntry::Value(DialogueEntry {
+            DialogueEntry {
                 speaker: Some(speaker.to_string()),
                 portrait: None,
                 lines,
-            }),
+            },
         );
     }
     write_json(&dir.join("data/dialogue/starter.json"), &dialogue, written)?;
@@ -644,24 +636,22 @@ fn scaffold_addon(
     dependency: &str,
     written: &mut Vec<PathBuf>,
 ) -> Result<(), ScaffoldError> {
-    let manifest = PackManifest {
-        id: opts.id.clone(),
-        name: opts.name.clone(),
-        version: "0.1.0".to_string(),
-        author: opts.author.clone(),
-        description: format!("{} — Addon mod extending '{dependency}'.", opts.name),
-        schema_version: 1,
-        replaces_base: false,
-        dependencies: vec![dependency.to_string()],
-        entry_map: None,
-        entry_spawn: None,
-    };
-    write_json(&dir.join("pack.json"), &manifest, written)?;
+    let mut manifest = ModFile::new(&opts.id, &opts.name, "0.1.0", PackKind::Overlay);
+    manifest.authors = vec![opts.author.clone()];
+    manifest.description = Some(format!(
+        "{} — Addon mod extending '{dependency}'.",
+        opts.name
+    ));
+    manifest
+        .requires
+        .insert(dependency.to_string(), "*".to_string());
+    write_json(&dir.join(MANIFEST_FILE), &manifest, written)?;
 
-    let mut items = RecordTable::default();
-    items.0.insert(
-        format!("item.{}_charm", opts.id),
-        RecordEntry::Value(ItemDef {
+    let key = key_segment(&opts.id);
+    let mut items = BTreeMap::new();
+    items.insert(
+        format!("item.{key}_charm"),
+        ItemDef {
             name: format!("{} Charm", opts.name),
             kind: ItemKind::Accessory,
             price: 100,
@@ -672,43 +662,35 @@ fn scaffold_addon(
             magic_defense_bonus: 1,
             description: format!("Original charm added by {}.", opts.name),
             ..ItemDef::default()
-        }),
+        },
     );
-    write_json(&dir.join("data/items.json"), &items, written)?;
+    let patches = Path::new(kit_pack::content::PATCHES_DIR);
+    write_json(
+        &dir.join(patches.join("data/items.json")),
+        &serde_json::json!({ "$add": items }),
+        written,
+    )?;
 
-    let mut dialogue = RecordTable::default();
-    let mut entries = BTreeMap::new();
-    entries.insert(
-        format!("{}.note", opts.id),
-        RecordEntry::Value(DialogueEntry {
+    let mut dialogue = BTreeMap::new();
+    dialogue.insert(
+        format!("{key}.note"),
+        DialogueEntry {
             speaker: Some(opts.name.clone()),
             portrait: None,
             lines: vec![format!("Sample dialogue record from addon '{}'.", opts.id)],
-        }),
+        },
     );
-    dialogue.0 = entries;
     write_json(
-        &dir.join(format!("data/dialogue/{}.json", opts.id)),
-        &dialogue,
+        &dir.join(patches.join(format!("data/dialogue/{}.json", opts.id))),
+        &serde_json::json!({ "$add": dialogue }),
         written,
     )?;
     Ok(())
 }
 
-fn is_valid_id(id: &str) -> bool {
-    if id.is_empty()
-        || id.starts_with('-')
-        || !id
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
-    {
-        return false;
-    }
-    let mut comps = Path::new(id).components();
-    matches!(
-        (comps.next(), comps.next()),
-        (Some(Component::Normal(_)), None)
-    )
+/// A record-key segment for `id`: pack ids may hold `-`, record keys may not.
+fn key_segment(id: &str) -> String {
+    id.replace('-', "_")
 }
 
 fn write_json<T: Serialize>(

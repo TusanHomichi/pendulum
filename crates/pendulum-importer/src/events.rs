@@ -1,8 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use pendulum_schema::{
-    ActorSpawn, DialogueEntry, MapDef, MapKind, MapSpawn, RecordEntry, RecordTable,
-};
+use pendulum_schema::{ActorSpawn, DialogueEntry, MapDef, MapKind, MapSpawn};
 
 use crate::events_init::decompile_actor_init_setup;
 use crate::events_mem::op_len;
@@ -65,7 +63,7 @@ struct InitProbe {
 pub fn extract_location_events(
     rom: &RomImage,
     maps: &mut [MapDef],
-    dialogue_tables: &BTreeMap<String, RecordTable<DialogueEntry>>,
+    dialogue_tables: &BTreeMap<String, BTreeMap<String, DialogueEntry>>,
 ) -> Result<ExtractedEvents, ImportError> {
     extract_location_events_with_context(rom, maps, dialogue_tables, &EventContextTables::default())
 }
@@ -74,17 +72,12 @@ pub fn extract_location_events(
 pub fn extract_location_events_with_context(
     rom: &RomImage,
     maps: &mut [MapDef],
-    dialogue_tables: &BTreeMap<String, RecordTable<DialogueEntry>>,
+    dialogue_tables: &BTreeMap<String, BTreeMap<String, DialogueEntry>>,
     context: &EventContextTables<'_>,
 ) -> Result<ExtractedEvents, ImportError> {
     let valid_dialogue: BTreeMap<&str, &DialogueEntry> = dialogue_tables
         .values()
-        .flat_map(|tbl| {
-            tbl.0.iter().filter_map(|(k, v)| match v {
-                RecordEntry::Value(entry) => Some((k.as_str(), entry)),
-                RecordEntry::Delete { .. } => None,
-            })
-        })
+        .flat_map(|tbl| tbl.iter().map(|(k, v)| (k.as_str(), v)))
         .collect();
     let mut warp_targets: BTreeMap<String, WarpTargetInfo> = BTreeMap::new();
     for map in maps.iter() {
@@ -741,15 +734,15 @@ mod tests {
         for key in ["dlg.f80000.000", "dlg.f80000.001"] {
             dialogue_entries.insert(
                 key.to_string(),
-                RecordEntry::Value(DialogueEntry {
+                DialogueEntry {
                     speaker: None,
                     portrait: None,
                     lines: vec![key.to_string()],
-                }),
+                },
             );
         }
         let mut dialogue_tables = BTreeMap::new();
-        dialogue_tables.insert("bank_f80000".to_string(), RecordTable(dialogue_entries));
+        dialogue_tables.insert("bank_f80000".to_string(), dialogue_entries);
 
         let mut maps = vec![
             make_empty_map("loc_000", 32, 28),
@@ -907,7 +900,7 @@ mod tests {
         let mut dialogue_entries = BTreeMap::new();
         dialogue_entries.insert(
             "dlg.f80000.000".to_string(),
-            RecordEntry::Value(DialogueEntry {
+            DialogueEntry {
                 speaker: Some("Oracle".to_string()),
                 portrait: None,
                 lines: vec![
@@ -915,10 +908,10 @@ mod tests {
                     "Use \"Relic\"".to_string(),
                     "Switch route".to_string(),
                 ],
-            }),
+            },
         );
         let mut dialogue_tables = BTreeMap::new();
-        dialogue_tables.insert("bank_f80000".to_string(), RecordTable(dialogue_entries));
+        dialogue_tables.insert("bank_f80000".to_string(), dialogue_entries);
 
         let mut maps = vec![
             make_empty_map("loc_000", 16, 16),
@@ -987,12 +980,7 @@ mod tests {
         for m in maps {
             map_map.insert(m.id.clone(), m);
         }
-        let mut dialogue_map = BTreeMap::new();
-        for (k, v) in dialogue_tables["bank_f80000"].0.clone() {
-            if let RecordEntry::Value(e) = v {
-                dialogue_map.insert(k, e);
-            }
-        }
+        let dialogue_map = dialogue_tables["bank_f80000"].clone();
         let db = GameDatabase {
             pack_ids: vec!["synthetic".to_string()],
             entry_map: "loc_000".to_string(),

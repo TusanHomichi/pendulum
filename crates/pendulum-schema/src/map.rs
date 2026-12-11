@@ -45,7 +45,9 @@ pub struct MapLayer {
     pub parallax_x: f32,
     #[serde(default = "default_parallax")]
     pub parallax_y: f32,
-    /// Row-major `width * height` cells.
+    /// Row-major `width * height` cells (one value to the pack engine: a
+    /// patch replaces the whole layer grid).
+    #[schemars(extend("x-pendulum-opaque" = true))]
     pub tiles: Vec<TileCell>,
 }
 
@@ -408,7 +410,9 @@ pub struct MapDef {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tile_animations: Vec<TileAnimationDef>,
     pub layers: Vec<MapLayer>,
-    /// Row-major `width * height` solidity flags (`true` blocks movement).
+    /// Row-major `width * height` solidity flags (`true` blocks movement; one
+    /// value to the pack engine, so a patch replaces the whole grid).
+    #[schemars(extend("x-pendulum-opaque" = true))]
     pub collision: Vec<bool>,
     #[serde(default)]
     pub spawns: Vec<MapSpawn>,

@@ -317,7 +317,7 @@ pub fn extract_sprites_with_packets(
 
         out.anims.push(SpriteAnimDef {
             id: job.id,
-            sheet: format!("assets/sprites/{}.png", atlas.sheet_id),
+            sheet: format!("sprites/{}.png", atlas.sheet_id),
             palette: Some(format!("spr_{:03}", job.pal_idx)),
             hitbox: Some(SpriteHitbox {
                 x: -8,
@@ -785,9 +785,9 @@ mod tests {
             .find(|a| a.id == "enemy_001")
             .expect("enemy_001");
 
-        assert_eq!(e0.sheet, "assets/sprites/spr_079_a034_c1.png");
+        assert_eq!(e0.sheet, "sprites/spr_079_a034_c1.png");
         assert_eq!(e0.palette.as_deref(), Some("spr_016"));
-        assert_eq!(e3.sheet, "assets/sprites/spr_079_a034_c1.png");
+        assert_eq!(e3.sheet, "sprites/spr_079_a034_c1.png");
         assert_eq!(e3.palette.as_deref(), Some("spr_017"));
 
         // Large enemy bounds: x in [-16..32) => width=48, offset_x=8; y in [-16..16) => height=32, offset_y=0.
@@ -811,7 +811,7 @@ mod tests {
         assert_eq!(px(1, 1), 3);
         assert_eq!(px(42, 26), 11);
 
-        assert_eq!(e1.sheet, "assets/sprites/pc_0.png");
+        assert_eq!(e1.sheet, "sprites/pc_0.png");
         assert_eq!(e1.palette.as_deref(), Some("spr_215"));
         assert!(e1.clips.is_empty());
     }

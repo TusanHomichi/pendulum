@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use pendulum_schema::{DialogueEntry, DialogueTable, RecordEntry, RecordTable};
+use pendulum_schema::{DialogueEntry, DialogueTable};
 
 use crate::export::ImportError;
 use crate::lzss::decompress_lzss;
@@ -234,16 +234,16 @@ pub fn extract_dialogue_tables(
             }
             records.insert(
                 format!("dlg.{addr:06x}.{idx:03}"),
-                RecordEntry::Value(DialogueEntry {
+                DialogueEntry {
                     speaker: None,
                     portrait: None,
                     lines,
-                }),
+                },
             );
         }
 
         if !records.is_empty() {
-            out.insert(format!("bank_{addr:06x}"), RecordTable(records));
+            out.insert(format!("bank_{addr:06x}"), records);
         }
     }
 

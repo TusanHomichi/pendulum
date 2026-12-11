@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// One animation frame within a sprite sheet (`assets/sprites/*.anim.json`).
+/// One animation frame within a sprite sheet (`sprites/*.anim.json`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SpriteFrame {
     pub x: u16,
@@ -48,7 +48,7 @@ pub struct SpriteHitbox {
     pub height: u16,
 }
 
-/// Sprite sheet animation metadata (`assets/sprites/*.anim.json`).
+/// Sprite sheet animation metadata (`sprites/*.anim.json`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SpriteAnimDef {
     pub id: String,

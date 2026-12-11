@@ -328,7 +328,7 @@ fn env_ad(norm: f32, attack_end: f32) -> f32 {
     }
 }
 
-/// Generates all 100% original MIT audio assets for `packs/sandbox/assets/audio/`.
+/// Generates all 100% original MIT audio assets for `packs/sandbox/audio/`.
 pub fn generate_sandbox_audio_files() -> Vec<(String, Vec<u8>)> {
     // Original tranquil C-major/G-mixolydian town loop
     let square_notes: [(f32, f32); 16] = [
