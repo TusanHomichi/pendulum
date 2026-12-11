@@ -445,7 +445,10 @@ fn handle_launcher_input(
                     mod_manager.sync_from_mounted(&sim_res.mounted_pack_dirs());
                     settings.settings.pack_order = sim_res.mounted_pack_ids();
                     settings.dirty = true;
-                    settings.save_if_dirty();
+                    if let Some(err) = settings.save_if_dirty().error() {
+                        launcher.status_message =
+                            format!("Switched pack (session-only: settings not saved: {err}).");
+                    }
                 }
             }
             Some(LauncherOutcome::OpenModManager) => {

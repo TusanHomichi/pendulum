@@ -11,6 +11,7 @@ use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use pendulum_schema::{PLAYER_SETTINGS_VERSION, PlayerSettings};
 use serde::Deserialize;
@@ -88,8 +89,8 @@ struct VersionProbe {
 
 /// Loads `path`, never discarding a file it cannot use.
 pub fn load(path: &Path) -> LoadedSettings {
-    let text = match fs::read_to_string(path) {
-        Ok(text) => text,
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
         Err(err) if err.kind() == io::ErrorKind::NotFound => {
             return LoadedSettings {
                 settings: PlayerSettings::default(),
@@ -107,7 +108,11 @@ pub fn load(path: &Path) -> LoadedSettings {
         }
     };
 
-    if let Ok(probe) = serde_json::from_str::<VersionProbe>(&text)
+    // Strip an optional UTF-8 BOM (older editors on Windows write one) so valid
+    // files load cleanly, while invalid UTF-8 still parses as damaged JSON.
+    let slice = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
+
+    if let Ok(probe) = serde_json::from_slice::<VersionProbe>(slice)
         && probe.version > PLAYER_SETTINGS_VERSION
     {
         let error = SettingsFileError::NewerVersion {
@@ -115,7 +120,7 @@ pub fn load(path: &Path) -> LoadedSettings {
             found: probe.version,
             supported: PLAYER_SETTINGS_VERSION,
         };
-        return match serde_json::from_str::<PlayerSettings>(&text) {
+        return match serde_json::from_slice::<PlayerSettings>(slice) {
             Ok(settings) => LoadedSettings {
                 notice: Some(format!(
                     "{error}. Using the settings this build understands; changes this session will not be saved."
@@ -128,7 +133,7 @@ pub fn load(path: &Path) -> LoadedSettings {
         };
     }
 
-    match serde_json::from_str::<PlayerSettings>(&text) {
+    match serde_json::from_slice::<PlayerSettings>(slice) {
         Ok(settings) => LoadedSettings {
             settings,
             from_file: true,
@@ -148,9 +153,8 @@ pub fn load(path: &Path) -> LoadedSettings {
 /// Moves a damaged file to a backup that never overwrites an earlier one, then
 /// starts from defaults. If the move fails, the file stays and saving is locked.
 fn set_aside_damaged(path: &Path, damaged: &SettingsFileError) -> LoadedSettings {
-    let backup = free_backup_path(path);
-    match fs::rename(path, &backup) {
-        Ok(()) => LoadedSettings {
+    match move_to_backup(path) {
+        Ok(backup) => LoadedSettings {
             settings: PlayerSettings::default(),
             from_file: false,
             persistence: Persistence::Writable,
@@ -159,7 +163,7 @@ fn set_aside_damaged(path: &Path, damaged: &SettingsFileError) -> LoadedSettings
                 backup.display()
             )),
         },
-        Err(source) => {
+        Err((backup, source)) => {
             let error = SettingsFileError::Backup {
                 path: path.to_path_buf(),
                 backup,
@@ -184,26 +188,110 @@ fn locked_defaults(error: SettingsFileError, what_happened: &str) -> LoadedSetti
     }
 }
 
-/// `settings.json.damaged`, or `.damaged-2`, `.damaged-3`, ... if taken.
-fn free_backup_path(path: &Path) -> PathBuf {
-    let mut name = path.file_name().unwrap_or_default().to_os_string();
-    name.push(".damaged");
-    let first = path.with_file_name(&name);
-    if !first.exists() {
-        return first;
-    }
-    (2_u32..)
-        .map(|n| {
-            let mut numbered = name.clone();
-            numbered.push(format!("-{n}"));
+/// Moves `path` to `<name>.damaged`, `.damaged-2`, ... without overwriting an
+/// existing backup (or dangling symlink) at the destination.
+fn move_to_backup(path: &Path) -> Result<PathBuf, (PathBuf, io::Error)> {
+    let base_name = path.file_name().unwrap_or_default().to_os_string();
+    let mut first_name = base_name.clone();
+    first_name.push(".damaged");
+
+    for index in 1_u32.. {
+        let candidate = if index == 1 {
+            path.with_file_name(&first_name)
+        } else {
+            let mut numbered = first_name.clone();
+            numbered.push(format!("-{index}"));
             path.with_file_name(numbered)
-        })
-        .find(|candidate| !candidate.exists())
-        .expect("an unused backup name exists")
+        };
+
+        #[cfg(unix)]
+        match fs::hard_link(path, &candidate) {
+            Ok(()) => match fs::remove_file(path) {
+                Ok(()) => return Ok(candidate),
+                Err(err) => {
+                    let _ = fs::remove_file(&candidate);
+                    return Err((candidate, err));
+                }
+            },
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(err) if err.kind() == io::ErrorKind::Unsupported => {}
+            Err(err) => return Err((candidate, err)),
+        }
+
+        match fs::symlink_metadata(&candidate) {
+            Ok(_) => continue,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                return match fs::rename(path, &candidate) {
+                    Ok(()) => Ok(candidate),
+                    Err(rename_err) => Err((candidate, rename_err)),
+                };
+            }
+            Err(err) => return Err((candidate, err)),
+        }
+    }
+    unreachable!("unbounded backup index exhausted")
 }
 
-/// Writes `settings` to `path` atomically: a sibling temporary file is written and
-/// synced, then renamed over `path`.
+static NEXT_TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn resolve_save_target(path: &Path) -> io::Result<PathBuf> {
+    let mut current = path.to_path_buf();
+    for _ in 0..32 {
+        match fs::symlink_metadata(&current) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                let link = fs::read_link(&current)?;
+                current = if link.is_absolute() {
+                    link
+                } else if let Some(parent) = current.parent().filter(|p| !p.as_os_str().is_empty())
+                {
+                    parent.join(link)
+                } else {
+                    link
+                };
+            }
+            Ok(_) => return Ok(current),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(current),
+            Err(err) => return Err(err),
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::InvalidInput,
+        format!("too many symlink levels resolving {}", path.display()),
+    ))
+}
+
+fn create_unique_temp(target: &Path) -> io::Result<(PathBuf, File)> {
+    let file_name = target.file_name().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "settings path has no file name",
+        )
+    })?;
+    let pid = std::process::id();
+    for _ in 0..64 {
+        let seq = NEXT_TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let mut temp_name = file_name.to_os_string();
+        temp_name.push(format!(".{pid}-{seq}.tmp"));
+        let candidate = target.with_file_name(temp_name);
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(file) => return Ok((candidate, file)),
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(err),
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "could not allocate a unique temporary settings file",
+    ))
+}
+
+/// Writes `settings` to `path` atomically: symlinks are followed, read-only targets
+/// fail without being replaced, and a unique sibling temporary file is written,
+/// synced, and renamed over the target.
 pub fn save(path: &Path, settings: &PlayerSettings) -> Result<(), SettingsFileError> {
     let json = serde_json::to_string_pretty(settings)
         .map_err(|source| SettingsFileError::Encode { source })?;
@@ -211,23 +299,46 @@ pub fn save(path: &Path, settings: &PlayerSettings) -> Result<(), SettingsFileEr
         path: path.to_path_buf(),
         source,
     };
-    if let Some(parent) = path.parent()
+    let target = resolve_save_target(path).map_err(write_error)?;
+    if let Some(parent) = target.parent()
         && !parent.as_os_str().is_empty()
     {
         fs::create_dir_all(parent).map_err(write_error)?;
     }
-    let mut temp_name = path.file_name().unwrap_or_default().to_os_string();
-    temp_name.push(".tmp");
-    let temp = path.with_file_name(temp_name);
-    let written = File::create(&temp).and_then(|mut file| {
-        file.write_all(json.as_bytes())?;
-        file.write_all(b"\n")?;
-        file.sync_all()
-    });
-    let result = written.and_then(|()| fs::rename(&temp, path));
-    if result.is_err() && temp.is_file() {
-        // The original file is untouched; drop the partial copy. If even that
-        // fails, the stray `.tmp` is harmless and the write error is what matters.
+    let existing_perms = match fs::metadata(&target) {
+        Ok(meta) => {
+            if meta.is_dir() {
+                return Err(write_error(io::Error::new(
+                    io::ErrorKind::IsADirectory,
+                    "settings path is a directory",
+                )));
+            }
+            let perms = meta.permissions();
+            if perms.readonly() {
+                return Err(write_error(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "settings file is read-only",
+                )));
+            }
+            Some(perms)
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => None,
+        Err(err) => return Err(write_error(err)),
+    };
+    let (temp, file) = create_unique_temp(&target).map_err(write_error)?;
+    let write_and_rename = |mut temp_file: File| -> io::Result<()> {
+        if let Some(perms) = existing_perms {
+            temp_file.set_permissions(perms)?;
+        }
+        temp_file.write_all(json.as_bytes())?;
+        temp_file.write_all(b"\n")?;
+        temp_file.sync_all()?;
+        drop(temp_file);
+        fs::rename(&temp, &target)
+    };
+    let result = write_and_rename(file);
+    if result.is_err() {
+        // Drop the partial copy; the original file is untouched.
         let _ = fs::remove_file(&temp);
     }
     result.map_err(write_error)
@@ -325,12 +436,219 @@ mod tests {
         let dir = temp_dir("failed-save");
         let path = dir.join("settings.json");
         fs::write(&path, b"{\"version\": 1}").unwrap();
-        // A directory where the temporary file must go makes the write fail.
-        fs::create_dir(dir.join("settings.json.tmp")).unwrap();
+        let mut perms = fs::metadata(&path).unwrap().permissions();
+        perms.set_readonly(true);
+        fs::set_permissions(&path, perms).unwrap();
 
         let err = save(&path, &PlayerSettings::default()).unwrap_err();
         assert!(matches!(err, SettingsFileError::Write { .. }), "{err}");
         assert_eq!(fs::read(&path).unwrap(), b"{\"version\": 1}");
+
+        let mut rw = fs::metadata(&path).unwrap().permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        rw.set_readonly(false);
+        let _ = fs::set_permissions(&path, rw);
+    }
+
+    #[test]
+    fn unreadable_file_locks_saving_and_leaves_bytes_untouched() {
+        let dir = temp_dir("unreadable");
+        let path = dir.join("settings.json");
+        fs::create_dir(&path).unwrap();
+
+        let loaded = load(&path);
+        assert!(!loaded.from_file);
+        assert_eq!(loaded.settings, PlayerSettings::default());
+        assert!(loaded.notice.is_some());
+        assert!(matches!(
+            &loaded.persistence,
+            Persistence::Locked(err) if matches!(**err, SettingsFileError::Read { .. })
+        ));
+        assert!(!dir.join("settings.json.damaged").exists());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+
+            let file_dir = temp_dir("unreadable-perm");
+            let file_path = file_dir.join("settings.json");
+            let raw = b"{\"version\": 1, \"audio\": {\"master_volume\": 42}}";
+            fs::write(&file_path, raw).unwrap();
+            fs::set_permissions(&file_path, fs::Permissions::from_mode(0o000)).unwrap();
+
+            let loaded = load(&file_path);
+            fs::set_permissions(&file_path, fs::Permissions::from_mode(0o644)).unwrap();
+
+            assert!(!loaded.from_file);
+            assert_eq!(loaded.settings, PlayerSettings::default());
+            assert!(loaded.notice.is_some());
+            assert!(matches!(
+                &loaded.persistence,
+                Persistence::Locked(err) if matches!(**err, SettingsFileError::Read { .. })
+            ));
+            assert_eq!(fs::read(&file_path).unwrap(), raw);
+            assert!(!file_dir.join("settings.json.damaged").exists());
+        }
+    }
+
+    #[test]
+    fn newer_unparseable_layout_locks_saving_and_leaves_bytes_untouched() {
+        let dir = temp_dir("newer-unparseable");
+        let path = dir.join("settings.json");
+        let text = format!(
+            "{{\"version\": {}, \"audio\": \"incompatible-future-shape\"}}",
+            PLAYER_SETTINGS_VERSION + 1
+        );
+        fs::write(&path, &text).unwrap();
+
+        let loaded = load(&path);
+        assert!(!loaded.from_file);
+        assert_eq!(loaded.settings, PlayerSettings::default());
+        assert!(loaded.notice.is_some());
+        assert!(matches!(
+            &loaded.persistence,
+            Persistence::Locked(err)
+                if matches!(
+                    **err,
+                    SettingsFileError::NewerVersion {
+                        found,
+                        supported,
+                        ..
+                    } if found == PLAYER_SETTINGS_VERSION + 1 && supported == PLAYER_SETTINGS_VERSION
+                )
+        ));
+        assert_eq!(fs::read_to_string(&path).unwrap(), text);
+        assert!(!dir.join("settings.json.damaged").exists());
+    }
+
+    #[test]
+    fn invalid_utf8_is_set_aside_as_damaged_instead_of_locking() {
+        let dir = temp_dir("invalid-utf8");
+        let path = dir.join("settings.json");
+        let truncated = b"{\"audio\": \"caf\xc3";
+        fs::write(&path, truncated).unwrap();
+
+        let loaded = load(&path);
+        assert!(!loaded.from_file);
+        assert!(matches!(loaded.persistence, Persistence::Writable));
+        assert!(loaded.notice.is_some());
+        assert!(!path.exists());
+        assert_eq!(
+            fs::read(dir.join("settings.json.damaged")).unwrap(),
+            truncated
+        );
+    }
+
+    #[test]
+    fn utf8_bom_valid_settings_loads_cleanly() {
+        let dir = temp_dir("utf8-bom");
+        let path = dir.join("settings.json");
+        let mut bytes = b"\xEF\xBB\xBF".to_vec();
+        bytes.extend_from_slice(br#"{"version": 1, "audio": {"master_volume": 27}}"#);
+        fs::write(&path, &bytes).unwrap();
+
+        let loaded = load(&path);
+        assert!(loaded.from_file);
+        assert!(matches!(loaded.persistence, Persistence::Writable));
+        assert!(loaded.notice.is_none());
+        assert_eq!(loaded.settings.audio.master_volume, 27);
+        assert!(!dir.join("settings.json.damaged").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_follows_symlink_and_preserves_link() {
+        use std::os::unix::fs::symlink;
+
+        let dir = temp_dir("symlink-save");
+        let real = dir.join("real_settings.json");
+        let link = dir.join("settings.json");
+        fs::write(&real, br#"{"version": 1, "audio": {"master_volume": 80}}"#).unwrap();
+        symlink(&real, &link).unwrap();
+
+        let mut settings = load(&link).settings;
+        assert_eq!(settings.audio.master_volume, 80);
+        settings.audio.master_volume = 11;
+        save(&link, &settings).unwrap();
+
+        assert!(
+            fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        let saved: PlayerSettings =
+            serde_json::from_str(&fs::read_to_string(&real).unwrap()).unwrap();
+        assert_eq!(saved.audio.master_volume, 11);
+    }
+
+    #[test]
+    fn save_ignores_stale_fixed_tmp_and_cleans_up_own_tmp() {
+        let dir = temp_dir("stale-tmp");
+        let path = dir.join("settings.json");
+        fs::create_dir(dir.join("settings.json.tmp")).unwrap();
+
+        let mut settings = PlayerSettings::default();
+        settings.audio.master_volume = 65;
+        save(&path, &settings).unwrap();
+
+        assert!(dir.join("settings.json.tmp").is_dir());
+        let loaded = load(&path);
+        assert_eq!(loaded.settings.audio.master_volume, 65);
+        let stray_tmps: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| {
+                let name = e.file_name();
+                let s = name.to_string_lossy();
+                s.starts_with("settings.json.") && s.ends_with(".tmp") && s != "settings.json.tmp"
+            })
+            .collect();
+        assert!(stray_tmps.is_empty(), "{stray_tmps:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_preserves_existing_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = temp_dir("preserve-perms");
+        let path = dir.join("settings.json");
+        fs::write(&path, br#"{"version": 1}"#).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+
+        let mut settings = PlayerSettings::default();
+        settings.audio.master_volume = 55;
+        save(&path, &settings).unwrap();
+
+        let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn damaged_backup_skips_dangling_symlink() {
+        use std::os::unix::fs::symlink;
+
+        let dir = temp_dir("dangling-backup");
+        let path = dir.join("settings.json");
+        let dangling = dir.join("settings.json.damaged");
+        symlink(dir.join("missing-target"), &dangling).unwrap();
+        fs::write(&path, b"{damaged").unwrap();
+
+        let loaded = load(&path);
+        assert!(!loaded.from_file);
+        assert!(matches!(loaded.persistence, Persistence::Writable));
+        assert!(
+            fs::symlink_metadata(&dangling)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(
+            fs::read(dir.join("settings.json.damaged-2")).unwrap(),
+            b"{damaged"
+        );
     }
 
     #[test]
