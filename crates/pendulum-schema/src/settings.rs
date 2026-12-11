@@ -314,6 +314,10 @@ impl Default for InputBindings {
     }
 }
 
+/// Newest `settings.json` layout this build reads and writes. A file with a higher
+/// `version` came from a newer build and must not be rewritten by this one.
+pub const PLAYER_SETTINGS_VERSION: u32 = 1;
+
 /// Root player configuration persisted to `settings.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PlayerSettings {
@@ -362,7 +366,7 @@ const fn default_turbo() -> u8 {
 }
 
 const fn default_settings_version() -> u32 {
-    1
+    PLAYER_SETTINGS_VERSION
 }
 
 fn default_confirm() -> String {

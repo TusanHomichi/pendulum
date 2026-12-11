@@ -507,7 +507,9 @@ impl ModManagerState {
                 if settings.settings.pack_order != order {
                     settings.settings.pack_order = order;
                     settings.dirty = true;
-                    settings.save_if_dirty();
+                    if let Some(err) = settings.save_if_dirty().error() {
+                        status.push_str(&format!(" (session-only: settings not saved: {err})"));
+                    }
                 }
             } else {
                 status.push_str(" (session-only: non-UTF-8 pack path not saved)");
@@ -529,10 +531,12 @@ impl ModManagerState {
         let saved_note = if let Some(order) = self.persistable_pack_order(&sim_res.stack) {
             settings.settings.pack_order = order;
             settings.dirty = true;
-            settings.save_if_dirty();
-            ""
+            match settings.save_if_dirty().error() {
+                Some(err) => format!(" (session-only: settings not saved: {err})"),
+                None => String::new(),
+            }
         } else {
-            " (session-only: non-UTF-8 pack path not saved)"
+            " (session-only: non-UTF-8 pack path not saved)".to_string()
         };
 
         self.sync_from_mounted(&mounted_dirs);
@@ -977,6 +981,54 @@ mod tests {
             canonical_or_owned(&ext_boot.stack.packs()[0].root),
             canonical_or_owned(&external_sandbox)
         );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn apply_reports_session_only_when_settings_save_is_locked() {
+        let root = temp_dir("locked-save");
+        let packs_dir = root.join("packs");
+        let base_dir = packs_dir.join("base_sim");
+        let sandbox_dir = packs_dir.join("sandbox");
+        let settings_path = root.join("settings.json");
+
+        write_pack(&sandbox_dir, "sandbox", false, vec![], true);
+        write_pack(&base_dir, "base_sim", false, vec![], true);
+        fs::write(
+            &settings_path,
+            format!(
+                "{{\"version\": {}}}",
+                pendulum_schema::PLAYER_SETTINGS_VERSION + 1
+            ),
+        )
+        .unwrap();
+
+        let (stack, sim) = mount_sim(std::slice::from_ref(&sandbox_dir)).unwrap();
+        let mut sim_res = SimResource {
+            sim,
+            stack,
+            pack_generation: 0,
+            rendered_map_id: "room".to_string(),
+            queued_confirm: false,
+            queued_cancel: false,
+        };
+        let mut settings = SettingsState::load_or_default(&settings_path);
+        let mut mgr = ModManagerState::new(
+            packs_dir,
+            base_dir.clone(),
+            sandbox_dir,
+            std::slice::from_ref(&base_dir),
+        );
+        mgr.apply_to_sim(&mut sim_res, &mut settings)
+            .expect("swap succeeds in memory even when settings save is locked");
+        assert!(
+            mgr.status_message
+                .contains("session-only: settings not saved"),
+            "{}",
+            mgr.status_message
+        );
+        assert!(settings.dirty);
 
         let _ = fs::remove_dir_all(&root);
     }

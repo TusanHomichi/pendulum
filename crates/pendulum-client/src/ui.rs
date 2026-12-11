@@ -539,11 +539,18 @@ fn sync_settings_overlay(
             .active_music()
             .and_then(|id| AudioRouter::resolve_music(&sim_res.stack, id, &settings.settings.audio))
             .map_or_else(|| "none (silent)".to_string(), |track| format!("{track:?}"));
-        let note_line = settings
-            .status_note
-            .as_deref()
-            .map(|note| format!("{note}\n"))
-            .unwrap_or_default();
+        let mut notes = Vec::new();
+        if let Some(notice) = settings.persistence_notice() {
+            notes.push(notice);
+        }
+        if let Some(note) = settings.status_note.as_deref() {
+            notes.push(note.to_string());
+        }
+        let note_line = if notes.is_empty() {
+            String::new()
+        } else {
+            format!("{}\n", notes.join("\n"))
+        };
         let settings_close = settings_close_hint_label(&settings.settings.input);
         footer.0 = format!(
             "{note_line}Active Pack Stack: {packs}\nMusic Track: {resolved_track}\nEffective Audio Gains: music={:.0}%  sfx={:.0}%  ambient={:.0}%\n[Up/Down] Select   [Left/Right/Enter] Edit/Rebind (auto-saved)   [R] Reset Keys   [{settings_close}] Close",

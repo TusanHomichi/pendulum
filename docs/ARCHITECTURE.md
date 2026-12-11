@@ -110,6 +110,7 @@ Structured as a 3-stage pipeline in Bevy 0.20 (`wgpu` / WGSL / WESL) so every di
 
 ### Stage 2 — Display & Post-Processing Pass
 All exposed live in the in-game Settings overlay (persisted to `settings.json`):
+* **Persistence**: a missing `settings.json` means defaults (first run). A file this build can't use is never overwritten: damaged JSON (including invalid UTF-8) is atomically moved to `settings.json.damaged` (`.damaged-2`, ... if taken) before starting on defaults, and an unreadable file or one written by a newer build (higher `version`, even if its layout fails to parse) stays untouched while saving is off for the session. Startup load and save failures are logged, shown in the Settings overlay footer (and launcher on startup), and reported as session-only when switching packs. Saves follow symlinks, refuse read-only files, preserve permissions, and write a unique sibling temporary file before renaming over the target.
 * **Aspect Ratio**: `4:3 Square (1:1 PAR)` | `4:3 SNES CRT (8:7 PAR)` | `Widescreen (16:9 / 16:10 / Auto-Fill)`
 * **Scaling**: `Integer Sharp` | `Sharp-Bilinear` (pixel-aware anti-shimmer for non-integer screens such as 1080p or 800p handhelds)
 * **Display Shader**: `Crisp Raw` | `CRT Subtle` | `CRT Classic` (scanlines, phosphor mask, optional curvature)

@@ -18,6 +18,7 @@ mod pixel_font_ttf;
 mod ppu_material;
 mod ppu_png;
 mod ppu_render;
+mod settings_file;
 mod settings_store;
 mod smoke;
 mod ui;
@@ -407,8 +408,8 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let paths = resolve_runtime_paths(&cli, &cwd, exe_dir.as_deref());
-    let has_saved_settings = paths.settings.is_file();
     let mut settings = SettingsState::load_or_default(&paths.settings);
+    let has_saved_settings = settings.loaded_from_file;
     let mut boot = mod_manager::boot_with_settings_or_fallback(
         &cli.packs,
         &paths.packs_dir,
@@ -446,6 +447,14 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             launcher_state.status_message = notice;
         }
     }
+    if let Some(settings_notice) = &settings.load_notice {
+        if launcher_state.status_message.is_empty() {
+            launcher_state.status_message = settings_notice.clone();
+        } else {
+            launcher_state.status_message.push('\n');
+            launcher_state.status_message.push_str(settings_notice);
+        }
+    }
     let mod_manager_state = ModManagerState::new(
         paths.packs_dir,
         paths.base_dir,
@@ -466,50 +475,57 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     };
 
     let mut app = App::new();
-    app.add_plugins(DefaultPlugins.set(WindowPlugin {
-        primary_window: Some(Window {
-            title: "Pendulum".to_string(),
-            resolution: (1280, 720).into(),
-            present_mode,
-            mode,
-            ..default()
-        }),
-        ..default()
-    }))
-    .insert_resource(ClearColor(Color::BLACK))
-    .insert_resource(settings)
-    .insert_resource(launcher_state)
-    .insert_resource(mod_manager_state)
-    .insert_resource(hot_reload_state)
-    .insert_resource(TurboState::default())
-    .insert_resource(FieldMenuState::new(paths.save_dir))
-    .insert_resource(ShopUiState::default())
-    .insert_resource(SimResource {
-        sim: boot.sim,
-        stack: boot.stack,
-        pack_generation: 0,
-        rendered_map_id: String::new(),
-        queued_confirm: false,
-        queued_cancel: false,
-    })
-    .add_plugins((
-        input_map::plugin,
-        audio::plugin,
-        world::plugin,
-        ppu_render::plugin,
-        mode7_render::plugin,
-        hdma_render::plugin,
-        minigame_ui::plugin,
-        crt_overlay::plugin,
-        ui::plugin,
-        menu_ui::plugin,
-        ending_ui::plugin,
-        battle_ui::plugin,
-        launcher::plugin,
-        mod_manager_ui::plugin,
-        hot_reload::plugin,
-    ))
-    .add_plugins(fonts::plugin);
+    app.add_plugins(bevy::log::LogPlugin::default());
+    settings.log_load_notice();
+    app.add_plugins(
+        DefaultPlugins
+            .build()
+            .disable::<bevy::log::LogPlugin>()
+            .set(WindowPlugin {
+                primary_window: Some(Window {
+                    title: "Pendulum".to_string(),
+                    resolution: (1280, 720).into(),
+                    present_mode,
+                    mode,
+                    ..default()
+                }),
+                ..default()
+            }),
+    );
+    app.insert_resource(ClearColor(Color::BLACK))
+        .insert_resource(settings)
+        .insert_resource(launcher_state)
+        .insert_resource(mod_manager_state)
+        .insert_resource(hot_reload_state)
+        .insert_resource(TurboState::default())
+        .insert_resource(FieldMenuState::new(paths.save_dir))
+        .insert_resource(ShopUiState::default())
+        .insert_resource(SimResource {
+            sim: boot.sim,
+            stack: boot.stack,
+            pack_generation: 0,
+            rendered_map_id: String::new(),
+            queued_confirm: false,
+            queued_cancel: false,
+        })
+        .add_plugins((
+            input_map::plugin,
+            audio::plugin,
+            world::plugin,
+            ppu_render::plugin,
+            mode7_render::plugin,
+            hdma_render::plugin,
+            minigame_ui::plugin,
+            crt_overlay::plugin,
+            ui::plugin,
+            menu_ui::plugin,
+            ending_ui::plugin,
+            battle_ui::plugin,
+            launcher::plugin,
+            mod_manager_ui::plugin,
+            hot_reload::plugin,
+        ))
+        .add_plugins(fonts::plugin);
 
     app.run();
     Ok(())
