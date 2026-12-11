@@ -40,7 +40,8 @@ use crate::vfs_validate::{
 };
 
 pub use packs::{
-    FoundPack, PackSet, describe_adjustments, describe_adjustments_with_incomplete, describe_plan,
+    FoundPack, PackSet, describe_adjustments, describe_plan, effective_entries,
+    has_unreadable_packs,
 };
 
 pub(crate) use decode::{family_docs, table};

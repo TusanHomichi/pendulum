@@ -22,7 +22,7 @@ use kit_pack::resolver::{
     Adjustment, Candidate, InvalidPack, MissingProblem, ModEntry, ModInfo, PlanError, PlanStatus,
     ResolveInput, ResolvedPlan, Strategy, resolve,
 };
-use kit_pack::source::DirectorySource;
+use kit_pack::source::{DirectorySource, SourceErrorKind};
 use pendulum_schema::PendulumExt;
 use pendulum_schema::spec::{DIALOGUE, FAMILIES, content_spec};
 
@@ -50,9 +50,6 @@ pub struct PackSet {
     found: Vec<FoundPack>,
     /// Folders with a `mod.json` (or legacy `pack.json`) that failed to open.
     invalid: Vec<InvalidPack>,
-    /// Whether the scanned packs directory itself failed to list (`chmod 000`
-    /// etc.), meaning saved entries for packs inside it cannot be verified.
-    scan_incomplete: bool,
     sources: SourceMap,
 }
 
@@ -93,7 +90,6 @@ impl PackSet {
         Ok(Self {
             found,
             invalid: Vec::new(),
-            scan_incomplete: false,
             sources,
         })
     }
@@ -113,11 +109,9 @@ impl PackSet {
             .map(|dir| ScanPath::Pack(dir.clone()))
             .chain(std::iter::once(ScanPath::Folder(packs_dir.to_path_buf())))
             .collect();
-        let packs_label = packs_dir.display().to_string();
         let mut sources = SourceMap::default();
         let mut found = Vec::new();
         let mut invalid = Vec::new();
-        let mut scan_incomplete = false;
         for entry in discover::<PendulumExt>(&places, &[], &mut sources) {
             match entry {
                 DiscoveryEntry::Pack(pack) => found.push(FoundPack {
@@ -125,12 +119,6 @@ impl PackSet {
                     pack,
                 }),
                 DiscoveryEntry::Invalid { label, id, error } => {
-                    if id.is_none()
-                        && label == packs_label
-                        && matches!(*error.kind, KitPackErrorKind::Source(_))
-                    {
-                        scan_incomplete = true;
-                    }
                     invalid.push(InvalidPack {
                         source: label,
                         id,
@@ -143,7 +131,6 @@ impl PackSet {
         Self {
             found,
             invalid,
-            scan_incomplete,
             sources,
         }
     }
@@ -156,34 +143,6 @@ impl PackSet {
     /// Folders that failed to open, with the id each claims and why.
     pub fn invalid(&self) -> &[InvalidPack] {
         &self.invalid
-    }
-
-    /// Whether the scanned packs directory could not be read, leaving packs
-    /// inside it unverified.
-    pub fn scan_incomplete(&self) -> bool {
-        self.scan_incomplete
-    }
-
-    /// Mod list entries to retain in settings/UI for `plan`: when the scanned
-    /// packs folder could not be read, unverified entries in `saved` stay in
-    /// order alongside any newly discovered entries rather than being dropped.
-    pub fn effective_entries(&self, saved: &[ModEntry], plan: &ResolvedPlan) -> Vec<ModEntry> {
-        if !self.scan_incomplete {
-            return plan.entries.clone();
-        }
-        let mut out = saved.to_vec();
-        for entry in &plan.entries {
-            if !out.iter().any(|existing| existing.id == entry.id) {
-                out.push(entry.clone());
-            }
-        }
-        out
-    }
-
-    /// Formats resolver notices for `plan` taking this scan's completeness
-    /// into account.
-    pub fn describe_plan_adjustments(&self, plan: &ResolvedPlan) -> Option<String> {
-        describe_adjustments_with_incomplete(plan, self.scan_incomplete)
     }
 
     /// The opened pack with id `id`.
@@ -492,21 +451,48 @@ pub fn describe_plan(plan: &ResolvedPlan) -> String {
     out.trim_end_matches(';').to_owned()
 }
 
-/// What the resolver changed in the player's saved list, for a notice:
-/// entries naming no pack (dropped), packs found since (enabled, or left
-/// disabled for a total conversion), and folders it skipped because their
-/// `mod.json` fails (isolated, never loaded).
-pub fn describe_adjustments(plan: &ResolvedPlan) -> Option<String> {
-    describe_adjustments_with_incomplete(plan, false)
+/// Whether `pack` failed with a filesystem I/O error before its id could be
+/// read (an unreadable `packs/` folder or an unreadable `mod.json`).
+///
+/// Workaround until upstream `reborn-kit#6` preserves saved entries across
+/// unreadable scan paths and manifests directly in `kit-pack`.
+fn is_unreadable(pack: &InvalidPack) -> bool {
+    pack.id.is_none()
+        && matches!(
+            &*pack.error.kind,
+            KitPackErrorKind::Source(source) if matches!(source.kind, SourceErrorKind::Io(_))
+        )
 }
 
-/// Like [`describe_adjustments`], keeping saved entries noted as preserved
-/// instead of dropped when `scan_incomplete` is true (e.g., an unreadable
-/// `packs/` directory).
-pub fn describe_adjustments_with_incomplete(
-    plan: &ResolvedPlan,
-    scan_incomplete: bool,
-) -> Option<String> {
+/// Whether any scanned location or pack manifest failed to read due to an I/O
+/// error before its id could be determined, leaving saved entries unverified.
+pub fn has_unreadable_packs(plan: &ResolvedPlan) -> bool {
+    plan.invalid.iter().any(is_unreadable)
+}
+
+/// Mod list entries to keep in settings and UI for `plan`: when any scanned
+/// location or manifest could not be read due to an I/O error, unverified
+/// entries in `saved` stay in order alongside any newly discovered entries
+/// rather than being dropped.
+pub fn effective_entries(saved: &[ModEntry], plan: &ResolvedPlan) -> Vec<ModEntry> {
+    if !has_unreadable_packs(plan) {
+        return plan.entries.clone();
+    }
+    let mut out = saved.to_vec();
+    for entry in &plan.entries {
+        if !out.iter().any(|existing| existing.id == entry.id) {
+            out.push(entry.clone());
+        }
+    }
+    out
+}
+
+/// What the resolver changed in the player's saved list, for a notice:
+/// entries naming no pack (dropped, or kept when unreadable packs leave them
+/// unverified), packs found since (enabled, or left disabled for a total
+/// conversion), and folders or manifests it skipped because they failed to read
+/// or validate.
+pub fn describe_adjustments(plan: &ResolvedPlan) -> Option<String> {
     let mut dropped = Vec::new();
     let mut added = Vec::new();
     let mut added_disabled = Vec::new();
@@ -520,9 +506,9 @@ pub fn describe_adjustments_with_incomplete(
     }
     let mut parts = Vec::new();
     if !dropped.is_empty() {
-        if scan_incomplete {
+        if has_unreadable_packs(plan) {
             parts.push(
-                "saved mod list entries were kept until the packs folder can be read".to_owned(),
+                "saved mod list entries were kept until unreadable packs can be read".to_owned(),
             );
         } else {
             parts.push(format!(
@@ -554,7 +540,7 @@ fn describe_invalid(pack: &InvalidPack) -> String {
         format!(
             "{source} still uses the old pack.json layout and was skipped (re-import a base pack; convert a mod to mod.json as docs/MODDING.md describes)"
         )
-    } else if pack.id.is_none() && matches!(*pack.error.kind, KitPackErrorKind::Source(_)) {
+    } else if is_unreadable(pack) {
         format!(
             "{source} could not be read and was skipped ({})",
             pack.error

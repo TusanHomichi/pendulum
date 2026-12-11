@@ -688,7 +688,6 @@ fn pack_set_scan_records_unreadable_packs_dir_as_invalid() {
     let not_a_dir = dir.0.join("packs-file");
     fs::write(&not_a_dir, b"not a directory").unwrap();
     let broken_set = PackSet::scan(&not_a_dir, std::slice::from_ref(&sandbox));
-    assert!(broken_set.scan_incomplete(), "{broken_set:?}");
     assert_eq!(broken_set.invalid().len(), 1, "{broken_set:?}");
     // The kit isolates what fails to open: the root still loads, the player
     // is told which place could not be read, and saved mod entries stay intact.
@@ -706,16 +705,103 @@ fn pack_set_scan_records_unreadable_packs_dir_as_invalid() {
     assert_eq!(plan.status, PlanStatus::Ready, "{plan:?}");
     assert_eq!(plan.root.as_ref().map(|id| id.as_str()), Some("sandbox"));
     assert_eq!(plan.invalid.len(), 1, "{plan:?}");
-    assert_eq!(broken_set.effective_entries(&saved, &plan), saved);
-    let notice = broken_set
-        .describe_plan_adjustments(&plan)
-        .expect("a notice names the skipped place");
+    assert!(has_unreadable_packs(&plan), "{plan:?}");
+    assert_eq!(effective_entries(&saved, &plan), saved);
+    let notice = describe_adjustments(&plan).expect("a notice names the skipped place");
     assert!(
         notice.contains(&format!(
             "{} could not be read and was skipped",
             not_a_dir.display()
-        )) && notice.contains("kept until the packs folder can be read")
+        )) && notice.contains("kept until unreadable packs can be read")
             && !notice.contains("dropped"),
         "{notice}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn unreadable_manifest_keeps_entries_while_malformed_and_symlink_drop() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    struct ChmodGuard {
+        path: PathBuf,
+        mode: u32,
+    }
+    impl Drop for ChmodGuard {
+        fn drop(&mut self) {
+            let _ = fs::set_permissions(&self.path, fs::Permissions::from_mode(self.mode));
+        }
+    }
+
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock after epoch")
+        .as_nanos();
+    let packs_dir = TempPack(std::env::temp_dir().join(format!("pendulum-kit-mod-{nanos}")));
+    let mod_dir = packs_dir.0.join("addon_a");
+    let manifest_path = mod_dir.join("mod.json");
+    write(
+        &manifest_path,
+        r#"{"schema_version":1,"id":"addon_a","name":"Addon A","version":"0.1.0","kind":"overlay"}"#,
+    );
+    let sandbox = repo_pack("sandbox");
+    let saved = vec![ModEntry {
+        id: PackId::new("addon_a").unwrap(),
+        enabled: true,
+    }];
+
+    // 1. Unreadable `mod.json` (I/O error) keeps saved entry and avoids "dropped" contradiction.
+    let orig_mode = fs::metadata(&manifest_path).unwrap().permissions().mode();
+    let guard = ChmodGuard {
+        path: manifest_path.clone(),
+        mode: orig_mode,
+    };
+    fs::set_permissions(&manifest_path, fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::read(&manifest_path).is_ok() {
+        return;
+    }
+    let set = PackSet::scan(&packs_dir.0, std::slice::from_ref(&sandbox));
+    let plan = set.plan(None, &saved);
+    assert!(has_unreadable_packs(&plan), "{plan:?}");
+    assert_eq!(effective_entries(&saved, &plan), saved);
+    let notice = describe_adjustments(&plan).expect("notice");
+    assert!(
+        notice.contains("could not be read and was skipped")
+            && notice.contains("kept until unreadable packs can be read")
+            && !notice.contains("dropped"),
+        "{notice}"
+    );
+    drop(guard);
+
+    // 2. Malformed JSON `mod.json` is not an I/O error: declared drop still applies.
+    write(&manifest_path, "{broken json");
+    let set_bad = PackSet::scan(&packs_dir.0, std::slice::from_ref(&sandbox));
+    let plan_bad = set_bad.plan(None, &saved);
+    assert!(!has_unreadable_packs(&plan_bad), "{plan_bad:?}");
+    assert!(effective_entries(&saved, &plan_bad).is_empty());
+    let notice_bad = describe_adjustments(&plan_bad).expect("notice");
+    assert!(
+        notice_bad.contains("is not a valid pack and was skipped")
+            && notice_bad.contains("mod list entries with no pack were dropped: addon_a")
+            && !notice_bad.contains("could not be read"),
+        "{notice_bad}"
+    );
+
+    // 3. Symlink `mod.json` (`SourceErrorKind::Symlink`) is also not treated as unreadable I/O.
+    fs::remove_file(&manifest_path).unwrap();
+    let real = packs_dir.0.join("real_manifest.json");
+    write(
+        &real,
+        r#"{"schema_version":1,"id":"addon_a","name":"Addon A","version":"0.1.0","kind":"overlay"}"#,
+    );
+    symlink(&real, &manifest_path).unwrap();
+    let set_sym = PackSet::scan(&packs_dir.0, std::slice::from_ref(&sandbox));
+    let plan_sym = set_sym.plan(None, &saved);
+    assert!(!has_unreadable_packs(&plan_sym), "{plan_sym:?}");
+    let notice_sym = describe_adjustments(&plan_sym).expect("notice");
+    assert!(
+        notice_sym.contains("is not a valid pack and was skipped")
+            && !notice_sym.contains("could not be read"),
+        "{notice_sym}"
     );
 }

@@ -174,9 +174,12 @@ Load-Order Manager and saved settings alike:
 
 Packs found in `packs/` since the list was saved start enabled, except a
 total conversion, which starts disabled (enabling it replaces the root);
-entries whose pack is gone are dropped, and the game says so. On a fresh install
-(no `settings.json`) every total conversion and overlay is listed
-disabled, so the bundled template does not replace the game.
+entries whose pack is gone are dropped, and the game says so. If `packs/`
+or a pack's `mod.json` fails to read due to an I/O error, the game names it,
+keeps saved mod entries (and their enabled flags) untouched across unrelated
+settings saves, and refuses to apply mod-list changes until it can be read
+again. On a fresh install (no `settings.json`) every total conversion and
+overlay is listed disabled, so the bundled template does not replace the game.
 
 `--pack A --pack B` mounts exactly those folders in that order under the same rules.
 
