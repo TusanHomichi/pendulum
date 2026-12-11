@@ -18,6 +18,7 @@ mod pixel_font_ttf;
 mod ppu_material;
 mod ppu_png;
 mod ppu_render;
+mod settings_file;
 mod settings_store;
 mod smoke;
 mod ui;
@@ -407,8 +408,8 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let paths = resolve_runtime_paths(&cli, &cwd, exe_dir.as_deref());
-    let has_saved_settings = paths.settings.is_file();
     let mut settings = SettingsState::load_or_default(&paths.settings);
+    let has_saved_settings = settings.loaded_from_file;
     let mut boot = mod_manager::boot_with_settings_or_fallback(
         &cli.packs,
         &paths.packs_dir,

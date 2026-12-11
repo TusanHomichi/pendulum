@@ -20,7 +20,9 @@ pendulum-core.workspace = true
 pendulum-importer.workspace = true
 pendulum-schema.workspace = true
 png.workspace = true
+serde.workspace = true
 serde_json.workspace = true
+thiserror.workspace = true
 
 [lints]
 workspace = true

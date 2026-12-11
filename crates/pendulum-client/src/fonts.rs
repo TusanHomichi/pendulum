@@ -193,15 +193,10 @@ mod tests {
     fn switching_font_style_updates_text_font_handles_and_smoothing() {
         let mut app = App::new();
         app.insert_resource(Assets::<Font>::default());
-        app.insert_resource(SettingsState {
-            settings: PlayerSettings::default(),
-            path: PathBuf::from("settings.json"),
-            menu_open: false,
-            selected_row: 0,
-            dirty: false,
-            awaiting_rebind: None,
-            status_note: None,
-        });
+        app.insert_resource(SettingsState::in_memory(
+            PlayerSettings::default(),
+            "settings.json",
+        ));
         app.add_systems(Startup, setup_font_library);
         app.add_systems(Update, (sync_pack_fonts, apply_active_font_style).chain());
 

@@ -1,10 +1,10 @@
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use bevy::prelude::*;
 use pendulum_schema::PlayerSettings;
 
 use crate::input_map::{RebindAction, assign_binding, key_display_label, reset_default_bindings};
+use crate::settings_file::{self, Persistence};
 
 pub const SETTINGS_ROW_COUNT: usize = 20;
 
@@ -13,6 +13,10 @@ pub const SETTINGS_ROW_COUNT: usize = 20;
 pub struct SettingsState {
     pub settings: PlayerSettings,
     pub path: PathBuf,
+    /// True when `settings` came from the player's file rather than defaults.
+    pub loaded_from_file: bool,
+    /// Whether changes may be written back to `path` this session.
+    pub persistence: Persistence,
     pub menu_open: bool,
     pub selected_row: usize,
     pub dirty: bool,
@@ -21,15 +25,35 @@ pub struct SettingsState {
 }
 
 impl SettingsState {
+    /// Loads the player's settings. A missing file gives defaults; a file that
+    /// can't be used is kept (see [`settings_file::load`]) and the player is told why.
     pub fn load_or_default(path: impl AsRef<Path>) -> Self {
         let path = path.as_ref().to_path_buf();
-        let settings = fs::read_to_string(&path)
-            .ok()
-            .and_then(|text| serde_json::from_str::<PlayerSettings>(&text).ok())
-            .unwrap_or_default();
+        let loaded = settings_file::load(&path);
+        if let Some(notice) = &loaded.notice {
+            error!("{notice}");
+        }
+        Self {
+            settings: loaded.settings,
+            path,
+            loaded_from_file: loaded.from_file,
+            persistence: loaded.persistence,
+            menu_open: false,
+            selected_row: 0,
+            dirty: false,
+            awaiting_rebind: None,
+            status_note: loaded.notice,
+        }
+    }
+
+    /// Settings held only in memory, for tests that never touch disk.
+    #[cfg(test)]
+    pub fn in_memory(settings: PlayerSettings, path: impl Into<PathBuf>) -> Self {
         Self {
             settings,
-            path,
+            path: path.into(),
+            loaded_from_file: false,
+            persistence: Persistence::Writable,
             menu_open: false,
             selected_row: 0,
             dirty: false,
@@ -38,19 +62,23 @@ impl SettingsState {
         }
     }
 
+    /// Writes pending changes. When saving is locked or the write fails, the
+    /// changes stay pending and the player is told why.
     pub fn save_if_dirty(&mut self) {
         if !self.dirty {
             return;
         }
-        if let Ok(json) = serde_json::to_string_pretty(&self.settings) {
-            if let Some(parent) = self.path.parent()
-                && !parent.as_os_str().is_empty()
-            {
-                let _ = fs::create_dir_all(parent);
-            }
-            let _ = fs::write(&self.path, format!("{json}\n"));
+        if let Persistence::Locked(reason) = &self.persistence {
+            self.status_note = Some(format!("Settings not saved: {reason}."));
+            return;
         }
-        self.dirty = false;
+        match settings_file::save(&self.path, &self.settings) {
+            Ok(()) => self.dirty = false,
+            Err(err) => {
+                error!("{err}");
+                self.status_note = Some(format!("Settings not saved: {err}."));
+            }
+        }
     }
 
     pub fn move_selection(&mut self, delta: isize) {
@@ -212,17 +240,84 @@ mod tests {
 
     use super::*;
 
+    fn scratch_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "pendulum-settings-store-{name}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// Every file in `dir` holding exactly `bytes`.
+    fn files_holding(dir: &Path, bytes: &[u8]) -> Vec<PathBuf> {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| std::fs::read(path).is_ok_and(|held| held == bytes))
+            .collect()
+    }
+
+    #[test]
+    fn a_damaged_settings_file_survives_a_settings_change() {
+        let dir = scratch_dir("damaged");
+        let path = dir.join("settings.json");
+        let damaged = b"{\"version\": 1, \"input\": {\"confirm\": \"KeyZ\",}}";
+        std::fs::write(&path, damaged).unwrap();
+
+        let mut state = SettingsState::load_or_default(&path);
+        assert!(state.status_note.is_some(), "the player is told");
+        state.settings.audio.master_volume = 10;
+        state.dirty = true;
+        state.save_if_dirty();
+
+        assert_eq!(files_holding(&dir, damaged).len(), 1, "original bytes kept");
+        let saved: PlayerSettings =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(saved.audio.master_volume, 10);
+    }
+
+    #[test]
+    fn a_newer_builds_settings_file_is_never_overwritten() {
+        let dir = scratch_dir("newer");
+        let path = dir.join("settings.json");
+        let newer = format!(
+            "{{\"version\": {}, \"future_field\": [1, 2, 3]}}",
+            pendulum_schema::PLAYER_SETTINGS_VERSION + 1
+        );
+        std::fs::write(&path, &newer).unwrap();
+
+        let mut state = SettingsState::load_or_default(&path);
+        state.settings.audio.master_volume = 10;
+        state.dirty = true;
+        state.save_if_dirty();
+
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), newer);
+        assert!(state.dirty, "the change is still pending");
+        assert!(state.status_note.is_some(), "the player is told");
+    }
+
+    #[test]
+    fn a_failed_save_is_reported_and_stays_pending() {
+        let dir = scratch_dir("unwritable");
+        let blocker = dir.join("not-a-directory");
+        std::fs::write(&blocker, b"").unwrap();
+        let mut state = SettingsState::load_or_default(blocker.join("settings.json"));
+        state.settings.audio.master_volume = 10;
+        state.dirty = true;
+        state.save_if_dirty();
+
+        assert!(state.dirty, "the change is still pending");
+        let note = state.status_note.expect("the player is told");
+        assert!(note.contains("not saved"), "{note}");
+    }
+
     #[test]
     fn cycles_graphics_options_and_clamps_volumes() {
-        let mut state = SettingsState {
-            settings: PlayerSettings::default(),
-            path: PathBuf::from("nonexistent-test-settings.json"),
-            menu_open: true,
-            selected_row: 0,
-            dirty: false,
-            awaiting_rebind: None,
-            status_note: None,
-        };
+        let mut state =
+            SettingsState::in_memory(PlayerSettings::default(), "nonexistent-test-settings.json");
+        state.menu_open = true;
 
         assert_eq!(state.settings.graphics.aspect_mode, AspectMode::Widescreen);
         state.adjust_selected(1);

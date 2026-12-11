@@ -22,7 +22,8 @@ pub use pack::PackManifest;
 pub use palette::{PaletteCycle, PaletteDef, PaletteKeyframeAnim, Rgba8};
 pub use settings::{
     AspectMode, AudioSettings, AudioSource, ControllerGlyphs, FontStyle, FramePacing,
-    GameplaySettings, GraphicsSettings, InputBindings, PlayerSettings, ScalingFilter, ShaderPreset,
+    GameplaySettings, GraphicsSettings, InputBindings, PLAYER_SETTINGS_VERSION, PlayerSettings,
+    ScalingFilter, ShaderPreset,
 };
 pub use sprite::{SpriteAnimDef, SpriteClip, SpriteFrame, SpriteHitbox};
 
