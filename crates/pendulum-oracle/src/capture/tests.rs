@@ -193,7 +193,8 @@ fn resealing_cannot_hide_missing_frames_bad_sizes_or_external_paths() {
 #[test]
 fn missing_and_unfinished_runs_fail_closed() {
     let f = Fixture::new();
-    assert!(record(Path::new("absent"), &f.tape, &f.dir).is_err());
+    let err = record_from(Path::new("absent"), &f.tape, &f.dir, &f.dir).unwrap_err();
+    assert_eq!(err.to_string(), "recording directory must be new");
     fs::remove_file(f.dir.join(SEAL)).unwrap();
     assert!(f.verify().is_err());
     f.write(&f.manifest);
@@ -237,5 +238,44 @@ fn published_schemas_match_the_capture_format() {
         let mut bad = f.manifest.clone();
         *bad.pointer_mut(pointer).unwrap() = value;
         assert!(!output.is_valid(&bad), "{pointer}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn the_recorder_only_seals_valid_output_from_a_successful_driver() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let f = Fixture::new();
+    let driver = f.dir.join("driver");
+    // SNES_ROM points to the synthetic fixture. Even the failing driver produces
+    // complete output, so ignoring its exit status would wrongly seal the run.
+    for (name, status, wrong_hash) in [("ok", 0, false), ("failed", 1, false), ("wrong", 0, true)] {
+        let script = format!(
+            r#"#!/bin/sh
+set -eu
+test "$1" = "$SNES_ROM/input.json"
+mkdir "$2"
+cp "$SNES_ROM"/*.wram "$SNES_ROM"/*.srm "$SNES_ROM"/*.rgb "$SNES_ROM/manifest.json" "$2/"
+exit {status}
+"#
+        );
+        fs::write(&driver, &script).unwrap();
+        fs::set_permissions(&driver, fs::Permissions::from_mode(0o700)).unwrap();
+        let mut manifest = f.manifest.clone();
+        if !wrong_hash {
+            manifest["driver_sha256"] = json!(digest(script.as_bytes()));
+        }
+        f.write(&manifest);
+        let out = f.dir.join(name);
+        let result = record_from(&driver, &f.tape, &out, &f.dir);
+        assert!(out.join(MANIFEST).is_file());
+        if status == 0 && !wrong_hash {
+            assert_eq!(result.unwrap(), 2);
+            assert_eq!(verify(&f.tape, &out).unwrap(), 2);
+        } else {
+            assert!(result.is_err());
+            assert!(!out.join(SEAL).exists());
+        }
     }
 }

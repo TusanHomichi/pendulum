@@ -304,16 +304,20 @@ pub fn verify(tape: &Path, dir: &Path) -> io::Result<usize> {
 
 /// Run an explicitly selected local driver. A failed or partial run never gets a seal.
 pub fn record(driver: &Path, tape: &Path, out: &Path) -> io::Result<usize> {
+    let rom = std::env::var_os("SNES_ROM")
+        .ok_or_else(|| invalid("set SNES_ROM to a local verified image"))?;
+    record_from(driver, tape, out, Path::new(&rom))
+}
+
+fn record_from(driver: &Path, tape: &Path, out: &Path, image: &Path) -> io::Result<usize> {
     let plan = Plan::read(tape)?;
     if out.try_exists()? {
         return Err(invalid("recording directory must be new"));
     }
-    if std::env::var_os("SNES_ROM").is_none() {
-        return Err(invalid("set SNES_ROM to a local verified image"));
-    }
     let driver = driver.canonicalize()?;
     let hash = digest(&fs::read(&driver)?);
     let status = Command::new(driver)
+        .env("SNES_ROM", image)
         .arg(tape)
         .arg(out)
         .stdout(Stdio::null())

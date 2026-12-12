@@ -40,7 +40,8 @@ A version 1 tape has four fields.
 The first `FrameRendered` return counts as frame 1. Hold that frame's pad
 through every poll up to and including the returning tick. The driver
 captures the renderer's image and samples memory immediately after the
-tick, before the new vertical blank's interrupt handler runs. Align
+tick, before the new vertical blank's interrupt handler runs. Automatic joypad
+reading follows that return. The reported pad may affect a later frame. Align
 events separately before comparing with Pendulum's fixed simulation steps.
 
 ## Repeat a local run
