@@ -682,13 +682,21 @@ fn pack_set_scan_records_unreadable_packs_dir_as_invalid() {
     fs::create_dir_all(&dir.0).unwrap();
     let sandbox = repo_pack("sandbox");
 
-    let missing_set = PackSet::scan(&dir.0.join("missing"), std::slice::from_ref(&sandbox));
+    let missing_set = PackSet::scan(
+        &dir.0.join("missing"),
+        &[sandbox.clone(), dir.0.join("base-not-imported")],
+    );
     assert!(missing_set.invalid().is_empty(), "{missing_set:?}");
+    assert_eq!(missing_set.incomplete(), None);
 
     let not_a_dir = dir.0.join("packs-file");
     fs::write(&not_a_dir, b"not a directory").unwrap();
     let broken_set = PackSet::scan(&not_a_dir, std::slice::from_ref(&sandbox));
     assert_eq!(broken_set.invalid().len(), 1, "{broken_set:?}");
+    assert_eq!(
+        broken_set.incomplete(),
+        Some(format!("could not read {}", not_a_dir.display()))
+    );
     // The kit isolates what fails to open: the root still loads, the player
     // is told which place could not be read, and saved mod entries stay intact.
     let saved = vec![
@@ -761,6 +769,10 @@ fn unreadable_manifest_keeps_entries_while_malformed_and_symlink_drop() {
         return;
     }
     let set = PackSet::scan(&packs_dir.0, std::slice::from_ref(&sandbox));
+    assert_eq!(
+        set.incomplete(),
+        Some(format!("could not read {}", mod_dir.display()))
+    );
     let plan = set.plan(None, &saved);
     assert!(has_unreadable_packs(&plan), "{plan:?}");
     assert_eq!(effective_entries(&saved, &plan), saved);
@@ -776,6 +788,7 @@ fn unreadable_manifest_keeps_entries_while_malformed_and_symlink_drop() {
     // 2. Malformed JSON `mod.json` is not an I/O error: declared drop still applies.
     write(&manifest_path, "{broken json");
     let set_bad = PackSet::scan(&packs_dir.0, std::slice::from_ref(&sandbox));
+    assert_eq!(set_bad.incomplete(), None);
     let plan_bad = set_bad.plan(None, &saved);
     assert!(!has_unreadable_packs(&plan_bad), "{plan_bad:?}");
     assert!(effective_entries(&saved, &plan_bad).is_empty());
@@ -796,6 +809,7 @@ fn unreadable_manifest_keeps_entries_while_malformed_and_symlink_drop() {
     );
     symlink(&real, &manifest_path).unwrap();
     let set_sym = PackSet::scan(&packs_dir.0, std::slice::from_ref(&sandbox));
+    assert_eq!(set_sym.incomplete(), None);
     let plan_sym = set_sym.plan(None, &saved);
     assert!(!has_unreadable_packs(&plan_sym), "{plan_sym:?}");
     let notice_sym = describe_adjustments(&plan_sym).expect("notice");
@@ -803,5 +817,71 @@ fn unreadable_manifest_keeps_entries_while_malformed_and_symlink_drop() {
         notice_sym.contains("is not a valid pack and was skipped")
             && !notice_sym.contains("could not be read"),
         "{notice_sym}"
+    );
+
+    // 4. A dangling `mod.json` symlink is refused as a symlink too, not read as I/O.
+    fs::remove_file(&real).unwrap();
+    let set_dangling = PackSet::scan(&packs_dir.0, std::slice::from_ref(&sandbox));
+    assert_eq!(set_dangling.incomplete(), None, "{set_dangling:?}");
+    assert!(!has_unreadable_packs(&set_dangling.plan(None, &saved)));
+}
+
+/// A pack folder this user cannot enter, a pack symlink whose target is
+/// gone, and a folder named by path (a root or `--pack`) behind a folder
+/// this user cannot enter all leave the scan without a pack's id, so it is
+/// incomplete.
+#[cfg(unix)]
+#[test]
+fn pack_set_scan_is_incomplete_while_a_pack_cannot_be_reached() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock after epoch")
+        .as_nanos();
+    let root = TempPack(std::env::temp_dir().join(format!("pendulum-kit-reach-{nanos}")));
+    let packs = root.0.join("packs");
+    let manifest = |id: &str| {
+        format!(
+            r#"{{"schema_version":1,"id":"{id}","name":"{id}","version":"0.1.0","kind":"overlay"}}"#
+        )
+    };
+    write(&packs.join("addon_a/mod.json"), &manifest("addon_a"));
+    let named = root.0.join("vault/named");
+    write(&named.join("mod.json"), &manifest("named"));
+    let sandbox = repo_pack("sandbox");
+    let scan = || PackSet::scan(&packs, &[sandbox.clone(), named.clone()]);
+    assert_eq!(scan().incomplete(), None);
+
+    let set_mode = |path: &Path, mode: u32| {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    set_mode(&packs.join("addon_a"), 0o000);
+    let privileged = fs::metadata(packs.join("addon_a/mod.json")).is_ok();
+    let pack_folder = scan().incomplete();
+    set_mode(&packs.join("addon_a"), 0o755);
+    set_mode(&root.0.join("vault"), 0o000);
+    let behind_folder = scan().incomplete();
+    set_mode(&root.0.join("vault"), 0o755);
+    if !privileged {
+        let addon_a = packs.join("addon_a");
+        assert_eq!(
+            pack_folder,
+            Some(format!("could not read {}", addon_a.display()))
+        );
+        assert_eq!(
+            behind_folder,
+            Some(format!("could not read {}", named.display()))
+        );
+    }
+
+    fs::rename(packs.join("addon_a"), root.0.join("away")).unwrap();
+    symlink(root.0.join("away-and-gone"), packs.join("addon_a")).unwrap();
+    assert_eq!(
+        scan().incomplete(),
+        Some(format!(
+            "could not read {}",
+            packs.join("addon_a").display()
+        ))
     );
 }

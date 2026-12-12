@@ -213,6 +213,9 @@ save never lands in the base game's slots.
   `pack_order` becomes the mod list (the first root listed becomes the
   chosen root; folders outside `packs/` are kept as extra pack folders).
   The original file is kept as `settings.json.v1.bak` on the first save.
+  If a pack can't be read at that launch, the upgrade lasts only that
+  session and settings changes aren't saved until a launch that reads
+  every pack ([persistence](ARCHITECTURE.md#stage-2--display--post-processing-pass)).
 - **Sandbox saves** made before this change stay in `saves/`; the sandbox
   now saves in `saves/mods/sandbox`. Move slot files across to keep them out of
   the base game's `saves/`.

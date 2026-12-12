@@ -97,16 +97,16 @@ impl PackSet {
     /// Opens `extra` folders (packs mounted from elsewhere, the base and
     /// sandbox folders) and every pack folder directly in `packs_dir`, each
     /// once, with the kit's discovery. Folders in `packs_dir` with no
-    /// descriptor are not packs, and a missing `extra` folder (a base not yet
-    /// imported) is skipped; a folder that fails to open, or a `packs_dir`
-    /// that cannot be listed, is kept as an invalid candidate for the player
-    /// to see, with the id its `mod.json` claims so a saved entry keeps its
+    /// descriptor are not packs, and an `extra` folder that does not exist
+    /// (a base not yet imported) is skipped; a folder that fails to open,
+    /// an `extra` folder that cannot be looked at, or a `packs_dir` that
+    /// cannot be listed, is kept as an invalid candidate for the player to
+    /// see, with the id its `mod.json` claims so a saved entry keeps its
     /// place.
     pub fn scan(packs_dir: &Path, extra: &[PathBuf]) -> Self {
         let places: Vec<ScanPath> = extra
             .iter()
-            .filter(|dir| dir.is_dir())
-            .map(|dir| ScanPath::Pack(dir.clone()))
+            .filter_map(|dir| ScanPath::optional_pack(dir))
             .chain(std::iter::once(ScanPath::Folder(packs_dir.to_path_buf())))
             .collect();
         let mut sources = SourceMap::default();
@@ -143,6 +143,21 @@ impl PackSet {
     /// Folders that failed to open, with the id each claims and why.
     pub fn invalid(&self) -> &[InvalidPack] {
         &self.invalid
+    }
+
+    /// Why this scan may have missed packs: the places it could not read
+    /// before learning a pack's id ([`has_unreadable_packs`] for a plan).
+    /// `None` when it read every place it was given, even if a `mod.json`
+    /// failed to validate or a place does not exist. A settings upgrade
+    /// against an incomplete scan must not be saved.
+    pub fn incomplete(&self) -> Option<String> {
+        let unreadable: Vec<&str> = self
+            .invalid
+            .iter()
+            .filter(|pack| is_unreadable(pack))
+            .map(|pack| pack.source.as_str())
+            .collect();
+        (!unreadable.is_empty()).then(|| format!("could not read {}", unreadable.join(", ")))
     }
 
     /// The opened pack with id `id`.
@@ -452,7 +467,9 @@ pub fn describe_plan(plan: &ResolvedPlan) -> String {
 }
 
 /// Whether `pack` failed with a filesystem I/O error before its id could be
-/// read (an unreadable `packs/` folder or an unreadable `mod.json`).
+/// read: an unreadable `packs/` folder, pack folder or `mod.json`, or a pack
+/// symlink whose target is gone (a `mod.json` symlink is refused as a
+/// symlink instead, so it is not).
 ///
 /// Workaround until upstream `reborn-kit#6` preserves saved entries across
 /// unreadable scan paths and manifests directly in `kit-pack`.

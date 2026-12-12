@@ -44,7 +44,7 @@ use kit_pack::content::ContentSpec;
 use kit_pack::key::KeyTy;
 use kit_pack::num::{FloatPolicy, FloatWidth, SAFE_INT};
 use kit_pack::ty::{
-    DocSpec, Encoding, FieldDef, Layout, PackSpec, Rows, StructTy, TableSpec, Ty, UnionTy,
+    DocSpec, Encoding, Extras, FieldDef, Layout, PackSpec, Rows, StructTy, TableSpec, Ty, UnionTy,
 };
 use schemars::JsonSchema;
 use serde_json::{Map, Value};
@@ -410,6 +410,7 @@ fn table_doc<T: JsonSchema>(name: &str, layout: Layout) -> DocSpec {
         root: record_table(name, row),
         floats,
         layout,
+        extras: Extras::Refuse,
     }
 }
 
@@ -419,6 +420,7 @@ fn file_doc<T: JsonSchema>() -> DocSpec {
         root,
         floats,
         layout: Layout::File,
+        extras: Extras::Refuse,
     }
 }
 
