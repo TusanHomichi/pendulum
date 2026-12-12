@@ -13,6 +13,8 @@ use sha2::{Digest, Sha256};
 
 use crate::{JOY_DOWN, JOY_LEFT, JOY_RIGHT, JOY_UP, SRAM_DUMP_SIZE, WRAM_DUMP_SIZE};
 
+pub mod comparison;
+
 const CLOCK: &str = "1-based FrameRendered, input held until return";
 const MANIFEST: &str = "manifest.json";
 const SEAL: &str = "manifest.sha256";
@@ -222,6 +224,17 @@ fn read_file(dir: &Path, name: &str, expected: Option<usize>) -> io::Result<Vec<
     fs::read(path).map_err(|_| invalid(format!("cannot read {name}")))
 }
 
+impl Artifact {
+    // Called only after checking path and size against the tape and format.
+    fn checked_bytes(&self, dir: &Path) -> io::Result<Vec<u8>> {
+        let bytes = read_file(dir, &self.path, Some(self.size))?;
+        if bytes.len() != self.size || digest(&bytes) != self.sha256 {
+            return Err(invalid(format!("SHA-256 mismatch for {}", self.path)));
+        }
+        Ok(bytes)
+    }
+}
+
 impl Manifest {
     fn check(&self, dir: &Path, plan: &Plan, driver: Option<&str>) -> io::Result<()> {
         if self.version != 1
@@ -274,32 +287,34 @@ impl Manifest {
                 if file.path != name || file.size != size {
                     return Err(invalid(format!("expected {name} with {size} bytes")));
                 }
-                let bytes = read_file(dir, &name, Some(size))?;
-                if bytes.len() != size || digest(&bytes) != file.sha256 {
-                    return Err(invalid(format!("SHA-256 mismatch for {name}")));
-                }
+                file.checked_bytes(dir)?;
             }
         }
         Ok(())
     }
 }
 
-fn check(plan: &Plan, dir: &Path, driver: Option<&str>) -> io::Result<String> {
+fn check(plan: &Plan, dir: &Path, driver: Option<&str>) -> io::Result<(String, Manifest)> {
     let bytes = read_file(dir, MANIFEST, None)?;
     let manifest: Manifest =
         serde_json::from_slice(&bytes).map_err(|_| invalid("malformed capture manifest"))?;
     manifest.check(dir, plan, driver)?;
-    Ok(format!("{}\n", digest(&bytes)))
+    Ok((format!("{}\n", digest(&bytes)), manifest))
 }
 
 /// Check the manifest seal, the original tape and all three artifacts of every sample.
 pub fn verify(tape: &Path, dir: &Path) -> io::Result<usize> {
+    Ok(verified(tape, dir)?.1.checkpoints.len())
+}
+
+fn verified(tape: &Path, dir: &Path) -> io::Result<(Plan, Manifest)> {
     let plan = Plan::read(tape)?;
     let seal = read_file(dir, SEAL, Some(65))?;
-    if check(&plan, dir, None)?.as_bytes() != seal {
+    let (expected, manifest) = check(&plan, dir, None)?;
+    if expected.as_bytes() != seal {
         return Err(invalid("manifest SHA-256 mismatch"));
     }
-    Ok(plan.pads.len())
+    Ok((plan, manifest))
 }
 
 /// Run an explicitly selected local driver. A failed or partial run never gets a seal.
@@ -326,7 +341,7 @@ fn record_from(driver: &Path, tape: &Path, out: &Path, image: &Path) -> io::Resu
     if !status.success() {
         return Err(invalid(format!("reference driver failed ({status})")));
     }
-    let seal = check(&plan, out, Some(&hash))?;
+    let (seal, _) = check(&plan, out, Some(&hash))?;
     fs::File::create_new(out.join(SEAL))?.write_all(seal.as_bytes())?;
     Ok(plan.pads.len())
 }

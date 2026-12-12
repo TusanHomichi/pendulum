@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
+use pendulum_core::sim::{parse_rom_flag_name, parse_rom_var_name};
 use pendulum_core::{GameDatabase, SaveData, WorldSim, effective_character_stats};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -146,6 +147,10 @@ pub enum CheckpointDivergence {
     MissingCharacter {
         character: String,
     },
+    UnexpectedCharacter {
+        character: String,
+    },
+    UnprojectedStory,
     CharacterField {
         character: String,
         field: &'static str,
@@ -157,6 +162,12 @@ pub enum CheckpointDivergence {
 impl fmt::Display for CheckpointDivergence {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::UnprojectedStory => {
+                write!(f, "story address outside the bank or conflicting aliases")
+            }
+            Self::UnexpectedCharacter { character } => {
+                write!(f, "unexpected character {character}")
+            }
             Self::MapId { expected, actual } => {
                 write!(f, "map_id expected '{expected}', got {actual:?}")
             }
@@ -306,31 +317,33 @@ pub fn checkpoint_from_save_data(
     save: &SaveData,
     db: &GameDatabase,
 ) -> CheckpointSnapshot {
-    let storyline = save
-        .vars
-        .get("rom_7f0000")
-        .copied()
-        .map(|v| (v & 0xFF) as u8);
+    // WorldSim removes zero-valued variables from the save.
+    let storyline = u8::try_from(save.vars.get("rom_7f0000").copied().unwrap_or(0)).ok();
     let mut characters = BTreeMap::new();
-    for (id, def) in &db.characters {
-        let vitals = save.party_vitals.get(id);
-        let level = vitals.map_or(def.level.max(1), |v| v.level.max(1));
-        let loadout = save.equipment.get(id);
-        let stats = effective_character_stats(def, level, loadout, &db.items);
-        let tp = vitals.map_or(0, |v| v.tech_points);
+    for (id, vitals) in &save.party_vitals {
+        let Some(def) = db.characters.get(id) else {
+            // Keep the slot visible even for callers decoding an unvalidated save.
+            characters.insert(id.clone(), CheckpointCharacter::default());
+            continue;
+        };
+        let level = vitals.level;
+        // The importer reads base stats at character offsets +11..14 and
+        // +17, the same fields as decode_characters. Equipment is separate.
+        let stats = effective_character_stats(def, level, None, &db.items);
+        let tp = vitals.tech_points;
         let known_techs = pendulum_core::learned_single_techs(def, tp, &db.techs).len();
         characters.insert(
             id.clone(),
             CheckpointCharacter {
                 level: Some(level),
-                max_hp: Some(vitals.map_or(stats.hp, |v| v.max_hp)),
-                max_mp: Some(vitals.map_or(stats.mp, |v| v.max_mp)),
+                max_hp: Some(vitals.max_hp),
+                max_mp: Some(vitals.max_mp),
                 power: Some(stats.power),
                 defense: Some(stats.defense),
                 speed: Some(stats.speed),
                 magic: Some(stats.magic),
                 magic_defense: Some(stats.magic_defense),
-                exp: Some(vitals.map_or(0, |v| v.exp)),
+                exp: Some(vitals.exp),
                 tech_points: Some(tp),
                 known_techs: Some(known_techs),
             },
@@ -349,7 +362,80 @@ pub fn checkpoint_from_save_data(
     }
 }
 
-/// Compares a reference OG cartridge [`CheckpointSnapshot`] against a Pendulum snapshot.
+/// A dump represents the entire story bank, party and character table. Unlike a
+/// partial JSON reference, absent entries in these domains mean zero or empty.
+pub fn compare_cartridge(
+    mut reference: CheckpointSnapshot,
+    actual: &CheckpointSnapshot,
+    tolerance: CheckpointTolerance,
+) -> CheckpointReport {
+    let mut actual = actual.clone();
+    let mut unprojected = 0;
+    if tolerance.check_story_flags {
+        unprojected += project_bank(&mut actual.vars, &mut reference.vars, parse_rom_var_name);
+        unprojected += project_bank(&mut actual.flags, &mut reference.flags, |name| {
+            parse_rom_flag_name(name).map(|(offset, _)| offset)
+        });
+    }
+    let mut report = compare_checkpoints(&reference, &actual, tolerance);
+    for _ in 0..unprojected {
+        report
+            .divergences
+            .push(CheckpointDivergence::UnprojectedStory);
+    }
+    if tolerance.check_party && reference.party.is_empty() {
+        if actual.party.is_empty() {
+            report.checks_passed += 1;
+        } else {
+            report.divergences.push(CheckpointDivergence::Party {
+                expected: Vec::new(),
+                actual: actual.party.clone(),
+            });
+        }
+    }
+    for character in actual.characters.keys() {
+        if !reference.characters.contains_key(character) {
+            report
+                .divergences
+                .push(CheckpointDivergence::UnexpectedCharacter {
+                    character: character.clone(),
+                });
+        }
+    }
+    report
+}
+
+// Both spellings of a hex address refer to the same byte. Include native-only
+// set bits and nonzero variables without counting thousands of implicit zeros.
+fn project_bank<T: Copy + Default + Eq>(
+    native: &mut BTreeMap<String, T>,
+    reference: &mut BTreeMap<String, T>,
+    address: impl Fn(&str) -> Option<u16>,
+) -> usize {
+    let mut failures = 0;
+    for (key, value) in std::mem::take(native) {
+        let Some(offset) = address(&key) else {
+            continue;
+        };
+        if usize::from(offset) >= STORY_FLAGS_LEN {
+            failures += usize::from(value != T::default());
+            continue;
+        }
+        let key = key.to_ascii_lowercase();
+        if value != T::default() {
+            reference.entry(key.clone()).or_default();
+        }
+        if native
+            .insert(key, value)
+            .is_some_and(|prior| prior != value)
+        {
+            failures += 1;
+        }
+    }
+    failures
+}
+
+/// Compare only the fields specified by a potentially partial JSON reference.
 pub fn compare_checkpoints(
     reference: &CheckpointSnapshot,
     actual: &CheckpointSnapshot,

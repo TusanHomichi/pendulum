@@ -24,7 +24,7 @@ pub use minigames::{
     ReflexPhase,
 };
 pub(crate) use rpg::can_character_equip;
-pub(crate) use rpg::validate_save_for_db;
+pub use rpg::validate_save_for_db;
 pub use types::{
     ActiveChoice, ActiveDialogue, ActiveShop, ActorState, CameraOverride, CharacterStatusView,
     Direction, EquipmentLoadout, EquipmentSlot, InputFrame, PartyFollower, PartyVitals,
@@ -33,6 +33,7 @@ pub use types::{
 use types::{
     ActiveMove, CameraPanState, FadeTween, interpolate_subpx, subpx_to_px, tile_center_subpx,
 };
+pub use vars::{parse_rom_flag_name, parse_rom_var_name};
 
 /// Breadcrumb spacing (in movement ticks) between consecutive party followers.
 const FOLLOWER_SPACING_TICKS: usize = 14;
