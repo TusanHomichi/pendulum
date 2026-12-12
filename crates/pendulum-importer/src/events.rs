@@ -457,7 +457,7 @@ pub(crate) fn collect_fn_starts(ev: &[u8], n_objs: usize) -> Vec<usize> {
     set.into_iter().collect()
 }
 
-fn find_default_string_table(ev: &[u8], fn_starts: &[usize]) -> Option<u32> {
+pub(crate) fn find_default_string_table(ev: &[u8], fn_starts: &[usize]) -> Option<u32> {
     if fn_starts.is_empty() {
         return None;
     }

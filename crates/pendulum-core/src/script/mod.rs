@@ -16,6 +16,8 @@ pub use parser::parse_with_diagnostics;
 /// Event trigger category matching Pendulum's cooperative actor script model.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ScriptHandlerKind {
+    NewGame,
+    EnterRow(u16),
     Init,
     Activate,
     Touch,

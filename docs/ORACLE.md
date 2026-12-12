@@ -152,9 +152,27 @@ cargo test --locked -p pendulum-oracle --test compare_recording \
   local_recording_matches_native_snapshots -- --ignored --exact
 ```
 
-Known differences all remain failures. The opening route starts on a
-different map with different story state and gold
-([#61](https://github.com/TusanHomichi/pendulum/issues/61)).
+### Opening route
+
+Reimport the verified US v1 image to pick up the first-control entry
+([#61](https://github.com/TusanHomichi/pendulum/issues/61)). The importer
+follows the naming transition, uses the lead object's last move and turn,
+and projects the preceding wallet and story writes into `new_game`.
+The intro itself is skipped. Positions resolve to 8-pixel cells.
+
+For a state comparison, sample after entry setup settles. Walk through
+the first exit, continue down to the actor's row and confirm the prompts.
+Sample again when control returns. Compare those snapshots with
+`--states`. The two walks can take different numbers of ticks.
+The row handler preserves the flag change after the first prompt. Actor
+choreography and frame timing remain unverified.
+
+Indoor collision is a static approximation. The import marks a metatile
+solid only when all applicable regions block every player elevation.
+Split terrain, changes in player elevation and live changes to the map
+can restrict movement further on the cartridge.
+
+Known differences still fail the comparison.
 Only the starting party has native vitals
 ([#62](https://github.com/TusanHomichi/pendulum/issues/62)).
 The entry diagnostic misses menu inputs and the battle, so later

@@ -97,17 +97,35 @@ pub(super) fn validate_script_ast(
     {
         for handler in script.handler_targets {
             match handler.kind {
-                ScriptHandlerKind::Init => {
+                ScriptHandlerKind::Init
+                | ScriptHandlerKind::NewGame
+                | ScriptHandlerKind::EnterRow(_) => {
                     if !bound.maps.contains(&handler.target) {
+                        let kind = match handler.kind {
+                            ScriptHandlerKind::NewGame => "new_game",
+                            ScriptHandlerKind::EnterRow(_) => "enter_row",
+                            _ => "init",
+                        };
                         diags.push(ctx.error(
                             handler.span,
                             "script.missing_map",
                             format!(
-                                "script '{}' declares `init` handler for map '{}' not bound to this script",
+                                "script '{}' declares `{kind}` handler for map '{}' not bound to this script",
                                 ctx.script_id, handler.target
                             ),
                             &handler.target,
                             bound.maps.iter().map(String::as_str),
+                        ));
+                    } else if let ScriptHandlerKind::EnterRow(row) = handler.kind
+                        && let Some(map) = db.maps.entries.get(&handler.target)
+                        && row >= map.value.height
+                    {
+                        diags.push(ctx.error(
+                            handler.span,
+                            "script.out_of_bounds",
+                            format!("row {row} is outside map '{}'", handler.target),
+                            "",
+                            std::iter::empty(),
                         ));
                     }
                 }

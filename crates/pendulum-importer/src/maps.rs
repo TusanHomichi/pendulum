@@ -91,7 +91,7 @@ pub fn decode_raw_map(bytes: &[u8]) -> Option<RawMap> {
             (p0, 1)
         };
 
-        let is_solid = (p2 & 0x80) != 0 && p0_val != 0x00;
+        let is_solid = solid_metatile(p0_val, p2);
         let remaining = l1_len - solid.len();
         solid.extend(std::iter::repeat_n(is_solid, run.min(remaining)));
     }
@@ -110,6 +110,21 @@ pub fn decode_raw_map(bytes: &[u8]) -> Option<RawMap> {
         l3,
         solid,
     })
+}
+
+/// Static projection for the pack's single collision grid. $C0:9AE3 selects
+/// the first surface, the second, or a spatial split between them. The two
+/// elevation codes come from $C0:9B41 and $C0:9B62. At $C0:9C37, a flagged
+/// surface can admit a player even at zero elevation. Only block a whole
+/// tile if no player level can enter either applicable region.
+fn solid_metatile(shape: u8, terrain: u8) -> bool {
+    let first = terrain & 7;
+    let second = (terrain >> 3) & 7;
+    match shape >> 2 {
+        0 | 30 | 31 => first == 0,
+        1 => second == 0,
+        _ => first == 0 && second == 0,
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -557,6 +572,31 @@ mod tests {
     use super::*;
     use crate::rom::HIROM_4MB_SIZE;
     use crate::tilesets::tests::wrap_lzss_literals;
+
+    #[test]
+    fn terrain_uses_the_selected_elevation_independent_of_the_high_bit() {
+        let mut bytes = vec![0; 6 + 2 * 256];
+        for high in [0, 0x80] {
+            for shape in [0, 4, 8] {
+                for elevations in [0, 1, 1 << 3, 1 | (1 << 3)] {
+                    bytes.extend_from_slice(&[shape, 0, high | elevations]);
+                }
+            }
+        }
+        let raw = decode_raw_map(&bytes).unwrap();
+        let expected = [
+            true, false, true, false, // first surface
+            true, true, false, false, // second surface
+            true, false, false, false, // split
+        ];
+        assert_eq!(raw.solid[..12], expected);
+        assert_eq!(raw.solid[12..24], expected);
+        assert!(!solid_metatile(1, 0x81));
+        assert!(!solid_metatile(0, 4));
+        assert!(!solid_metatile(4, 32));
+        assert!(solid_metatile(30 << 2, 8));
+        assert!(solid_metatile(31 << 2, 8));
+    }
 
     #[test]
     fn decodes_raw_map_rle_properties_including_256_run_and_padding() {

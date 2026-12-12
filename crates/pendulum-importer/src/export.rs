@@ -29,6 +29,8 @@ use crate::tilesets::{extract_font_8x8, extract_tile_assemblies, extract_tileset
 
 #[derive(Debug, Error)]
 pub enum ImportError {
+    #[error("could not decode the new-game {0}")]
+    Opening(&'static str),
     #[error(transparent)]
     Rom(#[from] RomError),
     #[error(transparent)]
@@ -163,8 +165,22 @@ pub fn export_base_pack(
         valid_enemies: Some(&valid_enemies),
         valid_characters: Some(&valid_characters),
     };
-    let events =
+    let mut events =
         extract_location_events_with_context(rom, &mut maps, &dialogue_tables, &event_ctx)?;
+    let entry = if rom.info().is_known_us_v1 {
+        crate::opening::extract(rom, &mut maps, &mut events)?
+    } else {
+        // Unverified and synthetic images have no known new-game event layout.
+        let entry_map = maps
+            .iter()
+            .find(|m| m.id == "loc_001")
+            .or_else(|| maps.first())
+            .map(|m| m.id.clone());
+        PendulumExt {
+            entry_spawn: entry_map.as_ref().map(|_| "default".to_string()),
+            entry_map,
+        }
+    };
     let campaign = extract_campaign_tables(
         rom,
         &maps,
@@ -325,15 +341,7 @@ pub fn export_base_pack(
         )?;
     }
 
-    let entry_map = maps
-        .iter()
-        .find(|m| m.id == "loc_001")
-        .or_else(|| maps.first())
-        .map(|m| m.id.clone());
-    let manifest = base_pack_manifest(rom.info()).with_game(PendulumExt {
-        entry_spawn: entry_map.as_ref().map(|_| "default".to_string()),
-        entry_map,
-    });
+    let manifest = base_pack_manifest(rom.info()).with_game(entry);
 
     write_json(&manifest_tmp, &manifest)?;
     fs::rename(&manifest_tmp, &manifest_path).map_err(|source| ImportError::Io {

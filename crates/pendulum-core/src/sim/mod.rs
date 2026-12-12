@@ -168,7 +168,7 @@ impl WorldSim {
         for id in &sim.roster.clone() {
             sim.ensure_character_equipment(id);
         }
-        sim.enter_map(&entry_map, entry_spawn.as_deref())?;
+        sim.enter_map_inner(&entry_map, entry_spawn.as_deref(), None, true)?;
         Ok(sim)
     }
 
@@ -471,6 +471,25 @@ impl WorldSim {
 
         let bumped_actor = self.apply_movement(input.move_x, input.move_y);
 
+        if self.prev_player_y_subpx != self.player_y_subpx {
+            let map = self.current_map();
+            let scale = i32::from(map.tile_size) * SUBPIXELS_PER_PIXEL;
+            let row = self.player_y_subpx / scale;
+            if row != self.prev_player_y_subpx / scale
+                && let Some(program) = map.script.as_ref().and_then(|id| self.db.scripts.get(id))
+                && let Some(ops) =
+                    program.handler(&ScriptHandlerKind::EnterRow(row as u16), &map.id)
+            {
+                let ops = ops.to_vec();
+                let previous_map = self.map_id.clone();
+                self.pending_ops.extend(ops);
+                self.drain_script_queue();
+                if self.is_script_busy() || self.map_id != previous_map {
+                    return;
+                }
+            }
+        }
+
         if input.confirm_pressed {
             let activated = self.try_activate_in_front() || self.try_board_overworld_vehicle();
             if activated {
@@ -492,6 +511,16 @@ impl WorldSim {
         map_id: &str,
         spawn_id: Option<&str>,
         era_override: Option<String>,
+    ) -> Result<(), SimError> {
+        self.enter_map_inner(map_id, spawn_id, era_override, false)
+    }
+
+    fn enter_map_inner(
+        &mut self,
+        map_id: &str,
+        spawn_id: Option<&str>,
+        era_override: Option<String>,
+        new_game: bool,
     ) -> Result<(), SimError> {
         let map = self
             .db
@@ -569,15 +598,12 @@ impl WorldSim {
         self.sync_overworld_flight_for_current_map();
         self.init_wind_hazard_for_current_map();
 
-        if let Some(script_id) = map.script.as_deref()
-            && let Some(ops) = self
-                .db
-                .scripts
-                .get(script_id)
-                .and_then(|prog| prog.handler(&ScriptHandlerKind::Init, &map.id))
-        {
-            for op in ops {
-                self.pending_ops.push_back(op.clone());
+        if let Some(program) = map.script.as_ref().and_then(|id| self.db.scripts.get(id)) {
+            if new_game && let Some(ops) = program.handler(&ScriptHandlerKind::NewGame, &map.id) {
+                self.pending_ops.extend(ops.iter().cloned());
+            }
+            if let Some(ops) = program.handler(&ScriptHandlerKind::Init, &map.id) {
+                self.pending_ops.extend(ops.iter().cloned());
             }
         }
         self.drain_script_queue();
