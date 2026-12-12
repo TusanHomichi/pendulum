@@ -290,13 +290,14 @@ fn comparing_a_recording_checks_every_artifact_and_requires_every_native_state()
         .load_database()
         .unwrap();
     let save = pendulum_core::WorldSim::new(db).unwrap().to_save_data();
-    let compare = || comparison::compare(&f.tape, &f.dir, Some(&f.dir), &packs);
+    let compare =
+        || comparison::compare(&f.tape, &f.dir, comparison::Source::States(&f.dir), &packs);
     fs::write(f.dir.join("start.json"), serde_json::to_vec(&save).unwrap()).unwrap();
     assert!(compare().err().unwrap().to_string().contains("point 2"));
     fs::write(f.dir.join("press.json"), serde_json::to_vec(&save).unwrap()).unwrap();
     for report in [
         compare().unwrap(),
-        comparison::compare(&f.tape, &f.dir, None, &packs).unwrap(),
+        comparison::compare(&f.tape, &f.dir, comparison::Source::FromEntry, &packs).unwrap(),
     ] {
         assert!(!report.is_clean());
         let summary = report.summary();

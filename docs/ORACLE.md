@@ -107,7 +107,8 @@ Native parity needs a separate comparison at the same event.
 Use a private directory of native `SaveData` snapshots from
 `WorldSim::to_save_data()`. Capture each at the corresponding gameplay
 event and name it `<checkpoint-name>.json`. Supply the pack directories
-in the order used to produce those saves.
+in the order used to produce those saves. Use current snapshots with
+explicit gold, party and vitals. The writer omits an empty variables map.
 
 ```sh
 cargo run --locked -p pendulum-oracle --bin pendulum-oracle -- \
@@ -123,16 +124,20 @@ snapshots are local inputs. The recording seal covers only the reference
 side, so the caller must establish that events line up.
 
 To diagnose where a route splits, replace `--states "$PENDULUM_STATES"`
-with `--from-entry`. This puts a fresh native simulation at the first
-checkpoint and advances one tick per frame between samples. Pad k drives
+with `--from-entry`. This aligns tick zero of a fresh native simulation
+with the first sample's frame. It never loads cartridge state. Pad k drives
 the tick from k to k+1. Directions are held, A and B use press edges.
 Other buttons have no core binding. Any such tick fails the diagnostic
 even if all compared fields agree. Inputs before the first checkpoint
-only establish button history. The diagnostic cannot establish that the
-two games reached the same event.
+only establish A/B history. A held direction starts as a new movement
+at entry. The diagnostic cannot establish that the two games reached
+the same event.
 
-The comparison covers map, gold, ordered party, the story bank and
-decoded character fields. Storyline, bytes and bits overlap. The reader
+The comparison covers map, gold, ordered party, the 512-byte story bank
+at `$7F:0000` and decoded character fields. A nonzero ROM variable or
+set ROM flag outside this bank fails the check. The summary counts
+named keys with no cartridge address separately. Storyline, bytes and
+bits overlap. The reader
 checks stored stats at the native level before equipment bonuses. It
 reports missing vitals instead of substituting character definitions.
 It does not check gear, current HP/MP, tech points or learned techs.

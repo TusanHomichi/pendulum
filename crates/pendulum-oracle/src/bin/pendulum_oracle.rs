@@ -42,7 +42,7 @@ enum Command {
         #[arg(long)]
         dir: PathBuf,
     },
-    /// Compare all sealed WRAM samples at zero tolerance, without printing their contents.
+    /// Compare projected fields of all sealed WRAM samples at zero tolerance.
     CompareRecording {
         #[arg(long)]
         tape: PathBuf,
@@ -55,7 +55,7 @@ enum Command {
             conflicts_with = "from_entry"
         )]
         states: Option<PathBuf>,
-        /// Diagnostic run starting WorldSim at the first recorded checkpoint.
+        /// Diagnostic run aligning native tick zero with the first sample's frame.
         #[arg(long)]
         from_entry: bool,
         #[arg(required = true)]
@@ -166,15 +166,16 @@ fn run(cli: Cli) -> Result<bool, Box<dyn std::error::Error>> {
             tape,
             dir,
             states,
-            from_entry: _,
+            from_entry,
             packs,
         } => {
-            let report = pendulum_oracle::capture::comparison::compare(
-                &tape,
-                &dir,
-                states.as_deref(),
-                &packs,
-            )?;
+            use pendulum_oracle::capture::comparison::{Source, compare};
+            let source = match (states.as_deref(), from_entry) {
+                (Some(dir), false) => Source::States(dir),
+                (None, true) => Source::FromEntry,
+                _ => return Err("select either --states or --from-entry".into()),
+            };
+            let report = compare(&tape, &dir, source, &packs)?;
             println!("{}", report.summary());
             Ok(report.is_clean())
         }

@@ -4,7 +4,8 @@ use std::fmt::Write as _;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use pendulum_core::{ContentStack, InputFrame, SaveData, WorldSim};
+use pendulum_core::sim::{parse_rom_flag_name, parse_rom_var_name, validate_save_for_db};
+use pendulum_core::{ContentStack, GameDatabase, InputFrame, SaveData, WorldSim};
 
 use super::{Run, invalid, read_file, verified};
 use crate::checkpoint::compare_cartridge;
@@ -14,10 +15,16 @@ use crate::{
     parse_wram_checkpoint,
 };
 
+pub enum Source<'a> {
+    States(&'a Path),
+    FromEntry,
+}
+
 /// Raw values and checkpoint names are intentionally excluded from the summary.
 pub struct Comparison {
     reports: Vec<CheckpointReport>,
     unsupported: Option<u64>,
+    named_keys: usize,
 }
 
 impl Comparison {
@@ -31,6 +38,16 @@ impl Comparison {
             writeln!(
                 out,
                 "Entry diagnostic, {count} ticks with unsupported buttons"
+            )
+            .unwrap();
+        } else {
+            out.push_str("Native snapshots\n");
+        }
+        if self.named_keys != 0 {
+            writeln!(
+                out,
+                "{} non-cartridge keys outside comparison across samples",
+                self.named_keys
             )
             .unwrap();
         }
@@ -48,6 +65,7 @@ impl Comparison {
                     Difference::StoryVar { .. } => "story_byte",
                     Difference::MissingCharacter { .. } => "missing_character",
                     Difference::UnexpectedCharacter { .. } => "extra_character",
+                    Difference::UnprojectedStory => "unprojected_story",
                     Difference::CharacterField { field, .. } => *field,
                 };
                 if position == 0 {
@@ -61,7 +79,13 @@ impl Comparison {
             out.push('\n');
             failed += usize::from(!report.is_clean());
         }
-        let status = if self.is_clean() { "PASS" } else { "FAIL" };
+        let status = match (self.unsupported, self.is_clean()) {
+            (None, true) => "PASS",
+            (Some(_), true) => "DIAGNOSTIC MATCH",
+            (Some(1..), false) => "DIAGNOSTIC FAIL (unsupported input)",
+            (Some(0), false) => "DIAGNOSTIC FAIL",
+            (None, false) => "FAIL",
+        };
         write!(
             out,
             "{status}: {failed}/{} points differ at zero tolerance",
@@ -99,12 +123,16 @@ impl Controller {
 
 // Skip the pre-entry prefix by run, retaining the button state just before
 // the anchor. The same iterator spans all checkpoints, including held inputs.
-fn pads_from(runs: &[Run], first: u64) -> (Controller, impl Iterator<Item = u16> + '_) {
+fn pads_from(runs: &[Run], first: u64) -> io::Result<(Controller, impl Iterator<Item = u16> + '_)> {
     let mut controller = Controller::default();
-    let mut skip = first - 1;
+    let mut skip = first
+        .checked_sub(1)
+        .ok_or_else(|| invalid("invalid starting frame"))?;
     let mut remaining = runs;
     while skip > 0 {
-        let run = &remaining[0];
+        let run = remaining
+            .first()
+            .ok_or_else(|| invalid("starting frame outside tape"))?;
         controller.previous = run.pad << 4;
         if skip < run.frames {
             break;
@@ -116,15 +144,29 @@ fn pads_from(runs: &[Run], first: u64) -> (Controller, impl Iterator<Item = u16>
         let start = std::mem::take(&mut skip);
         (start..run.frames).map(|_| run.pad)
     });
-    (controller, pads)
+    if remaining.is_empty() {
+        return Err(invalid("starting frame outside tape"));
+    }
+    Ok((controller, pads))
 }
 
-/// A states directory supplies independently aligned native snapshots.
-/// Without one, probe the simulation from its own entry with the tape's inputs.
+fn native_save(bytes: &[u8], db: &GameDatabase) -> Option<SaveData> {
+    // Older player saves can default these fields. A comparison snapshot
+    // must supply them. SaveData intentionally omits an empty vars map.
+    let json: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    for field in ["gold", "party", "party_vitals"] {
+        json.get(field)?;
+    }
+    let save: SaveData = serde_json::from_slice(bytes).ok()?;
+    validate_save_for_db(&save, db).ok()?;
+    (save.pack_ids == db.pack_ids).then_some(save)
+}
+
+/// Compare native snapshots or probe the simulation from its own entry.
 pub fn compare(
     tape: &Path,
     dir: &Path,
-    states: Option<&Path>,
+    source: Source<'_>,
     packs: &[PathBuf],
 ) -> io::Result<Comparison> {
     let (plan, manifest) = verified(tape, dir).map_err(|_| {
@@ -134,20 +176,32 @@ pub fn compare(
         .and_then(|stack| stack.load_database())
         .map_err(|_| invalid("cannot load native pack stack"))?;
     let mut reports = Vec::new();
-    let mut compare_point = |point: &super::Sample, native| -> io::Result<()> {
-        // Check the bytes we actually decode even if files changed since verification.
-        let wram = point.files[0]
-            .checked_bytes(dir)
-            .map_err(|_| invalid("recorded WRAM changed"))?;
-        let reference = parse_wram_checkpoint("reference", &wram).map_err(io::Error::other)?;
-        reports.push(compare_cartridge(
-            reference,
-            &native,
-            CheckpointTolerance::default(),
-        ));
-        Ok(())
-    };
-    let unsupported = if let Some(folder) = states {
+    let mut named_keys = 0;
+    let mut compare_point =
+        |point: &super::Sample, native: crate::CheckpointSnapshot| -> io::Result<()> {
+            named_keys += native
+                .vars
+                .keys()
+                .filter(|k| parse_rom_var_name(k).is_none())
+                .count()
+                + native
+                    .flags
+                    .keys()
+                    .filter(|k| parse_rom_flag_name(k).is_none())
+                    .count();
+            // Check the bytes we actually decode even if files changed since verification.
+            let wram = point.files[0]
+                .checked_bytes(dir)
+                .map_err(|_| invalid("recorded WRAM changed"))?;
+            let reference = parse_wram_checkpoint("reference", &wram).map_err(io::Error::other)?;
+            reports.push(compare_cartridge(
+                reference,
+                &native,
+                CheckpointTolerance::default(),
+            ));
+            Ok(())
+        };
+    let unsupported = if let Source::States(folder) = source {
         // Do not run entry scripts or restore a save. Either can change the
         // state under test.
         for (index, point) in manifest.checkpoints.iter().enumerate() {
@@ -157,20 +211,18 @@ pub fn compare(
                     index + 1
                 ))
             })?;
-            let save: SaveData = serde_json::from_slice(&bytes)
-                .map_err(|_| invalid(format!("invalid native state at point {}", index + 1)))?;
-            if save.pack_ids != db.pack_ids {
-                return Err(invalid(format!(
-                    "native pack stack mismatch at point {}",
+            let save = native_save(&bytes, &db).ok_or_else(|| {
+                invalid(format!(
+                    "invalid or incompatible native state at point {}",
                     index + 1
-                )));
-            }
+                ))
+            })?;
             compare_point(point, checkpoint_from_save_data("native", &save, &db))?;
         }
         None
     } else {
         let mut frame = manifest.checkpoints[0].frame;
-        let (mut controller, mut pads) = pads_from(&plan.tape.runs, frame);
+        let (mut controller, mut pads) = pads_from(&plan.tape.runs, frame)?;
         let mut sim = WorldSim::new(db).map_err(|_| invalid("cannot start native simulation"))?;
         for point in &manifest.checkpoints {
             for _ in frame..point.frame {
@@ -187,6 +239,7 @@ pub fn compare(
     Ok(Comparison {
         reports,
         unsupported,
+        named_keys,
     })
 }
 
@@ -211,7 +264,9 @@ mod tests {
                 pad: crate::JOY_X >> 4,
             },
         ];
-        let (mut controller, pads) = pads_from(&runs, 10);
+        assert!(pads_from(&runs, 0).is_err());
+        assert!(pads_from(&runs, 15).is_err());
+        let (mut controller, pads) = pads_from(&runs, 10).unwrap();
         let inputs: Vec<_> = pads.map(|pad| controller.input(pad)).collect();
         assert_eq!(inputs.len(), 5);
         assert!(!inputs[0].confirm_pressed);
@@ -222,7 +277,35 @@ mod tests {
         let report = Comparison {
             reports: vec![],
             unsupported: Some(controller.unsupported),
+            named_keys: 0,
         };
         assert!(!report.is_clean());
+        assert!(
+            report
+                .summary()
+                .contains("DIAGNOSTIC FAIL (unsupported input)")
+        );
+    }
+
+    #[test]
+    fn snapshot_requires_explicit_fields_and_valid_database_ids() {
+        let (sim, _) = crate::build_parity_world_sim();
+        let save = sim.to_save_data();
+        let original = serde_json::to_value(&save).unwrap();
+        let accepts = |json: &serde_json::Value| {
+            native_save(&serde_json::to_vec(json).unwrap(), sim.db()).is_some()
+        };
+        assert!(accepts(&original));
+        for field in ["gold", "party", "party_vitals"] {
+            let mut partial = original.clone();
+            partial.as_object_mut().unwrap().remove(field);
+            assert!(!accepts(&partial));
+        }
+        let mut invalid = original.clone();
+        invalid["map_id"] = "missing".into();
+        assert!(!accepts(&invalid));
+        let mut invalid = original.clone();
+        invalid["party_vitals"]["unknown"] = original["party_vitals"]["pc_0"].clone();
+        assert!(!accepts(&invalid));
     }
 }

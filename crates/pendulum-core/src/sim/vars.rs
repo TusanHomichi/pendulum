@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use super::WorldSim;
 
 /// Parses a `rom_7fXXXX_bN` flag name into `(offset_in_7f, bit_index)`.
-pub(crate) fn parse_rom_flag_name(name: &str) -> Option<(u16, u8)> {
+pub fn parse_rom_flag_name(name: &str) -> Option<(u16, u8)> {
     let rest = name.strip_prefix("rom_7f")?;
     let (hex_off, bit_str) = rest.split_once("_b")?;
     if hex_off.len() != 4 || bit_str.len() != 1 {
@@ -15,7 +15,7 @@ pub(crate) fn parse_rom_flag_name(name: &str) -> Option<(u16, u8)> {
 }
 
 /// Parses a `rom_7fXXXX` variable name into `offset_in_7f`.
-pub(crate) fn parse_rom_var_name(name: &str) -> Option<u16> {
+pub fn parse_rom_var_name(name: &str) -> Option<u16> {
     let hex_off = name.strip_prefix("rom_7f")?;
     if hex_off.len() != 4 || !hex_off.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;

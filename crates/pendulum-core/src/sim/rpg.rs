@@ -868,7 +868,7 @@ pub(crate) fn decrement_inventory(
     }
 }
 
-pub(crate) fn validate_save_for_db(save: &SaveData, db: &GameDatabase) -> Result<(), SimError> {
+pub fn validate_save_for_db(save: &SaveData, db: &GameDatabase) -> Result<(), SimError> {
     let missing: Vec<String> = save
         .pack_ids
         .iter()

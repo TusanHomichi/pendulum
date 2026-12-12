@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
+use pendulum_core::sim::{parse_rom_flag_name, parse_rom_var_name};
 use pendulum_core::{GameDatabase, SaveData, WorldSim, effective_character_stats};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -149,6 +150,7 @@ pub enum CheckpointDivergence {
     UnexpectedCharacter {
         character: String,
     },
+    UnprojectedStory,
     CharacterField {
         character: String,
         field: &'static str,
@@ -160,6 +162,9 @@ pub enum CheckpointDivergence {
 impl fmt::Display for CheckpointDivergence {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::UnprojectedStory => {
+                write!(f, "story address outside the bank or conflicting aliases")
+            }
             Self::UnexpectedCharacter { character } => {
                 write!(f, "unexpected character {character}")
             }
@@ -313,15 +318,17 @@ pub fn checkpoint_from_save_data(
     db: &GameDatabase,
 ) -> CheckpointSnapshot {
     // WorldSim removes zero-valued variables from the save.
-    let storyline = Some(save.vars.get("rom_7f0000").copied().unwrap_or(0) as u8);
+    let storyline = u8::try_from(save.vars.get("rom_7f0000").copied().unwrap_or(0)).ok();
     let mut characters = BTreeMap::new();
-    for (id, def) in &db.characters {
-        // A definition alone cannot establish the character's current state.
-        let Some(vitals) = save.party_vitals.get(id) else {
+    for (id, vitals) in &save.party_vitals {
+        let Some(def) = db.characters.get(id) else {
+            // Keep the slot visible even for callers decoding an unvalidated save.
+            characters.insert(id.clone(), CheckpointCharacter::default());
             continue;
         };
         let level = vitals.level;
-        // decode_characters reads the stored stats, before equipment bonuses.
+        // The importer reads base stats at character offsets +11..14 and
+        // +17, the same fields as decode_characters. Equipment is separate.
         let stats = effective_character_stats(def, level, None, &db.items);
         let tp = vitals.tech_points;
         let known_techs = pendulum_core::learned_single_techs(def, tp, &db.techs).len();
@@ -362,21 +369,20 @@ pub fn compare_cartridge(
     actual: &CheckpointSnapshot,
     tolerance: CheckpointTolerance,
 ) -> CheckpointReport {
-    // Include native-only nonzero entries without inflating the result with
-    // thousands of implicit zero vs zero comparisons.
-    for offset in 0..STORY_FLAGS_LEN {
-        let key = format!("rom_7f{offset:04x}");
-        if actual.vars.get(&key).is_some_and(|&v| v != 0) {
-            reference.vars.entry(key.clone()).or_insert(0);
-        }
-        for bit in 0..8 {
-            let flag = format!("{key}_b{bit}");
-            if actual.flags.get(&flag) == Some(&true) {
-                reference.flags.entry(flag).or_insert(false);
-            }
-        }
+    let mut actual = actual.clone();
+    let mut unprojected = 0;
+    if tolerance.check_story_flags {
+        unprojected += project_bank(&mut actual.vars, &mut reference.vars, parse_rom_var_name);
+        unprojected += project_bank(&mut actual.flags, &mut reference.flags, |name| {
+            parse_rom_flag_name(name).map(|(offset, _)| offset)
+        });
     }
-    let mut report = compare_checkpoints(&reference, actual, tolerance);
+    let mut report = compare_checkpoints(&reference, &actual, tolerance);
+    for _ in 0..unprojected {
+        report
+            .divergences
+            .push(CheckpointDivergence::UnprojectedStory);
+    }
     if tolerance.check_party && reference.party.is_empty() {
         if actual.party.is_empty() {
             report.checks_passed += 1;
@@ -387,17 +393,46 @@ pub fn compare_cartridge(
             });
         }
     }
-    for index in 0..CHAR_COUNT {
-        let character = format!("pc_{index}");
-        if actual.characters.contains_key(&character)
-            && !reference.characters.contains_key(&character)
-        {
+    for character in actual.characters.keys() {
+        if !reference.characters.contains_key(character) {
             report
                 .divergences
-                .push(CheckpointDivergence::UnexpectedCharacter { character });
+                .push(CheckpointDivergence::UnexpectedCharacter {
+                    character: character.clone(),
+                });
         }
     }
     report
+}
+
+// Both spellings of a hex address refer to the same byte. Include native-only
+// set bits and nonzero variables without counting thousands of implicit zeros.
+fn project_bank<T: Copy + Default + Eq>(
+    native: &mut BTreeMap<String, T>,
+    reference: &mut BTreeMap<String, T>,
+    address: impl Fn(&str) -> Option<u16>,
+) -> usize {
+    let mut failures = 0;
+    for (key, value) in std::mem::take(native) {
+        let Some(offset) = address(&key) else {
+            continue;
+        };
+        if usize::from(offset) >= STORY_FLAGS_LEN {
+            failures += usize::from(value != T::default());
+            continue;
+        }
+        let key = key.to_ascii_lowercase();
+        if value != T::default() {
+            reference.entry(key.clone()).or_default();
+        }
+        if native
+            .insert(key, value)
+            .is_some_and(|prior| prior != value)
+        {
+            failures += 1;
+        }
+    }
+    failures
 }
 
 /// Compare only the fields specified by a potentially partial JSON reference.

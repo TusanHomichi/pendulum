@@ -8,13 +8,14 @@ fn raw_memory_checks_empty_slots_and_clear_story_bits_but_json_can_be_partial() 
     ram[0x2980..0x2983].fill(0xff);
     let reference = parse_wram_checkpoint("sample", &ram).unwrap();
     let mut native = reference.clone();
-    native.vars.insert("rom_7f0200".into(), 1);
     native.flags.insert("other".into(), true);
     assert!(compare_cartridge(reference.clone(), &native, Default::default()).is_clean());
-    native.vars.insert("rom_7f01ff".into(), 128);
-    native.flags.insert("rom_7f01ff_b7".into(), true);
+    native.vars.insert("rom_7f01FF".into(), 128);
+    native.flags.insert("rom_7f01FF_b7".into(), true);
     native.party.push("pc_0".into());
-    native.characters.insert("pc_6".into(), Default::default());
+    native
+        .characters
+        .insert("custom".into(), Default::default());
     assert!(compare_checkpoints(&reference, &native, Default::default()).is_clean());
     let report = compare_cartridge(reference, &native, Default::default());
     assert!(matches!(
@@ -67,7 +68,7 @@ fn local_recording_matches_native_snapshots() {
     let report = pendulum_oracle::capture::comparison::compare(
         &path("SNES_TAPE"),
         &path("PENDULUM_RECORDING"),
-        Some(&path("PENDULUM_STATES")),
+        pendulum_oracle::capture::comparison::Source::States(&path("PENDULUM_STATES")),
         &[path("PENDULUM_PACK")],
     )
     .unwrap();
@@ -93,4 +94,22 @@ fn one_changed_reference_byte_is_a_single_exact_stat_difference() {
             ..
         }]
     ));
+}
+
+#[test]
+fn upper_case_addresses_compare_and_out_of_bank_values_fail() {
+    use pendulum_oracle::checkpoint::compare_cartridge;
+    use pendulum_oracle::{CheckpointDivergence, WRAM_DUMP_SIZE, parse_wram_checkpoint};
+    let mut ram = vec![0; WRAM_DUMP_SIZE];
+    ram[0x100ab] = 4;
+    let reference = parse_wram_checkpoint("sample", &ram).unwrap();
+    let mut native = reference.clone();
+    native.vars.clear();
+    native.flags.clear();
+    native.vars.insert("rom_7f00AB".into(), 4);
+    native.flags.insert("rom_7f00AB_b2".into(), true);
+    assert!(compare_cartridge(reference.clone(), &native, Default::default()).is_clean());
+    native.vars.insert("rom_7f0200".into(), 1);
+    let report = compare_cartridge(reference, &native, Default::default());
+    assert_eq!(report.divergences, [CheckpointDivergence::UnprojectedStory]);
 }
