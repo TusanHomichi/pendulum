@@ -24,6 +24,29 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
+    /// Record a private input tape, verify its artifacts and seal the manifest.
+    Record {
+        /// Trusted local executable. Set SNES_ROM in the environment.
+        #[arg(long, value_name = "EXE")]
+        driver: PathBuf,
+        #[arg(long)]
+        tape: PathBuf,
+        /// New directory for this run.
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// Check a sealed recording against the original input tape, without an emulator.
+    VerifyRecording {
+        #[arg(long)]
+        tape: PathBuf,
+        #[arg(long)]
+        dir: PathBuf,
+    },
+    /// Print the v1 JSON Schema for input tapes or capture manifests.
+    CaptureSchema {
+        #[arg(value_enum)]
+        kind: pendulum_oracle::capture::Schema,
+    },
     /// Run built-in clean-room synthetic 65C816 ROM world and battle-math parity checks.
     SelfTest,
     /// Step a local user-supplied HiROM image headlessly and summarize registers and $7F story flags.
@@ -110,6 +133,20 @@ fn main() -> ExitCode {
 
 fn run(cli: Cli) -> Result<bool, Box<dyn std::error::Error>> {
     match cli.command {
+        Command::Record { driver, tape, out } => {
+            let count = pendulum_oracle::capture::record(&driver, &tape, &out)?;
+            println!("Checkpoints recorded and verified: {count}");
+            Ok(true)
+        }
+        Command::VerifyRecording { tape, dir } => {
+            let count = pendulum_oracle::capture::verify(&tape, &dir)?;
+            println!("Checkpoints verified: {count}");
+            Ok(true)
+        }
+        Command::CaptureSchema { kind } => {
+            println!("{}", serde_json::to_string_pretty(&kind.schema())?);
+            Ok(true)
+        }
         Command::SelfTest => {
             let (world, battle) = run_builtin_self_test()?;
             let campaign = run_campaign_parity_self_test()?;
