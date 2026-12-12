@@ -12,6 +12,39 @@ fn sandbox() -> GameDatabase {
 }
 
 #[test]
+fn camera_scroll_uses_the_logical_frame_origin_and_pan_keeps_its_tile_focus() {
+    let mut db = sandbox();
+    let map = db.entry_map.clone();
+    let script = db.maps[&map].script.clone().unwrap();
+    db.maps.get_mut(&map).unwrap().tile_size = 8;
+    let program = ScriptProgram::parse(&format!(
+        r#"
+handler init("{map}") {{
+  camera_pan(2, 4, 0)
+  camera_scroll(2, 4, 2)
+  set_flag("settled", true)
+}}
+"#
+    ))
+    .unwrap();
+    db.scripts.insert(script, program);
+    let mut sim = WorldSim::new(db).unwrap();
+    let focus = |sim: &WorldSim| {
+        let camera = sim.camera_override().unwrap();
+        (camera.x_px, camera.y_px)
+    };
+    assert_eq!(focus(&sim), (20.0, 36.0));
+    sim.tick(InputFrame::default());
+    assert_eq!(focus(&sim), (82.0, 90.0));
+    assert!(!sim.flag("settled"));
+    sim.tick(InputFrame::default());
+    // The top-left is (16, 32) in pixels. The fixed 256x224 frame
+    // places its centre at (144, 144), independent of the client viewport.
+    assert_eq!(focus(&sim), (144.0, 144.0));
+    assert!(sim.flag("settled"));
+}
+
+#[test]
 fn new_game_runs_before_init_and_never_repeats_on_return_or_restore() {
     let mut db = sandbox();
     let map = db.entry_map.clone();

@@ -30,6 +30,7 @@ pub(super) const KNOWN_COMMANDS: &[&str] = &[
     "face_player",
     "set_actor_visible",
     "camera_pan",
+    "camera_scroll",
     "camera_reset",
     "fade_screen",
     "screen_shake",
@@ -203,12 +204,23 @@ pub(super) fn parse_statement(
                 visible: parse_bool(ctx, line, args[1])?,
             }
         }
-        "camera_pan" => {
+        "camera_pan" | "camera_scroll" => {
             expect_argc(ctx, line, name, &args, 3)?;
-            ScriptOp::CameraPan {
-                tile_x: parse_u16(ctx, line, "tile_x", args[0])?,
-                tile_y: parse_u16(ctx, line, "tile_y", args[1])?,
-                ticks: parse_u16(ctx, line, "ticks", args[2])?,
+            let tile_x = parse_u16(ctx, line, "tile_x", args[0])?;
+            let tile_y = parse_u16(ctx, line, "tile_y", args[1])?;
+            let ticks = parse_u16(ctx, line, "ticks", args[2])?;
+            if name == "camera_scroll" {
+                ScriptOp::CameraScroll {
+                    tile_x,
+                    tile_y,
+                    ticks,
+                }
+            } else {
+                ScriptOp::CameraPan {
+                    tile_x,
+                    tile_y,
+                    ticks,
+                }
             }
         }
         "camera_reset" => {

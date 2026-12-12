@@ -2,6 +2,7 @@ use pendulum_schema::DialogueEntry;
 
 use crate::battle::BattleState;
 use crate::script::{ScriptCondition, ScriptOp};
+use crate::viewport::{SNES_LOGICAL_HEIGHT, SNES_LOGICAL_WIDTH};
 
 use super::rpg::{add_inventory, decrement_inventory};
 use super::types::{
@@ -435,10 +436,27 @@ impl WorldSim {
                     tile_x,
                     tile_y,
                     ticks,
+                }
+                | ScriptOp::CameraScroll {
+                    tile_x,
+                    tile_y,
+                    ticks,
                 } => {
                     let tile_px = f32::from(self.current_map().tile_size);
-                    let target_x_px = (f32::from(tile_x) + 0.5) * tile_px;
-                    let target_y_px = (f32::from(tile_y) + 0.5) * tile_px;
+                    // CameraOverride stores the focus. Scroll coordinates are
+                    // the visible origin before any client viewport adjustment.
+                    let (target_x_px, target_y_px) = if matches!(op, ScriptOp::CameraScroll { .. })
+                    {
+                        (
+                            f32::from(tile_x) * tile_px + SNES_LOGICAL_WIDTH as f32 / 2.0,
+                            f32::from(tile_y) * tile_px + SNES_LOGICAL_HEIGHT as f32 / 2.0,
+                        )
+                    } else {
+                        (
+                            (f32::from(tile_x) + 0.5) * tile_px,
+                            (f32::from(tile_y) + 0.5) * tile_px,
+                        )
+                    };
                     let (start_x_px, start_y_px) = self
                         .camera_override
                         .map(|c| (c.x_px, c.y_px))
