@@ -279,3 +279,31 @@ exit {status}
         }
     }
 }
+
+#[test]
+fn comparing_a_recording_checks_every_artifact_and_requires_every_native_state() {
+    let f = Fixture::new();
+    let pack = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packs/sandbox");
+    let packs = [pack];
+    let db = pendulum_core::ContentStack::mount(&packs)
+        .unwrap()
+        .load_database()
+        .unwrap();
+    let save = pendulum_core::WorldSim::new(db).unwrap().to_save_data();
+    let compare = || comparison::compare(&f.tape, &f.dir, Some(&f.dir), &packs);
+    fs::write(f.dir.join("start.json"), serde_json::to_vec(&save).unwrap()).unwrap();
+    assert!(compare().err().unwrap().to_string().contains("point 2"));
+    fs::write(f.dir.join("press.json"), serde_json::to_vec(&save).unwrap()).unwrap();
+    for report in [
+        compare().unwrap(),
+        comparison::compare(&f.tape, &f.dir, None, &packs).unwrap(),
+    ] {
+        assert!(!report.is_clean());
+        let summary = report.summary();
+        assert!(summary.contains("2/2 points differ"));
+        assert!(!summary.contains("press"));
+        assert!(!summary.contains(&save.map_id));
+    }
+    fs::write(f.dir.join("00000003-press.rgb"), vec![1; 256 * 224 * 3]).unwrap();
+    assert!(compare().is_err());
+}

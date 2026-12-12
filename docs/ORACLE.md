@@ -101,3 +101,57 @@ Matching runs establish repeatability for that build. To check input
 delivery, repeat with the same seed and all buttons released. Check for
 agreement before the first press and a difference after the game reacts.
 Native parity needs a separate comparison at the same event.
+
+## Compare a recording with native state
+
+Use a private directory of native `SaveData` snapshots from
+`WorldSim::to_save_data()`. Capture each at the corresponding gameplay
+event and name it `<checkpoint-name>.json`. Supply the pack directories
+in the order used to produce those saves.
+
+```sh
+cargo run --locked -p pendulum-oracle --bin pendulum-oracle -- \
+  compare-recording --tape "$SNES_TAPE" --dir "$PENDULUM_RECORDING" \
+  --states "$PENDULUM_STATES" "$PENDULUM_PACK"
+```
+
+The command verifies the whole recording, then compares every WRAM sample
+at zero tolerance. Missing files, invalid states, different pack IDs and
+any disagreement fail the run. The report uses point numbers in tape
+order and counts differences by field. It omits names and values. Native
+snapshots are local inputs. The recording seal covers only the reference
+side, so the caller must establish that events line up.
+
+To diagnose where a route splits, replace `--states "$PENDULUM_STATES"`
+with `--from-entry`. This puts a fresh native simulation at the first
+checkpoint and advances one tick per frame between samples. Pad k drives
+the tick from k to k+1. Directions are held, A and B use press edges.
+Other buttons have no core binding. Any such tick fails the diagnostic
+even if all compared fields agree. Inputs before the first checkpoint
+only establish button history. The diagnostic cannot establish that the
+two games reached the same event.
+
+The comparison covers map, gold, ordered party, the story bank and
+decoded character fields. Storyline, bytes and bits overlap. The reader
+checks stored stats at the native level before equipment bonuses. It
+reports missing vitals instead of substituting character definitions.
+It does not check gear, current HP/MP, tech points or learned techs.
+Raw dumps include empty slots and clear bits. Explicit JSON references
+to `verify-checkpoint` still select only the fields they specify.
+
+The workspace suite lists the real comparison as ignored. To run it,
+export the four paths above and run the following command.
+
+```sh
+cargo test --locked -p pendulum-oracle --test compare_recording \
+  local_recording_matches_native_snapshots -- --ignored --exact
+```
+
+Known differences all remain failures. The opening route starts on a
+different map with different story state and gold
+([#61](https://github.com/TusanHomichi/pendulum/issues/61)).
+Only the starting party has native vitals
+([#62](https://github.com/TusanHomichi/pendulum/issues/62)).
+The entry diagnostic misses menu inputs and the battle, so later
+experience and money differences require event alignment
+([#63](https://github.com/TusanHomichi/pendulum/issues/63)).

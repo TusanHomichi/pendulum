@@ -146,6 +146,9 @@ pub enum CheckpointDivergence {
     MissingCharacter {
         character: String,
     },
+    UnexpectedCharacter {
+        character: String,
+    },
     CharacterField {
         character: String,
         field: &'static str,
@@ -157,6 +160,9 @@ pub enum CheckpointDivergence {
 impl fmt::Display for CheckpointDivergence {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::UnexpectedCharacter { character } => {
+                write!(f, "unexpected character {character}")
+            }
             Self::MapId { expected, actual } => {
                 write!(f, "map_id expected '{expected}', got {actual:?}")
             }
@@ -306,31 +312,31 @@ pub fn checkpoint_from_save_data(
     save: &SaveData,
     db: &GameDatabase,
 ) -> CheckpointSnapshot {
-    let storyline = save
-        .vars
-        .get("rom_7f0000")
-        .copied()
-        .map(|v| (v & 0xFF) as u8);
+    // WorldSim removes zero-valued variables from the save.
+    let storyline = Some(save.vars.get("rom_7f0000").copied().unwrap_or(0) as u8);
     let mut characters = BTreeMap::new();
     for (id, def) in &db.characters {
-        let vitals = save.party_vitals.get(id);
-        let level = vitals.map_or(def.level.max(1), |v| v.level.max(1));
-        let loadout = save.equipment.get(id);
-        let stats = effective_character_stats(def, level, loadout, &db.items);
-        let tp = vitals.map_or(0, |v| v.tech_points);
+        // A definition alone cannot establish the character's current state.
+        let Some(vitals) = save.party_vitals.get(id) else {
+            continue;
+        };
+        let level = vitals.level;
+        // decode_characters reads the stored stats, before equipment bonuses.
+        let stats = effective_character_stats(def, level, None, &db.items);
+        let tp = vitals.tech_points;
         let known_techs = pendulum_core::learned_single_techs(def, tp, &db.techs).len();
         characters.insert(
             id.clone(),
             CheckpointCharacter {
                 level: Some(level),
-                max_hp: Some(vitals.map_or(stats.hp, |v| v.max_hp)),
-                max_mp: Some(vitals.map_or(stats.mp, |v| v.max_mp)),
+                max_hp: Some(vitals.max_hp),
+                max_mp: Some(vitals.max_mp),
                 power: Some(stats.power),
                 defense: Some(stats.defense),
                 speed: Some(stats.speed),
                 magic: Some(stats.magic),
                 magic_defense: Some(stats.magic_defense),
-                exp: Some(vitals.map_or(0, |v| v.exp)),
+                exp: Some(vitals.exp),
                 tech_points: Some(tp),
                 known_techs: Some(known_techs),
             },
@@ -349,7 +355,52 @@ pub fn checkpoint_from_save_data(
     }
 }
 
-/// Compares a reference OG cartridge [`CheckpointSnapshot`] against a Pendulum snapshot.
+/// A dump represents the entire story bank, party and character table. Unlike a
+/// partial JSON reference, absent entries in these domains mean zero or empty.
+pub fn compare_cartridge(
+    mut reference: CheckpointSnapshot,
+    actual: &CheckpointSnapshot,
+    tolerance: CheckpointTolerance,
+) -> CheckpointReport {
+    // Include native-only nonzero entries without inflating the result with
+    // thousands of implicit zero vs zero comparisons.
+    for offset in 0..STORY_FLAGS_LEN {
+        let key = format!("rom_7f{offset:04x}");
+        if actual.vars.get(&key).is_some_and(|&v| v != 0) {
+            reference.vars.entry(key.clone()).or_insert(0);
+        }
+        for bit in 0..8 {
+            let flag = format!("{key}_b{bit}");
+            if actual.flags.get(&flag) == Some(&true) {
+                reference.flags.entry(flag).or_insert(false);
+            }
+        }
+    }
+    let mut report = compare_checkpoints(&reference, actual, tolerance);
+    if tolerance.check_party && reference.party.is_empty() {
+        if actual.party.is_empty() {
+            report.checks_passed += 1;
+        } else {
+            report.divergences.push(CheckpointDivergence::Party {
+                expected: Vec::new(),
+                actual: actual.party.clone(),
+            });
+        }
+    }
+    for index in 0..CHAR_COUNT {
+        let character = format!("pc_{index}");
+        if actual.characters.contains_key(&character)
+            && !reference.characters.contains_key(&character)
+        {
+            report
+                .divergences
+                .push(CheckpointDivergence::UnexpectedCharacter { character });
+        }
+    }
+    report
+}
+
+/// Compare only the fields specified by a potentially partial JSON reference.
 pub fn compare_checkpoints(
     reference: &CheckpointSnapshot,
     actual: &CheckpointSnapshot,
