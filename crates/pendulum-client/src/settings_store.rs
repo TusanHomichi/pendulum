@@ -3,7 +3,6 @@ use std::path::Path;
 use bevy::prelude::*;
 use kit_settings::{MigrationContext, MigrationInput, ModSettings, SaveOutcome, Store};
 use pendulum_schema::PlayerSettings;
-use pendulum_schema::settings_migrate::explicit_mods;
 
 use crate::input_map::{RebindAction, assign_binding, key_display_label, reset_default_bindings};
 
@@ -15,13 +14,6 @@ pub fn save_problem(outcome: &SaveOutcome) -> Option<String> {
         SaveOutcome::Locked(reason) => Some(format!("{reason}")),
         SaveOutcome::Failed(error) => Some(format!("{error}")),
         _ => None,
-    }
-}
-
-fn store_from_file(store: &Store<PlayerSettings>) -> bool {
-    match store {
-        Store::Writable(store) => store.from_file(),
-        Store::Locked(store) => store.from_file(),
     }
 }
 
@@ -59,24 +51,18 @@ impl SettingsState {
     /// first save.
     ///
     /// `incomplete` says why the scan behind `cx` may have missed packs
-    /// (see `PackDirs::open_settings`, the startup path). An upgrade is then
-    /// for this session only and saving stays locked, so a mod list that
-    /// lost a pack the version 1 file left disabled never reaches the disk;
-    /// a missing or current file stays writable.
+    /// (see `PackDirs::open_settings`, the startup path). An upgrade or the
+    /// initial list then lasts only for this session. A current file stays
+    /// writable because it already records the player's choices.
     pub fn open(path: impl AsRef<Path>, cx: &MigrationContext, incomplete: Option<String>) -> Self {
         let input = match incomplete {
             Some(reason) => cx.incomplete(reason),
             None => MigrationInput::from(cx),
         };
         let store = Store::<PlayerSettings>::open(path.as_ref(), input);
-        let mods = if store_from_file(&store) {
-            store.settings().mods.clone()
-        } else {
-            explicit_mods(&[], cx).mods
-        };
         Self {
             settings: store.settings().game.clone(),
-            mods,
+            mods: store.settings().mods.clone(),
             store,
             menu_open: false,
             selected_row: 0,
@@ -95,9 +81,11 @@ impl SettingsState {
     }
 
     /// Whether the settings came from the player's file (not defaults).
-    #[cfg(test)]
     pub fn loaded_from_file(&self) -> bool {
-        store_from_file(&self.store)
+        match &self.store {
+            Store::Writable(store) => store.from_file(),
+            Store::Locked(store) => store.from_file(),
+        }
     }
 
     /// What loading the file had to say, if anything.
