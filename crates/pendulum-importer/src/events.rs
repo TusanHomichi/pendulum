@@ -1667,6 +1667,49 @@ mod tests {
     }
 
     #[test]
+    fn ordered_event_comparisons_keep_the_variable_on_the_left() {
+        use crate::events_mem::decode_branch_opcode;
+
+        for (mode, symbol) in [(2, ">"), (3, "<"), (4, ">="), (5, "<=")] {
+            let byte = [0x12, 4, 9, mode, 1];
+            let word = [0x13, 4, 9, 1, mode, 1];
+            let locals = [0x14, 4, 6, mode, 1];
+            let words = [0x15, 4, 6, mode, 1];
+            let bank = [0x16, 4, 9, 0x80 | mode, 1];
+            let condition = |ev: &[u8]| {
+                decode_branch_opcode(
+                    ev,
+                    0,
+                    op_len(ev, 0, ev.len()),
+                    ev.len(),
+                    &mut BTreeSet::new(),
+                )
+                .unwrap()
+                .cond_expr
+                .unwrap()
+            };
+            assert_eq!(
+                condition(&byte),
+                format!(r#"var("rom_7f02_04", "{symbol}", 9)"#)
+            );
+            assert_eq!(
+                condition(&word),
+                format!(r#"var("rom_7f02_04", "{symbol}", 265)"#)
+            );
+            for ev in [locals, words] {
+                assert_eq!(
+                    condition(&ev),
+                    format!(r#"var_cmp("rom_7f02_04", "{symbol}", "rom_7f02_06")"#)
+                );
+            }
+            assert_eq!(
+                condition(&bank),
+                format!(r#"var("rom_7f0104", "{symbol}", 9)"#)
+            );
+        }
+    }
+
+    #[test]
     fn decompiles_storyline_and_memory_opcodes_and_runs_in_world_sim() {
         use pendulum_core::{GameDatabase, InputFrame, WorldSim};
         use pendulum_schema::{CharacterDef, CharacterStats};
@@ -1724,6 +1767,10 @@ mod tests {
             0x4A, 0x51, 0x01, 0x7F, 0x09, // set_var("rom_7f0151", 9)
             0x75, 0x08, // set_var("rom_7f02_08", 1)
             0x77, 0x0A, // set_var("rom_7f02_0a", 0)
+            0x16, 0x51, 10, 0x83, 4, // if the high-bank byte is below 10
+            0x4F, 1, 0x0C, // set local 0x0C to 1
+            0x16, 0x51, 10, 0x84, 4, // if it is at least 10
+            0x4F, 2, 0x0C, // set local 0x0C to 2
             0xCD, 0x64, 0x00, // give_gold(100)
         ];
         let else_body: Vec<u8> = vec![
@@ -1837,6 +1884,7 @@ mod tests {
         assert_eq!(sim.var("rom_7f0151"), 9);
         assert_eq!(sim.var("rom_7f02_08"), 1);
         assert_eq!(sim.var("rom_7f02_0a"), 0);
+        assert_eq!(sim.var("rom_7f02_0c"), 1);
         assert!(sim.flag("rom_7f0040_b0"));
         assert!(sim.flag("rom_7f0040_b1"));
         assert!(sim.flag("rom_7f0040_b2"));
@@ -1917,7 +1965,10 @@ mod tests {
         ev.extend_from_slice(&[
             0x18, 0x10, 0x02, // if storyline < 16 { return } (rel = 1 + 1 = 2)
             0x00, // early return -> hidden!
-            0x82, 0x03, 0x8B, 5, 2, 0x00,
+            0x82, 0x03, 0x8B, 5, 2, 0x1B, // spawn facing left
+            0x16, 0, 15, 2, 2,    // if storyline > 15
+            0x1D, // face right
+            0x00,
         ]);
 
         // obj_03: NPC 4 at metatile (2, 1) -> tile (4, 2), facing left (0x1B), removed when rom_7f0020_b0 set.
@@ -2067,6 +2118,7 @@ mod tests {
         // After map re-entry init: obj_02 is now visible (storyline >= 16), obj_03 remains hidden (flag set),
         // and obj_00's `< 5` intro cutscene did NOT overwrite storyline back to 5.
         assert!(actor_by_id(&sim, "obj_02").visible);
+        assert_eq!(actor_by_id(&sim, "obj_02").facing, Direction::Right);
         assert!(!actor_by_id(&sim, "obj_03").visible);
     }
 }

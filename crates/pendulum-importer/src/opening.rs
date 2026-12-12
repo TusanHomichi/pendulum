@@ -120,8 +120,7 @@ pub(crate) fn extract(
 // object's Y metatile with $22. On this path $C0:6300 reads comparison
 // mode 3. Below the threshold the body resamples Y and jumps back. At
 // equality $C0:6351 reads the skip to +$5A8. Moving down, the first 8px
-// cell of that 16px row is 2 * (threshold - crop origin). This observed
-// loop does not use the generic decoder's interpretation of mode 3.
+// cell of that 16px row is 2 * (threshold - crop origin).
 fn row_event(
     packet: &[u8],
     table: u32,

@@ -149,15 +149,16 @@ pub(crate) fn split_then_else_branch(
     }
 }
 
-/// Maps Chrono Trigger's 3-bit comparison code (`0..=7`) to Pendulum `.script` operator strings.
+/// US v1 event comparisons at $C0:6467 (byte) and $C0:6477 (word).
+/// The first variable is the left operand. Clear carry runs the guarded body.
 pub(crate) const fn decode_cmp_op(raw: u8) -> Option<&'static str> {
     match raw & 0x7F {
         0x00 => Some("=="),
         0x01 => Some("!="),
-        0x02 => Some("<"),
-        0x03 => Some(">"),
-        0x04 => Some("<="),
-        0x05 => Some(">="),
+        0x02 => Some(">"),
+        0x03 => Some("<"),
+        0x04 => Some(">="),
+        0x05 => Some("<="),
         0x06 => Some("&"),
         0x07 => Some("|"),
         _ => None,
