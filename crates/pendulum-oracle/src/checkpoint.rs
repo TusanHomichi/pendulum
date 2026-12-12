@@ -68,6 +68,7 @@ pub struct CheckpointCharacter {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub magic_defense: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Cumulative experience, as stored at character record offsets +19..=21.
     pub exp: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tech_points: Option<u16>,
@@ -343,7 +344,7 @@ pub fn checkpoint_from_save_data(
                 speed: Some(stats.speed),
                 magic: Some(stats.magic),
                 magic_defense: Some(stats.magic_defense),
-                exp: Some(vitals.exp),
+                exp: vitals.cumulative_exp(def),
                 tech_points: Some(tp),
                 known_techs: Some(known_techs),
             },

@@ -55,3 +55,19 @@ fn default_comparison_is_exact() {
         }
     );
 }
+
+#[test]
+fn checkpoint_experience_counts_completed_levels_and_current_progress() {
+    let (sim, _) = build_parity_world_sim();
+    let mut db = sim.db().clone();
+    db.characters.get_mut("pc_0").unwrap().exp_to_next = vec![10, 25, 45];
+    let mut save = sim.to_save_data();
+    for (level, progress, total) in [(1, 0, 0), (2, 0, 10), (3, 7, 42), (4, 0, 80)] {
+        let vitals = save.party_vitals.get_mut("pc_0").unwrap();
+        vitals.level = level;
+        vitals.exp = progress;
+        let snapshot = checkpoint_from_save_data("native", &save, &db);
+        assert_eq!(snapshot.characters["pc_0"].exp, Some(total));
+        assert_eq!(save.party_vitals["pc_0"].exp, progress);
+    }
+}

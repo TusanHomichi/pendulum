@@ -357,7 +357,7 @@ pub enum RpgActionError {
     InventoryFull,
 }
 
-/// Persisted progression vitals for one party character across battles and saves.
+/// Persisted progression for a playable character, even before recruitment.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PartyVitals {
     pub level: u8,
@@ -365,8 +365,19 @@ pub struct PartyVitals {
     pub max_hp: u32,
     pub mp: u16,
     pub max_mp: u16,
+    /// Progress within the current level. Battle rewards subtract each level cost.
     pub exp: u32,
     pub tech_points: u16,
+}
+
+impl PartyVitals {
+    /// Include completed levels using the same curve as battle rewards.
+    /// Invalid save data can exceed the range of a checkpoint field.
+    pub fn cumulative_exp(&self, def: &pendulum_schema::CharacterDef) -> Option<u32> {
+        (1..self.level).try_fold(self.exp, |total, level| {
+            total.checked_add(crate::battle::exp_for_next_level_for(Some(def), level))
+        })
+    }
 }
 
 /// Portable save game payload keyed by string IDs and active pack list.

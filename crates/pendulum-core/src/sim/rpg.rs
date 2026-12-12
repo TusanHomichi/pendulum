@@ -666,6 +666,7 @@ impl WorldSim {
             .ok_or_else(|| RpgActionError::UnknownCharacter(char_id.to_string()))
     }
 
+    /// Full native snapshot, including unmodified character records for comparisons.
     pub fn to_save_data(&self) -> SaveData {
         let (player_x_subpx, player_y_subpx) = if self.is_mode7_flight_active() {
             self.parked_vehicles
@@ -695,6 +696,23 @@ impl WorldSim {
             clear_count: self.clear_count,
             unlocked_endings: self.unlocked_endings.clone(),
         }
+    }
+
+    /// Slots and hot reload can cross pack revisions. A future recruit whose
+    /// record still matches the pack defaults should follow the new definition
+    /// (which may have been removed). Keep all progress and roster references.
+    pub fn portable_save_data(&self) -> SaveData {
+        let mut save = self.to_save_data();
+        save.party_vitals.retain(|id, vitals| {
+            self.roster.contains(id)
+                || self.equipment.contains_key(id)
+                || self
+                    .db
+                    .characters
+                    .get(id)
+                    .is_none_or(|def| *vitals != compute_party_vitals(def, None))
+        });
+        save
     }
 
     pub fn restore_save(&mut self, save: &SaveData) -> Result<(), SimError> {
@@ -746,6 +764,8 @@ impl WorldSim {
         self.active_ending = None;
         self.pre_ending_music = None;
         self.party_vitals = save.party_vitals.clone();
+        // Saves made before full character initialization may omit future recruits.
+        self.seed_missing_vitals();
         self.equipment = save.equipment.clone();
         for id in &self.roster.clone() {
             self.ensure_party_vitals(id);

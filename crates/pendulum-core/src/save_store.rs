@@ -83,9 +83,9 @@ impl SaveStore {
             .collect()
     }
 
-    /// Atomically writes `sim.to_save_data()` into `slot` (`1..=SAVE_SLOT_COUNT`).
+    /// Atomically writes the portable save into `slot` (`1..=SAVE_SLOT_COUNT`).
     pub fn save_slot(&self, slot: u8, sim: &WorldSim) -> Result<(), SaveStoreError> {
-        self.save_data_to_slot(slot, &sim.to_save_data())
+        self.save_data_to_slot(slot, &sim.portable_save_data())
     }
 
     /// Atomically writes `data` into `slot` (`1..=SAVE_SLOT_COUNT`).
@@ -240,6 +240,15 @@ mod tests {
         ));
 
         store.save_slot(1, &sim).expect("save slot 1");
+        // Deleting an unused character in a pack update must not strand the slot.
+        let mut edited = db.clone();
+        assert!(edited.characters.remove("hero.warden").is_some());
+        assert!(sim.party_vitals("hero.warden").is_some());
+        let mut updated = WorldSim::new(edited).unwrap();
+        store.load_slot(1, &mut updated).unwrap();
+        assert_eq!(updated.tick_count(), sim.tick_count());
+        assert_eq!(updated.party(), sim.party());
+        assert!(updated.party_vitals("hero.warden").is_none());
         let slots = store.list_slots(&db);
         assert_eq!(slots.len(), usize::from(SAVE_SLOT_COUNT));
         assert!(slots[0].occupied);
