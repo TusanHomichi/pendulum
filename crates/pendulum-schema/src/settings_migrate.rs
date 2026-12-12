@@ -86,8 +86,8 @@ pub fn explicit_mods(listed: &[String], cx: &MigrationContext) -> ExplicitMods {
     }
 }
 
-/// Add newly visible overlays and total conversions to a first-run or
-/// legacy list without enabling them or changing any existing choice.
+/// Append unlisted overlays and total conversions as disabled entries,
+/// keeping the existing order and choices.
 pub fn include_disabled(entries: &mut Vec<ModEntry>, cx: &MigrationContext) {
     let mut rest: Vec<&PackId> = cx
         .packs

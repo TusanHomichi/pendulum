@@ -163,14 +163,7 @@ pub fn boot_with_settings_or_fallback(
     }
 
     let set = dirs.scan();
-    // A folder can come back between opening settings and this scan.
-    // On first launch these packs also start disabled.
-    if !settings.loaded_from_file() {
-        pendulum_schema::settings_migrate::include_disabled(
-            &mut settings.mods.entries,
-            &migration_context(&set),
-        );
-    }
+    settings.finish_initial_mods(&migration_context(&set), set.incomplete());
     let plan = set.plan(settings.mods.root.as_ref(), &settings.mods.entries);
     let entries = effective_entries(&settings.mods.entries, &plan);
     let notice = describe_adjustments(&plan);
@@ -1394,6 +1387,48 @@ mod tests {
         let (boot, _, manager, _) = game.boot(&[], &mut settings);
         assert_eq!(ids(&boot.stack), ["base_sim"]);
         assert!(manager.enabled_ids().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_gap_first_seen_at_boot_keeps_the_initial_list_in_memory() {
+        for damaged in [false, true] {
+            let game = Game::new("fresh-gap-at-boot");
+            if damaged {
+                fs::write(&game.settings_path, b"broken").unwrap();
+            }
+            let mut settings = game.settings();
+            let addon = game.pack("addon_a", PackKind::Overlay, &["base_sim"]);
+            let missing = dangling_pack_link(&game, &addon);
+            let (boot, _, _, _) = game.boot(&[], &mut settings);
+            assert_eq!(ids(&boot.stack), ["base_sim"]);
+            settings.settings.audio.master_volume = 55;
+            settings.dirty = true;
+            assert!(matches!(settings.save_if_dirty(), SaveOutcome::Locked(_)));
+            assert!(settings.dirty);
+            assert!(!game.settings_path.exists());
+            let notice = settings.load_notice().unwrap();
+            assert!(notice.contains("could not read"), "{notice}");
+            assert!(
+                settings
+                    .persistence_notice()
+                    .unwrap()
+                    .contains("will not be saved")
+            );
+            if damaged {
+                assert!(notice.contains("damaged"), "{notice}");
+                assert_eq!(
+                    fs::read(game.root.join("settings.json.damaged")).unwrap(),
+                    b"broken"
+                );
+            }
+            drop(missing);
+            let (mounted, entries, _, _) = start_edit_and_save(&game);
+            assert_eq!(mounted, ["base_sim"]);
+            assert_eq!(entries.len(), 1);
+            assert_eq!(entries[0].id.as_str(), "addon_a");
+            assert!(!entries[0].enabled);
+        }
     }
 
     #[cfg(unix)]

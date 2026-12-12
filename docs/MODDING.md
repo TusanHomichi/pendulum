@@ -180,7 +180,8 @@ keeps saved mod entries (and their enabled flags) untouched across unrelated
 settings saves, and refuses to apply mod-list changes until it can be read
 again. On a fresh install (no `settings.json`) every total conversion and
 overlay is listed disabled, so the bundled template does not replace the game.
-If the first scan cannot read every pack, changes last only for that session.
+If either startup scan misses a pack because it cannot be read, changes
+last only for that session.
 Restore access and restart before saving your preferences.
 
 `--pack A --pack B` mounts exactly those folders in that order under the same rules.

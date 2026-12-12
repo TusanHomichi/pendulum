@@ -1,7 +1,10 @@
 use std::path::Path;
+use std::sync::Arc;
 
 use bevy::prelude::*;
-use kit_settings::{MigrationContext, MigrationInput, ModSettings, SaveOutcome, Store};
+use kit_settings::{
+    LockReason, MigrationContext, MigrationInput, ModSettings, Notice, SaveOutcome, Store,
+};
 use pendulum_schema::PlayerSettings;
 
 use crate::input_map::{RebindAction, assign_binding, key_display_label, reset_default_bindings};
@@ -25,6 +28,8 @@ pub struct SettingsState {
     pub settings: PlayerSettings,
     pub mods: ModSettings,
     store: Store<PlayerSettings>,
+    /// A gap discovered only after the store opened, while resolving boot packs.
+    boot_lock: Option<Arc<LockReason>>,
     pub menu_open: bool,
     pub selected_row: usize,
     /// Changes not yet handed to the store.
@@ -37,7 +42,7 @@ impl SettingsState {
     /// Logs any startup settings-file notice. Must be called after Bevy's
     /// `LogPlugin` is added so the global log subscriber is installed.
     pub fn log_load_notice(&self) {
-        if let Some(notice) = self.store.load_notice() {
+        if let Some(notice) = self.load_notice() {
             error!("{notice}");
         }
     }
@@ -64,6 +69,7 @@ impl SettingsState {
             settings: store.settings().game.clone(),
             mods: store.settings().mods.clone(),
             store,
+            boot_lock: None,
             menu_open: false,
             selected_row: 0,
             dirty: false,
@@ -88,32 +94,57 @@ impl SettingsState {
         }
     }
 
-    /// What loading the file had to say, if anything.
+    /// Boot can discover more packs after opening the settings file. Only
+    /// defaults need a list built here. Keep any earlier lock and notices.
+    pub fn finish_initial_mods(&mut self, cx: &MigrationContext, gap: Option<String>) {
+        if self.loaded_from_file() {
+            return;
+        }
+        pendulum_schema::settings_migrate::include_disabled(&mut self.mods.entries, cx);
+        if matches!(self.store, Store::Writable(_))
+            && let Some(reason) = gap
+        {
+            self.boot_lock
+                .get_or_insert_with(|| Arc::new(LockReason::IncompleteDefaults { reason }));
+        }
+    }
+
+    /// What loading the file and resolving the startup list had to say.
     pub fn load_notice(&self) -> Option<String> {
-        self.store.load_notice()
+        let prior = self.store.load_notice();
+        let Some(reason) = &self.boot_lock else {
+            return prior;
+        };
+        let lock = Notice::Locked(Arc::clone(reason));
+        Some(match prior {
+            Some(note) => format!("{lock}. {note}"),
+            None => lock.to_string(),
+        })
     }
 
     /// Notice shown in the Settings overlay footer while saving is locked or
     /// failing, else the load notice.
     pub fn persistence_notice(&self) -> Option<String> {
-        self.store
-            .status_note()
-            .or_else(|| self.store.load_notice())
+        self.store.status_note().or_else(|| self.load_notice())
     }
 
     /// Hands pending changes to the store and writes them. When saving is
-    /// locked or the write fails the changes stay pending and the store keeps
-    /// the reason for [`Self::persistence_notice`].
+    /// locked or the write fails the changes stay pending. The player sees
+    /// the reason in [`Self::persistence_notice`].
     pub fn save_if_dirty(&mut self) -> SaveOutcome {
         if !self.dirty {
             return SaveOutcome::Clean;
         }
-        let (game, mods) = (self.settings.clone(), self.mods.clone());
-        self.store.edit(|file| {
-            file.game = game;
-            file.mods = mods;
-        });
-        let outcome = self.store.save_if_dirty();
+        let outcome = if let Some(reason) = &self.boot_lock {
+            SaveOutcome::Locked(Arc::clone(reason))
+        } else {
+            let (game, mods) = (self.settings.clone(), self.mods.clone());
+            self.store.edit(|file| {
+                file.game = game;
+                file.mods = mods;
+            });
+            self.store.save_if_dirty()
+        };
         match &outcome {
             SaveOutcome::Saved | SaveOutcome::SavedWithWarning(_) => self.dirty = false,
             other => {
