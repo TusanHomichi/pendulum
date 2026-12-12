@@ -46,10 +46,9 @@ impl PackDirs {
     }
 
     /// Opens the player's settings at `path` against a scan of these places
-    /// (startup's only way in). A version 1 file names its packs by id or
-    /// folder, so its upgrade needs every pack; when the scan could not read
-    /// a place (see [`PackSet::incomplete`]) the upgrade holds for this
-    /// session only and saving stays locked until a launch reads them all.
+    /// (startup's only way in). Both a version 1 upgrade and the first mod
+    /// list need every pack. If [`PackSet::incomplete`] reports a gap,
+    /// those settings stay in memory until a launch can read every place.
     pub fn open_settings(&self, path: &Path) -> SettingsState {
         let set = self.scan();
         SettingsState::open(path, &migration_context(&set), set.incomplete())
@@ -164,6 +163,7 @@ pub fn boot_with_settings_or_fallback(
     }
 
     let set = dirs.scan();
+    settings.finish_initial_mods(&migration_context(&set), set.incomplete());
     let plan = set.plan(settings.mods.root.as_ref(), &settings.mods.entries);
     let entries = effective_entries(&settings.mods.entries, &plan);
     let notice = describe_adjustments(&plan);
@@ -1376,6 +1376,102 @@ mod tests {
         Undo(Some(Box::new(move || {
             fs::rename(away, target).unwrap();
         })))
+    }
+
+    #[test]
+    fn a_fresh_install_keeps_packs_that_return_during_startup_disabled() {
+        let game = Game::new("fresh-rescan");
+        let mut settings = game.settings();
+        // The resolver scans again after settings have supplied any extra paths.
+        game.pack("addon_a", PackKind::Overlay, &["base_sim"]);
+        let (boot, _, manager, _) = game.boot(&[], &mut settings);
+        assert_eq!(ids(&boot.stack), ["base_sim"]);
+        assert!(manager.enabled_ids().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_gap_first_seen_at_boot_keeps_the_initial_list_in_memory() {
+        for damaged in [false, true] {
+            let game = Game::new("fresh-gap-at-boot");
+            if damaged {
+                fs::write(&game.settings_path, b"broken").unwrap();
+            }
+            let mut settings = game.settings();
+            let addon = game.pack("addon_a", PackKind::Overlay, &["base_sim"]);
+            let missing = dangling_pack_link(&game, &addon);
+            let (boot, _, _, _) = game.boot(&[], &mut settings);
+            assert_eq!(ids(&boot.stack), ["base_sim"]);
+            settings.settings.audio.master_volume = 55;
+            settings.dirty = true;
+            assert!(matches!(settings.save_if_dirty(), SaveOutcome::Locked(_)));
+            assert!(settings.dirty);
+            assert!(!game.settings_path.exists());
+            let notice = settings.load_notice().unwrap();
+            assert!(notice.contains("could not read"), "{notice}");
+            assert!(
+                settings
+                    .persistence_notice()
+                    .unwrap()
+                    .contains("will not be saved")
+            );
+            if damaged {
+                assert!(notice.contains("damaged"), "{notice}");
+                assert_eq!(
+                    fs::read(game.root.join("settings.json.damaged")).unwrap(),
+                    b"broken"
+                );
+            }
+            drop(missing);
+            let (mounted, entries, _, _) = start_edit_and_save(&game);
+            assert_eq!(mounted, ["base_sim"]);
+            assert_eq!(entries.len(), 1);
+            assert_eq!(entries[0].id.as_str(), "addon_a");
+            assert!(!entries[0].enabled);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_fresh_install_waits_for_a_complete_pack_scan() {
+        let game = Game::new("fresh-incomplete");
+        let addon = game.pack("addon_a", PackKind::Overlay, &["base_sim"]);
+        game.pack("addon_b", PackKind::Overlay, &["base_sim"]);
+        let missing = dangling_pack_link(&game, &addon);
+        let mut settings = game.settings();
+        let (boot, _, _, _) = game.boot(&[], &mut settings);
+        assert_eq!(ids(&boot.stack), ["base_sim"]);
+        settings.settings.audio.master_volume = 55;
+        settings.dirty = true;
+        let outcome = settings.save_if_dirty();
+        let files = settings_files(&game);
+
+        drop(missing);
+        let (mounted, entries, _, saved) = start_edit_and_save(&game);
+        assert_eq!(mounted, ["base_sim"]);
+        assert_eq!(
+            entries
+                .iter()
+                .map(|e| (e.id.as_str(), e.enabled))
+                .collect::<Vec<_>>(),
+            [("addon_a", false), ("addon_b", false)]
+        );
+        assert_eq!(saved, ["settings.json"]);
+        assert!(matches!(outcome, SaveOutcome::Locked(_)), "{outcome:?}");
+        assert!(files.is_empty());
+        assert!(settings.dirty);
+        assert_eq!(settings.settings.audio.master_volume, 55);
+        assert!(
+            settings
+                .persistence_notice()
+                .unwrap()
+                .contains("could not read")
+        );
+
+        // An overlay installed after that first complete save is genuinely new.
+        game.pack("addon_c", PackKind::Overlay, &["base_sim"]);
+        let (mounted, _, _, _) = start_edit_and_save(&game);
+        assert_eq!(mounted, ["base_sim", "addon_c"]);
     }
 
     /// A version 1 file upgraded while a scan misses a pack keeps its bytes

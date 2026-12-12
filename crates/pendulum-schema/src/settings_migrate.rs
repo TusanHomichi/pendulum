@@ -79,6 +79,16 @@ pub fn explicit_mods(listed: &[String], cx: &MigrationContext) -> ExplicitMods {
             },
         }
     }
+    include_disabled(&mut entries, cx);
+    ExplicitMods {
+        mods: ModSettings { root, entries },
+        extra_pack_dirs,
+    }
+}
+
+/// Append unlisted overlays and total conversions as disabled entries,
+/// keeping the existing order and choices.
+pub fn include_disabled(entries: &mut Vec<ModEntry>, cx: &MigrationContext) {
     let mut rest: Vec<&PackId> = cx
         .packs
         .iter()
@@ -92,10 +102,6 @@ pub fn explicit_mods(listed: &[String], cx: &MigrationContext) -> ExplicitMods {
         id: id.clone(),
         enabled: false,
     }));
-    ExplicitMods {
-        mods: ModSettings { root, entries },
-        extra_pack_dirs,
-    }
 }
 
 fn v1_to_unified(
@@ -118,6 +124,8 @@ fn v1_to_unified(
 impl GameSettings for PlayerSettings {
     const LEGACY_VERSION_KEY: Option<&'static str> = Some("version");
     const MISSING_VERSION: Option<u32> = Some(1);
+    const INITIAL_MODS: Option<fn(&MigrationContext) -> ModSettings> =
+        Some(|cx| explicit_mods(&[], cx).mods);
 
     fn migrations() -> Chain<Settings<Self>> {
         Chain::<PlayerSettingsV1>::start(1, DecodeMode::Lenient)
