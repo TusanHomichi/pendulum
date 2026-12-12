@@ -404,14 +404,15 @@ mod tests {
     use std::path::Path;
     use std::time::{SystemTime, UNIX_EPOCH};
 
-    use pendulum_core::{ContentStack, WorldSim};
+    use bevy::time::{TimePlugin, TimeUpdateStrategy};
+    use pendulum_core::{SAVE_SLOT_COUNT, SaveData, SaveStore};
 
     use crate::input_map::{RebindAction, assign_binding};
-    use crate::menu_state::MenuTab;
+    use crate::menu_state::{MenuFocus, MenuTab};
 
     use super::*;
 
-    fn setup_menu_test_app(prefix: &str) -> (App, std::path::PathBuf) {
+    fn fresh_menu_app(prefix: &str) -> (App, std::path::PathBuf) {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .expect("clock after epoch")
@@ -423,19 +424,16 @@ mod tests {
         let sandbox_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../..")
             .join("packs/sandbox");
-        let stack = ContentStack::mount([&sandbox_dir]).expect("mount sandbox");
-        let db = stack.load_database().expect("load sandbox");
-        let mut sim = WorldSim::new(db).expect("boot sandbox sim");
-        let mut save = sim.to_save_data();
-        save.gold = 100;
-        sim.restore_save(&save).unwrap();
+        let (stack, sim) =
+            crate::world::mount_sim(std::slice::from_ref(&sandbox_dir)).expect("boot sandbox");
 
         let settings = SettingsState::open(
             temp_root.join("settings.json"),
             &kit_settings::MigrationContext::default(),
             None,
         );
-        let menu = FieldMenuState::new(temp_root.join("saves"));
+        let mut menu = FieldMenuState::new(temp_root.join("saves"));
+        menu.follow_packs(&stack);
 
         let mut app = App::new();
         app.insert_resource(ButtonInput::<KeyCode>::default())
@@ -455,12 +453,125 @@ mod tests {
                 rendered_map_id: "clockwork_square".to_string(),
                 queued_confirm: false,
                 queued_cancel: false,
-            })
+            });
+        (app, temp_root)
+    }
+
+    fn setup_menu_test_app(prefix: &str) -> (App, std::path::PathBuf) {
+        let (mut app, temp_root) = fresh_menu_app(prefix);
+        {
+            let mut world = app.world_mut().resource_mut::<SimResource>();
+            let mut save = world.sim.to_save_data();
+            save.gold = 100;
+            world.sim.restore_save(&save).unwrap();
+        }
+        app.add_systems(
+            Update,
+            (handle_menu_and_shop_input, crate::ui::handle_settings_input).chain(),
+        );
+        (app, temp_root)
+    }
+
+    #[test]
+    fn overworld_save_requires_two_confirm_edges_and_writes_only_the_selected_slot() {
+        fn world(app: &App) -> &SimResource {
+            app.world().resource()
+        }
+        fn menu(app: &App) -> &FieldMenuState {
+            app.world().resource()
+        }
+
+        let (mut app, temp_root) = fresh_menu_app("overworld-save");
+        app.add_plugins((TimePlugin, super::plugin, crate::world::plugin))
             .add_systems(
                 Update,
-                (handle_menu_and_shop_input, crate::ui::handle_settings_input).chain(),
+                crate::ui::handle_settings_input.in_set(SettingsInputSet),
             );
-        (app, temp_root)
+        app.insert_resource(TimeUpdateStrategy::FixedTimesteps(1));
+        app.update(); // Initialize the clock before the first fixed step.
+
+        // Keep held keys across frames. Bevy clears only the edges each frame.
+        let frame = |app: &mut App, held: Option<KeyCode>| {
+            let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+            keys.clear();
+            if let Some(key) = held {
+                keys.press(key);
+            } else {
+                keys.release_all();
+            }
+            app.update();
+            // Inspect after Update, before the next fixed step can consume a leak.
+            assert!(!world(app).queued_confirm);
+        };
+        let tap = |app: &mut App, key| {
+            frame(app, Some(key));
+            frame(app, None);
+        };
+
+        // Walk from the default spawn through the square's south gate.
+        assert_eq!(world(&app).sim.current_map().id, "clockwork_square");
+        for _ in 0..70 {
+            frame(&mut app, Some(KeyCode::ArrowDown));
+        }
+        frame(&mut app, None);
+        assert_eq!(world(&app).sim.current_map().id, "clockwork_overworld");
+        let store = SaveStore::new(world(&app).stack.save_dir(&temp_root.join("saves")));
+        let assert_slots = |occupied: Option<u8>| {
+            for slot in 1..=SAVE_SLOT_COUNT {
+                let path = store.slot_path(slot).unwrap();
+                assert_eq!(
+                    path.try_exists().unwrap(),
+                    occupied == Some(slot),
+                    "{path:?}"
+                );
+            }
+        };
+
+        tap(&mut app, KeyCode::KeyC);
+        assert!(menu(&app).open);
+        let checkpoint = world(&app).sim.portable_save_data();
+        tap(&mut app, KeyCode::KeyQ);
+        assert_eq!(menu(&app).tab, MenuTab::SaveLoad);
+        tap(&mut app, KeyCode::ArrowDown);
+        let selected = MenuFocus::SavePickSlot { slot_idx: 1 };
+        assert_eq!(menu(&app).focus, selected);
+        assert_slots(None);
+
+        for _ in 0..3 {
+            frame(&mut app, Some(KeyCode::KeyZ));
+            assert_slots(None);
+            assert_eq!(
+                menu(&app).focus,
+                MenuFocus::SavePickAction {
+                    slot_idx: 1,
+                    action_idx: 0
+                }
+            );
+        }
+        frame(&mut app, None);
+        assert_slots(None);
+
+        frame(&mut app, Some(KeyCode::KeyZ));
+        assert_slots(Some(2));
+        let bytes = std::fs::read(store.slot_path(2).unwrap()).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<SaveData>(&bytes).unwrap(),
+            checkpoint
+        );
+        frame(&mut app, None);
+        assert!(menu(&app).open);
+        assert_eq!(menu(&app).focus, selected);
+        assert_eq!(world(&app).sim.tick_count(), checkpoint.tick);
+
+        tap(&mut app, KeyCode::KeyC);
+        assert!(!menu(&app).open);
+        assert_eq!(world(&app).sim.tick_count(), checkpoint.tick + 1);
+
+        // A fresh Confirm outside the menu must reach the same input queue.
+        press_key(&mut app, KeyCode::KeyZ);
+        assert!(world(&app).queued_confirm);
+        frame(&mut app, None);
+        std::fs::remove_dir_all(temp_root).unwrap();
     }
 
     fn press_key(app: &mut App, key: KeyCode) {
