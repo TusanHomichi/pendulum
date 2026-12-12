@@ -268,7 +268,7 @@ pub fn reload_sim_preserving_state(
     }
 
     let (stack, mut new_sim) = mount_sim(pack_dirs)?;
-    let mut snapshot = sim_res.sim.to_save_data();
+    let mut snapshot = sim_res.sim.portable_save_data();
     let mut note: Option<String> = None;
 
     let state_preserved = if let Some(map) = new_sim.db().maps.get(&snapshot.map_id).cloned() {
@@ -571,6 +571,20 @@ mod tests {
     fn hot_reload_preserves_state_and_rejects_invalid_edit_without_mutating_sim() {
         let root = temp_dir("state");
         write_test_pack(&root, 6, 6, "Initial line");
+        let characters = root.join("data/characters.json");
+        let hero = serde_json::json!({
+            "name": "Test", "sprite": "test",
+            "base_stats": { "hp": 8, "mp": 1, "power": 1, "speed": 1,
+                "magic": 1, "defense": 1, "magic_defense": 1 }
+        });
+        fs::write(
+            &characters,
+            serde_json::json!({
+                "a": hero, "unused": hero
+            })
+            .to_string(),
+        )
+        .unwrap();
 
         let (stack, mut sim) = mount_sim(std::slice::from_ref(&root)).unwrap();
         let before = sim.to_save_data();
@@ -592,13 +606,16 @@ mod tests {
         let mut hot_reload = DevHotReloadState::new(true);
         let mut menu = FieldMenuState::new(root.join("saves"));
 
-        // 1. Valid edit preserves live gold, flags, and player position while updating dialogue.
+        // 1. Removing an unused character must preserve the live game.
+        assert!(sim_res.sim.party_vitals("unused").is_some());
+        fs::write(&characters, serde_json::json!({"a": hero}).to_string()).unwrap();
         write_test_pack(&root, 6, 6, "Updated dialogue!");
         hot_reload.trigger_reload(&mut sim_res, &mut menu, "Test edit");
         assert!(hot_reload.last_error.is_none());
         assert_eq!(hot_reload.reload_count, 1);
         assert_eq!(sim_res.pack_generation, 1);
         assert_eq!(sim_res.sim.gold(), 777);
+        assert!(sim_res.sim.party_vitals("unused").is_none());
         assert!(sim_res.sim.flag("flag.visited"));
         assert_eq!(
             sim_res.sim.to_save_data().player_x_subpx,

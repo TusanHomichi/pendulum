@@ -252,3 +252,71 @@ handler enter_row("{id}", 4) {{
     });
     assert_eq!(sim.var("answered"), 1);
 }
+
+#[test]
+fn starting_records_survive_recruitment_and_save_restore_without_joining_early() {
+    let mut db = sandbox();
+    let recruit = "hero.warden";
+    let def = db.characters.get_mut(recruit).unwrap();
+    def.level = 4;
+    def.exp_to_next = vec![10, 25, 45, 70];
+    let map = db.entry_map.clone();
+    let script = db.maps[&map].script.clone().unwrap();
+    db.scripts.insert(
+        script,
+        ScriptProgram::parse(&format!(
+            r#"
+handler init("{map}") {{
+  if flag("join") {{
+    add_party("{recruit}")
+  }}
+}}
+"#
+        ))
+        .unwrap(),
+    );
+
+    let sim = WorldSim::new(db.clone()).unwrap();
+    assert_eq!(sim.party(), ["hero.traveler"]);
+    assert_eq!(sim.roster(), sim.party());
+    let mut save = sim.to_save_data();
+    assert!(save.party_vitals.contains_key("hero.traveler"));
+    assert_eq!(save.party_vitals.len(), db.characters.len());
+    assert!(!save.equipment.contains_key(recruit));
+    let initial = save.party_vitals[recruit].clone();
+    assert_eq!((initial.level, initial.exp), (4, 0));
+    assert_eq!((initial.hp, initial.mp), (initial.max_hp, initial.max_mp));
+
+    // Older saves only included recruited members.
+    let mut loaded = WorldSim::new(db.clone()).unwrap();
+    save.party_vitals.remove(recruit);
+    loaded.restore_save(&save).unwrap();
+    assert_eq!(loaded.party_vitals(recruit), Some(&initial));
+    assert_eq!(loaded.roster(), sim.roster());
+
+    let mut save = loaded.to_save_data();
+    let mut progressed = initial;
+    progressed.exp = 7;
+    progressed.hp -= 1;
+    save.party_vitals.insert(recruit.into(), progressed.clone());
+    save.flags.insert("join".into(), true);
+    loaded.restore_save(&save).unwrap();
+    assert_eq!(
+        loaded.portable_save_data().party_vitals[recruit],
+        progressed
+    );
+    loaded.enter_map(&map, None).unwrap();
+    assert_eq!(loaded.party(), ["hero.traveler", recruit]);
+    assert_eq!(loaded.party_vitals(recruit), Some(&progressed));
+    let bytes = serde_json::to_vec(&loaded.portable_save_data()).unwrap();
+    let mut restored = WorldSim::new(db).unwrap();
+    restored
+        .restore_save(&serde_json::from_slice(&bytes).unwrap())
+        .unwrap();
+    assert_eq!(restored.party(), loaded.party());
+    assert_eq!(restored.roster(), loaded.roster());
+    assert_eq!(
+        restored.to_save_data().party_vitals,
+        loaded.to_save_data().party_vitals
+    );
+}

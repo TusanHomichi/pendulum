@@ -106,12 +106,6 @@ impl WorldSim {
 
         let party = initial_party(&db);
         let roster = party.clone();
-        let mut party_vitals = BTreeMap::new();
-        for id in &party {
-            if let Some(def) = db.characters.get(id) {
-                party_vitals.insert(id.clone(), compute_party_vitals(def, None));
-            }
-        }
         let entry_map = db.entry_map.clone();
         let entry_spawn = db.entry_spawn.clone();
         let mut sim = Self {
@@ -134,7 +128,7 @@ impl WorldSim {
             opening_story: None,
             inventory: BTreeMap::new(),
             gold: 0,
-            party_vitals,
+            party_vitals: BTreeMap::new(),
             equipment: BTreeMap::new(),
             active_music: None,
             pre_battle_music: None,
@@ -166,6 +160,7 @@ impl WorldSim {
             active_ending: None,
             pre_ending_music: None,
         };
+        sim.seed_missing_vitals();
         sim.reconcile_rom_flags_and_vars();
         for id in &sim.roster.clone() {
             sim.ensure_character_equipment(id);
@@ -948,6 +943,16 @@ impl WorldSim {
             prev_x_subpx: x_subpx,
             prev_y_subpx: y_subpx,
             facing,
+        }
+    }
+
+    // At first control the records at $7E:2600 already include future recruits.
+    // Only the roster determines who has joined and receives equipment.
+    fn seed_missing_vitals(&mut self) {
+        for (id, def) in &self.db.characters {
+            self.party_vitals
+                .entry(id.clone())
+                .or_insert_with(|| compute_party_vitals(def, None));
         }
     }
 

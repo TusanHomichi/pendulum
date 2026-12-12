@@ -140,6 +140,9 @@ named keys with no cartridge address separately. Storyline, bytes and
 bits overlap. The reader
 checks stored stats at the native level before equipment bonuses. It
 reports missing vitals instead of substituting character definitions.
+Checkpoint EXP is cumulative, including in JSON. Native saves keep
+progress within the current level. The projection adds the cost of each
+completed level using the battle reward curve.
 It does not check gear, current HP/MP, tech points or learned techs.
 Raw dumps include empty slots and clear bits. Explicit JSON references
 to `verify-checkpoint` still select only the fields they specify.
@@ -179,9 +182,17 @@ terrain, elevation changes and live map edits can cause differences.
 Other indoor locations retain their existing collision grids, even
 when they share raw map data with these rooms.
 
+At both opening stops, all seven records at `$7E:2600` match the starting
+levels and experience in the US v1 records at file offset `0x0C0000`
+(stride `0x50`, level at +18, 24-bit EXP at +19). The sum of the earlier
+level costs at `0x0C2634` equals each starting total. New simulations
+therefore start every playable character at zero progress within their
+level. Only the starting party joins. Loading an older save fills missing
+records from the pack without recruiting anyone. Slots and hot reload
+omit unchanged, unequipped future recruits so a pack can remove or edit
+them. Use full snapshots for comparisons, since a slot may omit them.
+
 Known differences still fail the comparison.
-Only the starting party has native vitals
-([#62](https://github.com/TusanHomichi/pendulum/issues/62)).
 The entry diagnostic misses menu inputs and the battle, so later
 experience and money differences require event alignment
 ([#63](https://github.com/TusanHomichi/pendulum/issues/63)).
