@@ -24,11 +24,13 @@ const CHAR_COUNT: usize = 7;
 const OVERWORLD_LOC_BASE: u16 = 0x01F0;
 const OVERWORLD_LOC_COUNT: u16 = 7;
 
-const SRAM_CHAR_STATS_OFFSET: usize = 0x0000;
-const SRAM_STORY_FLAGS_OFFSET: usize = 0x0500;
-const SRAM_PARTY_OFFSET: usize = 0x0980;
-const SRAM_LOCATION_OFFSET: usize = 0x09A0;
-const SRAM_GOLD_OFFSET: usize = 0x09F0;
+// Relative to the selected slot. Each span matched its live WRAM counterpart
+// at both menu saves, before and after a battle. The story bank crosses $800.
+const SRAM_CHAR_STATS_OFFSET: usize = 0x0200;
+const SRAM_PARTY_OFFSET: usize = 0x0580;
+const SRAM_GOLD_OFFSET: usize = 0x05E0;
+const SRAM_LOCATION_OFFSET: usize = 0x05F3;
+const SRAM_STORY_FLAGS_OFFSET: usize = 0x0603;
 
 /// Errors raised when parsing OG cartridge WRAM/SRAM snapshots or JSON checkpoints.
 #[derive(Debug, Error)]
@@ -39,6 +41,8 @@ pub enum CheckpointError {
     InvalidSramSize { actual: usize },
     #[error("SRAM save slot {slot} out of range (expected 0..{SRAM_SLOT_COUNT})")]
     InvalidSramSlot { slot: usize },
+    #[error("SRAM save slot {slot} is erased")]
+    ErasedSramSlot { slot: usize },
     #[error("checkpoint JSON error: {0}")]
     Json(#[from] serde_json::Error),
 }
@@ -264,6 +268,9 @@ pub fn parse_sram_slot_checkpoint(
     }
     let base = slot * SRAM_SLOT_STRIDE;
     let slice = &sram[base..base + SRAM_SLOT_STRIDE];
+    if slice.iter().all(|&byte| byte == 0xff) {
+        return Err(CheckpointError::ErasedSramSlot { slot });
+    }
     let loc_raw =
         u16::from_le_bytes([slice[SRAM_LOCATION_OFFSET], slice[SRAM_LOCATION_OFFSET + 1]]);
     let map_id = decode_location_id(loc_raw);

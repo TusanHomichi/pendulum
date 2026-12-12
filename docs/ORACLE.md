@@ -85,8 +85,10 @@ the full, unscaled frame in row-major RGB24. Read its width and height
 from `manifest.json`.
 
 Set `work` to the directory printed above and `point` to a checkpoint's
-path without its extension. On a fresh boot, slot 0 may still contain
-erased bytes even if the decoder succeeds.
+path without its extension. Choose a slot written by a menu save. The
+reader rejects an entirely erased slot (all `0xff`). It does not validate
+a save checksum. Compare the two snapshots at the save itself, before
+play changes the live state.
 
 ```sh
 cargo run --locked -p pendulum-oracle --bin pendulum-oracle -- \
