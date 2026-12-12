@@ -21,7 +21,7 @@
 5. **First-Class Player Options from Day 1**
    - Graphics, scaling, aspect ratio, shaders, audio, fonts, input remapping, and mod load order are built into the rendering and config pipeline from Milestone 0.
 6. **Deterministic & Verifiable Core**
-   - All game simulation runs in a pure-Rust, Bevy-free 60Hz fixed-timestep core (`pendulum-core`) that runs headlessly in `cargo test` and can be cross-checked against a dev-only SNES emulator oracle.
+   - All game simulation runs in a pure-Rust, Bevy-free 60Hz fixed-timestep core (`pendulum-core`) that runs headlessly in `cargo test` and can be cross-checked against [local SNES reference captures](ORACLE.md).
 
 ---
 
