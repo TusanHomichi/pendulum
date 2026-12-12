@@ -117,7 +117,7 @@ impl SettingsState {
         };
         let lock = Notice::Locked(Arc::clone(reason));
         Some(match prior {
-            Some(note) => format!("{lock}. {note}"),
+            Some(note) => format!("{lock}; {note}"),
             None => lock.to_string(),
         })
     }

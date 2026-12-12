@@ -178,11 +178,13 @@ entries whose pack is gone are dropped, and the game says so. If `packs/`
 or a pack's `mod.json` fails to read due to an I/O error, the game names it,
 keeps saved mod entries (and their enabled flags) untouched across unrelated
 settings saves, and refuses to apply mod-list changes until it can be read
-again. On a fresh install (no `settings.json`) every total conversion and
-overlay is listed disabled, so the bundled template does not replace the game.
-If either startup scan misses a pack because it cannot be read, changes
-last only for that session.
-Restore access and restart before saving your preferences.
+again. You can still save other preferences in a current-format settings file.
+
+On a fresh install, every total conversion and overlay starts disabled so
+the bundled template does not replace the game. When Pendulum builds this
+first list, it needs to read the packs both when it opens settings and
+when it starts the game. If either scan cannot read a pack, changes last
+only for that session. Restore access and restart to save your preferences.
 
 `--pack A --pack B` mounts exactly those folders in that order under the same rules.
 
