@@ -155,3 +155,100 @@ handler enter_row("{id}", 3) {{
     });
     assert_eq!(sim.player_pos_px(), start);
 }
+
+#[test]
+fn new_game_plus_resets_to_initial_story_without_adding_the_opening_wallet() {
+    let mut db = sandbox();
+    let map = db.entry_map.clone();
+    let script = db.maps[&map].script.clone().unwrap();
+    db.scripts.insert(
+        script,
+        ScriptProgram::parse(&format!(
+            r#"
+handler new_game("{map}") {{
+  set_var("rom_7f0000", 8)
+  set_flag("rom_7f0012_b3", true)
+  give_gold(17)
+}}
+"#
+        ))
+        .unwrap(),
+    );
+    let mut sim = WorldSim::new(db).unwrap();
+    let mut clear = sim.to_save_data();
+    clear.clear_count = 1;
+    clear.gold = 99;
+    clear.vars.insert("rom_7f0000".into(), 64);
+    clear.vars.insert("late".into(), 7);
+    clear.flags.remove("rom_7f0012_b3");
+    clear.vars.remove("rom_7f0012");
+    sim.restore_save(&clear).unwrap();
+    let fresh = sim.create_new_game_plus_save(&clear).unwrap();
+    assert_eq!(fresh.vars.get("rom_7f0000"), Some(&8));
+    assert_eq!(fresh.gold, 99);
+    sim.start_new_game_plus().unwrap();
+    assert!(sim.flag("rom_7f0012_b3"));
+    assert_eq!(sim.var("rom_7f0000"), 8);
+    assert_eq!(sim.var("late"), 0);
+    assert_eq!(sim.gold(), 99);
+}
+
+#[test]
+fn row_events_ignore_spawn_and_scripted_motion_then_block_on_dialogue() {
+    let mut db = sandbox();
+    let map = db.maps.get_mut(&db.entry_map).unwrap();
+    map.actors.clear();
+    map.exits.clear();
+    map.collision.fill(false);
+    map.spawns[0].tile_x = 2;
+    map.spawns[0].tile_y = 2;
+    db.entry_spawn = Some(map.spawns[0].id.clone());
+    db.scripts.insert(
+        map.script.clone().unwrap(),
+        ScriptProgram::parse(&format!(
+            r#"
+handler init("{id}") {{
+  move_player(2, 3)
+}}
+handler enter_row("{id}", 2) {{
+  add_var("spawns", 1)
+}}
+handler enter_row("{id}", 3) {{
+  add_var("scripted", 1)
+}}
+handler enter_row("{id}", 4) {{
+  say("arrival")
+  set_var("answered", 1)
+}}
+"#,
+            id = map.id
+        ))
+        .unwrap(),
+    );
+    let mut sim = WorldSim::new(db).unwrap();
+    for _ in 0..64 {
+        if !sim.is_script_busy() {
+            break;
+        }
+        sim.tick(InputFrame::default());
+    }
+    assert_eq!(sim.var("spawns"), 0);
+    assert_eq!(sim.var("scripted"), 0);
+    for _ in 0..32 {
+        sim.tick(InputFrame {
+            move_y: 1,
+            confirm_pressed: true,
+            ..Default::default()
+        });
+        if sim.active_dialogue().is_some() {
+            break;
+        }
+    }
+    assert!(sim.active_dialogue().is_some());
+    assert_eq!(sim.var("answered"), 0);
+    sim.tick(InputFrame {
+        confirm_pressed: true,
+        ..Default::default()
+    });
+    assert_eq!(sim.var("answered"), 1);
+}

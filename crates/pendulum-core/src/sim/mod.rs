@@ -61,6 +61,7 @@ pub struct WorldSim {
     pub(super) trail: VecDeque<(i32, i32, Direction)>,
     pub(super) flags: BTreeMap<String, bool>,
     pub(super) vars: BTreeMap<String, u16>,
+    opening_story: Option<endings::OpeningStory>,
     pub(super) inventory: BTreeMap<String, u16>,
     pub(super) gold: u32,
     pub(super) party_vitals: BTreeMap<String, PartyVitals>,
@@ -130,6 +131,7 @@ impl WorldSim {
             trail: VecDeque::new(),
             flags,
             vars: BTreeMap::new(),
+            opening_story: None,
             inventory: BTreeMap::new(),
             gold: 0,
             party_vitals,
@@ -595,15 +597,25 @@ impl WorldSim {
         self.sync_overworld_flight_for_current_map();
         self.init_wind_hazard_for_current_map();
 
+        let mut seed_story = false;
         if let Some(program) = map.script.as_ref().and_then(|id| self.db.scripts.get(id)) {
             if new_game && let Some(ops) = program.handler(&ScriptHandlerKind::NewGame, &map.id) {
                 self.pending_ops.extend(ops.iter().cloned());
+                seed_story = true;
             }
             if let Some(ops) = program.handler(&ScriptHandlerKind::Init, &map.id) {
                 self.pending_ops.extend(ops.iter().cloned());
             }
         }
         self.drain_script_queue();
+        // New Game+ takes only the flags and variables from fresh startup.
+        // The cleared save supplies the wallet, inventory and progression.
+        if seed_story {
+            self.opening_story = Some(endings::OpeningStory {
+                flags: self.flags.clone(),
+                vars: self.vars.clone(),
+            });
+        }
         Ok(())
     }
 

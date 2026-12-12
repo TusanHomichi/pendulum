@@ -158,19 +158,26 @@ Reimport the verified US v1 image to pick up the first-control entry
 ([#61](https://github.com/TusanHomichi/pendulum/issues/61)). The importer
 follows the naming transition, uses the lead object's last move and turn,
 and projects the preceding wallet and story writes into `new_game`.
-The intro itself is skipped. Positions resolve to 8-pixel cells.
+The intro itself is skipped. The observed handoff puts the player's
+feet in the lower-right 8-pixel cell of the last move's metatile.
+Ordinary imported move targets still use the upper-left cell.
 
 For a state comparison, sample after entry setup settles. Walk through
 the first exit, continue down to the actor's row and confirm the prompts.
 Sample again when control returns. Compare those snapshots with
 `--states`. The two walks can take different numbers of ticks.
-The row handler preserves the flag change after the first prompt. Actor
-choreography and frame timing remain unverified.
+The cartridge polls the player's vertical position. The native event
+uses the first 8-pixel row reached on the recorded downward crossing.
+Spawning beyond the threshold or approaching from below can behave
+differently. The native event keeps the default name at the naming
+prompt and sets the story bit after the first dialogue. Actor choreography
+and frame timing remain unverified.
 
-Indoor collision is a static approximation. The import marks a metatile
-solid only when all applicable regions block every player elevation.
-Split terrain, changes in player elevation and live changes to the map
-can restrict movement further on the cartridge.
+The two traced rooms use a static terrain projection. A metatile is
+solid when no applicable region admits any player elevation. Split
+terrain, elevation changes and live map edits can cause differences.
+Other indoor locations retain their existing collision grids, even
+when they share raw map data with these rooms.
 
 Known differences still fail the comparison.
 Only the starting party has native vitals

@@ -1,10 +1,10 @@
 //! US v1 first-control entry. Operands come from the user's image. The offsets
 //! below are into decompressed event packets, including the object-count byte.
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use pendulum_schema::{MapDef, MapSpawn, PendulumExt};
+use pendulum_schema::{DialogueEntry, MapDef, MapSpawn, PendulumExt};
 
-use crate::events::{ExtractedEvents, collect_fn_starts, find_default_string_table};
+use crate::events::{ExtractedEvents, scan_string_table_in_slice};
 use crate::events_mem::{decode_memory_mutation_op, op_len, rom_set_flag_name, rom_test_flag_name};
 use crate::events_ops::decode_dir_byte;
 use crate::export::ImportError;
@@ -33,16 +33,29 @@ fn location_event(rom: &RomImage, record: usize) -> Result<Vec<u8>, ImportError>
     event(rom, EVENT_PTR_TABLE_OFFSET + index * 3)
 }
 
-pub(crate) fn extract(
-    rom: &RomImage,
-    maps: &mut [MapDef],
-    events: &mut ExtractedEvents,
-) -> Result<PendulumExt, ImportError> {
+pub(crate) fn route(rom: &RomImage) -> Result<Option<[usize; 2]>, ImportError> {
+    if !rom.info().is_known_us_v1 {
+        return Ok(None);
+    }
     let naming = event(rom, NAMING_EVENT_PTR)?;
     let Some([0xdc..=0xe2, lo, hi, _, _]) = naming.get(WARP..WARP + 5) else {
         return Err(ImportError::Opening("destination"));
     };
     let location = usize::from(u16::from_le_bytes([*lo, *hi]) & 0x1ff);
+    let Some([exit]) = crate::maps::read_location_exit_records(rom, location)? else {
+        return Err(ImportError::Opening("exit"));
+    };
+    let target = usize::from(u16::from_le_bytes([exit[3], exit[4]]) & 0x1ff);
+    Ok(Some([location, target]))
+}
+
+pub(crate) fn extract(
+    rom: &RomImage,
+    [location, index]: [usize; 2],
+    maps: &mut [MapDef],
+    events: &mut ExtractedEvents,
+    dialogue: &BTreeMap<String, BTreeMap<String, DialogueEntry>>,
+) -> Result<PendulumExt, ImportError> {
     let id = format!("loc_{location:03}");
     let map = maps
         .iter_mut()
@@ -64,12 +77,10 @@ pub(crate) fn extract(
         body.join("\n")
     ));
     map.spawns.push(spawn);
-    let destination = map
-        .exits
-        .first()
-        .ok_or(ImportError::Opening("exit"))?
-        .target_map
-        .clone();
+    let destination = format!("loc_{index:03}");
+    if !map.exits.iter().any(|e| e.target_map == destination) {
+        return Err(ImportError::Opening("exit target"));
+    }
     let next = maps
         .iter()
         .find(|m| m.id == destination)
@@ -79,24 +90,24 @@ pub(crate) fn extract(
         .iter_mut()
         .find(|s| Some(&s.id) == next.script.as_ref())
         .ok_or(ImportError::Opening("next map script"))?;
-    let index = destination
-        .strip_prefix("loc_")
-        .and_then(|s| s.parse::<usize>().ok())
-        .ok_or(ImportError::Opening("next location"))?;
     let record = LOCATION_TABLE_OFFSET + LOCATION_STRIDE * index;
     let (_, oy) = location_metatile_origin(rom.slice(record, LOCATION_STRIDE)?);
     let packet = location_event(rom, record)?;
-    let objects = *packet
-        .first()
-        .ok_or(ImportError::Opening("next room event"))?;
-    let table = find_default_string_table(&packet, &collect_fn_starts(&packet, objects.into()))
+    // $C0:355D/3564/356B read the room's sole string-table binding.
+    let table = packet
+        .get(0x201..0x205)
+        .and_then(|binding| scan_string_table_in_slice(binding, 0, binding.len()))
         .ok_or(ImportError::Opening("next room dialogue"))?;
+    let entries = dialogue
+        .get(&format!("bank_{table:06x}"))
+        .ok_or(ImportError::Opening("missing dialogue table"))?;
     script.source.push_str(&row_event(
         &packet,
         table,
         oy,
         &next.id,
         next.height,
+        |key| entries.contains_key(key),
         &mut events.referenced_flags,
     )?);
     Ok(PendulumExt {
@@ -106,15 +117,18 @@ pub(crate) fn extract(
 }
 
 // After the actor's slot-zero return, the loop at +$59D samples the lead
-// object's Y metatile with $22 until the player reaches the boundary. The
-// interpreter dispatches +$5A8 on that crossing and writes the guarded bit
-// at $C0:6BA0 after the first prompt.
+// object's Y metatile with $22. On this path $C0:6300 reads comparison
+// mode 3. Below the threshold the body resamples Y and jumps back. At
+// equality $C0:6351 reads the skip to +$5A8. Moving down, the first 8px
+// cell of that 16px row is 2 * (threshold - crop origin). This observed
+// loop does not use the generic decoder's interpretation of mode 3.
 fn row_event(
     packet: &[u8],
     table: u32,
     oy: usize,
     map_id: &str,
     height: u16,
+    valid_dialogue: impl Fn(&str) -> bool,
     flags: &mut BTreeSet<String>,
 ) -> Result<String, ImportError> {
     let Some([0x16, lo, mask, op, _, ..]) = packet.get(0x58e..) else {
@@ -129,7 +143,7 @@ fn row_event(
             0xbb,
             first,
             0xc8,
-            _,
+            0xc0..=0xc6,
             0x65,
             bank,
             offset,
@@ -142,7 +156,16 @@ fn row_event(
     else {
         return Err(ImportError::Opening("actor interaction"));
     };
+    // This $C8 selects a name prompt, not a shop. $C0:376B dispatches
+    // through $0125 and $C2:E38D writes the name before $C0:6BA0 sets
+    // the flag. Keep the imported default name on the first-control route.
     let flag = rom_set_flag_name(*bank, *offset);
+    if ![first, second, third]
+        .iter()
+        .all(|index| valid_dialogue(&format!("dlg.{table:06x}.{index:03}")))
+    {
+        return Err(ImportError::Opening("missing dialogue entry"));
+    }
     if local != y
         || *op & 0x7f != 6
         || !mask.is_power_of_two()
@@ -206,7 +229,7 @@ fn initial_state(
     room: &[u8],
     flags: &mut BTreeSet<String>,
 ) -> Result<Vec<String>, ImportError> {
-    // $C2:8051 stores the default new-game menu selection at $7F:0061.
+    // $C2:804D stores the default new-game menu selection at $7F:0061.
     let [0xa9, selection, 0x8f, lo, hi, 0x7f] = rom.slice(0x02_804b, 6)? else {
         return Err(ImportError::Opening("menu selection"));
     };
@@ -260,17 +283,32 @@ mod tests {
         let mut packet = vec![0; 0x5b7];
         packet[0x58e..0x593].copy_from_slice(&[0x16, 29, 8, 6, 6]);
         packet[0x59d..0x5a8].copy_from_slice(&[0x12, 12, 7, 3, 7, 0x22, 0, 11, 12, 0x11, 10]);
-        packet[0x5ac..].copy_from_slice(&[0xbb, 5, 0xc8, 1, 0x65, 3, 29, 0xbb, 6, 0xbb, 7]);
+        packet[0x5ac..].copy_from_slice(&[0xbb, 5, 0xc8, 0xc4, 0x65, 3, 29, 0xbb, 6, 0xbb, 7]);
         let mut flags = BTreeSet::new();
-        let source = row_event(&packet, 0xc12345, 5, "hall", 12, &mut flags).unwrap();
+        let source = row_event(&packet, 0xc12345, 5, "hall", 12, |_| true, &mut flags).unwrap();
         assert!(source.contains(r#"enter_row("hall", 4)"#));
         assert!(flags.contains("rom_7f001d_b3"));
         let first = source.find("dlg.c12345.005").unwrap();
         let write = source.find("set_flag").unwrap();
         assert!(first < write && write < source.find("dlg.c12345.006").unwrap());
-        assert!(row_event(&packet, 0xc12345, 5, "hall", 4, &mut flags).is_err());
+        assert!(row_event(&packet, 0xc12345, 5, "hall", 4, |_| true, &mut flags).is_err());
+        assert!(
+            row_event(
+                &packet,
+                0xc12345,
+                5,
+                "hall",
+                12,
+                |k| !k.ends_with(".006"),
+                &mut flags
+            )
+            .is_err()
+        );
+        packet[0x5af] = 2;
+        assert!(row_event(&packet, 0xc12345, 5, "hall", 12, |_| true, &mut flags).is_err());
+        packet[0x5af] = 0xc4;
         packet[0x590] = 4;
-        assert!(row_event(&packet, 0xc12345, 5, "hall", 12, &mut flags).is_err());
+        assert!(row_event(&packet, 0xc12345, 5, "hall", 12, |_| true, &mut flags).is_err());
     }
 
     #[test]

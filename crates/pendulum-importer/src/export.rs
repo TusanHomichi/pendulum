@@ -18,7 +18,7 @@ use crate::graphics::{
     GraphicsError, extract_location_palettes, extract_sprite_palettes, write_indexed_png,
 };
 use crate::lzss::LzssError;
-use crate::maps::extract_maps;
+use crate::maps::extract_maps_for_route;
 use crate::rom::{RomError, RomImage};
 use crate::sprites::extract_sprites_with_packets;
 use crate::tables::{
@@ -151,7 +151,8 @@ pub fn export_base_pack(
         .keys()
         .filter_map(|id| id.strip_prefix("enemy_")?.parse::<usize>().ok())
         .collect();
-    let mut maps = extract_maps(rom, &l12_assemblies, &l3_assemblies)?;
+    let route = crate::opening::route(rom)?;
+    let mut maps = extract_maps_for_route(rom, &l12_assemblies, &l3_assemblies, route)?;
     let overworld = extract_overworld_and_eras(rom, &mut maps)?;
     maps.extend(overworld.maps);
 
@@ -167,8 +168,8 @@ pub fn export_base_pack(
     };
     let mut events =
         extract_location_events_with_context(rom, &mut maps, &dialogue_tables, &event_ctx)?;
-    let entry = if rom.info().is_known_us_v1 {
-        crate::opening::extract(rom, &mut maps, &mut events)?
+    let entry = if let Some(route) = route {
+        crate::opening::extract(rom, route, &mut maps, &mut events, &dialogue_tables)?
     } else {
         // Unverified and synthetic images have no known new-game event layout.
         let entry_map = maps

@@ -457,7 +457,7 @@ pub(crate) fn collect_fn_starts(ev: &[u8], n_objs: usize) -> Vec<usize> {
     set.into_iter().collect()
 }
 
-pub(crate) fn find_default_string_table(ev: &[u8], fn_starts: &[usize]) -> Option<u32> {
+fn find_default_string_table(ev: &[u8], fn_starts: &[usize]) -> Option<u32> {
     if fn_starts.is_empty() {
         return None;
     }
@@ -476,7 +476,7 @@ pub(crate) fn find_default_string_table(ev: &[u8], fn_starts: &[usize]) -> Optio
     None
 }
 
-fn scan_string_table_in_slice(ev: &[u8], start: usize, end: usize) -> Option<u32> {
+pub(crate) fn scan_string_table_in_slice(ev: &[u8], start: usize, end: usize) -> Option<u32> {
     let mut pos = start;
     while pos < end {
         let op = ev[pos];
