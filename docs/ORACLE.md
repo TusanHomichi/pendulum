@@ -192,6 +192,14 @@ records from the pack without recruiting anyone. Slots and hot reload
 omit unchanged, unequipped future recruits so a pack can remove or edit
 them. Use full snapshots for comparisons, since a slot may omit them.
 
+Reimport to pick up the scroll origin for location opcode `$E7`. The
+handler at `$C0:3E30` doubles the operands into eight-pixel units. The pan
+at `$C0:91AC` finishes when the top-left scroll reaches that target.
+Compare the camera when `$C0:0617` collects the first encounter's actors.
+By the active battle sample the game has cleared the scroll words.
+The importer still uses a fixed 30-tick pan. Its speed and behaviour at
+map edges remain unverified.
+
 Known differences still fail the comparison.
 The entry diagnostic misses menu inputs and the battle, so later
 experience and money differences require event alignment

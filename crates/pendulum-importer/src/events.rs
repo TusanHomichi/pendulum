@@ -643,7 +643,7 @@ mod tests {
         // Build 4-object event buffer:
         // obj_00: map init (B8 0xF80000, EA 0x1E, 00)
         // obj_01: PC loader (57, 00) -> skipped as actor spawn
-        // obj_02: NPC 3 at metatile (14, 9) -> tile (8, 8); activate has if-else + set_flag + give_item + move + camera_pan + wait + play_sfx + add_party + warp
+        // obj_02: NPC 3 at metatile (14, 9) -> tile (8, 8); activate has if-else + set_flag + give_item + move + camera_scroll + wait + play_sfx + add_party + warp
         // obj_03: non-sprite trigger at fixed8 (0x0C80, 0x0780) -> tile (5, 5); touch plays sfx and sets flag
         let n_objs = 4u8;
         let code_base = 1 + usize::from(n_objs) * OBJ_SLOT_TABLE_BYTES;
@@ -671,7 +671,7 @@ mod tests {
         ev.extend_from_slice(&[0x82, 0x03, 0x8B, 14, 9, 0x00]);
 
         // obj_02 activate:
-        // if flag("rom_7f0140_b1") { say(dlg.f80000.001) } else { say(dlg.f80000.000); set_flag; give_item; face; move_actor; camera_pan; wait; play_sfx; add_party; warp }
+        // if flag("rom_7f0140_b1") { say(dlg.f80000.001) } else { say(dlg.f80000.000); set_flag; give_item; face; move_actor; camera_scroll; wait; play_sfx; add_party; warp }
         let o2_act = ev.len();
         // then: BB 01 (2B) + 10 else_len (2B) = 4B; 0x16 target = 4 + 1 (rel byte) + 4 = 5 (rel = 0x05)
         let then_bytes: [u8; 2] = [0xBB, 0x01];
@@ -681,7 +681,7 @@ mod tests {
             0xCA, 0x02, // give_item("item_002", 1)
             0x1B, // face_actor("obj_02", "left")
             0x96, 15, 10, // move_actor("obj_02", 10, 10)
-            0xE7, 16, 11, // camera_pan(12, 12, 30)
+            0xE7, 16, 11, // camera_scroll(12, 12, 30)
             0xAD, 12, // wait(12)
             0xE8, 0x05, // play_sfx("sfx_05")
             0xD0, 0x01, // add_party("pc_1")
@@ -767,6 +767,13 @@ mod tests {
         assert!(!maps[0].actors[1].solid);
 
         assert_eq!(extracted.scripts.len(), 1);
+        // This map is cropped at metatile (10, 5). E7's target (16, 11)
+        // becomes a scroll origin of (12, 12) in local eight-pixel tiles.
+        assert!(
+            extracted.scripts[0]
+                .source
+                .contains("camera_scroll(12, 12, 30)")
+        );
         let program =
             ScriptProgram::parse(&extracted.scripts[0].source).expect("decompiled script parses");
         assert!(
@@ -1282,10 +1289,10 @@ mod tests {
         ev.extend_from_slice(&[
             0x92, 5, 2, // move_actor to out-of-bounds tile (10, 4) -> skip
             0x97, 2, 5, // move_player to out-of-bounds tile (4, 10) -> skip
-            0xE7, 6, 6, // camera_pan to out-of-bounds tile (12, 12) -> skip
+            0xE7, 6, 6, // camera_scroll to out-of-bounds tile (12, 12) -> skip
             0x92, 3, 2, // move_actor("obj_01", 6, 4) -> keep
             0x97, 2, 3, // move_player(4, 6) -> keep
-            0xE7, 1, 2, // camera_pan(2, 4, 30) -> keep
+            0xE7, 1, 2, // camera_scroll(2, 4, 30) -> keep
             0x00,
         ]);
 
@@ -1335,7 +1342,7 @@ mod tests {
         let src = &extracted.scripts[0].source;
         assert!(src.contains("move_actor(\"obj_01\", 6, 4)"), "{src}");
         assert!(src.contains("move_player(4, 6)"), "{src}");
-        assert!(src.contains("camera_pan(2, 4, 30)"), "{src}");
+        assert!(src.contains("camera_scroll(2, 4, 30)"), "{src}");
         assert!(!src.contains("(10,"), "{src}");
         assert!(!src.contains("10, 4"), "{src}");
         assert!(!src.contains("4, 10"), "{src}");

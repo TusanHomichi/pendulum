@@ -521,8 +521,10 @@ pub(super) fn decompile_slice_with_stop(
                 out.push(format!("{indent}camera_reset(30)"));
             }
             0xE7 if ln >= 3 => {
+                // $C0:3E30 doubles the operands into eight-pixel scroll units.
+                // $C0:91AC waits for the top-left scroll to reach that origin.
                 if let Some((tx, ty)) = ctx.bounds.metatile_to_tile(ev[pos + 1], ev[pos + 2]) {
-                    out.push(format!("{indent}camera_pan({tx}, {ty}, 30)"));
+                    out.push(format!("{indent}camera_scroll({tx}, {ty}, 30)"));
                 }
             }
             0xAD | 0xB5 | 0xB6 if ln >= 2 => {

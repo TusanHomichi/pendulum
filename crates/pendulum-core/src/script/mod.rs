@@ -202,6 +202,12 @@ pub enum ScriptOp {
         tile_y: u16,
         ticks: u16,
     },
+    /// Position the top-left of the logical frame at a tile boundary.
+    CameraScroll {
+        tile_x: u16,
+        tile_y: u16,
+        ticks: u16,
+    },
     CameraReset {
         ticks: u16,
     },
