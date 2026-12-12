@@ -38,7 +38,6 @@ use pendulum_core::{
     import_tmj_dir_to_maps, import_tmj_file_to_map, scaffold_pack, validate_packs,
 };
 use pendulum_importer::{ExportOptions, RomImage, export_base_pack};
-use settings_store::SettingsState;
 use world::{SimResource, TurboState};
 
 #[derive(Debug, Parser)]
@@ -413,10 +412,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         sandbox_dir: paths.sandbox_dir.clone(),
         extra: cli.packs.clone(),
     };
-    let mut settings = SettingsState::open(
-        &paths.settings,
-        &mod_manager::migration_context(&dirs.scan()),
-    );
+    let mut settings = dirs.open_settings(&paths.settings);
     let dirs = dirs.with_settings_extra(&settings);
     let mut boot = mod_manager::boot_with_settings_or_fallback(&cli.packs, &dirs, &mut settings)?;
     boot.sim

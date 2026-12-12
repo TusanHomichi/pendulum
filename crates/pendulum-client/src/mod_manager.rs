@@ -45,6 +45,16 @@ impl PackDirs {
         PackSet::scan(&self.packs_dir, &extra)
     }
 
+    /// Opens the player's settings at `path` against a scan of these places
+    /// (startup's only way in). A version 1 file names its packs by id or
+    /// folder, so its upgrade needs every pack; when the scan could not read
+    /// a place (see [`PackSet::incomplete`]) the upgrade holds for this
+    /// session only and saving stays locked until a launch reads them all.
+    pub fn open_settings(&self, path: &Path) -> SettingsState {
+        let set = self.scan();
+        SettingsState::open(path, &migration_context(&set), set.incomplete())
+    }
+
     /// Adds `settings`' extra folders.
     pub fn with_settings_extra(mut self, settings: &SettingsState) -> Self {
         for dir in &settings.settings.extra_pack_dirs {
@@ -67,7 +77,7 @@ impl PackDirs {
 }
 
 /// The packs a settings upgrade may name.
-pub fn migration_context(set: &PackSet) -> MigrationContext {
+fn migration_context(set: &PackSet) -> MigrationContext {
     MigrationContext {
         packs: set
             .found()
@@ -584,6 +594,7 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     use kit_pack::manifest::MANIFEST_FILE;
+    use kit_settings::SaveOutcome;
     use pendulum_schema::{MapDef, MapKind, MapSpawn, ModFile, PendulumExt};
 
     use super::*;
@@ -717,8 +728,9 @@ mod tests {
             dir
         }
 
+        /// Opens the settings as `main` does.
         fn settings(&self) -> SettingsState {
-            SettingsState::open(&self.settings_path, &migration_context(&self.dirs.scan()))
+            self.dirs.open_settings(&self.settings_path)
         }
 
         /// Boots as `main` does, returning the game and its manager.
@@ -780,6 +792,32 @@ mod tests {
             .iter()
             .position(|row| row.id.as_str() == id)
             .unwrap_or_else(|| panic!("row {id}"));
+    }
+
+    /// Undoes a change to the game folder when dropped.
+    #[cfg(unix)]
+    struct Undo(Option<Box<dyn FnOnce()>>);
+
+    #[cfg(unix)]
+    impl Drop for Undo {
+        fn drop(&mut self) {
+            if let Some(undo) = self.0.take() {
+                undo();
+            }
+        }
+    }
+
+    /// Sets `path`'s mode to 0o000 until the guard drops.
+    #[cfg(unix)]
+    fn chmod_000(path: &Path) -> Undo {
+        use std::os::unix::fs::PermissionsExt;
+
+        let mode = fs::metadata(path).unwrap().permissions().mode();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o000)).unwrap();
+        let path = path.to_path_buf();
+        Undo(Some(Box::new(move || {
+            let _ = fs::set_permissions(&path, fs::Permissions::from_mode(mode));
+        })))
     }
 
     fn ids(stack: &ContentStack) -> Vec<String> {
@@ -1098,18 +1136,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn unreadable_packs_dir_keeps_saved_entries_across_saves_and_rescan() {
-        use std::os::unix::fs::PermissionsExt;
-
-        struct ChmodGuard {
-            path: PathBuf,
-            mode: u32,
-        }
-        impl Drop for ChmodGuard {
-            fn drop(&mut self) {
-                let _ = fs::set_permissions(&self.path, fs::Permissions::from_mode(self.mode));
-            }
-        }
-
         let game = Game::new("unreadable-packs");
         game.pack("addon_a", PackKind::Overlay, &["base_sim"]);
         game.pack("addon_b", PackKind::Overlay, &["base_sim"]);
@@ -1136,15 +1162,7 @@ mod tests {
         assert_eq!(ids(&boot_ok.stack), vec!["base_sim", "addon_a"]);
 
         // Make `packs/` unreadable (0o000).
-        let orig_mode = fs::metadata(&game.dirs.packs_dir)
-            .unwrap()
-            .permissions()
-            .mode();
-        let guard = ChmodGuard {
-            path: game.dirs.packs_dir.clone(),
-            mode: orig_mode,
-        };
-        fs::set_permissions(&game.dirs.packs_dir, fs::Permissions::from_mode(0o000)).unwrap();
+        let guard = chmod_000(&game.dirs.packs_dir);
         if fs::read_dir(&game.dirs.packs_dir).is_ok() {
             // Privileged user (e.g. uid 0) ignores mode 000.
             return;
@@ -1200,18 +1218,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn unreadable_mod_manifest_keeps_disabled_overlay_entry() {
-        use std::os::unix::fs::PermissionsExt;
-
-        struct ChmodGuard {
-            path: PathBuf,
-            mode: u32,
-        }
-        impl Drop for ChmodGuard {
-            fn drop(&mut self) {
-                let _ = fs::set_permissions(&self.path, fs::Permissions::from_mode(self.mode));
-            }
-        }
-
         let game = Game::new("unreadable-manifest");
         game.pack("addon_a", PackKind::Overlay, &["base_sim"]);
         let addon_b_dir = game.pack("addon_b", PackKind::Overlay, &["base_sim"]);
@@ -1239,15 +1245,7 @@ mod tests {
         assert!(boot_ok.notice.is_none(), "{:?}", boot_ok.notice);
 
         // Make the disabled overlay's `mod.json` unreadable (0o000).
-        let orig_mode = fs::metadata(&addon_b_manifest)
-            .unwrap()
-            .permissions()
-            .mode();
-        let guard = ChmodGuard {
-            path: addon_b_manifest.clone(),
-            mode: orig_mode,
-        };
-        fs::set_permissions(&addon_b_manifest, fs::Permissions::from_mode(0o000)).unwrap();
+        let guard = chmod_000(&addon_b_manifest);
         if fs::read(&addon_b_manifest).is_ok() {
             return;
         }
@@ -1298,5 +1296,221 @@ mod tests {
         assert_eq!(ids(&boot_restored.stack), vec!["base_sim", "addon_a"]);
         assert_eq!(restored.mods.entries, saved_entries);
         assert!(boot_restored.notice.is_none(), "{:?}", boot_restored.notice);
+    }
+
+    /// A version 1 file listing `base_sim` as root and `addon_a`, so the
+    /// installed `addon_b` is disabled by omission.
+    #[cfg(unix)]
+    const V1_SETTINGS: &str =
+        r#"{"version": 1, "audio": {"master_volume": 30}, "pack_order": ["base_sim", "addon_a"]}"#;
+
+    /// A game holding [`V1_SETTINGS`] and both overlays (which patch the
+    /// same field, so enabling `addon_b` beside `addon_a` fails the mount),
+    /// with its base in `vault/` so a test can lock the folder above it.
+    #[cfg(unix)]
+    fn legacy_game(tag: &str) -> Game {
+        let mut game = Game::new(tag);
+        let base_dir = game.root.join("vault/base");
+        fs::create_dir_all(game.root.join("vault")).unwrap();
+        fs::rename(&game.dirs.base_dir, &base_dir).unwrap();
+        game.dirs.base_dir = base_dir;
+        game.pack("addon_a", PackKind::Overlay, &["base_sim"]);
+        game.pack("addon_b", PackKind::Overlay, &["base_sim"]);
+        fs::write(&game.settings_path, V1_SETTINGS).unwrap();
+        game
+    }
+
+    /// The `settings*` files in the game folder.
+    #[cfg(unix)]
+    fn settings_files(game: &Game) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(&game.root)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with("settings"))
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// Starts `game` as `main` does, changes an option unrelated to packs
+    /// and saves: the mounted packs, the saved mod list, the file's bytes
+    /// and the settings files left beside it.
+    #[cfg(unix)]
+    fn start_edit_and_save(game: &Game) -> (Vec<String>, Vec<ModEntry>, String, Vec<String>) {
+        let mut settings = game.settings();
+        let (boot, _, _, _) = game.boot(&[], &mut settings);
+        settings.settings.audio.master_volume = 55;
+        settings.dirty = true;
+        assert_eq!(save_problem(&settings.save_if_dirty()), None);
+        (
+            ids(&boot.stack),
+            game.settings().mods.entries,
+            fs::read_to_string(&game.settings_path).unwrap(),
+            settings_files(game),
+        )
+    }
+
+    /// One way a startup scan misses a pack: what to lock, the place the
+    /// scan reports, and what the session still mounts.
+    #[cfg(unix)]
+    struct Unreadable {
+        name: &'static str,
+        /// Locks the place; `None` when this user reads it anyway (uid 0).
+        lock: fn(&Game) -> Option<Undo>,
+        reported: fn(&Game) -> PathBuf,
+        mounts: Option<&'static [&'static str]>,
+    }
+
+    #[cfg(unix)]
+    fn unless_readable(undo: Undo, probe: &Path) -> Option<Undo> {
+        fs::metadata(probe).is_err().then_some(undo)
+    }
+
+    /// A version 1 file upgraded while a scan misses a pack keeps its bytes
+    /// through an unrelated settings change, and once every place reads
+    /// again it upgrades to exactly what an upgrade with every pack writes:
+    /// `addon_b` stays listed and disabled instead of coming back as a new
+    /// pack, enabled.
+    #[cfg(unix)]
+    #[test]
+    fn a_version_1_file_waits_for_a_complete_pack_scan() {
+        let cases = [
+            Unreadable {
+                name: "a 000 pack folder",
+                lock: |game| {
+                    let dir = game.dirs.packs_dir.join("addon_b");
+                    unless_readable(chmod_000(&dir), &dir.join(MANIFEST_FILE))
+                },
+                reported: |game| game.dirs.packs_dir.join("addon_b"),
+                mounts: Some(&["base_sim", "addon_a"]),
+            },
+            Unreadable {
+                name: "a 000 mod.json",
+                lock: |game| {
+                    let manifest = game.dirs.packs_dir.join("addon_b").join(MANIFEST_FILE);
+                    let undo = chmod_000(&manifest);
+                    fs::read(&manifest).is_err().then_some(undo)
+                },
+                reported: |game| game.dirs.packs_dir.join("addon_b"),
+                mounts: Some(&["base_sim", "addon_a"]),
+            },
+            Unreadable {
+                // Its id is unknown, so the scan cannot be complete.
+                name: "a pack symlink whose target is gone",
+                lock: |game| {
+                    let link = game.dirs.packs_dir.join("addon_b");
+                    let shelf = game.root.join("shelf");
+                    fs::create_dir_all(&shelf).unwrap();
+                    fs::rename(&link, shelf.join("addon_b")).unwrap();
+                    std::os::unix::fs::symlink(shelf.join("addon_b"), &link).unwrap();
+                    fs::rename(shelf.join("addon_b"), shelf.join("away")).unwrap();
+                    Some(Undo(Some(Box::new(move || {
+                        let _ = fs::rename(shelf.join("away"), shelf.join("addon_b"));
+                    }))))
+                },
+                reported: |game| game.dirs.packs_dir.join("addon_b"),
+                mounts: Some(&["base_sim", "addon_a"]),
+            },
+            Unreadable {
+                name: "a root behind a 000 folder",
+                lock: |game| {
+                    let vault = game.root.join("vault");
+                    unless_readable(chmod_000(&vault), &game.dirs.base_dir)
+                },
+                reported: |game| game.dirs.base_dir.clone(),
+                mounts: None,
+            },
+        ];
+
+        let direct = legacy_game("legacy-direct");
+        let expected = start_edit_and_save(&direct);
+        assert_eq!(expected.0, ["base_sim", "addon_a"]);
+        let disabled = expected.1.iter().map(|e| (e.id.as_str(), e.enabled));
+        assert_eq!(
+            disabled.collect::<Vec<_>>(),
+            [("addon_a", true), ("addon_b", false)]
+        );
+        assert_eq!(expected.3, ["settings.json", "settings.json.v1.bak"]);
+
+        let mut ran = 0;
+        for case in &cases {
+            let game = legacy_game("legacy-incomplete");
+            let Some(undo) = (case.lock)(&game) else {
+                continue;
+            };
+            ran += 1;
+            let name = case.name;
+            let mut settings = game.settings();
+            let notice = settings.persistence_notice().unwrap_or_default();
+            let reported = format!("could not read {}", (case.reported)(&game).display());
+            assert!(notice.contains(&reported), "{name}: {notice}");
+            let (boot, _, _, _) = game.boot(&[], &mut settings);
+            if let Some(mounts) = case.mounts {
+                assert_eq!(ids(&boot.stack), mounts, "{name}");
+            }
+            settings.settings.audio.master_volume = 55;
+            settings.dirty = true;
+            let outcome = settings.save_if_dirty();
+            assert!(
+                matches!(outcome, SaveOutcome::Locked(_)),
+                "{name}: {outcome:?}"
+            );
+            assert!(settings.dirty, "{name}: the change stays pending");
+            assert_eq!(
+                fs::read_to_string(&game.settings_path).unwrap(),
+                V1_SETTINGS,
+                "{name}"
+            );
+            assert_eq!(settings_files(&game), ["settings.json"], "{name}");
+
+            drop(undo);
+            assert_eq!(start_edit_and_save(&game), expected, "{name}");
+        }
+        assert!(ran > 0, "at least the symlink case runs as any user");
+    }
+
+    /// A missing root or packs folder, a malformed `mod.json` and a
+    /// `mod.json` symlink leave nothing unread, so a version 1 file
+    /// upgrades and saves as usual.
+    #[cfg(unix)]
+    #[test]
+    fn a_version_1_file_upgrades_past_missing_roots_and_broken_packs() {
+        type Change = fn(&Game);
+        let cases: [(&str, Change); 4] = [
+            ("no base yet", |game| {
+                fs::remove_dir_all(&game.dirs.base_dir).unwrap()
+            }),
+            ("no packs folder", |game| {
+                fs::remove_dir_all(&game.dirs.packs_dir).unwrap()
+            }),
+            ("a malformed mod.json", |game| {
+                let dir = game.dirs.packs_dir.join("broken");
+                fs::create_dir_all(&dir).unwrap();
+                fs::write(dir.join(MANIFEST_FILE), "{broken json").unwrap();
+            }),
+            ("a dangling mod.json symlink", |game| {
+                let dir = game.dirs.packs_dir.join("linked");
+                fs::create_dir_all(&dir).unwrap();
+                std::os::unix::fs::symlink(game.root.join("gone.json"), dir.join(MANIFEST_FILE))
+                    .unwrap();
+            }),
+        ];
+        for (name, change) in cases {
+            let game = legacy_game("legacy-complete");
+            change(&game);
+            let mut settings = game.settings();
+            let notice = settings.load_notice().unwrap_or_default();
+            assert!(
+                notice.contains("upgraded from version 1") && !notice.contains("could not read"),
+                "{name}: {notice}"
+            );
+            settings.settings.audio.master_volume = 55;
+            settings.dirty = true;
+            assert_eq!(save_problem(&settings.save_if_dirty()), None, "{name}");
+            let saved: serde_json::Value =
+                serde_json::from_str(&fs::read_to_string(&game.settings_path).unwrap()).unwrap();
+            assert_eq!(saved["format_version"], 2, "{name}");
+            assert_eq!(saved["game"]["audio"]["master_volume"], 55, "{name}");
+        }
     }
 }
