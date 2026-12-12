@@ -53,12 +53,6 @@ pub struct PackSet {
     sources: SourceMap,
 }
 
-/// Skip absent roots. A dangling link is an installed path whose target
-/// discovery must report as unreadable, just like a link inside packs/.
-fn is_missing(path: &Path) -> bool {
-    matches!(std::fs::symlink_metadata(path), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
-}
-
 fn canonical(path: &Path) -> PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
@@ -112,8 +106,7 @@ impl PackSet {
     pub fn scan(packs_dir: &Path, extra: &[PathBuf]) -> Self {
         let places: Vec<ScanPath> = extra
             .iter()
-            .filter(|dir| !is_missing(dir))
-            .map(|dir| ScanPath::Pack(dir.clone()))
+            .filter_map(|dir| ScanPath::optional_pack(dir))
             .chain(std::iter::once(ScanPath::Folder(packs_dir.to_path_buf())))
             .collect();
         let mut sources = SourceMap::default();

@@ -1425,6 +1425,18 @@ mod tests {
                 mounts: None,
             },
             Unreadable {
+                name: "a dangling packs folder link",
+                lock: |game| Some(dangling_pack_link(game, &game.dirs.packs_dir)),
+                reported: |game| game.dirs.packs_dir.clone(),
+                mounts: Some(&["base_sim"]),
+            },
+            Unreadable {
+                name: "a named root behind a dangling parent link",
+                lock: |game| Some(dangling_pack_link(game, &game.root.join("vault"))),
+                reported: |game| game.dirs.base_dir.clone(),
+                mounts: None,
+            },
+            Unreadable {
                 name: "a root behind a 000 folder",
                 lock: |game| {
                     let vault = game.root.join("vault");
@@ -1455,8 +1467,14 @@ mod tests {
             let name = case.name;
             let mut settings = game.settings();
             let notice = settings.persistence_notice().unwrap_or_default();
-            let reported = format!("could not read {}", (case.reported)(&game).display());
-            assert!(notice.contains(&reported), "{name}: {notice}");
+            let scan = game.dirs.scan();
+            let reported = (case.reported)(&game).display().to_string();
+            assert!(
+                scan.invalid().iter().any(|pack| pack.source == reported),
+                "{name}: {reported}"
+            );
+            let reason = scan.incomplete().expect("unreadable pack");
+            assert!(notice.contains(&reason), "{name}: {notice}");
             let (boot, _, _, _) = game.boot(&[], &mut settings);
             if let Some(mounts) = case.mounts {
                 assert_eq!(ids(&boot.stack), mounts, "{name}");
@@ -1479,7 +1497,7 @@ mod tests {
             drop(undo);
             assert_eq!(start_edit_and_save(&game), expected, "{name}");
         }
-        assert!(ran >= 2, "both symlink cases run as any user");
+        assert!(ran >= 4, "all four symlink cases run as any user");
     }
 
     /// A missing root or packs folder, a malformed `mod.json` and a
