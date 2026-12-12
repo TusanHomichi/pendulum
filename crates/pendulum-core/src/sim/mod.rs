@@ -472,21 +472,18 @@ impl WorldSim {
         let bumped_actor = self.apply_movement(input.move_x, input.move_y);
 
         if self.prev_player_y_subpx != self.player_y_subpx {
-            let map = self.current_map();
-            let scale = i32::from(map.tile_size) * SUBPIXELS_PER_PIXEL;
+            let scale = i32::from(self.current_map().tile_size) * SUBPIXELS_PER_PIXEL;
             let row = self.player_y_subpx / scale;
             if row != self.prev_player_y_subpx / scale
-                && let Some(program) = map.script.as_ref().and_then(|id| self.db.scripts.get(id))
-                && let Some(ops) =
-                    program.handler(&ScriptHandlerKind::EnterRow(row as u16), &map.id)
+                && let Some(script) = self.current_map().script.clone()
+                && self.enqueue_handler(
+                    Some(&script),
+                    ScriptHandlerKind::EnterRow(row as u16),
+                    &self.map_id.clone(),
+                )
+                && self.drain_script_queue()
             {
-                let ops = ops.to_vec();
-                let previous_map = self.map_id.clone();
-                self.pending_ops.extend(ops);
-                self.drain_script_queue();
-                if self.is_script_busy() || self.map_id != previous_map {
-                    return;
-                }
+                return;
             }
         }
 
