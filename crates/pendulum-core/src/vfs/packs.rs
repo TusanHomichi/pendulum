@@ -53,11 +53,10 @@ pub struct PackSet {
     sources: SourceMap,
 }
 
-/// Whether nothing is at `path`. Any other failure to look (a parent folder
-/// this user cannot search) reaches discovery, which reports the place as
-/// unreadable instead of it passing for a root that is not installed.
+/// Skip absent roots. A dangling link is an installed path whose target
+/// discovery must report as unreadable, just like a link inside packs/.
 fn is_missing(path: &Path) -> bool {
-    matches!(std::fs::metadata(path), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+    matches!(std::fs::symlink_metadata(path), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
 }
 
 fn canonical(path: &Path) -> PathBuf {

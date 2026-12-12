@@ -1366,6 +1366,18 @@ mod tests {
         fs::metadata(probe).is_err().then_some(undo)
     }
 
+    /// Move the pack out of reach, then restore it at the link target.
+    #[cfg(unix)]
+    fn dangling_pack_link(game: &Game, link: &Path) -> Undo {
+        let target = game.root.join("mounted-pack");
+        let away = game.root.join("away");
+        fs::rename(link, &away).unwrap();
+        std::os::unix::fs::symlink(&target, link).unwrap();
+        Undo(Some(Box::new(move || {
+            fs::rename(away, target).unwrap();
+        })))
+    }
+
     /// A version 1 file upgraded while a scan misses a pack keeps its bytes
     /// through an unrelated settings change, and once every place reads
     /// again it upgrades to exactly what an upgrade with every pack writes:
@@ -1398,18 +1410,19 @@ mod tests {
                 // Its id is unknown, so the scan cannot be complete.
                 name: "a pack symlink whose target is gone",
                 lock: |game| {
-                    let link = game.dirs.packs_dir.join("addon_b");
-                    let shelf = game.root.join("shelf");
-                    fs::create_dir_all(&shelf).unwrap();
-                    fs::rename(&link, shelf.join("addon_b")).unwrap();
-                    std::os::unix::fs::symlink(shelf.join("addon_b"), &link).unwrap();
-                    fs::rename(shelf.join("addon_b"), shelf.join("away")).unwrap();
-                    Some(Undo(Some(Box::new(move || {
-                        let _ = fs::rename(shelf.join("away"), shelf.join("addon_b"));
-                    }))))
+                    Some(dangling_pack_link(
+                        game,
+                        &game.dirs.packs_dir.join("addon_b"),
+                    ))
                 },
                 reported: |game| game.dirs.packs_dir.join("addon_b"),
                 mounts: Some(&["base_sim", "addon_a"]),
+            },
+            Unreadable {
+                name: "a named root symlink whose target is gone",
+                lock: |game| Some(dangling_pack_link(game, &game.dirs.base_dir)),
+                reported: |game| game.dirs.base_dir.clone(),
+                mounts: None,
             },
             Unreadable {
                 name: "a root behind a 000 folder",
@@ -1466,7 +1479,7 @@ mod tests {
             drop(undo);
             assert_eq!(start_edit_and_save(&game), expected, "{name}");
         }
-        assert!(ran > 0, "at least the symlink case runs as any user");
+        assert!(ran >= 2, "both symlink cases run as any user");
     }
 
     /// A missing root or packs folder, a malformed `mod.json` and a
