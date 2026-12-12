@@ -210,3 +210,32 @@ fn a_link_to_identical_bytes_is_not_a_recorded_file() {
     std::os::unix::fs::symlink("other", path).unwrap();
     assert!(f.verify().is_err());
 }
+
+#[test]
+fn published_schemas_match_the_capture_format() {
+    let schema = |kind: Schema| {
+        jsonschema::draft202012::new(&serde_json::to_value(kind.schema()).unwrap()).unwrap()
+    };
+    let input = schema(Schema::Tape);
+    let output = schema(Schema::Manifest);
+    let f = Fixture::new();
+    assert!(input.is_valid(&tape()));
+    assert!(output.is_valid(&f.manifest));
+    let mut invalid = tape();
+    invalid["runs"][0]["pad"] = json!(4096);
+    assert!(!input.is_valid(&invalid));
+    for (pointer, value) in [
+        ("/format", json!("png")),
+        ("/clock", json!("ticks")),
+        ("/jgenesis", json!("main")),
+        ("/checkpoints/0/width", json!(255)),
+        ("/checkpoints/0/frame", json!(0)),
+        ("/checkpoints/0/name", json!("../x")),
+        ("/checkpoints/0/pad", json!(4096)),
+        ("/checkpoints/0/files/0/sha256", json!("bad")),
+    ] {
+        let mut bad = f.manifest.clone();
+        *bad.pointer_mut(pointer).unwrap() = value;
+        assert!(!output.is_valid(&bad), "{pointer}");
+    }
+}

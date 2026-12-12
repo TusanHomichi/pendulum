@@ -144,15 +144,25 @@ struct Manifest {
     #[schemars(range(min = 1, max = 1))]
     version: u32,
     seed: u64,
+    #[schemars(extend("const" = CLOCK))]
     clock: String,
+    #[schemars(extend("const" = "RGB24"))]
     format: String,
+    #[schemars(range(min = 1))]
     frames: u64,
+    #[schemars(extend("const" = US_V1_SHA256))]
     rom_sha256: String,
+    #[schemars(regex(pattern = r"^[0-9a-f]{64}$"))]
     tape_sha256: String,
+    #[schemars(regex(pattern = r"^[0-9a-f]{64}$"))]
     lock_sha256: String,
+    #[schemars(regex(pattern = r"^[0-9a-f]{64}$"))]
     driver_sha256: String,
+    #[schemars(regex(pattern = r"^[0-9a-f]{64}$"))]
     source_sha256: String,
+    #[schemars(length(min = 1))]
     rustc: String,
+    #[schemars(regex(pattern = r"^[0-9a-f]{40}$"))]
     jgenesis: String,
     #[schemars(length(min = 1))]
     checkpoints: Vec<Sample>,
@@ -161,10 +171,15 @@ struct Manifest {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Sample {
+    #[schemars(range(min = 1))]
     frame: u64,
+    #[schemars(regex(pattern = r"^[a-zA-Z0-9_-]{1,64}$"))]
     name: String,
+    #[schemars(range(max = 4095))]
     pad: u16,
+    #[schemars(extend("enum" = [256, 512]))]
     width: usize,
+    #[schemars(extend("enum" = [224, 239, 448, 478]))]
     height: usize,
     /// WRAM, live SRAM, then the full frame in row-major RGB24.
     files: [Artifact; 3],
@@ -175,6 +190,7 @@ struct Sample {
 struct Artifact {
     path: String,
     size: usize,
+    #[schemars(regex(pattern = r"^[0-9a-f]{64}$"))]
     sha256: String,
 }
 

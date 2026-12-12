@@ -4739,6 +4739,7 @@ name = "pendulum-oracle"
 version = "0.2.0"
 dependencies = [
  "clap",
+ "jsonschema",
  "pendulum-audio",
  "pendulum-core",
  "pendulum-importer",

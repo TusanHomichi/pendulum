@@ -135,12 +135,12 @@ fn run(cli: Cli) -> Result<bool, Box<dyn std::error::Error>> {
     match cli.command {
         Command::Record { driver, tape, out } => {
             let count = pendulum_oracle::capture::record(&driver, &tape, &out)?;
-            println!("Recorded and verified {count} checkpoints.");
+            println!("Checkpoints recorded and verified: {count}");
             Ok(true)
         }
         Command::VerifyRecording { tape, dir } => {
             let count = pendulum_oracle::capture::verify(&tape, &dir)?;
-            println!("Verified {count} checkpoints.");
+            println!("Checkpoints verified: {count}");
             Ok(true)
         }
         Command::CaptureSchema { kind } => {
