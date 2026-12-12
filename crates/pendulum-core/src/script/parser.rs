@@ -179,7 +179,14 @@ pub(crate) fn parse_spanned_with_diagnostics(
 
         let mut header_key = None;
         if let Some((kind_str, args)) = parse_call(&mut ctx, line, header) {
-            if args.len() != 1 {
+            if kind_str == "enter_row" {
+                if expect_argc(&mut ctx, line, kind_str, &args, 2).is_some()
+                    && let Some(target) = unquote(&mut ctx, line, args[0])
+                    && let Some(row) = parse_u16(&mut ctx, line, "row", args[1])
+                {
+                    header_key = Some((ScriptHandlerKind::EnterRow(row), target));
+                }
+            } else if args.len() != 1 {
                 ctx.push_error(
                     "script.syntax",
                     slice_span(line, header),
@@ -189,17 +196,20 @@ pub(crate) fn parse_spanned_with_diagnostics(
                 );
             } else if let Some(target) = unquote(&mut ctx, line, args[0]) {
                 let kind = match kind_str {
+                    "new_game" => ScriptHandlerKind::NewGame,
                     "init" => ScriptHandlerKind::Init,
                     "activate" => ScriptHandlerKind::Activate,
                     "touch" => ScriptHandlerKind::Touch,
                     other => ScriptHandlerKind::Custom(other.to_string()),
                 };
+                header_key = Some((kind, target));
+            }
+            if let Some((kind, target)) = &header_key {
                 handler_targets.push(SpannedHandlerTarget {
                     kind: kind.clone(),
                     target: target.clone(),
                     span: slice_span(line, args[0]),
                 });
-                header_key = Some((kind, target));
             }
         }
 

@@ -476,7 +476,7 @@ fn find_default_string_table(ev: &[u8], fn_starts: &[usize]) -> Option<u32> {
     None
 }
 
-fn scan_string_table_in_slice(ev: &[u8], start: usize, end: usize) -> Option<u32> {
+pub(crate) fn scan_string_table_in_slice(ev: &[u8], start: usize, end: usize) -> Option<u32> {
     let mut pos = start;
     while pos < end {
         let op = ev[pos];

@@ -43,6 +43,10 @@ pub struct RawMap {
 
 /// Decodes a decompressed SNES map payload into BG1/BG2/BG3 metatile grids and collision flags.
 pub fn decode_raw_map(bytes: &[u8]) -> Option<RawMap> {
+    decode_with_terrain(bytes).map(|(raw, _)| raw)
+}
+
+fn decode_with_terrain(bytes: &[u8]) -> Option<(RawMap, Vec<bool>)> {
     if bytes.len() < 6 {
         return None;
     }
@@ -74,6 +78,7 @@ pub fn decode_raw_map(bytes: &[u8]) -> Option<RawMap> {
     };
 
     let mut solid = Vec::with_capacity(l1_len);
+    let mut terrain = Vec::with_capacity(l1_len);
     let mut pos = layers_end;
     while pos + 3 <= bytes.len() && solid.len() < l1_len {
         let p0 = bytes[pos];
@@ -91,25 +96,49 @@ pub fn decode_raw_map(bytes: &[u8]) -> Option<RawMap> {
             (p0, 1)
         };
 
-        let is_solid = (p2 & 0x80) != 0 && p0_val != 0x00;
+        // Keep the existing pack convention outside the traced route. Other
+        // rooms need player elevation and live overlays before switching.
+        let is_solid = (p2 & 0x80) != 0 && p0_val != 0;
         let remaining = l1_len - solid.len();
         solid.extend(std::iter::repeat_n(is_solid, run.min(remaining)));
+        terrain.extend(std::iter::repeat_n(
+            solid_metatile(p0_val, p2),
+            run.min(remaining),
+        ));
     }
     solid.resize(l1_len, false);
 
-    Some(RawMap {
-        l1_w,
-        l1_h,
-        l2_w,
-        l2_h,
-        l3_w,
-        l3_h,
-        has_l3,
-        l1,
-        l2,
-        l3,
-        solid,
-    })
+    Some((
+        RawMap {
+            l1_w,
+            l1_h,
+            l2_w,
+            l2_h,
+            l3_w,
+            l3_h,
+            has_l3,
+            l1,
+            l2,
+            l3,
+            solid,
+        },
+        terrain,
+    ))
+}
+
+/// Static projection for the pack's single collision grid. $C0:9AE3 selects
+/// the first surface, the second, or a spatial split between them. The two
+/// elevation codes come from $C0:9B41 and $C0:9B62. At $C0:9C37, a flagged
+/// surface can admit a player even at zero elevation. Only block a whole
+/// tile if no player level can enter either applicable region.
+fn solid_metatile(shape: u8, terrain: u8) -> bool {
+    let first = terrain & 7;
+    let second = (terrain >> 3) & 7;
+    match shape >> 2 {
+        0 | 30 | 31 => first == 0,
+        1 => second == 0,
+        _ => first == 0 && second == 0,
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -227,10 +256,21 @@ pub fn extract_maps(
     l12_assemblies: &[Option<TileAssembly>],
     l3_assemblies: &[Option<TileAssembly>],
 ) -> Result<Vec<MapDef>, ImportError> {
-    let mut raw_maps: Vec<Option<RawMap>> = Vec::with_capacity(MAP_COUNT);
+    let route = crate::opening::route(rom)?;
+    extract_maps_for_route(rom, l12_assemblies, l3_assemblies, route)
+}
+
+pub(crate) fn extract_maps_for_route(
+    rom: &RomImage,
+    l12_assemblies: &[Option<TileAssembly>],
+    l3_assemblies: &[Option<TileAssembly>],
+    route: Option<[usize; 2]>,
+) -> Result<Vec<MapDef>, ImportError> {
+    let mut raw_maps = Vec::with_capacity(MAP_COUNT);
     for map_id in 0..MAP_COUNT {
         let ptr24 = rom.read_u24(MAP_PTRS_OFFSET + map_id * 3)?;
-        let decoded = decompress_snes_ptr(rom, ptr24)?.and_then(|bytes| decode_raw_map(&bytes));
+        let decoded =
+            decompress_snes_ptr(rom, ptr24)?.and_then(|bytes| decode_with_terrain(&bytes));
         raw_maps.push(decoded);
     }
 
@@ -247,7 +287,7 @@ pub fn extract_maps(
         let ts3 = rec[2];
         let pal = rec[3];
         let map_id = usize::from(u16::from_le_bytes([rec[4], rec[5]]));
-        let Some(Some(raw)) = raw_maps.get(map_id) else {
+        let Some(Some((raw, terrain))) = raw_maps.get(map_id) else {
             continue;
         };
 
@@ -303,8 +343,17 @@ pub fn extract_maps(
             });
         }
 
-        let collision = expand_collision(&raw.solid, raw.l1_w, x0, y0, meta_w, meta_h);
-        let default_spawn = find_default_spawn(&raw.solid, raw.l1_w, x0, y0, meta_w, meta_h);
+        // Several locations can share one raw map. Select by location.
+        let solid = if route.is_some_and(|ids| ids.contains(&loc_id)) {
+            if terrain.len() != raw.solid.len() {
+                return Err(ImportError::Opening("incomplete terrain"));
+            }
+            terrain
+        } else {
+            &raw.solid
+        };
+        let collision = expand_collision(solid, raw.l1_w, x0, y0, meta_w, meta_h);
+        let default_spawn = find_default_spawn(solid, raw.l1_w, x0, y0, meta_w, meta_h);
 
         let idx = maps.len();
         loc_meta.insert(
@@ -559,6 +608,34 @@ mod tests {
     use crate::tilesets::tests::wrap_lzss_literals;
 
     #[test]
+    fn terrain_uses_the_selected_elevation_independent_of_the_high_bit() {
+        let mut bytes = vec![0; 6 + 2 * 256];
+        for high in [0, 0x80] {
+            for shape in [0, 4, 8] {
+                for elevations in [0, 1, 1 << 3, 1 | (1 << 3)] {
+                    bytes.extend_from_slice(&[shape, 0, high | elevations]);
+                }
+            }
+        }
+        let (raw, terrain) = decode_with_terrain(&bytes).unwrap();
+        let expected = [
+            true, false, true, false, // first surface
+            true, true, false, false, // second surface
+            true, false, false, false, // split
+        ];
+        assert_eq!(terrain[..12], expected);
+        assert_eq!(terrain[12..24], expected);
+        assert_eq!(terrain.len(), 24);
+        assert_eq!(raw.solid.len(), 256);
+        assert!(!raw.solid[4]);
+        assert!(!solid_metatile(1, 0x81));
+        assert!(!solid_metatile(0, 4));
+        assert!(!solid_metatile(4, 32));
+        assert!(solid_metatile(30 << 2, 8));
+        assert!(solid_metatile(31 << 2, 8));
+    }
+
+    #[test]
     fn decodes_raw_map_rle_properties_including_256_run_and_padding() {
         let mut bytes = vec![0u8; 6 + 256 + 256];
         bytes[0] = 0x00; // L1=16x16, L2=16x16
@@ -592,6 +669,7 @@ mod tests {
         raw_map[1] = 0x80; // has_l3
         raw_map[6 + 16 + 1] = 1;
         raw_map.extend_from_slice(&[0x04, 0x00, 0x81]); // tile (0,0) solid
+        raw_map.extend_from_slice(&[0x01, 0x00, 0x81]); // only open under the terrain projection
         raw_map.extend_from_slice(&[0x80, 0x00, 0x01, 0x00]); // rest walkable
         let lz_map = wrap_lzss_literals(&raw_map);
         bytes[0x2A_0000..0x2A_0000 + lz_map.len()].copy_from_slice(&lz_map);
@@ -632,6 +710,12 @@ mod tests {
         let l12 = vec![Some(asm)];
         let maps = extract_maps(&rom, &l12, &[]).expect("extract maps");
         assert_eq!(maps.len(), 2);
+        // Both locations use the same raw map. Only the first is on this
+        // synthetic route, so the second must keep its original grid.
+        let traced = extract_maps_for_route(&rom, &l12, &[], Some([0, 2])).unwrap();
+        assert!(maps[0].collision[2]);
+        assert!(!traced[0].collision[2]);
+        assert_eq!(traced[1], maps[1]);
 
         let m0 = &maps[0];
         assert_eq!(m0.id, "loc_000");

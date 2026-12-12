@@ -10,6 +10,12 @@ use super::types::{
 };
 use super::{WorldSim, initial_party};
 
+#[derive(Debug, Clone)]
+pub(super) struct OpeningStory {
+    pub(super) flags: BTreeMap<String, bool>,
+    pub(super) vars: BTreeMap<String, u16>,
+}
+
 /// Fixed 60Hz ticks spent scrolling each credits line before reaching completion.
 pub const CREDITS_TICKS_PER_LINE: u32 = 45;
 
@@ -208,10 +214,16 @@ impl WorldSim {
             None => (1, 1, Direction::Down),
         };
 
-        let mut flags = BTreeMap::new();
-        for (id, def) in &self.db.flags {
-            flags.insert(id.clone(), def.default_value);
-        }
+        let OpeningStory { flags, vars } =
+            self.opening_story.clone().unwrap_or_else(|| OpeningStory {
+                flags: self
+                    .db
+                    .flags
+                    .iter()
+                    .map(|(id, def)| (id.clone(), def.default_value))
+                    .collect(),
+                vars: BTreeMap::new(),
+            });
 
         let inventory = cleared
             .inventory
@@ -281,7 +293,7 @@ impl WorldSim {
             player_y_subpx: tile_center_subpx(tile_y, tile_px),
             facing,
             flags,
-            vars: BTreeMap::new(),
+            vars,
             inventory,
             party,
             roster,

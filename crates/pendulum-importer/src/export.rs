@@ -18,7 +18,7 @@ use crate::graphics::{
     GraphicsError, extract_location_palettes, extract_sprite_palettes, write_indexed_png,
 };
 use crate::lzss::LzssError;
-use crate::maps::extract_maps;
+use crate::maps::extract_maps_for_route;
 use crate::rom::{RomError, RomImage};
 use crate::sprites::extract_sprites_with_packets;
 use crate::tables::{
@@ -29,6 +29,8 @@ use crate::tilesets::{extract_font_8x8, extract_tile_assemblies, extract_tileset
 
 #[derive(Debug, Error)]
 pub enum ImportError {
+    #[error("could not decode the new-game {0}")]
+    Opening(&'static str),
     #[error(transparent)]
     Rom(#[from] RomError),
     #[error(transparent)]
@@ -149,7 +151,8 @@ pub fn export_base_pack(
         .keys()
         .filter_map(|id| id.strip_prefix("enemy_")?.parse::<usize>().ok())
         .collect();
-    let mut maps = extract_maps(rom, &l12_assemblies, &l3_assemblies)?;
+    let route = crate::opening::route(rom)?;
+    let mut maps = extract_maps_for_route(rom, &l12_assemblies, &l3_assemblies, route)?;
     let overworld = extract_overworld_and_eras(rom, &mut maps)?;
     maps.extend(overworld.maps);
 
@@ -163,8 +166,22 @@ pub fn export_base_pack(
         valid_enemies: Some(&valid_enemies),
         valid_characters: Some(&valid_characters),
     };
-    let events =
+    let mut events =
         extract_location_events_with_context(rom, &mut maps, &dialogue_tables, &event_ctx)?;
+    let entry = if let Some(route) = route {
+        crate::opening::extract(rom, route, &mut maps, &mut events, &dialogue_tables)?
+    } else {
+        // Unverified and synthetic images have no known new-game event layout.
+        let entry_map = maps
+            .iter()
+            .find(|m| m.id == "loc_001")
+            .or_else(|| maps.first())
+            .map(|m| m.id.clone());
+        PendulumExt {
+            entry_spawn: entry_map.as_ref().map(|_| "default".to_string()),
+            entry_map,
+        }
+    };
     let campaign = extract_campaign_tables(
         rom,
         &maps,
@@ -325,15 +342,7 @@ pub fn export_base_pack(
         )?;
     }
 
-    let entry_map = maps
-        .iter()
-        .find(|m| m.id == "loc_001")
-        .or_else(|| maps.first())
-        .map(|m| m.id.clone());
-    let manifest = base_pack_manifest(rom.info()).with_game(PendulumExt {
-        entry_spawn: entry_map.as_ref().map(|_| "default".to_string()),
-        entry_map,
-    });
+    let manifest = base_pack_manifest(rom.info()).with_game(entry);
 
     write_json(&manifest_tmp, &manifest)?;
     fs::rename(&manifest_tmp, &manifest_path).map_err(|source| ImportError::Io {

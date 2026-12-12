@@ -278,11 +278,28 @@ cargo run -p pendulum-client -- tmj import target/tmj --out packs/my_story/maps
 Scripts live in `scripts/<script_id>.script`, use `#` for line comments, and group event instructions inside actor/map handlers:
 
 ```text
+handler new_game("map_id") { ... }
+handler enter_row("map_id", 5) { ... }
 handler init("map_id") { ... }
 handler activate("actor_id") { ... }
 handler touch("actor_id") { ... }
 handler custom_slot("target_id") { ... }
 ```
+
+On a fresh simulation the entry map's `new_game` handler runs before
+`init`. Returning to the map runs only `init`. Restoring a save replaces
+the initial state with the saved one.
+
+For packs with a `new_game` handler, New Game+ starts with the flags and
+variables from fresh startup, captured before the first tick. Put starting
+story writes before any dialogue or wait. New Game+ keeps the cleared
+save's gold and does not award starting gold again. Packs without this
+handler still reset to their declared flag defaults and empty variables.
+
+`enter_row` runs when player movement enters the given zero-based tile row
+from either direction, before ordinary interactions and exits. Spawning,
+scripted movement and walking along a row do not trigger it. Guard one-time
+events with a saved flag.
 
 ### Control Flow & Conditions
 

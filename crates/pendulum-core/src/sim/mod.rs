@@ -61,6 +61,7 @@ pub struct WorldSim {
     pub(super) trail: VecDeque<(i32, i32, Direction)>,
     pub(super) flags: BTreeMap<String, bool>,
     pub(super) vars: BTreeMap<String, u16>,
+    opening_story: Option<endings::OpeningStory>,
     pub(super) inventory: BTreeMap<String, u16>,
     pub(super) gold: u32,
     pub(super) party_vitals: BTreeMap<String, PartyVitals>,
@@ -130,6 +131,7 @@ impl WorldSim {
             trail: VecDeque::new(),
             flags,
             vars: BTreeMap::new(),
+            opening_story: None,
             inventory: BTreeMap::new(),
             gold: 0,
             party_vitals,
@@ -168,7 +170,7 @@ impl WorldSim {
         for id in &sim.roster.clone() {
             sim.ensure_character_equipment(id);
         }
-        sim.enter_map(&entry_map, entry_spawn.as_deref())?;
+        sim.enter_map_inner(&entry_map, entry_spawn.as_deref(), None, true)?;
         Ok(sim)
     }
 
@@ -471,6 +473,22 @@ impl WorldSim {
 
         let bumped_actor = self.apply_movement(input.move_x, input.move_y);
 
+        if self.prev_player_y_subpx != self.player_y_subpx {
+            let scale = i32::from(self.current_map().tile_size) * SUBPIXELS_PER_PIXEL;
+            let row = self.player_y_subpx / scale;
+            if row != self.prev_player_y_subpx / scale
+                && let Some(script) = self.current_map().script.clone()
+                && self.enqueue_handler(
+                    Some(&script),
+                    ScriptHandlerKind::EnterRow(row as u16),
+                    &self.map_id.clone(),
+                )
+                && self.drain_script_queue()
+            {
+                return;
+            }
+        }
+
         if input.confirm_pressed {
             let activated = self.try_activate_in_front() || self.try_board_overworld_vehicle();
             if activated {
@@ -492,6 +510,16 @@ impl WorldSim {
         map_id: &str,
         spawn_id: Option<&str>,
         era_override: Option<String>,
+    ) -> Result<(), SimError> {
+        self.enter_map_inner(map_id, spawn_id, era_override, false)
+    }
+
+    fn enter_map_inner(
+        &mut self,
+        map_id: &str,
+        spawn_id: Option<&str>,
+        era_override: Option<String>,
+        new_game: bool,
     ) -> Result<(), SimError> {
         let map = self
             .db
@@ -569,18 +597,25 @@ impl WorldSim {
         self.sync_overworld_flight_for_current_map();
         self.init_wind_hazard_for_current_map();
 
-        if let Some(script_id) = map.script.as_deref()
-            && let Some(ops) = self
-                .db
-                .scripts
-                .get(script_id)
-                .and_then(|prog| prog.handler(&ScriptHandlerKind::Init, &map.id))
-        {
-            for op in ops {
-                self.pending_ops.push_back(op.clone());
+        let mut seed_story = false;
+        if let Some(program) = map.script.as_ref().and_then(|id| self.db.scripts.get(id)) {
+            if new_game && let Some(ops) = program.handler(&ScriptHandlerKind::NewGame, &map.id) {
+                self.pending_ops.extend(ops.iter().cloned());
+                seed_story = true;
+            }
+            if let Some(ops) = program.handler(&ScriptHandlerKind::Init, &map.id) {
+                self.pending_ops.extend(ops.iter().cloned());
             }
         }
         self.drain_script_queue();
+        // New Game+ takes only the flags and variables from fresh startup.
+        // The cleared save supplies the wallet, inventory and progression.
+        if seed_story {
+            self.opening_story = Some(endings::OpeningStory {
+                flags: self.flags.clone(),
+                vars: self.vars.clone(),
+            });
+        }
         Ok(())
     }
 

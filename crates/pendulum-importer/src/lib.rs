@@ -10,6 +10,7 @@ pub mod export;
 pub mod graphics;
 pub mod lzss;
 pub mod maps;
+mod opening;
 mod overworld_bank06;
 pub mod rom;
 pub mod sprites;
