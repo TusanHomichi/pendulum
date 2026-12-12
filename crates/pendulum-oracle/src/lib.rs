@@ -1,6 +1,7 @@
 pub mod bus;
 pub mod campaign_parity;
 pub mod campaign_systems_parity;
+pub mod capture;
 pub mod checkpoint;
 pub mod cpu;
 pub mod memory_map;

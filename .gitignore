@@ -17,6 +17,8 @@ CLAUDE.local.md
 !/packs/sandbox/audio/music/*.spc
 /packs/base/
 /roms/
+# Private reference tapes, recordings and manifests.
+/oracle-local/
 
 # Local user settings and saves.
 settings.json

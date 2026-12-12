@@ -15,43 +15,77 @@ save callback checks for changes only every 30 frames.
 A separate headless driver, `snes-checkpoint`, links the core in its own
 process. Keep the driver, its lockfile and the emulator checkout outside
 this repository. No GPL code enters the MIT workspace, dependency graph
-or release bundles. Keep cartridge images, inputs, manifests and all
-captured data private and outside the checkout too.
+or release bundles. Keep the image, tapes, manifests and all outputs
+private. Use the ignored `oracle-local/` directory or a location outside
+the checkout.
+
+## Input tapes
+
+Use `pendulum-oracle capture-schema tape` or `capture-schema manifest` to
+print the JSON Schema for either file. The recorder also checks the
+relationships between frames, inputs, files and hashes.
+
+A version 1 tape has four fields.
+
+- `version` is 1. `seed` is an unsigned 64-bit power-on RAM seed.
+- `runs` holds consecutive `{frames, pad}` objects starting at frame 1.
+  Each run lasts a positive whole number of frames. Player one's mask
+  uses bits 0 through 11 for R, L, X, A, Right, Left, Down, Up, Start,
+  Select, Y and B. Release all buttons with zero. Opposite directions
+  on the same axis are invalid.
+- `checkpoints` holds one or more `{frame, name}` objects in strictly
+  increasing frame order within the tape. Use 1–64 ASCII letters,
+  digits, underscores or hyphens. Names must be unique ignoring case.
+
+The first `FrameRendered` return counts as frame 1. Hold that frame's pad
+through every poll up to and including the returning tick. The driver
+captures the renderer's image and samples memory immediately after the
+tick, before the new vertical blank's interrupt handler runs. Align
+events separately before comparing with Pendulum's fixed simulation steps.
 
 ## Repeat a local run
 
-Set `SNES_DRIVER` to the local driver executable, `SNES_TAPE` to a local
+Set `SNES_DRIVER` to the trusted local executable, `SNES_TAPE` to the
 input file and export `SNES_ROM` with the path to your verified image.
 The driver checks the same US v1.0 payload as the importer after removing
 an optional copier header. It boots with no save file and keeps writes in
 memory. Each output directory must be new.
 
 ```sh
-set -eu
-umask 077
-work=$(mktemp -d)
-"$SNES_DRIVER" "$SNES_TAPE" "$work/first"
-"$SNES_DRIVER" "$SNES_TAPE" "$work/repeat"
-diff -qr "$work/first" "$work/repeat"
+(
+  set -eu
+  umask 077
+  mkdir -p oracle-local
+  work=$(mktemp -d oracle-local/run.XXXXXXXX)
+  echo "$work"
+  for run in first repeat; do
+    cargo run --locked -p pendulum-oracle --bin pendulum-oracle -- \
+      record --driver "$SNES_DRIVER" --tape "$SNES_TAPE" --out "$work/$run"
+  done
+  diff -qr "$work/first" "$work/repeat"
+  cargo run --locked -p pendulum-oracle --bin pendulum-oracle -- \
+    verify-recording --tape "$SNES_TAPE" --dir "$work/first"
+)
 ```
 
-The driver counts the first `FrameRendered` return as frame 1. Player
-one's pad is held through every poll up to and including that tick.
-At each requested frame the driver captures the image delivered to the
-renderer and reads memory immediately after the tick returns. These
-frame numbers count emulator outputs. Align events separately before
-comparing with Pendulum's fixed simulation steps.
+The recorder checks the driver binary's SHA-256 against its report.
+The manifest also records the seed, core revision, compiler, clock,
+dimensions and SHA-256 digests of the cartridge payload, input file,
+driver source, lockfile and every output. Pin these inputs and builds
+when repeating a run. Only a verified run gets a `manifest.sha256`.
+Discard incomplete runs. Offline verification needs just the original
+tape and recording. The checksum detects changes to the manifest but
+doesn't authenticate its author.
 
-Each checkpoint has a frame number and name in its filename. The
+Each checkpoint filename starts with its frame number and name. The
 [checkpoint reader](../crates/pendulum-oracle/src/checkpoint.rs) accepts
 the 131,072-byte `.wram` and 8,192-byte `.srm` files. The `.rgb` file is
 the full, unscaled frame in row-major RGB24. Read its width and height
-from `manifest.json`. The manifest also records the seed, core revision
-and SHA-256 digests of the image payload, input, driver binary, lockfile
-and each output. Compare runs with those inputs and builds pinned.
+from `manifest.json`.
 
-From the workspace, set `point` to the checkpoint path without an extension
-and decode the two memory views locally. Slot 0 may be empty on a fresh boot.
+Set `work` to the directory printed above and `point` to a checkpoint's
+path without its extension. On a fresh boot, slot 0 may still contain
+erased bytes even if the decoder succeeds.
 
 ```sh
 cargo run --locked -p pendulum-oracle --bin pendulum-oracle -- \
