@@ -262,4 +262,42 @@ mod tests {
             TextureFormat::Rgba8UnormSrgb
         );
     }
+
+    #[test]
+    fn palette_lut_preserves_imported_snes_levels_and_non_snes_rgb8() {
+        let pal = PaletteDef {
+            id: "snes_and_mod".to_string(),
+            colors: vec![
+                Rgba8 {
+                    r: 0,
+                    g: 0,
+                    b: 0,
+                    a: 0,
+                },
+                pendulum_importer::bgr555_to_rgba8(3 | (7 << 5) | (24 << 10), 255),
+                pendulum_importer::bgr555_to_rgba8(28 | (3 << 5) | (7 << 10), 255),
+                // Non-SNES mod/sandbox 8-bit colors, including the old bit-replication bytes.
+                Rgba8 {
+                    r: 24,
+                    g: 57,
+                    b: 198,
+                    a: 255,
+                },
+                Rgba8 {
+                    r: 18,
+                    g: 231,
+                    b: 78,
+                    a: 140,
+                },
+            ],
+            cycles: Vec::new(),
+            keyframes: Vec::new(),
+        };
+
+        let lut = build_palette_lut_rgba(Some(&pal), 0);
+        assert_eq!(&lut[4..8], &[25, 58, 197, 255]);
+        assert_eq!(&lut[8..12], &[230, 25, 58, 255]);
+        assert_eq!(&lut[12..16], &[24, 57, 198, 255]);
+        assert_eq!(&lut[16..20], &[18, 231, 78, 140]);
+    }
 }

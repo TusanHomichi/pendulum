@@ -49,15 +49,17 @@ pub enum GraphicsError {
     },
 }
 
+/// Scale the low five bits to the nearest 8-bit channel value.
+const fn snes_channel_to_u8(c5: u16) -> u8 {
+    (((c5 & 0x001F) * 255 + 15) / 31) as u8
+}
+
 /// Converts a 15-bit SNES BGR555 color (`0bbbbbgggggrrrrr`) to 8-bit RGBA.
 pub const fn bgr555_to_rgba8(color: u16, alpha: u8) -> Rgba8 {
-    let r5 = (color & 0x001F) as u8;
-    let g5 = ((color >> 5) & 0x001F) as u8;
-    let b5 = ((color >> 10) & 0x001F) as u8;
     Rgba8 {
-        r: (r5 << 3) | (r5 >> 2),
-        g: (g5 << 3) | (g5 >> 2),
-        b: (b5 << 3) | (b5 >> 2),
+        r: snes_channel_to_u8(color),
+        g: snes_channel_to_u8(color >> 5),
+        b: snes_channel_to_u8(color >> 10),
         a: alpha,
     }
 }
@@ -458,6 +460,26 @@ mod tests {
                 a: 255
             }
         );
+    }
+
+    #[test]
+    fn every_bgr555_word_decodes_to_the_nearest_rgb8_values() {
+        let bytes: Vec<_> = (0..=u16::MAX).flat_map(u16::to_le_bytes).collect();
+        let colors = decode_palette_bgr555(&bytes, true);
+        assert_eq!(colors.len(), 1 << 16);
+        for (word, color) in (0..=u16::MAX).zip(colors) {
+            // With denominator 31 there is one unique nearest integer.
+            // Check the error bound directly, including words with bit 15 set.
+            for (shift, channel) in [(0, color.r), (5, color.g), (10, color.b)] {
+                let value = (word >> shift) & 31;
+                assert!(
+                    (u16::from(channel) * 31).abs_diff(value * 255) <= 15,
+                    "word {word:#06x} at bit {shift} yielded {channel}"
+                );
+            }
+            assert_eq!(color.a, if word == 0 { 0 } else { 255 });
+        }
+        assert_eq!(bgr555_to_rgba8(0xffff, 128).a, 128);
     }
 
     #[test]
