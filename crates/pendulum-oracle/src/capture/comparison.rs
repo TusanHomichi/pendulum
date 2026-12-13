@@ -97,7 +97,7 @@ impl Comparison {
 }
 
 // Frame k is sampled before automatic joypad reading. Advance from sample
-// k to k+1 with pad k. Holding a direction repeats, A and B are edges.
+// k to k+1 with pad k+1. Holding a direction repeats, A and B are edges.
 #[derive(Default)]
 struct Controller {
     previous: u16,
@@ -121,13 +121,18 @@ impl Controller {
     }
 }
 
-// Skip the pre-entry prefix by run, retaining the button state just before
-// the anchor. The same iterator spans all checkpoints, including held inputs.
-fn pads_from(runs: &[Run], first: u64) -> io::Result<(Controller, impl Iterator<Item = u16> + '_)> {
+// The driver switches to the next pad immediately after FrameRendered.
+// Seed edge detection from the anchor itself and replay (first, last].
+// An anchor on the final frame is valid and leaves no input to consume.
+fn pads_after(
+    runs: &[Run],
+    first: u64,
+) -> io::Result<(Controller, impl Iterator<Item = u16> + '_)> {
     let mut controller = Controller::default();
-    let mut skip = first
-        .checked_sub(1)
-        .ok_or_else(|| invalid("invalid starting frame"))?;
+    if first == 0 {
+        return Err(invalid("invalid starting frame"));
+    }
+    let mut skip = first;
     let mut remaining = runs;
     while skip > 0 {
         let run = remaining
@@ -144,9 +149,6 @@ fn pads_from(runs: &[Run], first: u64) -> io::Result<(Controller, impl Iterator<
         let start = std::mem::take(&mut skip);
         (start..run.frames).map(|_| run.pad)
     });
-    if remaining.is_empty() {
-        return Err(invalid("starting frame outside tape"));
-    }
     Ok((controller, pads))
 }
 
@@ -222,7 +224,7 @@ pub fn compare(
         None
     } else {
         let mut frame = manifest.checkpoints[0].frame;
-        let (mut controller, mut pads) = pads_from(&plan.tape.runs, frame)?;
+        let (mut controller, mut pads) = pads_after(&plan.tape.runs, frame)?;
         let mut sim = WorldSim::new(db).map_err(|_| invalid("cannot start native simulation"))?;
         for point in &manifest.checkpoints {
             for _ in frame..point.frame {
@@ -264,9 +266,11 @@ mod tests {
                 pad: crate::JOY_X >> 4,
             },
         ];
-        assert!(pads_from(&runs, 0).is_err());
-        assert!(pads_from(&runs, 15).is_err());
-        let (mut controller, pads) = pads_from(&runs, 10).unwrap();
+        assert!(pads_after(&runs, 0).is_err());
+        assert!(pads_after(&runs, 15).is_err());
+        let (_, mut end) = pads_after(&runs, 14).unwrap();
+        assert_eq!(end.next(), None);
+        let (mut controller, pads) = pads_after(&runs, 9).unwrap();
         let inputs: Vec<_> = pads.map(|pad| controller.input(pad)).collect();
         assert_eq!(inputs.len(), 5);
         assert!(!inputs[0].confirm_pressed);
@@ -285,6 +289,32 @@ mod tests {
                 .summary()
                 .contains("DIAGNOSTIC FAIL (unsupported input)")
         );
+    }
+
+    #[test]
+    fn a_sample_at_a_run_boundary_seeds_edges_and_consumes_the_next_pad() {
+        let runs = [
+            Run {
+                frames: 1,
+                pad: (JOY_A | crate::JOY_X) >> 4,
+            },
+            Run {
+                frames: 1,
+                pad: (JOY_A | JOY_RIGHT) >> 4,
+            },
+            Run {
+                frames: 1,
+                pad: JOY_B >> 4,
+            },
+        ];
+        let (mut controller, mut pads) = pads_after(&runs, 1).unwrap();
+        let held = controller.input(pads.next().unwrap());
+        assert_eq!(held.move_x, 1);
+        assert!(!held.confirm_pressed);
+        assert_eq!(controller.unsupported, 0);
+        let pressed = controller.input(pads.next().unwrap());
+        assert!(pressed.cancel_pressed);
+        assert_eq!(pads.next(), None);
     }
 
     #[test]
