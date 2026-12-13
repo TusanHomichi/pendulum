@@ -41,8 +41,11 @@ The first `FrameRendered` return counts as frame 1. Hold that frame's pad
 through every poll up to and including the returning tick. The driver
 captures the renderer's image and samples memory immediately after the
 tick, before the new vertical blank's interrupt handler runs. Automatic joypad
-reading follows that return. The reported pad may affect a later frame. Align
-events separately before comparing with Pendulum's fixed simulation steps.
+reading, when enabled, follows that return. By then the driver has switched
+to the next pad. The emulator latches player one at the end of the read
+(`$4212` bit 0 clears and `$4218–19` hold the result). This establishes
+when the value is available. The game may read it later, skip a read or
+poll manually. Align events separately before comparing simulation steps.
 
 ## Repeat a local run
 
@@ -166,11 +169,12 @@ side, so the caller must establish that events line up.
 
 To diagnose where a route splits, replace `--states "$PENDULUM_STATES"`
 with `--from-entry`. This aligns tick zero of a fresh native simulation
-with the first sample's frame. It never loads cartridge state. Pad k drives
-the tick from k to k+1. Directions are held, A and B use press edges.
-Other buttons have no core binding. Any such tick fails the diagnostic
-even if all compared fields agree. Inputs before the first checkpoint
-only establish A/B history. A held direction starts as a new movement
+with the first sample's frame. It never loads cartridge state. Pad k+1 drives
+the tick from k to k+1. The first checkpoint's pad seeds A/B edge detection.
+The last checkpoint's pad drives the final tick. Directions are held,
+A and B use press edges. Other buttons have no core binding. Any such tick
+fails the diagnostic even if all compared fields agree.
+A held direction starts as a new movement
 at entry. The diagnostic cannot establish that the two games reached
 the same event.
 
