@@ -1,8 +1,8 @@
-use std::ffi::OsStr;
-use std::path::{Component, Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Mutex, mpsc};
 
 use bevy::prelude::*;
+use kit_watch::WatchFilter;
 use notify::event::ModifyKind;
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher, recommended_watcher};
 use pendulum_core::sim::SUBPIXELS_PER_PIXEL;
@@ -33,7 +33,8 @@ pub struct DevHotReloadState {
     pub last_status: String,
     pub last_error: Option<String>,
     watched_generation: Option<u64>,
-    watched_dirs: Vec<PathBuf>,
+    requested_dirs: Vec<PathBuf>,
+    registered_dirs: Vec<PathBuf>,
     watcher: Option<RecommendedWatcher>,
     rx: Option<Mutex<mpsc::Receiver<notify::Result<Event>>>>,
 }
@@ -44,29 +45,8 @@ struct DevToastOverlay;
 #[derive(Component)]
 struct DevToastText;
 
-fn is_ignored_editor_path(path: &Path) -> bool {
-    for component in path.components() {
-        if let Component::Normal(part) = component
-            && (part == OsStr::new(".git") || part == OsStr::new(".vscode"))
-        {
-            return true;
-        }
-    }
-    let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
-        return false;
-    };
-    name.starts_with('.')
-        || name.ends_with('~')
-        || name.ends_with(".swp")
-        || name.ends_with(".swx")
-        || name.ends_with(".tmp")
-        || name.ends_with(".bak")
-        || name.ends_with(".part")
-        || name.ends_with(".crdownload")
-}
-
 /// Filters filesystem notifications to real pack content mutations, avoiding metadata/access loops.
-pub fn is_relevant_pack_event(event: &Event) -> bool {
+fn is_relevant_pack_event(roots: &[PathBuf], event: &Event) -> bool {
     let mutating_kind = matches!(
         event.kind,
         EventKind::Create(_)
@@ -74,13 +54,7 @@ pub fn is_relevant_pack_event(event: &Event) -> bool {
             | EventKind::Any
             | EventKind::Modify(ModifyKind::Data(_) | ModifyKind::Name(_) | ModifyKind::Any)
     );
-    if !mutating_kind {
-        return false;
-    }
-    if event.paths.is_empty() {
-        return true;
-    }
-    event.paths.iter().any(|path| !is_ignored_editor_path(path))
+    mutating_kind && WatchFilter::DEFAULT.has_relevant_paths_under(roots, &event.paths)
 }
 
 impl DevHotReloadState {
@@ -97,7 +71,8 @@ impl DevHotReloadState {
             last_status,
             last_error: None,
             watched_generation: None,
-            watched_dirs: Vec::new(),
+            requested_dirs: Vec::new(),
+            registered_dirs: Vec::new(),
             watcher: None,
             rx: None,
         }
@@ -109,7 +84,7 @@ impl DevHotReloadState {
             return;
         }
         if self.watched_generation == Some(pack_generation)
-            && self.watched_dirs == pack_dirs
+            && self.requested_dirs == pack_dirs
             && self.watcher.is_some()
         {
             return;
@@ -127,17 +102,27 @@ impl DevHotReloadState {
         };
 
         let mut errors = Vec::new();
+        // Resolve once per mount. Filter with the exact spelling passed to
+        // notify, even if an event describes a path that has since disappeared.
+        self.registered_dirs.clear();
         for dir in pack_dirs {
-            if dir.exists()
-                && let Err(err) = watcher.watch(dir, RecursiveMode::Recursive)
-            {
-                errors.push(format!("'{}': {err}", dir.display()));
+            let root = match dir.canonicalize() {
+                Ok(root) => root,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(err) => {
+                    errors.push(format!("'{}': {err}", dir.display()));
+                    continue;
+                }
+            };
+            match watcher.watch(&root, RecursiveMode::Recursive) {
+                Ok(()) => self.registered_dirs.push(root),
+                Err(err) => errors.push(format!("'{}': {err}", dir.display())),
             }
         }
 
         self.watcher = Some(watcher);
         self.rx = Some(Mutex::new(rx));
-        self.watched_dirs = pack_dirs.to_vec();
+        self.requested_dirs = pack_dirs.to_vec();
         self.watched_generation = Some(pack_generation);
         if errors.is_empty() {
             self.last_error = None;
@@ -158,7 +143,7 @@ impl DevHotReloadState {
         while let Ok(item) = rx.try_recv() {
             match item {
                 Ok(event) => {
-                    if is_relevant_pack_event(&event) {
+                    if is_relevant_pack_event(&self.registered_dirs, &event) {
                         triggered = true;
                     }
                 }
@@ -182,8 +167,7 @@ impl DevHotReloadState {
             Ok(outcome) => {
                 self.reload_count += 1;
                 self.last_error = None;
-                self.watched_generation = Some(sim_res.pack_generation);
-                self.watched_dirs = sim_res.mounted_pack_dirs();
+                self.sync_watch_roots(&sim_res.mounted_pack_dirs(), sim_res.pack_generation);
                 let preserve_label = if outcome.state_preserved {
                     "state preserved"
                 } else {
@@ -456,6 +440,7 @@ fn sync_dev_toast_overlay(
 mod tests {
     use std::collections::BTreeMap;
     use std::fs;
+    use std::path::Path;
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
     use kit_pack::manifest::{MANIFEST_FILE, PackKind};
@@ -541,30 +526,30 @@ mod tests {
     fn filters_access_metadata_and_editor_swap_events() {
         let mut ev = Event::new(EventKind::Access(AccessKind::Open(AccessMode::Read)));
         ev.paths.push(PathBuf::from("packs/sandbox/maps/room.json"));
-        assert!(!is_relevant_pack_event(&ev));
+        assert!(!is_relevant_pack_event(&[], &ev));
 
         let mut meta = Event::new(EventKind::Modify(ModifyKind::Metadata(
             MetadataKind::AccessTime,
         )));
         meta.paths
             .push(PathBuf::from("packs/sandbox/maps/room.json"));
-        assert!(!is_relevant_pack_event(&meta));
+        assert!(!is_relevant_pack_event(&[], &meta));
 
         let mut swap = Event::new(EventKind::Create(CreateKind::File));
         swap.paths
             .push(PathBuf::from("packs/sandbox/room.json.swp"));
-        assert!(!is_relevant_pack_event(&swap));
+        assert!(!is_relevant_pack_event(&[], &swap));
 
         let mut vscode = Event::new(EventKind::Modify(ModifyKind::Data(DataChange::Content)));
         vscode
             .paths
             .push(PathBuf::from("packs/sandbox/.vscode/settings.json"));
-        assert!(!is_relevant_pack_event(&vscode));
+        assert!(!is_relevant_pack_event(&[], &vscode));
 
         let mut real = Event::new(EventKind::Modify(ModifyKind::Data(DataChange::Content)));
         real.paths
             .push(PathBuf::from("packs/sandbox/maps/room.json"));
-        assert!(is_relevant_pack_event(&real));
+        assert!(is_relevant_pack_event(&[], &real));
     }
 
     #[test]
@@ -703,7 +688,8 @@ mod tests {
 
     #[test]
     fn native_watcher_delivers_event_driven_notification_on_file_write() {
-        let root = temp_dir("watcher");
+        let scratch = temp_dir("watcher");
+        let root = scratch.join("target/pack");
         write_test_pack(&root, 2, 2, "Before save");
 
         let (stack, sim) = mount_sim(std::slice::from_ref(&root)).unwrap();
@@ -729,7 +715,9 @@ mod tests {
             let mut matched = false;
             for _ in 0..32 {
                 match rx.recv_timeout(Duration::from_secs(5)) {
-                    Ok(Ok(event)) if is_relevant_pack_event(&event) => {
+                    Ok(Ok(event))
+                        if is_relevant_pack_event(&hot_reload.registered_dirs, &event) =>
+                    {
                         matched = true;
                         break;
                     }
@@ -749,7 +737,57 @@ mod tests {
             vec!["Saved live via notify"]
         );
 
-        let _ = fs::remove_dir_all(&root);
+        assert_eq!(hot_reload.registered_dirs, [root.canonicalize().unwrap()]);
+        assert_eq!(hot_reload.watched_generation, Some(1));
+        drop(hot_reload);
+        fs::remove_dir_all(scratch).unwrap();
+    }
+
+    #[test]
+    fn filter_uses_registered_roots_even_for_removed_files_and_renames() {
+        let scratch = temp_dir("filters");
+        let root = scratch.join("target/pack");
+        fs::create_dir_all(&root).unwrap();
+        #[cfg(unix)]
+        let requested = {
+            let alias = scratch.join("alias");
+            std::os::unix::fs::symlink(&root, &alias).unwrap();
+            alias
+        };
+        #[cfg(not(unix))]
+        let requested = root.clone();
+        let mut dev = DevHotReloadState::new(true);
+        dev.sync_watch_roots(&[requested, scratch.join("missing")], 1);
+        let root = root.canonicalize().unwrap();
+        assert_eq!(dev.registered_dirs, std::slice::from_ref(&root));
+        let (tx, rx) = mpsc::channel();
+        dev.rx = Some(Mutex::new(rx));
+        let removed = |name: &str| {
+            Event::new(EventKind::Remove(notify::event::RemoveKind::File)).add_path(root.join(name))
+        };
+        for file in [
+            "dialogue.bAk",
+            "node_modules/data.json",
+            "target/build.json",
+            "#autosave#",
+        ] {
+            tx.send(Ok(removed(file))).unwrap();
+        }
+        assert!(!dev.drain_relevant_events());
+        let rename = Event::new(EventKind::Modify(ModifyKind::Name(
+            notify::event::RenameMode::Both,
+        )))
+        .add_path(root.join(".old"))
+        .add_path(root.join("data/script.json"));
+        assert!(!is_relevant_pack_event(&[], &rename));
+        tx.send(Ok(rename)).unwrap();
+        assert!(dev.drain_relevant_events());
+        tx.send(Ok(removed("mod_profile.json"))).unwrap();
+        assert!(dev.drain_relevant_events());
+        tx.send(Ok(Event::new(EventKind::Any))).unwrap();
+        assert!(dev.drain_relevant_events());
+        drop(dev);
+        fs::remove_dir_all(scratch).unwrap();
     }
 
     #[test]

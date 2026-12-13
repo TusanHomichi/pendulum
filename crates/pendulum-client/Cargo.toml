@@ -17,6 +17,7 @@ clap.workspace = true
 kit-diag.workspace = true
 kit-pack.workspace = true
 kit-settings.workspace = true
+kit-watch.workspace = true
 notify.workspace = true
 pendulum-audio.workspace = true
 pendulum-core.workspace = true
