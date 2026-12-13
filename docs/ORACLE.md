@@ -128,7 +128,10 @@ verify the complete recordings independently. Each output file must be new.
 SHA-256 of the verified manifest identifies the recording. The tape hash,
 seed, clock and pixel format apply to every receipt. Each entry in tape
 order identifies the frame number, width, height and SHA-256 of the full
-RGB24 image. Keep the document with the private recordings.
+RGB24 image. The MIT `kit-oracle` crate defines the per-frame receipt and
+compares RGB bytes. Pendulum restricts the allowed video modes and checks
+the tape, clock, producer and recording seal. Keep the document with the
+private recordings.
 
 `compare-frames` requires two distinct directories and verifies both
 sealed recordings against one input tape. Only independent boots establish

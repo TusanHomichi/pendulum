@@ -54,7 +54,7 @@ pendulum/
 * `pendulum-importer` → depends on `pendulum-schema` and `kit-pack` (plus `sha2`, `png`). Callable both from CLI and directly inside the client launcher.
 * `pendulum-audio` → pure-Rust MIT/BSD-compatible SPC700 + S-DSP core plus standard audio decoding for mod track overrides.
 * `pendulum-client` → thin Bevy 0.20 presentation/input shell binding `pendulum-core`, `pendulum-importer`, and `pendulum-audio`.
-* A dev-only `pendulum-oracle` crate joins the workspace in Milestone 3 for automated emulator parity verification (never shipped in release builds).
+* The development-only `pendulum-oracle` crate checks recordings against native state. It uses `kit-oracle` from the same reborn-kit revision for RGB frame comparisons and receipts. Neither crate ships with the client.
 
 ---
 

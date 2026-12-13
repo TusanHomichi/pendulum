@@ -6,10 +6,10 @@ use std::io::{self, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
 
+use kit_oracle::sha256 as digest;
 use pendulum_importer::US_V1_SHA256;
 use schemars::{JsonSchema, schema_for};
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
 
 use crate::{JOY_DOWN, JOY_LEFT, JOY_RIGHT, JOY_UP, SRAM_DUMP_SIZE, WRAM_DUMP_SIZE};
 
@@ -201,13 +201,6 @@ struct Artifact {
 
 fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.into())
-}
-
-fn digest(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
 }
 
 fn hex(s: &str, len: usize) -> bool {
