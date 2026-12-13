@@ -57,8 +57,12 @@ enum Command {
         tape: PathBuf,
         #[arg(long)]
         dir: PathBuf,
-        #[arg(long)]
-        repeat: PathBuf,
+        /// A separate sealed reference recording of the same tape.
+        #[arg(long, required_unless_present = "client", conflicts_with = "client")]
+        repeat: Option<PathBuf>,
+        /// Native display frames on the first-checkpoint input clock.
+        #[arg(long, required_unless_present = "repeat")]
+        client: Option<PathBuf>,
     },
     /// Compare projected fields of all sealed WRAM samples at zero tolerance.
     CompareRecording {
@@ -69,10 +73,13 @@ enum Command {
         /// Directory of native SaveData snapshots, one <name>.json per checkpoint.
         #[arg(
             long,
-            required_unless_present = "from_entry",
-            conflicts_with = "from_entry"
+            required_unless_present_any = ["from_entry", "client"],
+            conflicts_with_all = ["from_entry", "client"]
         )]
         states: Option<PathBuf>,
+        /// The complete native display and live-state capture.
+        #[arg(long, conflicts_with = "from_entry")]
+        client: Option<PathBuf>,
         /// Diagnostic run aligning native tick zero with the first sample's frame.
         #[arg(long)]
         from_entry: bool,
@@ -185,9 +192,26 @@ fn run(cli: Cli) -> Result<bool, Box<dyn std::error::Error>> {
             println!("Frame receipts written: {count}");
             Ok(true)
         }
-        Command::CompareFrames { tape, dir, repeat } => {
-            use pendulum_oracle::capture::frames::{Comparison, compare};
-            match compare(&tape, &dir, &repeat)? {
+        Command::CompareFrames {
+            tape,
+            dir,
+            repeat,
+            client,
+        } => {
+            use pendulum_oracle::capture::{
+                client,
+                frames::{Comparison, compare},
+            };
+            let result = match (repeat, client) {
+                (Some(other), None) => compare(&tape, &dir, &other)?,
+                (None, Some(native)) => {
+                    let result = client::compare(&tape, &dir, &native)?;
+                    println!("From-entry diagnostic (native timing unverified)");
+                    result
+                }
+                _ => return Err("select one frame source".into()),
+            };
+            match result {
                 Comparison::Matched { count } => {
                     println!("RGB files matched at zero tolerance: {count}");
                     Ok(true)
@@ -206,14 +230,16 @@ fn run(cli: Cli) -> Result<bool, Box<dyn std::error::Error>> {
             tape,
             dir,
             states,
+            client,
             from_entry,
             packs,
         } => {
             use pendulum_oracle::capture::comparison::{Source, compare};
-            let source = match (states.as_deref(), from_entry) {
-                (Some(dir), false) => Source::States(dir),
-                (None, true) => Source::FromEntry,
-                _ => return Err("select either --states or --from-entry".into()),
+            let source = match (states.as_deref(), client.as_deref(), from_entry) {
+                (Some(dir), None, false) => Source::States(dir),
+                (None, Some(dir), false) => Source::Client(dir),
+                (None, None, true) => Source::FromEntry,
+                _ => return Err("select --states, --client or --from-entry".into()),
             };
             let report = compare(&tape, &dir, source, &packs)?;
             println!("{}", report.summary());

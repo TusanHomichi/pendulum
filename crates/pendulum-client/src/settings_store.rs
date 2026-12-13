@@ -78,9 +78,8 @@ impl SettingsState {
         }
     }
 
-    /// Settings that no test writes, opened from a path that does not exist.
-    #[cfg(test)]
-    pub fn in_memory(settings: PlayerSettings, path: impl AsRef<Path>) -> Self {
+    /// Start with explicit settings at a fresh, isolated path.
+    pub(crate) fn in_memory(settings: PlayerSettings, path: impl AsRef<Path>) -> Self {
         let mut state = Self::open(path, &MigrationContext::default(), None);
         state.settings = settings;
         state

@@ -1,0 +1,21 @@
+[package]
+name = "pendulum-readback"
+description = "Development tool for comparing the native Bevy display to a sealed recording"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+bevy.workspace = true
+clap.workspace = true
+kit-oracle.workspace = true
+pendulum-client = { path = "../pendulum-client" }
+pendulum-oracle = { path = "../pendulum-oracle" }
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true

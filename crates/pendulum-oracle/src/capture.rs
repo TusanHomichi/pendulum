@@ -13,6 +13,7 @@ use serde::Deserialize;
 
 use crate::{JOY_DOWN, JOY_LEFT, JOY_RIGHT, JOY_UP, SRAM_DUMP_SIZE, WRAM_DUMP_SIZE};
 
+pub mod client;
 pub mod comparison;
 pub mod frames;
 
@@ -25,6 +26,7 @@ pub enum Schema {
     Tape,
     Manifest,
     FrameReceipts,
+    Client,
 }
 
 impl Schema {
@@ -33,6 +35,7 @@ impl Schema {
             Self::Tape => schema_for!(Tape),
             Self::Manifest => schema_for!(Manifest),
             Self::FrameReceipts => schema_for!(frames::FrameReceipts),
+            Self::Client => schema_for!(client::Manifest),
         }
     }
 }
@@ -70,7 +73,9 @@ struct Point {
     name: String,
 }
 
-struct Plan {
+/// A validated controller tape. Capture tools share the recorder's input
+/// validation without access to the private checkpoint names.
+pub struct Plan {
     tape: Tape,
     digest: String,
     frames: u64,
@@ -78,8 +83,21 @@ struct Plan {
 }
 
 impl Plan {
-    fn read(path: &Path) -> io::Result<Self> {
+    pub fn read(path: &Path) -> io::Result<Self> {
         Self::parse(&fs::read(path)?)
+    }
+
+    pub fn tape_sha256(&self) -> &str {
+        &self.digest
+    }
+
+    /// The reference emulator's power-on RAM seed.
+    pub fn seed(&self) -> u64 {
+        self.tape.seed
+    }
+
+    pub fn checkpoints(&self) -> impl ExactSizeIterator<Item = u64> + '_ {
+        self.tape.checkpoints.iter().map(|point| point.frame)
     }
 
     fn parse(bytes: &[u8]) -> io::Result<Self> {

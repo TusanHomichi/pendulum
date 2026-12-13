@@ -1,44 +1,13 @@
-mod audio;
-mod battle_ui;
-mod crt_overlay;
-mod ending_ui;
-mod fonts;
-mod hdma_render;
-mod hot_reload;
-mod input_map;
-mod launcher;
-mod menu_render;
-mod menu_state;
-mod menu_ui;
-mod minigame_ui;
-mod mod_manager;
-mod mod_manager_ui;
-mod mode7_render;
-mod pixel_font_ttf;
-mod ppu_material;
-mod ppu_png;
-mod ppu_render;
-mod settings_store;
-mod smoke;
-mod ui;
-mod world;
-
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use bevy::prelude::*;
-use bevy::window::{MonitorSelection, PresentMode, WindowMode};
 use clap::{Parser, Subcommand};
-use hot_reload::DevHotReloadState;
-use launcher::LauncherState;
-use menu_state::{FieldMenuState, ShopUiState};
-use mod_manager::{ModManagerState, PackDirs};
+use pendulum_client::{ResolvedRuntimePaths, run_pack_smoke, run_windowed};
 use pendulum_core::{
-    BattleMode, ScaffoldOptions, export_map_file_to_tmj, export_maps_dir_to_tmj,
-    import_tmj_dir_to_maps, import_tmj_file_to_map, scaffold_pack, validate_packs,
+    ScaffoldOptions, export_map_file_to_tmj, export_maps_dir_to_tmj, import_tmj_dir_to_maps,
+    import_tmj_file_to_map, scaffold_pack, validate_packs,
 };
 use pendulum_importer::{ExportOptions, RomImage, export_base_pack};
-use world::{SimResource, TurboState};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -80,16 +49,6 @@ struct Cli {
     /// Enable event-driven live hot-reload (`F5` manual reload, `F6` toggle auto-reload).
     #[arg(long)]
     dev: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct ResolvedRuntimePaths {
-    settings: PathBuf,
-    base_dir: PathBuf,
-    sandbox_dir: PathBuf,
-    rom_dir: PathBuf,
-    packs_dir: PathBuf,
-    save_dir: PathBuf,
 }
 
 fn detect_portable_data_root(cwd: &Path, exe_dir: Option<&Path>) -> Option<PathBuf> {
@@ -369,7 +328,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 return Err("pack validation failed".into());
             }
         },
-        Some(Command::Smoke { packs, strict }) => match smoke::run_pack_smoke(&packs, strict) {
+        Some(Command::Smoke { packs, strict }) => match run_pack_smoke(&packs, strict) {
             Ok(summary) => {
                 println!("{}", summary.format_report());
                 return Ok(());
@@ -406,114 +365,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let paths = resolve_runtime_paths(&cli, &cwd, exe_dir.as_deref());
-    let dirs = PackDirs {
-        packs_dir: paths.packs_dir.clone(),
-        base_dir: paths.base_dir.clone(),
-        sandbox_dir: paths.sandbox_dir.clone(),
-        extra: cli.packs.clone(),
-    };
-    let mut settings = dirs.open_settings(&paths.settings);
-    let dirs = dirs.with_settings_extra(&settings);
-    let mut boot = mod_manager::boot_with_settings_or_fallback(&cli.packs, &dirs, &mut settings)?;
-    boot.sim
-        .set_battle_mode(if settings.settings.gameplay.wait_mode_atb {
-            BattleMode::Wait
-        } else {
-            BattleMode::Active
-        });
-
-    let mut launcher_state = LauncherState::new(
-        boot.open_launcher,
-        paths.base_dir.clone(),
-        paths.sandbox_dir.clone(),
-        paths.rom_dir,
-    );
-    if let Some(notice) = boot.notice {
-        if boot.base_corrupt {
-            launcher_state.apply_recovery_notice(notice);
-        } else {
-            launcher_state.status_message = notice;
-        }
-    }
-    if let Some(settings_notice) = settings.load_notice() {
-        if launcher_state.status_message.is_empty() {
-            launcher_state.status_message = settings_notice;
-        } else {
-            launcher_state.status_message.push('\n');
-            launcher_state.status_message.push_str(&settings_notice);
-        }
-    }
-    let mod_manager_state = ModManagerState::new(dirs, &boot.mods);
-    let mut field_menu = FieldMenuState::new(paths.save_dir);
-    field_menu.follow_packs(&boot.stack);
-    let hot_reload_state = DevHotReloadState::new(cli.dev);
-
-    let present_mode = if settings.settings.graphics.vsync {
-        PresentMode::AutoVsync
-    } else {
-        PresentMode::AutoNoVsync
-    };
-    let mode = if settings.settings.graphics.fullscreen {
-        WindowMode::BorderlessFullscreen(MonitorSelection::Current)
-    } else {
-        WindowMode::Windowed
-    };
-
-    let mut app = App::new();
-    app.add_plugins(bevy::log::LogPlugin::default());
-    settings.log_load_notice();
-    app.add_plugins(
-        DefaultPlugins
-            .build()
-            .disable::<bevy::log::LogPlugin>()
-            .set(WindowPlugin {
-                primary_window: Some(Window {
-                    title: "Pendulum".to_string(),
-                    resolution: (1280, 720).into(),
-                    present_mode,
-                    mode,
-                    ..default()
-                }),
-                ..default()
-            }),
-    );
-    app.insert_resource(ClearColor(Color::BLACK))
-        .insert_resource(settings)
-        .insert_resource(launcher_state)
-        .insert_resource(mod_manager_state)
-        .insert_resource(hot_reload_state)
-        .insert_resource(TurboState::default())
-        .insert_resource(field_menu)
-        .insert_resource(ShopUiState::default())
-        .insert_resource(SimResource {
-            sim: boot.sim,
-            stack: boot.stack,
-            pack_generation: 0,
-            rendered_map_id: String::new(),
-            queued_confirm: false,
-            queued_cancel: false,
-        })
-        .add_plugins((
-            input_map::plugin,
-            audio::plugin,
-            world::plugin,
-            ppu_render::plugin,
-            mode7_render::plugin,
-            hdma_render::plugin,
-            minigame_ui::plugin,
-            crt_overlay::plugin,
-            ui::plugin,
-            menu_ui::plugin,
-            ending_ui::plugin,
-            battle_ui::plugin,
-            launcher::plugin,
-            mod_manager_ui::plugin,
-            hot_reload::plugin,
-        ))
-        .add_plugins(fonts::plugin);
-
-    app.run();
-    Ok(())
+    run_windowed(paths, &cli.packs, cli.dev)
 }
 
 #[cfg(test)]

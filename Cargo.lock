@@ -4751,6 +4751,7 @@ dependencies = [
  "clap",
  "jsonschema",
  "kit-oracle",
+ "kit-pack",
  "pendulum-audio",
  "pendulum-core",
  "pendulum-importer",
@@ -4760,6 +4761,18 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "pendulum-readback"
+version = "0.2.0"
+dependencies = [
+ "bevy",
+ "clap",
+ "kit-oracle",
+ "pendulum-client",
+ "pendulum-oracle",
+ "serde_json",
 ]
 
 [[package]]
