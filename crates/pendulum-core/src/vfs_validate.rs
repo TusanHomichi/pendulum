@@ -83,6 +83,7 @@ pub(crate) fn battle_reference_errors(
         ScriptOp::StartFieldBattle {
             encounter_id,
             candidates,
+            ..
         } => {
             for (i, candidate) in candidates.iter().enumerate() {
                 let arg = 1 + 3 * i;

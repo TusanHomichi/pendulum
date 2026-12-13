@@ -160,6 +160,7 @@ fn field_battle_preserves_priority_and_allows_shared_slots_and_enemies() {
         ScriptOp::StartFieldBattle {
             encounter_id,
             candidates,
+            removed_slots: None,
         },
     ] = ops
     else {
@@ -191,6 +192,12 @@ fn field_battle_requires_complete_triples_unique_actors_and_decoded_slots() {
             "duplicate",
         ),
         (r#""swarm", "west", "bee", 8"#, "0..=7"),
+        (r#""swarm", "west", "bee", 1, removed_slots=2"#, "quoted"),
+        (
+            r#""swarm", "west", "bee", 1, removed_slots="""#,
+            "variable name",
+        ),
+        (r#""swarm", removed_slots="mask""#, "triples"),
         (r#""swarm", "west", "bee", -1"#, "slot"),
         (r#""swarm", "west", "bee", "0""#, "slot"),
     ] {
@@ -297,6 +304,24 @@ fn field_battle_boot_and_diagnostics_check_each_candidate_on_bound_maps() {
         assert_eq!(diag.column, Some(line.find(missing).unwrap() + 1));
         assert_eq!(diag.span_len, missing.len());
     }
+    fs::write(
+        &path,
+        r#"handler init("opening_clearing") {
+        start_field_battle("swarm", "guide", "enemy.bee", 0, removed_slots = "rom_7f0123")
+        if flag("rom_7f0123_b0") {
+            give_gold(1)
+        }
+    }"#,
+    )
+    .unwrap();
+    let report = validate_packs([&dir]);
+    assert!(report.is_ok(), "{}", report.format_human());
+    assert!(
+        !report
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "script.unknown_flag")
+    );
     fs::remove_dir_all(dir).unwrap();
 }
 
