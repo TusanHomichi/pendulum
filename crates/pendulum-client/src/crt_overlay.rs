@@ -1,9 +1,11 @@
 use bevy::asset::{AssetPath, embedded_asset, embedded_path};
 use bevy::camera::visibility::RenderLayers;
-use bevy::camera::{ClearColorConfig, ScalingMode, Viewport};
+use bevy::camera::{ClearColorConfig, RenderTarget, ScalingMode, Viewport};
 use bevy::image::ImageSampler;
 use bevy::prelude::*;
-use bevy::render::render_resource::{AsBindGroup, Extent3d, ShaderType, TextureFormat};
+use bevy::render::render_resource::{
+    AsBindGroup, Extent3d, ShaderType, TextureFormat, TextureUsages,
+};
 use bevy::shader::ShaderRef;
 use bevy::sprite_render::{AlphaMode2d, Material2d, Material2dPlugin};
 use pendulum_core::viewport::{
@@ -25,6 +27,24 @@ pub struct SceneRenderTarget {
     pub image: Handle<Image>,
     pub width: u32,
     pub height: u32,
+}
+
+/// When present, both the display pass and the UI draw onto this image.
+#[derive(Resource, Clone)]
+pub(crate) struct DisplayOutputTarget(pub Handle<Image>);
+
+impl FromWorld for DisplayOutputTarget {
+    fn from_world(world: &mut World) -> Self {
+        let mut image = Image::new_target_texture(
+            SNES_LOGICAL_WIDTH,
+            SNES_LOGICAL_HEIGHT,
+            TextureFormat::Rgba8UnormSrgb,
+            None,
+        );
+        image.texture_descriptor.usage |= TextureUsages::COPY_SRC;
+        image.sampler = ImageSampler::nearest();
+        Self(world.resource_mut::<Assets<Image>>().add(image))
+    }
 }
 
 impl FromWorld for SceneRenderTarget {
@@ -158,9 +178,11 @@ pub fn plugin(app: &mut App) {
         .add_systems(Update, sync_post_process_stage.after(WorldSyncSet));
 }
 
+#[allow(clippy::too_many_arguments)]
 fn setup_post_process_stage(
     mut commands: Commands,
     scene_rt: Res<SceneRenderTarget>,
+    output_target: Option<Res<DisplayOutputTarget>>,
     viewport: Res<ActiveViewportMetrics>,
     settings: Res<SettingsState>,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -177,7 +199,7 @@ fn setup_post_process_stage(
     });
     state.material = Some(mat_handle.clone());
 
-    commands.spawn((
+    let mut display_cam = commands.spawn((
         DisplayCamera,
         Camera2d,
         Camera {
@@ -193,6 +215,9 @@ fn setup_post_process_stage(
             ..OrthographicProjection::default_2d()
         }),
     ));
+    if let Some(target) = output_target.as_deref() {
+        display_cam.insert(RenderTarget::Image(target.0.clone().into()));
+    }
 
     commands.spawn((
         PostProcessQuad,
@@ -202,7 +227,7 @@ fn setup_post_process_stage(
         RenderLayers::layer(POST_PROCESS_LAYER),
     ));
 
-    commands.spawn((
+    let mut ui_cam = commands.spawn((
         UiCamera,
         Camera2d,
         Camera {
@@ -213,6 +238,9 @@ fn setup_post_process_stage(
         IsDefaultUiCamera,
         RenderLayers::layer(UI_ONLY_LAYER),
     ));
+    if let Some(target) = output_target.as_deref() {
+        ui_cam.insert(RenderTarget::Image(target.0.clone().into()));
+    }
 }
 
 fn sync_post_process_stage(
@@ -261,6 +289,55 @@ fn sync_post_process_stage(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn both_cameras_share_the_output_and_the_ui_preserves_the_display() {
+        for offscreen in [false, true] {
+            let mut app = App::new();
+            app.init_resource::<Assets<Image>>()
+                .init_resource::<Assets<Mesh>>()
+                .init_resource::<Assets<CrtPostMaterial>>()
+                .init_resource::<SceneRenderTarget>()
+                .init_resource::<ActiveViewportMetrics>()
+                .init_resource::<PostProcessState>()
+                .insert_resource(SettingsState::in_memory(default(), "unused.json"))
+                .add_systems(Startup, setup_post_process_stage);
+            if offscreen {
+                app.init_resource::<DisplayOutputTarget>();
+            }
+            app.update();
+            let world = app.world_mut();
+            let mut display =
+                world.query_filtered::<(&Camera, &RenderTarget), With<DisplayCamera>>();
+            let mut ui = world.query_filtered::<(&Camera, &RenderTarget), (With<UiCamera>, With<IsDefaultUiCamera>)>();
+            let (display, canvas) = display.single(world).unwrap();
+            let (ui, overlay) = ui.single(world).unwrap();
+            assert!(display.order < ui.order);
+            assert!(matches!(ui.clear_color, ClearColorConfig::None));
+            if offscreen {
+                let output = &world.resource::<DisplayOutputTarget>().0;
+                assert_ne!(output, &world.resource::<SceneRenderTarget>().image);
+                assert_eq!(canvas.as_image(), Some(output));
+                assert_eq!(overlay.as_image(), Some(output));
+                let images = world.resource::<Assets<Image>>();
+                let descriptor = &images.get(output).unwrap().texture_descriptor;
+                assert_eq!((descriptor.size.width, descriptor.size.height), (256, 224));
+                assert_eq!(descriptor.format, TextureFormat::Rgba8UnormSrgb);
+                assert!(
+                    descriptor
+                        .usage
+                        .contains(TextureUsages::COPY_SRC | TextureUsages::RENDER_ATTACHMENT)
+                );
+            } else {
+                for target in [canvas, overlay] {
+                    assert!(matches!(
+                        target,
+                        RenderTarget::Window(bevy::window::WindowRef::Primary)
+                    ));
+                }
+            }
+        }
+    }
 
     #[test]
     fn builds_uniforms_across_all_shader_and_scaling_presets() {

@@ -10,7 +10,9 @@ use pendulum_core::{
 };
 use pendulum_schema::FramePacing;
 
-use crate::crt_overlay::{ActiveViewportMetrics, SceneRenderTarget, WORLD_RENDER_LAYER};
+use crate::crt_overlay::{
+    ActiveViewportMetrics, DisplayOutputTarget, SceneRenderTarget, WORLD_RENDER_LAYER,
+};
 use crate::input_map::{GamepadInputState, cancel_just_pressed, confirm_just_pressed};
 use crate::launcher::{LauncherInputSet, LauncherState};
 use crate::menu_state::FieldMenuState;
@@ -620,6 +622,7 @@ fn sync_entities_and_camera(
     settings: Res<SettingsState>,
     sim_res: Res<SimResource>,
     scene_rt: Option<Res<SceneRenderTarget>>,
+    output_target: Option<Res<DisplayOutputTarget>>,
     mut active_viewport: Option<ResMut<ActiveViewportMetrics>>,
     mut window_q: Query<&mut Window, With<PrimaryWindow>>,
     mut player_q: PlayerTransformQuery,
@@ -690,32 +693,46 @@ fn sync_entities_and_camera(
         *vis = visibility_for(fade_alpha > 0.001);
     }
 
-    let Ok(mut window) = window_q.single_mut() else {
+    let mut window_phys = None;
+    if let Ok(mut window) = window_q.single_mut() {
+        let target_mode = if settings.settings.graphics.fullscreen {
+            WindowMode::BorderlessFullscreen(MonitorSelection::Current)
+        } else {
+            WindowMode::Windowed
+        };
+        if window.mode != target_mode {
+            window.mode = target_mode;
+        }
+        let target_present = if settings.settings.graphics.vsync {
+            PresentMode::AutoVsync
+        } else {
+            PresentMode::AutoNoVsync
+        };
+        if window.present_mode != target_present {
+            window.present_mode = target_present;
+        }
+        window_phys = Some((
+            window.physical_width().max(1),
+            window.physical_height().max(1),
+        ));
+    }
+
+    let Some((phys_w, phys_h)) = output_target
+        .as_deref()
+        .map(|_| {
+            (
+                pendulum_core::viewport::SNES_LOGICAL_WIDTH,
+                pendulum_core::viewport::SNES_LOGICAL_HEIGHT,
+            )
+        })
+        .or(window_phys)
+    else {
         return;
     };
-    let target_mode = if settings.settings.graphics.fullscreen {
-        WindowMode::BorderlessFullscreen(MonitorSelection::Current)
-    } else {
-        WindowMode::Windowed
-    };
-    if window.mode != target_mode {
-        window.mode = target_mode;
-    }
-    let target_present = if settings.settings.graphics.vsync {
-        PresentMode::AutoVsync
-    } else {
-        PresentMode::AutoNoVsync
-    };
-    if window.present_mode != target_present {
-        window.present_mode = target_present;
-    }
 
     let Ok((mut camera, mut projection, mut cam_tf)) = camera_q.single_mut() else {
         return;
     };
-
-    let phys_w = window.physical_width().max(1);
-    let phys_h = window.physical_height().max(1);
     let metrics = compute_viewport(
         phys_w,
         phys_h,

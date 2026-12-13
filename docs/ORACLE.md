@@ -21,7 +21,7 @@ the checkout.
 
 ## Input tapes
 
-Use `pendulum-oracle capture-schema` with `tape`, `manifest` or `frame-receipts`
+Use `pendulum-oracle capture-schema` with `tape`, `manifest`, `frame-receipts` or `client`
 to print the corresponding JSON Schema. The recorder also checks the
 relationships between frames, inputs, files and hashes.
 
@@ -145,9 +145,84 @@ well to check the full manifest, including RAM hashes and driver provenance.
 If the earlier directory diff failed, this sequence can locate the first
 pixel difference before checking whether the receipts agree.
 
-The client's headless smoke check rasterizes map planes and counts opaque
-pixels. It cannot supply the final scene with sprites, shader effects and
-overlays at the tape's frame clock.
+## Read the native display
+
+The `pendulum-readback` tool uses the desktop client's Bevy systems and renders
+without a window. The world camera feeds the normal post-process material.
+The display and UI cameras draw into one 256×224 sRGB target in that order.
+The client reads it after submission, removes alpha and row padding, and
+writes RGB24. This includes the status banner, menus and fades. A menu
+sized for a desktop window can wrap or clip at this resolution. The `smoke`
+command checks individual outputs such as map planes.
+
+The input clock is an **entry diagnostic**. The first sample is the booted
+client at native tick zero. It skips the intro. A button already held
+at entry needs a release before its next press. Each subsequent pad from
+the tape drives one fixed update, with ordinary keyboard input. Directions
+apply in that update. Confirm and Cancel reach the next fixed update
+through the desktop input latch. A menu can pause simulation, so the
+receipt records each actual tick separately. At each sample the client
+writes its full live state with `to_save_data()`. The two reads of the
+display must leave that state unchanged. The seed belongs to the
+reference emulator. Establish equivalent gameplay events and animation
+phases independently before claiming cartridge timing or visual parity.
+
+The host uses the default bindings. A and B press Confirm and Cancel,
+X opens the menu, L and R move between tabs and Start opens Settings.
+Select and Y are unsupported. Graphics start with square pixels, integer
+scaling, snapped pacing, the raw shader and the classic font. Render
+preparation waits for the embedded shaders, textures and pipelines with
+zero fixed updates. Two reads of each sample must agree. Audio, physical
+devices, launcher ROM discovery and live reload are disabled. The host mounts the
+specified packs in order and isolates settings and saves in the output.
+
+On x86_64 Linux run the following in the repository's Nix development
+shell. Use the same Nix pin for the Vulkan loader and Mesa as for the
+client. Set `work` to the private directory printed by the recorder,
+`SNES_TAPE` to its input and `PENDULUM_PACK` to the installed pack.
+Repeat `--pack` for overlays. Use a fresh directory for each run.
+
+```sh
+(
+  set -eu
+  umask 077
+  p='let p = (builtins.getFlake (toString ./.)).inputs.burrow.inputs.nixpkgs.legacyPackages.x86_64-linux; in p'
+  mesa=$(nix build --no-link --print-out-paths --impure --expr "$p.mesa")
+  loader=$(nix build --no-link --print-out-paths --impure --expr "$p.vulkan-loader")
+  export VK_DRIVER_FILES="$mesa/share/vulkan/icd.d/lvp_icd.x86_64.json"
+  export LD_LIBRARY_PATH="$loader/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+  XDG_RUNTIME_DIR=$(mktemp -d "$(realpath "$work")/runtime.XXXXXXXX")
+  export XDG_RUNTIME_DIR
+  unset DISPLAY WAYLAND_DISPLAY WGPU_ADAPTER_NAME
+  cargo test --locked -p pendulum-readback --test display -- --ignored
+  cargo build --locked -p pendulum-readback -p pendulum-oracle
+  bin=${CARGO_TARGET_DIR:-target}/debug/pendulum-readback
+  for run in native native-repeat; do
+    "$bin" --pack "$PENDULUM_PACK" --tape "$SNES_TAPE" --out "$work/$run"
+  done
+  cmp "$work/native/client.json" "$work/native-repeat/client.json"
+  verifier=${CARGO_TARGET_DIR:-target}/debug/pendulum-oracle
+  result=0
+  "$verifier" compare-recording --tape "$SNES_TAPE" --dir "$work/first" \
+    --client "$work/native" "$PENDULUM_PACK" || result=1
+  "$verifier" compare-frames --tape "$SNES_TAPE" --dir "$work/first" \
+    --client "$work/native" || result=1
+  exit "$result"
+)
+```
+
+`capture-schema client` describes `client.json`. Its seal is
+`client.sha256`. Each sample records the tape frame, native tick and
+shared frame receipt, plus the digest of the adjacent
+`<frame>.state.json` snapshot. Both commands verify all image and state
+pins before giving a verdict. The state comparison also requires the same
+ordered pack contents, including overlays. Pass their paths after the
+base pack in the same order used for capture. Producer metadata pins the executable, the ordered
+pack contents and the graphics adapter and driver. Restrict exact
+repeatability claims to the tested build and driver. The comparator
+verifies both complete sets before reporting the earliest dimension or
+pixel difference. It uses no scaling, clipping or tolerance. A changed
+file invalidates its seal or receipt. Keep the whole directory private.
 
 ## Compare a recording with native state
 

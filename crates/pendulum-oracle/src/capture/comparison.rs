@@ -17,6 +17,7 @@ use crate::{
 
 pub enum Source<'a> {
     States(&'a Path),
+    Client(&'a Path),
     FromEntry,
 }
 
@@ -152,14 +153,53 @@ fn pads_after(
     Ok((controller, pads))
 }
 
-fn native_save(bytes: &[u8], db: &GameDatabase) -> Option<SaveData> {
+impl super::Plan {
+    /// Union of the controller bits from the first checkpoint through the
+    /// last, both inclusive. Validate bindings in time proportional to the
+    /// number of runs, even if one of them spans billions of frames.
+    pub fn entry_buttons(&self) -> u16 {
+        let start = self.tape.checkpoints[0].frame;
+        let end = self.tape.checkpoints.last().expect("nonempty plan").frame;
+        let mut last = 0;
+        let mut buttons = 0;
+        for run in &self.tape.runs {
+            last += run.frames; // Plan::parse checked the total.
+            if last >= start {
+                buttons |= run.pad << 4;
+            }
+            if last >= end {
+                break;
+            }
+        }
+        buttons
+    }
+
+    /// The pad held at the first sample, followed by one pad per input
+    /// step through the last sample, in the same JOY_* bit positions as
+    /// the bus. The initial pad seeds edge detection without a step.
+    /// The caller still has to establish the client's clock alignment.
+    pub fn entry_pads(&self) -> io::Result<(u16, impl Iterator<Item = u16> + '_)> {
+        let start = self.tape.checkpoints[0].frame;
+        let end = self.tape.checkpoints.last().expect("nonempty plan").frame;
+        let (controller, pads) = pads_after(&self.tape.runs, start)?;
+        Ok((
+            controller.previous,
+            (start..end).zip(pads).map(|(_, mask)| mask << 4),
+        ))
+    }
+}
+
+pub(super) fn snapshot(bytes: &[u8]) -> Option<SaveData> {
     // Older player saves can default these fields. A comparison snapshot
     // must supply them. SaveData intentionally omits an empty vars map.
     let json: serde_json::Value = serde_json::from_slice(bytes).ok()?;
     for field in ["gold", "party", "party_vitals"] {
         json.get(field)?;
     }
-    let save: SaveData = serde_json::from_slice(bytes).ok()?;
+    serde_json::from_slice(bytes).ok()
+}
+
+fn validate_state(save: SaveData, db: &GameDatabase) -> Option<SaveData> {
     validate_save_for_db(&save, db).ok()?;
     (save.pack_ids == db.pack_ids).then_some(save)
 }
@@ -203,7 +243,19 @@ pub fn compare(
             ));
             Ok(())
         };
-    let unsupported = if let Source::States(folder) = source {
+    let unsupported = if let Source::Client(folder) = source {
+        let snapshots = super::client::states(&plan, folder, packs)?;
+        for (index, (point, state)) in manifest.checkpoints.iter().zip(snapshots).enumerate() {
+            let save = validate_state(state, &db).ok_or_else(|| {
+                invalid(format!(
+                    "invalid or incompatible client state at point {}",
+                    index + 1
+                ))
+            })?;
+            compare_point(point, checkpoint_from_save_data("native", &save, &db))?;
+        }
+        None
+    } else if let Source::States(folder) = source {
         // Do not run entry scripts or restore a save. Either can change the
         // state under test.
         for (index, point) in manifest.checkpoints.iter().enumerate() {
@@ -213,12 +265,14 @@ pub fn compare(
                     index + 1
                 ))
             })?;
-            let save = native_save(&bytes, &db).ok_or_else(|| {
-                invalid(format!(
-                    "invalid or incompatible native state at point {}",
-                    index + 1
-                ))
-            })?;
+            let save = snapshot(&bytes)
+                .and_then(|save| validate_state(save, &db))
+                .ok_or_else(|| {
+                    invalid(format!(
+                        "invalid or incompatible native state at point {}",
+                        index + 1
+                    ))
+                })?;
             compare_point(point, checkpoint_from_save_data("native", &save, &db))?;
         }
         None
@@ -323,7 +377,9 @@ mod tests {
         let save = sim.to_save_data();
         let original = serde_json::to_value(&save).unwrap();
         let accepts = |json: &serde_json::Value| {
-            native_save(&serde_json::to_vec(json).unwrap(), sim.db()).is_some()
+            snapshot(&serde_json::to_vec(json).unwrap())
+                .and_then(|state| validate_state(state, sim.db()))
+                .is_some()
         };
         assert!(accepts(&original));
         for field in ["gold", "party", "party_vitals"] {

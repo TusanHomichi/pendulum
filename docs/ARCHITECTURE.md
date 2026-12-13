@@ -53,7 +53,7 @@ pendulum/
 * `pendulum-core` → depends on `pendulum-schema`, `kit-diag` and `kit-pack` only. **Never depends on Bevy.**
 * `pendulum-importer` → depends on `pendulum-schema` and `kit-pack` (plus `sha2`, `png`). Callable both from CLI and directly inside the client launcher.
 * `pendulum-audio` → pure-Rust MIT/BSD-compatible SPC700 + S-DSP core plus standard audio decoding for mod track overrides.
-* `pendulum-client` → thin Bevy 0.20 presentation/input shell binding `pendulum-core`, `pendulum-importer`, and `pendulum-audio`.
+* `pendulum-client` → thin Bevy 0.20 presentation/input shell binding `pendulum-core`, `pendulum-importer`, and `pendulum-audio`. The desktop binary and the development-only [display capture tool](ORACLE.md#read-the-native-display) use the same camera, input, and UI systems. Only the tool depends on the oracle.
 * The development-only `pendulum-oracle` crate checks recordings against native state. It uses `kit-oracle` from the same reborn-kit revision for RGB frame comparisons and receipts. Neither crate ships with the client.
 
 ---

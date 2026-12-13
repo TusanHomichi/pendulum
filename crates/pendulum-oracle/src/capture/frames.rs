@@ -98,23 +98,29 @@ pub fn compare(tape: &Path, dir: &Path, other: &Path) -> io::Result<Comparison> 
         }
         let reference = sample.files[2].checked_bytes(dir)?;
         let candidate = second.files[2].checked_bytes(other)?;
-        let rgb = |bytes| {
-            Rgb24::new(sample.width, sample.height, bytes)
-                .map_err(|error| invalid(error.to_string()))
-        };
-        let left = rgb(&reference)?;
-        let right = rgb(&candidate)?;
-        let pixel = left
-            .first_mismatch(right, left.bounds())
-            .map_err(|error| invalid(error.to_string()))?
-            .ok_or_else(|| invalid("different frame hashes for identical pixels"))?;
-        return Ok(Comparison::Pixel {
-            frame,
-            x: pixel.x,
-            y: pixel.y,
-        });
+        return pixel_difference(sample, &reference, &candidate);
     }
     Ok(Comparison::Matched {
         count: manifest.checkpoints.len(),
+    })
+}
+
+pub(super) fn pixel_difference(
+    sample: &super::Sample,
+    reference: &[u8],
+    candidate: &[u8],
+) -> io::Result<Comparison> {
+    let left =
+        Rgb24::new(sample.width, sample.height, reference).map_err(|e| invalid(e.to_string()))?;
+    let right =
+        Rgb24::new(sample.width, sample.height, candidate).map_err(|e| invalid(e.to_string()))?;
+    let pixel = left
+        .first_mismatch(right, left.bounds())
+        .map_err(|e| invalid(e.to_string()))?
+        .ok_or_else(|| invalid("different frame hashes for identical pixels"))?;
+    Ok(Comparison::Pixel {
+        frame: sample.frame,
+        x: pixel.x,
+        y: pixel.y,
     })
 }

@@ -192,8 +192,16 @@ fn has_rom_extension(path: &Path) -> bool {
 impl LauncherState {
     /// Initializes launcher state and scans default ROM directories.
     pub fn new(open: bool, base_dir: PathBuf, sandbox_dir: PathBuf, rom_dir: PathBuf) -> Self {
-        let mut state = Self {
-            open,
+        let mut state = Self::unscanned(base_dir, sandbox_dir, rom_dir);
+        state.open = open;
+        state.rescan();
+        state
+    }
+
+    /// Offscreen sessions mount explicit packs and never search the working directory.
+    pub(crate) fn unscanned(base_dir: PathBuf, sandbox_dir: PathBuf, rom_dir: PathBuf) -> Self {
+        Self {
+            open: false,
             selected_row: 0,
             base_dir,
             sandbox_dir,
@@ -201,9 +209,7 @@ impl LauncherState {
             base_ready: false,
             candidates: Vec::new(),
             status_message: String::new(),
-        };
-        state.rescan();
-        state
+        }
     }
 
     /// Re-scans the ROM folder and refreshes whether `base_dir` holds a bootable pack.

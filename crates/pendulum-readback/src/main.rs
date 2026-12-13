@@ -1,0 +1,154 @@
+//! Development host for unscaled, composited display captures.
+//! The client binary has no dependency on the oracle or its private inputs.
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use bevy::prelude::KeyCode;
+use clap::Parser;
+use kit_oracle::sha256;
+use pendulum_client::offscreen::Offscreen;
+use pendulum_oracle::capture::{
+    Plan,
+    client::{Producer, Writer, pack_hashes},
+};
+use pendulum_oracle::{
+    JOY_A, JOY_B, JOY_DOWN, JOY_L, JOY_LEFT, JOY_R, JOY_RIGHT, JOY_START, JOY_UP, JOY_X,
+};
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+#[derive(Parser)]
+#[command(about = "Read the client display, aligning tick zero with the first tape sample")]
+struct Args {
+    #[arg(long)]
+    tape: PathBuf,
+    /// Explicit root pack followed by any overlays in load order.
+    #[arg(long = "pack", required = true)]
+    packs: Vec<PathBuf>,
+    /// New directory for this capture and its isolated game state.
+    #[arg(long)]
+    out: PathBuf,
+}
+
+// Use the client's default bindings, including the menu's tab shortcuts.
+// Select and Y can open launcher tools. Refuse them before any capture.
+const KEYS: [(u16, KeyCode); 10] = [
+    (JOY_LEFT, KeyCode::ArrowLeft),
+    (JOY_RIGHT, KeyCode::ArrowRight),
+    (JOY_UP, KeyCode::ArrowUp),
+    (JOY_DOWN, KeyCode::ArrowDown),
+    (JOY_A, KeyCode::KeyZ),
+    (JOY_B, KeyCode::KeyX),
+    (JOY_X, KeyCode::KeyC),
+    (JOY_L, KeyCode::KeyQ),
+    (JOY_R, KeyCode::KeyE),
+    (JOY_START, KeyCode::F1),
+];
+
+struct Input {
+    // At entry a held action has already had its press edge. Directions
+    // apply from the first update, just as in the core-only diagnostic.
+    carried: u16,
+}
+
+impl Input {
+    fn new(initial: u16) -> Self {
+        Self {
+            carried: initial & !(JOY_DOWN | JOY_UP | JOY_LEFT | JOY_RIGHT),
+        }
+    }
+
+    fn keys(&mut self, pad: u16) -> Vec<KeyCode> {
+        self.carried &= pad;
+        let active = pad & !self.carried;
+        KEYS.iter()
+            .filter_map(|&(bit, key)| (active & bit != 0).then_some(key))
+            .collect()
+    }
+}
+
+fn validate(plan: &Plan, packs: &[PathBuf], out: &Path) -> Result<()> {
+    let supported = KEYS.iter().fold(0, |mask, (button, _)| mask | button);
+    if (plan.entry_buttons() & !supported) != 0 {
+        return Err("unsupported input after entry (Select or Y)".into());
+    }
+    let parent = out
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+        .canonicalize()?;
+    for pack in packs {
+        if parent.starts_with(pack.canonicalize()?) {
+            return Err("capture output must be outside the mounted packs".into());
+        }
+    }
+    Ok(())
+}
+
+fn main() -> Result<()> {
+    let args = Args::parse();
+    let plan = Plan::read(&args.tape)?;
+    validate(&plan, &args.packs, &args.out)?;
+    let pack_sha256 = pack_hashes(&args.packs)?;
+    let binary_sha256 = sha256(&fs::read(std::env::current_exe()?)?);
+    let mut writer = Writer::create(&plan, &args.out)?;
+    let mut client = Offscreen::new(&args.packs, &args.out.join("session"))?;
+    let adapter = client.adapter();
+    let producer = Producer {
+        binary_sha256,
+        pack_sha256,
+        adapter: adapter.name.clone(),
+        backend: format!("{:?}", adapter.backend),
+        device_type: format!("{:?}", adapter.device_type),
+        driver: adapter.driver.clone(),
+        driver_info: adapter.driver_info.clone(),
+    };
+    let (initial, mut pads) = plan.entry_pads()?;
+    let mut input = Input::new(initial);
+    let mut current = plan.checkpoints().next().ok_or("no entry sample")?;
+    for frame in plan.checkpoints() {
+        for _ in current..frame {
+            let keys = input.keys(pads.next().ok_or("input ended before sample")?);
+            client.step(&keys);
+        }
+        let state = client.sim().to_save_data();
+        let tick = state.tick;
+        let pixels = client.rgb24()?;
+        if client.rgb24()? != pixels || client.sim().to_save_data() != state {
+            return Err(format!("unstable readback at frame {frame}").into());
+        }
+        writer.sample(frame, &state, &pixels)?;
+        let overlay = if client.settings_open() {
+            ", settings open"
+        } else if client.menu_open() {
+            ", field menu open"
+        } else {
+            ""
+        };
+        println!("tape frame {frame}, native tick {tick}{overlay}");
+        current = frame;
+    }
+    if pack_hashes(&args.packs)? != producer.pack_sha256 {
+        return Err("mounted files changed during capture".into());
+    }
+    writer.finish(producer)?;
+    println!(
+        "From-entry display frames written: {}",
+        plan.checkpoints().len()
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn held_actions_at_entry_need_release_but_directions_apply_immediately() {
+        let mut keys = Input::new(JOY_A | JOY_LEFT);
+        assert_eq!(keys.keys(JOY_LEFT | JOY_A), [KeyCode::ArrowLeft]);
+        assert_eq!(keys.keys(0), []);
+        assert_eq!(keys.keys(JOY_A | JOY_L), [KeyCode::KeyZ, KeyCode::KeyQ]);
+        assert_eq!(keys.keys(JOY_X | JOY_START), [KeyCode::KeyC, KeyCode::F1]);
+    }
+}

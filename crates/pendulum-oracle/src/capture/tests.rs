@@ -468,3 +468,256 @@ fn matching_pixels_do_not_imply_identical_receipts() {
     };
     assert_ne!(receipt(&a), receipt(&b));
 }
+
+#[test]
+fn the_client_reads_only_the_requested_interval_with_the_recorders_clock() {
+    let tape = json!({
+        "version":1,"seed":91,
+        "runs":[{"frames":2,"pad":8},{"frames":2,"pad":16},{"frames":9000000000u64,"pad":2048}],
+        "checkpoints":[{"frame":2,"name":"entry"},{"frame":5,"name":"last"}],
+    });
+    let plan = parse(tape.clone()).unwrap();
+    assert_eq!(plan.seed(), 91);
+    assert_eq!(
+        plan.tape_sha256(),
+        digest(&serde_json::to_vec(&tape).unwrap())
+    );
+    assert_eq!(plan.checkpoints().collect::<Vec<_>>(), [2, 5]);
+    let (held, pads) = plan.entry_pads().unwrap();
+    assert_eq!(
+        plan.entry_buttons(),
+        crate::JOY_A | JOY_RIGHT | crate::JOY_B
+    );
+    assert_eq!(held, crate::JOY_A);
+    assert_eq!(
+        pads.take(4).collect::<Vec<_>>(),
+        [JOY_RIGHT, JOY_RIGHT, crate::JOY_B]
+    );
+
+    let mut mid = tape.clone();
+    mid["checkpoints"] = json!([{"frame":3,"name":"first"}, {"frame":4,"name":"last"}]);
+    assert_eq!(parse(mid).unwrap().entry_buttons(), JOY_RIGHT);
+    let mut last_only = tape;
+    last_only["checkpoints"] = json!([{"frame":9000000004u64,"name":"last"}]);
+    let plan = parse(last_only).unwrap();
+    let (held, mut pads) = plan.entry_pads().unwrap();
+    assert_eq!(plan.entry_buttons(), crate::JOY_B);
+    assert_eq!(held, crate::JOY_B);
+    assert_eq!(pads.next(), None);
+}
+
+mod display {
+    use super::*;
+    use client::{Producer, Writer};
+    use frames::Comparison;
+
+    const SIZE: usize = 256 * 224 * 3;
+
+    fn packs() -> [PathBuf; 1] {
+        [Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packs/sandbox")]
+    }
+    fn state(tick: u64) -> pendulum_core::SaveData {
+        let db = pendulum_core::ContentStack::mount(packs())
+            .unwrap()
+            .load_database()
+            .unwrap();
+        let mut sample = pendulum_core::WorldSim::new(db).unwrap().to_save_data();
+        sample.tick = tick;
+        sample
+    }
+
+    fn producer() -> Producer {
+        Producer {
+            binary_sha256: digest(b"synthetic executable"),
+            pack_sha256: client::pack_hashes(&packs()).unwrap(),
+            adapter: "example".into(),
+            backend: "example".into(),
+            device_type: "example".into(),
+            driver: String::new(),
+            driver_info: String::new(),
+        }
+    }
+
+    fn capture(f: &Fixture, name: &str, change: Option<(u64, usize)>) -> PathBuf {
+        let plan = Plan::read(&f.tape).unwrap();
+        let dir = f.dir.join(name);
+        let mut writer = Writer::create(&plan, &dir).unwrap();
+        for (tick, frame) in plan.checkpoints().enumerate() {
+            let mut rgb = vec![frame as u8; SIZE];
+            if let Some((at, offset)) = change
+                && at == frame
+            {
+                rgb[offset] ^= 1;
+            }
+            writer.sample(frame, &state(tick as u64), &rgb).unwrap();
+        }
+        writer.finish(producer()).unwrap();
+        dir
+    }
+
+    #[test]
+    fn published_client_schema_keeps_the_input_clock_producer_and_native_dimensions() {
+        let f = Fixture::new();
+        let dir = capture(&f, "client-schema", None);
+        let receipt: Value =
+            serde_json::from_slice(&fs::read(dir.join("client.json")).unwrap()).unwrap();
+        let schema =
+            jsonschema::draft202012::new(&serde_json::to_value(Schema::Client.schema()).unwrap())
+                .unwrap();
+        assert!(schema.is_valid(&receipt));
+        for (path, value) in [
+            ("/version", json!(2)),
+            ("/clock", json!("power on")),
+            ("/format", json!("RGBA8")),
+            ("/tape_sha256", json!("bad")),
+            ("/producer/binary_sha256", json!("bad")),
+            ("/producer/adapter", json!("")),
+            ("/producer/pack_sha256", json!([])),
+            ("/producer/pack_sha256/0", json!("bad")),
+            ("/samples", json!([])),
+            ("/samples/0/image/width", json!(512)),
+            ("/samples/1/image/height", json!(448)),
+            ("/samples/1/image/frame", json!(0)),
+            ("/samples/0/image/sha256", json!("bad")),
+            ("/samples/0/tick", json!(-1)),
+            ("/samples/0/state_sha256", json!("bad")),
+        ] {
+            let mut bad = receipt.clone();
+            *bad.pointer_mut(path).unwrap() = value;
+            assert!(!schema.is_valid(&bad), "{path}");
+        }
+    }
+
+    #[test]
+    fn compares_a_sealed_display_in_tape_then_pixel_order() {
+        let f = Fixture::new();
+        let both = |dir: &Path| client::compare(&f.tape, &f.dir, dir);
+        let clean = capture(&f, "display", None);
+        assert_eq!(both(&clean).unwrap(), Comparison::Matched { count: 2 });
+        let edited = capture(&f, "one_pixel", Some((3, (19 * 256 + 37) * 3 + 2)));
+        assert_eq!(
+            both(&edited).unwrap(),
+            Comparison::Pixel {
+                frame: 3,
+                x: 37,
+                y: 19
+            }
+        );
+        let early = capture(&f, "early", Some((2, SIZE - 1)));
+        assert_eq!(
+            both(&early).unwrap(),
+            Comparison::Pixel {
+                frame: 2,
+                x: 255,
+                y: 223
+            }
+        );
+        // All frames must be verified before an earlier mismatch is reported.
+        fs::write(early.join("00000003.rgb"), vec![4; SIZE]).unwrap();
+        assert!(both(&early).is_err());
+        fs::write(f.dir.join("00000003-press.rgb"), vec![4; SIZE]).unwrap();
+        assert!(both(&edited).is_err());
+    }
+
+    #[test]
+    fn the_recorded_live_state_is_used_and_both_verdicts_require_every_artifact() {
+        let f = Fixture::new();
+        let dir = capture(&f, "display", None);
+        let compare =
+            || comparison::compare(&f.tape, &f.dir, comparison::Source::Client(&dir), &packs());
+        let report = compare().unwrap();
+        assert!(!report.is_clean());
+        assert!(report.summary().contains("2/2 points differ"));
+        let path = dir.join("00000003.state.json");
+        let bytes = fs::read(&path).unwrap();
+        let mut changed: Value = serde_json::from_slice(&bytes).unwrap();
+        changed["gold"] = json!(u32::MAX);
+        fs::write(&path, serde_json::to_vec(&changed).unwrap()).unwrap();
+        assert!(compare().is_err());
+        assert!(client::compare(&f.tape, &f.dir, &dir).is_err());
+        fs::write(path, bytes).unwrap();
+        let other = f.dir.join("different");
+        fs::create_dir(&other).unwrap();
+        let plan = Plan::read(&f.tape).unwrap();
+        assert!(client::states(&plan, &dir, &[other]).is_err());
+        fs::remove_file(dir.join("00000002.rgb")).unwrap();
+        assert!(compare().is_err());
+    }
+
+    #[test]
+    fn a_resealed_display_cannot_relabel_a_frame_tick_tape_or_file() {
+        let f = Fixture::new();
+        let dir = capture(&f, "display", None);
+        let path = dir.join("client.json");
+        let before: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        for (key, bad) in [
+            ("/version", json!(2)),
+            ("/clock", json!("later")),
+            ("/format", json!("RGBX")),
+            ("/reference_seed", json!(42)),
+            ("/tape_sha256", json!(digest(b"other tape"))),
+            ("/producer/binary_sha256", json!("not a digest")),
+            ("/producer/pack_sha256", json!([])),
+            ("/samples/0/tick", json!(1)),
+            ("/samples/1/tick", json!(2)),
+            ("/samples/0/image/frame", json!(3)),
+            ("/samples/1/image/width", json!(512)),
+            ("/samples/1/image/sha256", json!(digest(b"other image"))),
+            ("/samples/1/state_sha256", json!(digest(b"other state"))),
+            ("/samples", json!([before["samples"][0]])),
+        ] {
+            let mut value = before.clone();
+            *value.pointer_mut(key).unwrap() = bad;
+            let bytes = serde_json::to_vec(&value).unwrap();
+            fs::write(&path, &bytes).unwrap();
+            fs::write(dir.join("client.sha256"), format!("{}\n", digest(&bytes))).unwrap();
+            assert!(client::compare(&f.tape, &f.dir, &dir).is_err(), "{key}");
+        }
+        fs::write(&path, serde_json::to_vec(&before).unwrap()).unwrap();
+        assert!(client::compare(&f.tape, &f.dir, &dir).is_err());
+    }
+
+    #[test]
+    fn display_output_is_exclusive_ordered_and_sealed_only_when_complete() {
+        let f = Fixture::new();
+        let plan = Plan::read(&f.tape).unwrap();
+        let dir = f.dir.join("display");
+        let mut writer = Writer::create(&plan, &dir).unwrap();
+        assert!(Writer::create(&plan, &dir).is_err());
+        let rgb = vec![2; SIZE];
+        assert!(writer.sample(2, &state(0), &rgb[1..]).is_err());
+        assert!(writer.sample(3, &state(0), &rgb).is_err());
+        assert!(writer.sample(2, &state(1), &rgb).is_err());
+        writer.sample(2, &state(0), &rgb).unwrap();
+        assert!(writer.sample(2, &state(0), &rgb).is_err());
+        assert!(writer.finish(producer()).is_err());
+        assert!(!dir.join("client.sha256").exists());
+        let dir = f.dir.join("paused");
+        let mut writer = Writer::create(&plan, &dir).unwrap();
+        writer.sample(2, &state(0), &rgb).unwrap();
+        writer.sample(3, &state(0), &vec![3; SIZE]).unwrap();
+        writer.finish(producer()).unwrap();
+        assert_eq!(
+            client::compare(&f.tape, &f.dir, &dir).unwrap(),
+            Comparison::Matched { count: 2 }
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_an_identical_display_image_is_rejected_on_write_and_read() {
+        use std::os::unix::fs::symlink;
+        let f = Fixture::new();
+        let plan = Plan::read(&f.tape).unwrap();
+        let good = capture(&f, "display", None);
+        let image = good.join("00000002.rgb");
+        let dir = f.dir.join("another");
+        let mut writer = Writer::create(&plan, &dir).unwrap();
+        symlink(&image, dir.join("00000002.rgb")).unwrap();
+        assert!(writer.sample(2, &state(0), &vec![8; SIZE]).is_err());
+        assert_eq!(fs::read(&image).unwrap(), vec![2; SIZE]);
+        fs::remove_file(&image).unwrap();
+        symlink(f.dir.join("00000002-start.rgb"), &image).unwrap();
+        assert!(client::compare(&f.tape, &f.dir, &good).is_err());
+    }
+}
