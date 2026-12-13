@@ -50,7 +50,7 @@ pendulum/
 ### Crate Dependency Rules
 * reborn-kit's `kit-diag`, `kit-pack` and `kit-settings` (pinned by commit in the workspace `Cargo.toml`) own the pack format, load order, save scoping and the settings file; they depend on no Pendulum crate.
 * `pendulum-schema` → `serde`, `serde_json`, `schemars` and the kit crates only. Zero engine or Bevy deps.
-* `pendulum-core` → depends on `pendulum-schema`, `kit-diag` and `kit-pack` only. **Never depends on Bevy.**
+* `pendulum-core` → uses `pendulum-schema`, `kit-diag`, `kit-pack` and `kit-viewport`. It chooses SNES pixel aspect, crops the logical view to the room before fitting and centers the rounded rectangle. The kit handles fit and camera-axis arithmetic. **Never depends on Bevy.**
 * `pendulum-importer` → depends on `pendulum-schema` and `kit-pack` (plus `sha2`, `png`). Callable both from CLI and directly inside the client launcher.
 * `pendulum-audio` → pure-Rust MIT/BSD-compatible SPC700 + S-DSP core plus standard audio decoding for mod track overrides.
 * `pendulum-client` → thin Bevy 0.20 presentation/input shell binding `pendulum-core`, `pendulum-importer`, and `pendulum-audio`. The desktop binary and the development-only [display capture tool](ORACLE.md#read-the-native-display) use the same camera, input, and UI systems. Only the tool depends on the oracle.

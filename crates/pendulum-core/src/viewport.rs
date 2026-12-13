@@ -1,3 +1,4 @@
+use kit_viewport::{AxisClamp, Scaling, Size, fit_scale};
 use pendulum_schema::{AspectMode, ScalingFilter};
 
 /// Classic SNES logical frame dimensions.
@@ -56,15 +57,15 @@ pub fn compute_viewport(
     let logical_w = raw_logical_w.min(map_w);
     let effective_h = logical_h.min(map_h);
 
-    let effective_w_par = logical_w * pixel_aspect_x;
-    let fit_scale = (win_w / effective_w_par).min(win_h / effective_h);
-    let scale_factor = match scaling {
-        ScalingFilter::Integer => fit_scale.floor().max(1.0),
-        ScalingFilter::SharpBilinear => fit_scale.max(0.25),
+    let display = Size::new(logical_w, effective_h).with_pixel_aspect_x(pixel_aspect_x);
+    let scale_mode = match scaling {
+        ScalingFilter::Integer => Scaling::Integer,
+        ScalingFilter::SharpBilinear => Scaling::Fit { min_scale: 0.25 },
     };
+    let scale_factor = fit_scale(Size::new(win_w, win_h), display, scale_mode);
 
-    let out_w = (effective_w_par * scale_factor).round().clamp(1.0, win_w) as u32;
-    let out_h = (effective_h * scale_factor).round().clamp(1.0, win_h) as u32;
+    let out_w = (display.width * scale_factor).round().clamp(1.0, win_w) as u32;
+    let out_h = (display.height * scale_factor).round().clamp(1.0, win_h) as u32;
     let x = window_w.saturating_sub(out_w) / 2;
     let y = window_h.saturating_sub(out_h) / 2;
 
@@ -92,22 +93,18 @@ pub fn clamp_camera(
     view_w: f32,
     view_h: f32,
 ) -> (f32, f32) {
-    let half_w = view_w * 0.5;
-    let half_h = view_h * 0.5;
-
-    let cam_x = if map_w_px <= view_w {
-        map_w_px * 0.5
-    } else {
-        target_x.clamp(half_w, map_w_px - half_w)
-    };
-
-    let cam_y = if map_h_px <= view_h {
-        map_h_px * 0.5
-    } else {
-        target_y.clamp(half_h, map_h_px - half_h)
-    };
-
-    (cam_x, cam_y)
+    (
+        AxisClamp {
+            view_span: view_w,
+            map_span: map_w_px,
+        }
+        .clamp(target_x),
+        AxisClamp {
+            view_span: view_h,
+            map_span: map_h_px,
+        }
+        .clamp(target_y),
+    )
 }
 
 #[cfg(test)]
@@ -140,6 +137,52 @@ mod tests {
         assert!(bedroom.pillarboxed_room);
         assert_eq!(bedroom.logical_width, 256.0);
         assert!(bedroom.output_rect.x > 0);
+    }
+
+    #[test]
+    fn integer_fit_uses_both_room_extents_then_centers_the_rounded_crt_rect() {
+        let view = compute_viewport(
+            915,
+            501,
+            255,
+            120,
+            AspectMode::FourByThreeSnesCrt,
+            ScalingFilter::Integer,
+        );
+        assert!(view.pillarboxed_room);
+        assert_eq!((view.logical_width, view.logical_height), (255.0, 120.0));
+        assert_eq!(view.scale_factor, 3.0);
+        // 255 × 8/7 × 3 rounds to 874. The unmatched pixels fall on
+        // the right and bottom edges.
+        assert_eq!(
+            view.output_rect,
+            ViewportRect {
+                x: 20,
+                y: 70,
+                width: 874,
+                height: 360
+            }
+        );
+    }
+
+    #[test]
+    fn the_client_chooses_its_minimum_scale_and_clips_to_the_window() {
+        for (filter, minimum) in [
+            (ScalingFilter::SharpBilinear, 0.25),
+            (ScalingFilter::Integer, 1.0),
+        ] {
+            let view = compute_viewport(43, 41, 640, 512, AspectMode::FourByThreeSquare, filter);
+            assert_eq!(view.scale_factor, minimum);
+            assert_eq!(
+                view.output_rect,
+                ViewportRect {
+                    x: 0,
+                    y: 0,
+                    width: 43,
+                    height: 41
+                }
+            );
+        }
     }
 
     #[test]
