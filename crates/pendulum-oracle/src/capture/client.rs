@@ -1,4 +1,4 @@
-//! Native display captures on the explicit first-checkpoint input clock.
+//! Native display captures from entry or an independently supplied native route.
 //! The tape sample and the live simulation tick are separate observations.
 use std::fs;
 use std::io::{self, Write};
@@ -16,7 +16,9 @@ use super::{Plan, digest, hex, invalid, read_file, verified_manifest};
 
 const MANIFEST: &str = "client.json";
 const SEAL: &str = "client.sha256";
-const CLOCK: &str = "entry at tick zero, one fixed update per subsequent pad";
+pub(super) mod schedule;
+use schedule::Clock;
+pub use schedule::Schedule;
 const WIDTH: usize = SNES_LOGICAL_WIDTH as usize;
 const HEIGHT: usize = SNES_LOGICAL_HEIGHT as usize;
 
@@ -86,8 +88,7 @@ impl Producer {
 pub(super) struct Manifest {
     #[schemars(range(min = 1, max = 1))]
     version: u8,
-    #[schemars(extend("const" = CLOCK))]
-    clock: String,
+    clock: Clock,
     #[schemars(extend("const" = "RGB24"))]
     format: String,
     #[schemars(regex(pattern = r"^[0-9a-f]{64}$"))]
@@ -116,22 +117,6 @@ fn state_name(frame: u64) -> String {
     format!("{frame:08}.state.json")
 }
 
-fn check_tick(previous: Option<&Sample>, frame: u64, tick: u64) -> io::Result<()> {
-    // Menus can pause the world. The capture host never enables turbo.
-    let valid = match previous {
-        None => tick == 0,
-        Some(p) => tick.checked_sub(p.tick).is_some_and(|dt| {
-            frame
-                .checked_sub(p.image.frame())
-                .is_some_and(|df| dt <= df)
-        }),
-    };
-    if !valid {
-        return Err(invalid(format!("invalid client tick at frame {frame}")));
-    }
-    Ok(())
-}
-
 fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut options = fs::OpenOptions::new();
     options.create_new(true).write(true);
@@ -145,13 +130,13 @@ fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
 
 /// Own a fresh directory. Only a complete, verified run receives a seal.
 pub struct Writer<'a> {
-    plan: &'a Plan,
+    schedule: &'a Schedule<'a>,
     dir: &'a Path,
     samples: Vec<Sample>,
 }
 
 impl<'a> Writer<'a> {
-    pub fn create(plan: &'a Plan, dir: &'a Path) -> io::Result<Self> {
+    pub fn create(schedule: &'a Schedule<'a>, dir: &'a Path) -> io::Result<Self> {
         let mut builder = fs::DirBuilder::new();
         #[cfg(unix)]
         {
@@ -161,7 +146,7 @@ impl<'a> Writer<'a> {
         builder.create(dir)?;
         Ok(Self {
             dir,
-            plan,
+            schedule,
             samples: Vec::new(),
         })
     }
@@ -170,22 +155,20 @@ impl<'a> Writer<'a> {
     /// boundary. A portable slot can omit unrecruited characters.
     pub fn sample(&mut self, frame: u64, state: &SaveData, rgb: &[u8]) -> io::Result<()> {
         let tick = state.tick;
-        let point = self.plan.tape.checkpoints.get(self.samples.len());
-        if point.map(|p| p.frame) != Some(frame) {
-            return Err(invalid("unexpected client sample"));
-        }
-        check_tick(self.samples.last(), frame, tick)?;
         let image = Rgb24::new(WIDTH, HEIGHT, rgb)
             .and_then(|image| FrameReceipt::capture(frame, image))
             .map_err(|e| invalid(e.to_string()))?;
-        write_new(&self.dir.join(filename(frame)), rgb)?;
         let bytes = serde_json::to_vec(state)?;
-        write_new(&self.dir.join(state_name(frame)), &bytes)?;
-        self.samples.push(Sample {
+        let sample = Sample {
             tick,
             image,
             state_sha256: digest(&bytes),
-        });
+        };
+        self.schedule
+            .check_step(self.samples.len(), self.samples.last(), &sample)?;
+        write_new(&self.dir.join(filename(frame)), rgb)?;
+        write_new(&self.dir.join(state_name(frame)), &bytes)?;
+        self.samples.push(sample);
         Ok(())
     }
 
@@ -193,14 +176,14 @@ impl<'a> Writer<'a> {
         producer.validate()?;
         let data = Manifest {
             version: 1,
-            clock: CLOCK.into(),
+            clock: self.schedule.clock.clone(),
             format: "RGB24".into(),
-            tape_sha256: self.plan.digest.clone(),
-            reference_seed: self.plan.seed(),
+            tape_sha256: self.schedule.plan.digest.clone(),
+            reference_seed: self.schedule.plan.seed(),
             producer,
             samples: self.samples,
         };
-        data.check(self.plan, self.dir)?;
+        data.check(self.schedule, self.dir)?;
         let mut bytes = serde_json::to_vec_pretty(&data)?;
         bytes.push(b'\n');
         write_new(&self.dir.join(MANIFEST), &bytes)?;
@@ -234,9 +217,10 @@ impl Sample {
 }
 
 impl Manifest {
-    fn check(&self, plan: &Plan, dir: &Path) -> io::Result<()> {
+    fn check(&self, schedule: &Schedule<'_>, dir: &Path) -> io::Result<()> {
+        let plan = schedule.plan;
         if self.version != 1
-            || self.clock != CLOCK
+            || self.clock != schedule.clock
             || self.format != "RGB24"
             || self.tape_sha256 != plan.digest
             || self.reference_seed != plan.seed()
@@ -248,8 +232,9 @@ impl Manifest {
         }
         self.producer.validate()?;
         let mut previous = None;
-        for (frame, sample) in plan.checkpoints().zip(&self.samples) {
-            check_tick(previous, frame, sample.tick)?;
+        for (index, sample) in self.samples.iter().enumerate() {
+            schedule.check_step(index, previous, sample)?;
+            let frame = sample.image.frame();
             sample.read(dir, frame)?;
             sample.state(dir, frame)?;
             previous = Some(sample);
@@ -258,21 +243,26 @@ impl Manifest {
     }
 }
 
-fn verified(plan: &Plan, dir: &Path) -> io::Result<Manifest> {
+fn verified(schedule: &Schedule<'_>, dir: &Path) -> io::Result<Manifest> {
     let bytes = read_file(dir, MANIFEST, None)?;
     if read_file(dir, SEAL, Some(65))? != format!("{}\n", digest(&bytes)).as_bytes() {
         return Err(invalid("client manifest SHA-256 mismatch"));
     }
     let data: Manifest =
         serde_json::from_slice(&bytes).map_err(|_| invalid("malformed client manifest"))?;
-    data.check(plan, dir)?;
+    data.check(schedule, dir)?;
     Ok(data)
 }
 
 /// Validate the complete recording before using any of its states. A
 /// mount with matching IDs but changed files can project different stats.
-pub(super) fn states(plan: &Plan, dir: &Path, packs: &[PathBuf]) -> io::Result<Vec<SaveData>> {
-    let capture = verified(plan, dir)?;
+pub(super) fn states(
+    plan: &Plan,
+    dir: &Path,
+    packs: &[PathBuf],
+    route: Option<&Path>,
+) -> io::Result<Vec<SaveData>> {
+    let capture = verified(&Schedule::new(plan, route)?, dir)?;
     if capture.producer.pack_sha256 != pack_hashes(packs)? {
         return Err(invalid("client capture belongs to different pack contents"));
     }
@@ -285,7 +275,12 @@ pub(super) fn states(plan: &Plan, dir: &Path, packs: &[PathBuf]) -> io::Result<V
 
 /// Validate both recordings in full before reporting the earliest differing
 /// image. A match on this input clock alone cannot prove event alignment.
-pub fn compare(tape: &Path, dir: &Path, client: &Path) -> io::Result<Comparison> {
+pub fn compare(
+    tape: &Path,
+    dir: &Path,
+    client: &Path,
+    route: Option<&Path>,
+) -> io::Result<Comparison> {
     let plan = Plan::read(tape)?;
     if dir.canonicalize()? == client.canonicalize()? {
         return Err(invalid(
@@ -293,7 +288,7 @@ pub fn compare(tape: &Path, dir: &Path, client: &Path) -> io::Result<Comparison>
         ));
     }
     let (reference, _) = verified_manifest(&plan, dir)?;
-    let native = verified(&plan, client)?;
+    let native = verified(&Schedule::new(&plan, route)?, client)?;
     for (sample, second) in reference.checkpoints.iter().zip(&native.samples) {
         let frame = sample.frame;
         if (sample.width, sample.height) != second.image.dimensions() {

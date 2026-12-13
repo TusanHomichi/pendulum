@@ -27,6 +27,7 @@ pub enum Schema {
     Manifest,
     FrameReceipts,
     Client,
+    NativeRoute,
 }
 
 impl Schema {
@@ -36,6 +37,7 @@ impl Schema {
             Self::Manifest => schema_for!(Manifest),
             Self::FrameReceipts => schema_for!(frames::FrameReceipts),
             Self::Client => schema_for!(client::Manifest),
+            Self::NativeRoute => schema_for!(client::schedule::Route),
         }
     }
 }
@@ -61,6 +63,23 @@ struct Run {
     /// Player one. Bits 0 through 11 are R L X A Right Left Down Up Start Select Y B.
     #[schemars(range(max = 4095))]
     pad: u16,
+}
+
+impl Run {
+    fn end(&self, frames: u64) -> io::Result<u64> {
+        let buttons = self.pad << 4;
+        if self.frames == 0
+            || self.pad > 4095
+            || [JOY_LEFT | JOY_RIGHT, JOY_UP | JOY_DOWN]
+                .iter()
+                .any(|&axis| buttons & axis == axis)
+        {
+            return Err(invalid("invalid run length or controller mask"));
+        }
+        frames
+            .checked_add(self.frames)
+            .ok_or_else(|| invalid("frame count overflow"))
+    }
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -133,18 +152,7 @@ impl Plan {
         let mut pads = Vec::new();
         let mut points = tape.checkpoints.iter().peekable();
         for run in &tape.runs {
-            let buttons = run.pad << 4;
-            if run.frames == 0
-                || run.pad > 4095
-                || [JOY_LEFT | JOY_RIGHT, JOY_UP | JOY_DOWN]
-                    .iter()
-                    .any(|&axis| buttons & axis == axis)
-            {
-                return Err(invalid("invalid run length or controller mask"));
-            }
-            frames = frames
-                .checked_add(run.frames)
-                .ok_or_else(|| invalid("frame count overflow"))?;
+            frames = run.end(frames)?;
             while points.next_if(|p| p.frame <= frames).is_some() {
                 pads.push(run.pad);
             }

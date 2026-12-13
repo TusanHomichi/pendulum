@@ -541,7 +541,8 @@ mod display {
     fn capture(f: &Fixture, name: &str, change: Option<(u64, usize)>) -> PathBuf {
         let plan = Plan::read(&f.tape).unwrap();
         let dir = f.dir.join(name);
-        let mut writer = Writer::create(&plan, &dir).unwrap();
+        let schedule = client::Schedule::new(&plan, None).unwrap();
+        let mut writer = Writer::create(&schedule, &dir).unwrap();
         for (tick, frame) in plan.checkpoints().enumerate() {
             let mut rgb = vec![frame as u8; SIZE];
             if let Some((at, offset)) = change
@@ -553,6 +554,167 @@ mod display {
         }
         writer.finish(producer()).unwrap();
         dir
+    }
+
+    fn route(f: &Fixture, runs: Value, updates: Value) -> PathBuf {
+        let path = f.dir.join("route.json");
+        let body = json!({
+            "version":1,"tape_sha256":digest(&fs::read(&f.tape).unwrap()),
+            "runs":runs,"updates":updates,
+        });
+        fs::write(&path, serde_json::to_vec(&body).unwrap()).unwrap();
+        path
+    }
+
+    #[test]
+    fn separate_inputs_must_match_their_recorded_clock_for_both_comparators() {
+        let f = Fixture::new();
+        let plan = Plan::read(&f.tape).unwrap();
+        let runs = json!([{"frames":2,"pad":8},{"frames":2,"pad":0}]);
+        let path = route(&f, runs.clone(), json!([1, 4]));
+        let schedule = client::Schedule::new(&plan, Some(&path)).unwrap();
+        assert_eq!(schedule.points().collect::<Vec<_>>(), [(2, 1), (3, 4)]);
+        let (initial, updates) = schedule.pads().unwrap();
+        assert_eq!(initial, 0);
+        assert_eq!(schedule.buttons(), crate::JOY_A);
+        assert_eq!(
+            updates.collect::<Vec<_>>(),
+            [crate::JOY_A, crate::JOY_A, 0, 0]
+        );
+        let dir = f.dir.join("separate");
+        let mut writer = Writer::create(&schedule, &dir).unwrap();
+        assert!(writer.sample(2, &state(2), &vec![2; SIZE]).is_err());
+        writer.sample(2, &state(1), &vec![2; SIZE]).unwrap();
+        assert!(writer.sample(3, &state(5), &vec![3; SIZE]).is_err());
+        writer.sample(3, &state(3), &vec![3; SIZE]).unwrap();
+        writer.finish(producer()).unwrap();
+
+        let frames = || client::compare(&f.tape, &f.dir, &dir, Some(&path));
+        let states = || client::states(&plan, &dir, &packs(), Some(&path));
+        assert_eq!(frames().unwrap(), Comparison::Matched { count: 2 });
+        assert_eq!(
+            states().unwrap().iter().map(|s| s.tick).collect::<Vec<_>>(),
+            [1, 3]
+        );
+        assert!(client::compare(&f.tape, &f.dir, &dir, None).is_err());
+        assert!(client::states(&plan, &dir, &packs(), None).is_err());
+        let ordinary = capture(&f, "entry", None);
+        assert!(client::compare(&f.tape, &f.dir, &ordinary, Some(&path)).is_err());
+
+        let manifest = dir.join("client.json");
+        let before: Value = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+        let schema =
+            jsonschema::draft202012::new(&serde_json::to_value(Schema::Client.schema()).unwrap())
+                .unwrap();
+        assert!(schema.is_valid(&before));
+        for (key, bad) in [
+            ("/clock/native_route/route_sha256", json!("bad")),
+            ("/clock/native_route/updates", json!([])),
+        ] {
+            let mut after = before.clone();
+            *after.pointer_mut(key).unwrap() = bad;
+            assert!(!schema.is_valid(&after));
+        }
+        // A second valid route with the identical boundaries must not pass.
+        route(&f, json!([{"frames":4,"pad":0}]), json!([1, 4]));
+        assert!(frames().is_err() && states().is_err());
+        route(&f, runs, json!([1, 4]));
+        assert!(frames().is_ok());
+        // A rewritten and resealed update table still disagrees with the caller.
+        let mut after = before;
+        after["clock"]["native_route"]["updates"] = json!([2, 4]);
+        let bytes = serde_json::to_vec(&after).unwrap();
+        fs::write(manifest, &bytes).unwrap();
+        fs::write(dir.join("client.sha256"), format!("{}\n", digest(&bytes))).unwrap();
+        assert!(frames().is_err() && states().is_err());
+    }
+
+    #[test]
+    fn a_shared_native_boundary_cannot_contain_two_different_states_or_images() {
+        let f = Fixture::new();
+        let plan = Plan::read(&f.tape).unwrap();
+        let route = route(&f, json!([]), json!([0, 0]));
+        let schedule = client::Schedule::new(&plan, Some(&route)).unwrap();
+        let dir = f.dir.join("same-update");
+        let mut writer = Writer::create(&schedule, &dir).unwrap();
+        let sample = state(0);
+        let mut changed = sample.clone();
+        changed.gold += 1;
+        let rgb = vec![2; SIZE];
+        writer.sample(2, &sample, &rgb).unwrap();
+        assert!(writer.sample(3, &changed, &rgb).is_err());
+        assert!(writer.sample(3, &sample, &vec![3; SIZE]).is_err());
+        writer.sample(3, &sample, &rgb).unwrap();
+        writer.finish(producer()).unwrap();
+        assert_eq!(
+            client::compare(&f.tape, &f.dir, &dir, Some(&route)).unwrap(),
+            Comparison::Pixel {
+                frame: 3,
+                x: 0,
+                y: 0
+            }
+        );
+    }
+
+    #[test]
+    fn the_native_clock_checks_the_tape_runs_and_boundaries_without_expanding_holds() {
+        let f = Fixture::new();
+        let plan = Plan::read(&f.tape).unwrap();
+        let path = route(
+            &f,
+            json!([{"frames":u64::MAX,"pad":0}]),
+            json!([0, u64::MAX]),
+        );
+        let read = || client::Schedule::new(&plan, Some(&path));
+        assert_eq!(read().unwrap().points().last(), Some((3, u64::MAX)));
+        let good: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let schema = jsonschema::draft202012::new(
+            &serde_json::to_value(Schema::NativeRoute.schema()).unwrap(),
+        )
+        .unwrap();
+        assert!(schema.is_valid(&good));
+        for (pointer, value) in [
+            ("/version", json!(0)),
+            ("/tape_sha256", json!("bad")),
+            ("/updates", json!([])),
+            ("/runs/0/frames", json!(0)),
+            ("/runs/0/pad", json!(4096)),
+        ] {
+            let mut bad = good.clone();
+            *bad.pointer_mut(pointer).unwrap() = value;
+            assert!(!schema.is_valid(&bad));
+            fs::write(&path, serde_json::to_vec(&bad).unwrap()).unwrap();
+            assert!(read().is_err(), "{pointer}");
+        }
+        let mut wrong = good;
+        wrong["tape_sha256"] = json!(digest(b"another tape"));
+        fs::write(&path, serde_json::to_vec(&wrong).unwrap()).unwrap();
+        assert!(read().is_err());
+        for updates in [
+            json!([2]),
+            json!([1, 2, 2]),
+            json!([1, 3]),
+            json!([0, 1]),
+            json!([3, 2]),
+        ] {
+            route(&f, json!([{"frames":2,"pad":0}]), updates);
+            assert!(read().is_err());
+        }
+        for pad in [
+            crate::JOY_LEFT | crate::JOY_RIGHT,
+            crate::JOY_UP | crate::JOY_DOWN,
+            crate::JOY_Y,
+            crate::JOY_SELECT,
+        ] {
+            route(&f, json!([{"frames":2,"pad":pad >> 4}]), json!([0, 2]));
+            assert!(read().is_err());
+        }
+        route(
+            &f,
+            json!([{"frames":u64::MAX,"pad":0},{"frames":1,"pad":0}]),
+            json!([0, 0]),
+        );
+        assert!(read().is_err());
     }
 
     #[test]
@@ -591,7 +753,7 @@ mod display {
     #[test]
     fn compares_a_sealed_display_in_tape_then_pixel_order() {
         let f = Fixture::new();
-        let both = |dir: &Path| client::compare(&f.tape, &f.dir, dir);
+        let both = |dir: &Path| client::compare(&f.tape, &f.dir, dir, None);
         let clean = capture(&f, "display", None);
         assert_eq!(both(&clean).unwrap(), Comparison::Matched { count: 2 });
         let edited = capture(&f, "one_pixel", Some((3, (19 * 256 + 37) * 3 + 2)));
@@ -623,8 +785,17 @@ mod display {
     fn the_recorded_live_state_is_used_and_both_verdicts_require_every_artifact() {
         let f = Fixture::new();
         let dir = capture(&f, "display", None);
-        let compare =
-            || comparison::compare(&f.tape, &f.dir, comparison::Source::Client(&dir), &packs());
+        let compare = || {
+            comparison::compare(
+                &f.tape,
+                &f.dir,
+                comparison::Source::Client {
+                    dir: &dir,
+                    route: None,
+                },
+                &packs(),
+            )
+        };
         let report = compare().unwrap();
         assert!(!report.is_clean());
         assert!(report.summary().contains("2/2 points differ"));
@@ -634,12 +805,12 @@ mod display {
         changed["gold"] = json!(u32::MAX);
         fs::write(&path, serde_json::to_vec(&changed).unwrap()).unwrap();
         assert!(compare().is_err());
-        assert!(client::compare(&f.tape, &f.dir, &dir).is_err());
+        assert!(client::compare(&f.tape, &f.dir, &dir, None).is_err());
         fs::write(path, bytes).unwrap();
         let other = f.dir.join("different");
         fs::create_dir(&other).unwrap();
         let plan = Plan::read(&f.tape).unwrap();
-        assert!(client::states(&plan, &dir, &[other]).is_err());
+        assert!(client::states(&plan, &dir, &[other], None).is_err());
         fs::remove_file(dir.join("00000002.rgb")).unwrap();
         assert!(compare().is_err());
     }
@@ -671,10 +842,13 @@ mod display {
             let bytes = serde_json::to_vec(&value).unwrap();
             fs::write(&path, &bytes).unwrap();
             fs::write(dir.join("client.sha256"), format!("{}\n", digest(&bytes))).unwrap();
-            assert!(client::compare(&f.tape, &f.dir, &dir).is_err(), "{key}");
+            assert!(
+                client::compare(&f.tape, &f.dir, &dir, None).is_err(),
+                "{key}"
+            );
         }
         fs::write(&path, serde_json::to_vec(&before).unwrap()).unwrap();
-        assert!(client::compare(&f.tape, &f.dir, &dir).is_err());
+        assert!(client::compare(&f.tape, &f.dir, &dir, None).is_err());
     }
 
     #[test]
@@ -682,8 +856,9 @@ mod display {
         let f = Fixture::new();
         let plan = Plan::read(&f.tape).unwrap();
         let dir = f.dir.join("display");
-        let mut writer = Writer::create(&plan, &dir).unwrap();
-        assert!(Writer::create(&plan, &dir).is_err());
+        let schedule = client::Schedule::new(&plan, None).unwrap();
+        let mut writer = Writer::create(&schedule, &dir).unwrap();
+        assert!(Writer::create(&schedule, &dir).is_err());
         let rgb = vec![2; SIZE];
         assert!(writer.sample(2, &state(0), &rgb[1..]).is_err());
         assert!(writer.sample(3, &state(0), &rgb).is_err());
@@ -693,12 +868,13 @@ mod display {
         assert!(writer.finish(producer()).is_err());
         assert!(!dir.join("client.sha256").exists());
         let dir = f.dir.join("paused");
-        let mut writer = Writer::create(&plan, &dir).unwrap();
+        let schedule = client::Schedule::new(&plan, None).unwrap();
+        let mut writer = Writer::create(&schedule, &dir).unwrap();
         writer.sample(2, &state(0), &rgb).unwrap();
         writer.sample(3, &state(0), &vec![3; SIZE]).unwrap();
         writer.finish(producer()).unwrap();
         assert_eq!(
-            client::compare(&f.tape, &f.dir, &dir).unwrap(),
+            client::compare(&f.tape, &f.dir, &dir, None).unwrap(),
             Comparison::Matched { count: 2 }
         );
     }
@@ -712,12 +888,13 @@ mod display {
         let good = capture(&f, "display", None);
         let image = good.join("00000002.rgb");
         let dir = f.dir.join("another");
-        let mut writer = Writer::create(&plan, &dir).unwrap();
+        let schedule = client::Schedule::new(&plan, None).unwrap();
+        let mut writer = Writer::create(&schedule, &dir).unwrap();
         symlink(&image, dir.join("00000002.rgb")).unwrap();
         assert!(writer.sample(2, &state(0), &vec![8; SIZE]).is_err());
         assert_eq!(fs::read(&image).unwrap(), vec![2; SIZE]);
         fs::remove_file(&image).unwrap();
         symlink(f.dir.join("00000002-start.rgb"), &image).unwrap();
-        assert!(client::compare(&f.tape, &f.dir, &good).is_err());
+        assert!(client::compare(&f.tape, &f.dir, &good, None).is_err());
     }
 }

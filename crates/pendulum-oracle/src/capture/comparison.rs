@@ -17,7 +17,10 @@ use crate::{
 
 pub enum Source<'a> {
     States(&'a Path),
-    Client(&'a Path),
+    Client {
+        dir: &'a Path,
+        route: Option<&'a Path>,
+    },
     FromEntry,
 }
 
@@ -243,8 +246,8 @@ pub fn compare(
             ));
             Ok(())
         };
-    let unsupported = if let Source::Client(folder) = source {
-        let snapshots = super::client::states(&plan, folder, packs)?;
+    let unsupported = if let Source::Client { dir: folder, route } = source {
+        let snapshots = super::client::states(&plan, folder, packs, route)?;
         for (index, (point, state)) in manifest.checkpoints.iter().zip(snapshots).enumerate() {
             let save = validate_state(state, &db).ok_or_else(|| {
                 invalid(format!(

@@ -21,9 +21,9 @@ the checkout.
 
 ## Input tapes
 
-Use `pendulum-oracle capture-schema` with `tape`, `manifest`, `frame-receipts` or `client`
-to print the corresponding JSON Schema. The recorder also checks the
-relationships between frames, inputs, files and hashes.
+Use `pendulum-oracle capture-schema` with `tape`, `manifest`, `frame-receipts`,
+`client` or `native-route` to print the corresponding JSON Schema. The tools
+also check the relationships between frames, inputs, files and hashes.
 
 A version 1 tape has four fields.
 
@@ -155,7 +155,7 @@ writes RGB24. This includes the status banner, menus and fades. A menu
 sized for a desktop window can wrap or clip at this resolution. The `smoke`
 command checks individual outputs such as map planes.
 
-The input clock is an **entry diagnostic**. The first sample is the booted
+The default clock is an **entry diagnostic**. The first sample is the booted
 client at native tick zero. It skips the intro. A button already held
 at entry needs a release before its next press. Each subsequent pad from
 the tape drives one fixed update, with ordinary keyboard input. Directions
@@ -217,12 +217,53 @@ shared frame receipt, plus the digest of the adjacent
 `<frame>.state.json` snapshot. Both commands verify all image and state
 pins before giving a verdict. The state comparison also requires the same
 ordered pack contents, including overlays. Pass their paths after the
-base pack in the same order used for capture. Producer metadata pins the executable, the ordered
-pack contents and the graphics adapter and driver. Restrict exact
+base pack in the same order used for capture. Producer metadata pins the
+executable, the ordered pack contents and the graphics adapter and driver. Restrict exact
 repeatability claims to the tested build and driver. The comparator
 verifies both complete sets before reporting the earliest dimension or
 pixel difference. It uses no scaling, clipping or tolerance. A changed
 file invalidates its seal or receipt. Keep the whole directory private.
+
+### Pair events reached with different inputs
+
+A menu or a walk may take different numbers of updates on the two systems.
+To test the state and picture at events you have identified independently,
+keep a separate private native route. Start at the fresh client boot with
+all buttons released. Supply these fields in a JSON object.
+
+- `version` is 1. `tape_sha256` is the lowercase SHA-256 of the exact tape file.
+- `runs` uses the tape's `{frames, pad}` format and button numbering. Here
+  one frame means one fixed client update. Select and Y remain unsupported.
+- `updates` gives one cumulative update count per tape checkpoint, in tape
+  order. Count even the updates that leave the world tick paused. Zero
+  selects the initial display. Counts must never decrease and the last
+  must equal the sum of the run lengths.
+
+For example, `[0, 2, 2, 15]` pairs four checkpoints with a 15-update
+route. The middle two must have identical state and pixels. A simulation
+tick may advance by at most one per update. A route with no input runs
+can only sample the boot state.
+
+Use the same isolated shell as above and set `route` to this file.
+Pass it to the capture tool and to both comparators.
+
+```bash
+"$bin" --pack "$PENDULUM_PACK" --tape "$SNES_TAPE" --route "$route" \
+  --out "$work/paired"
+result=0
+"$verifier" compare-recording --tape "$SNES_TAPE" --dir "$work/first" \
+  --client "$work/paired" --route "$route" "$PENDULUM_PACK" || result=1
+"$verifier" compare-frames --tape "$SNES_TAPE" --dir "$work/first" \
+  --client "$work/paired" --route "$route" || result=1
+exit "$result"
+```
+
+The `native_route` clock in `client.json` pins both the route file's
+SHA-256 and the update counts. Omitting or changing the route invalidates
+the comparison. Entry captures keep their original clock and require
+the route option to be absent. A match with a route supports only the
+caller-selected event pairs. It does not establish cartridge timing,
+prove who generated the inputs or explain a difference in animation phase.
 
 ## Compare a recording with native state
 
