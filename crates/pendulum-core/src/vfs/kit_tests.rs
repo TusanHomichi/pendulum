@@ -12,7 +12,7 @@ use kit_pack::discovery::open_pack;
 use kit_pack::error::PatchErrorKind;
 use kit_pack::loader::{LoadOptions, load};
 use kit_pack::manifest::PackId;
-use kit_pack::resolver::{ModEntry, PlanStatus};
+use kit_pack::resolver::{ModEntry, PlanStatus, RowState};
 use kit_pack::saves::SaveScope;
 use kit_pack::source::DirectorySource;
 use pendulum_schema::PendulumExt;
@@ -636,6 +636,58 @@ fn a_broken_pack_kept_elsewhere_keeps_its_saved_entry() {
             .all(|id| id.as_str() != "kept_elsewhere"),
         "{plan:?}"
     );
+}
+
+#[test]
+fn broken_copies_show_the_players_setting_but_never_load() {
+    let source = TempPack::new(
+        "broken",
+        json!({"kind":"overlay","unknown_member":true}),
+        &[],
+    );
+    let folder = source.0.join("mods");
+    let copy = folder.join("second");
+    write(
+        &copy.join("mod.json"),
+        &fs::read_to_string(source.0.join("mod.json")).unwrap(),
+    );
+    // Discovery sees one copy outside the ordinary folder and the second
+    // both as an explicit path and in that folder. Each needs its own row.
+    let set = PackSet::scan(
+        &folder,
+        &[repo_pack("sandbox"), source.0.clone(), copy.clone()],
+    );
+    assert_eq!(set.invalid().len(), 2, "{set:?}");
+    let id = PackId::new("broken").unwrap();
+    for saved in [Some(true), Some(false), None] {
+        let entries: Vec<_> = saved
+            .into_iter()
+            .map(|enabled| ModEntry {
+                id: id.clone(),
+                enabled,
+            })
+            .collect();
+        let plan = set.plan(None, &entries);
+        assert_eq!(plan.status, PlanStatus::Ready, "{plan:?}");
+        assert_eq!(plan.entries, entries);
+        assert!(!plan.load_order.contains(&id));
+        let broken: Vec<_> = plan
+            .rows
+            .iter()
+            .filter(|row| row.state == RowState::Invalid)
+            .collect();
+        assert_eq!(broken.len(), 2, "{plan:?}");
+        for path in [&source.0, &copy] {
+            assert!(
+                broken.iter().any(|row| Path::new(&row.source) == path),
+                "{path:?}: {broken:?}"
+            );
+        }
+        for row in broken {
+            assert_eq!(row.id.as_ref(), Some(&id));
+            assert_eq!(row.enabled, saved.unwrap_or(false), "{saved:?}: {row:?}");
+        }
+    }
 }
 
 /// A total conversion newly found in the packs folder is listed but left
