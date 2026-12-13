@@ -48,11 +48,27 @@ pub struct ResolvedRuntimePaths {
     pub save_dir: PathBuf,
 }
 
+/// Runtime display options shared by the desktop and offscreen client hosts.
+#[derive(Resource, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClientDisplayOptions {
+    /// Render the top-left desktop status banner overlay.
+    pub show_status_banner: bool,
+}
+
+impl Default for ClientDisplayOptions {
+    fn default() -> Self {
+        Self {
+            show_status_banner: true,
+        }
+    }
+}
+
 /// Start the interactive client with the launcher's ordinary discovery policy.
 pub fn run_windowed(
     paths: ResolvedRuntimePaths,
     packs: &[PathBuf],
     dev: bool,
+    display_options: ClientDisplayOptions,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let dirs = PackDirs {
         packs_dir: paths.packs_dir.clone(),
@@ -123,6 +139,7 @@ pub fn run_windowed(
         launcher_state,
         mod_manager_state,
         hot_reload_state,
+        display_options,
         field_menu,
         sim: boot.sim,
         stack: boot.stack,
@@ -140,6 +157,7 @@ struct Client {
     launcher_state: LauncherState,
     mod_manager_state: ModManagerState,
     hot_reload_state: DevHotReloadState,
+    display_options: ClientDisplayOptions,
 }
 
 impl Client {
@@ -154,6 +172,7 @@ impl Client {
             launcher_state,
             mod_manager_state,
             hot_reload_state,
+            display_options,
         } = self;
         sim.set_battle_mode(if settings.settings.gameplay.wait_mode_atb {
             BattleMode::Wait
@@ -165,6 +184,7 @@ impl Client {
             .insert_resource(launcher_state)
             .insert_resource(mod_manager_state)
             .insert_resource(hot_reload_state)
+            .insert_resource(display_options)
             .insert_resource(TurboState::default())
             .insert_resource(field_menu)
             .insert_resource(ShopUiState::default())

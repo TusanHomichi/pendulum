@@ -3,6 +3,7 @@ use pendulum_audio::AudioRouter;
 use pendulum_core::{ActiveChoice, ActiveDialogue, WorldSim};
 use pendulum_schema::{FontStyle, InputBindings};
 
+use crate::ClientDisplayOptions;
 use crate::hot_reload::DevHotReloadState;
 use crate::input_map::{
     GamepadInputState, RebindAction, action_primary_label, cancel_hint_label, confirm_hint_label,
@@ -109,6 +110,7 @@ struct SettingsFooterText;
 
 pub fn plugin(app: &mut App) {
     app.init_resource::<DialogueRevealState>()
+        .init_resource::<ClientDisplayOptions>()
         .add_systems(Startup, setup_ui)
         .add_systems(
             Update,
@@ -124,26 +126,27 @@ pub fn plugin(app: &mut App) {
         );
 }
 
-fn setup_ui(mut commands: Commands) {
-    // Top-left status bar.
-    commands
-        .spawn((
-            Node {
-                position_type: PositionType::Absolute,
-                left: Val::Px(12.0),
-                top: Val::Px(12.0),
-                padding: UiRect::axes(Val::Px(10.0), Val::Px(6.0)),
-                ..default()
-            },
-            BackgroundColor(Color::srgba(0.05, 0.06, 0.10, 0.78)),
-            GlobalZIndex(10),
-        ))
-        .with_child((
-            StatusBanner,
-            Text::new("Pendulum"),
-            TextFont::from_font_size(14.0),
-            TextColor(Color::srgb(0.92, 0.90, 0.84)),
-        ));
+fn setup_ui(mut commands: Commands, display: Res<ClientDisplayOptions>) {
+    if display.show_status_banner {
+        commands
+            .spawn((
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: Val::Px(12.0),
+                    top: Val::Px(12.0),
+                    padding: UiRect::axes(Val::Px(10.0), Val::Px(6.0)),
+                    ..default()
+                },
+                BackgroundColor(Color::srgba(0.05, 0.06, 0.10, 0.78)),
+                GlobalZIndex(10),
+            ))
+            .with_child((
+                StatusBanner,
+                Text::new("Pendulum"),
+                TextFont::from_font_size(14.0),
+                TextColor(Color::srgb(0.92, 0.90, 0.84)),
+            ));
+    }
 
     // Bottom classic JRPG dialogue window.
     commands
@@ -782,5 +785,116 @@ mod tests {
         let flight_banner = format_status_banner(&sim, false, None, &rebound);
         assert!(flight_banner.contains("[J/Q] Land"), "{flight_banner}");
         assert!(!flight_banner.contains("/X] Land"), "{flight_banner}");
+    }
+
+    #[test]
+    fn hiding_status_banner_keeps_default_visible_and_leaves_in_game_ui_active() {
+        use std::fs;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        use pendulum_core::InputFrame;
+        use pendulum_schema::PlayerSettings;
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let root =
+            std::env::temp_dir().join(format!("pendulum-ui-banner-{}-{nanos}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+
+        let pack = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join("packs/sandbox");
+        let build_app = |display: Option<ClientDisplayOptions>| {
+            let stack = ContentStack::mount([&pack]).expect("mount sandbox");
+            let db = stack.load_database().expect("load sandbox");
+            let sim = WorldSim::new(db).expect("boot sandbox sim");
+            let mut app = App::new();
+            app.insert_resource(ButtonInput::<KeyCode>::default())
+                .insert_resource(LauncherState::unscanned(
+                    root.join("base"),
+                    pack.clone(),
+                    root.join("roms"),
+                ))
+                .insert_resource(SettingsState::in_memory(
+                    PlayerSettings::default(),
+                    root.join("settings.json"),
+                ))
+                .insert_resource(FieldMenuState::new(root.join("saves")))
+                .insert_resource(SimResource {
+                    sim,
+                    stack,
+                    pack_generation: 0,
+                    rendered_map_id: "clockwork_square".to_string(),
+                    queued_confirm: false,
+                    queued_cancel: false,
+                });
+            if let Some(opts) = display {
+                app.insert_resource(opts);
+            }
+            app.add_plugins(super::plugin);
+            app
+        };
+
+        // Default preserves the visible status banner and populates its text.
+        let mut default_app = build_app(None);
+        default_app.update();
+        let default_world = default_app.world_mut();
+        let mut text_q = default_world.query_filtered::<&Text, With<StatusBanner>>();
+        assert!(
+            text_q
+                .single(default_world)
+                .unwrap()
+                .0
+                .contains("Clockwork Square")
+        );
+
+        // Skip only the desktop banner. Both in-game panels still respond to state.
+        let mut hidden_app = build_app(Some(ClientDisplayOptions {
+            show_status_banner: false,
+        }));
+        hidden_app.update();
+        {
+            let world = hidden_app.world_mut();
+            let mut banners = world.query_filtered::<Entity, With<StatusBanner>>();
+            assert!(banners.iter(world).next().is_none());
+            let mut dlg_q = world.query_filtered::<&Visibility, With<DialoguePanel>>();
+            assert_eq!(*dlg_q.single(world).unwrap(), Visibility::Hidden);
+            let mut settings_q = world.query_filtered::<&Visibility, With<SettingsOverlay>>();
+            assert_eq!(*settings_q.single(world).unwrap(), Visibility::Hidden);
+        }
+
+        // Opening Settings and triggering in-game dialogue still activates those overlays.
+        hidden_app
+            .world_mut()
+            .resource_mut::<SettingsState>()
+            .menu_open = true;
+        {
+            let sim = &mut hidden_app.world_mut().resource_mut::<SimResource>().sim;
+            for _ in 0..20 {
+                sim.tick(InputFrame {
+                    move_y: -1,
+                    ..InputFrame::default()
+                });
+            }
+            sim.tick(InputFrame {
+                confirm_pressed: true,
+                ..InputFrame::default()
+            });
+            assert!(sim.active_dialogue().is_some());
+        }
+        hidden_app.update();
+        {
+            let world = hidden_app.world_mut();
+            let mut banners = world.query_filtered::<Entity, With<StatusBanner>>();
+            assert!(banners.iter(world).next().is_none());
+            let mut dlg_q = world.query_filtered::<&Visibility, With<DialoguePanel>>();
+            assert_eq!(*dlg_q.single(world).unwrap(), Visibility::Visible);
+            let mut settings_q = world.query_filtered::<&Visibility, With<SettingsOverlay>>();
+            assert_eq!(*settings_q.single(world).unwrap(), Visibility::Visible);
+        }
+        assert!(!root.join("settings.json").exists());
+        let _ = fs::remove_dir_all(&root);
     }
 }

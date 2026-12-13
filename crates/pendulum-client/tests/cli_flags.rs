@@ -17,4 +17,8 @@ fn help_lists_dev_hot_reload_and_packs_dir_flags() {
         stdout.contains("--packs-dir"),
         "missing --packs-dir in help:\n{stdout}"
     );
+    assert!(
+        stdout.contains("--hide-status-banner"),
+        "missing --hide-status-banner in help:\n{stdout}"
+    );
 }

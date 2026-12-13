@@ -34,7 +34,6 @@ use pendulum_schema::{
     AspectMode, FontStyle, FramePacing, PlayerSettings, ScalingFilter, ShaderPreset,
 };
 
-use crate::Client;
 use crate::crt_overlay::{DisplayOutputTarget, SceneRenderTarget};
 use crate::hot_reload::DevHotReloadState;
 use crate::launcher::LauncherState;
@@ -42,6 +41,7 @@ use crate::menu_state::FieldMenuState;
 use crate::mod_manager::{ModManagerState, PackDirs};
 use crate::settings_store::SettingsState;
 use crate::world::SimResource;
+use crate::{Client, ClientDisplayOptions};
 
 // Bound failed host operations independently of the emulated clock.
 const TIMEOUT: Duration = Duration::from_secs(30);
@@ -49,7 +49,11 @@ const TIMEOUT: Duration = Duration::from_secs(30);
 /// The launcher's pack discovery and fallback policy are desktop concerns.
 /// Mount exactly what the caller supplied, with a new directory for any
 /// writes the player could make through the menus.
-fn isolated_client(packs: &[PathBuf], scratch: &Path) -> Result<Client, String> {
+fn isolated_client(
+    packs: &[PathBuf],
+    scratch: &Path,
+    display_options: ClientDisplayOptions,
+) -> Result<Client, String> {
     let Some(base) = packs.first() else {
         return Err("at least one explicit pack is required".into());
     };
@@ -87,6 +91,7 @@ fn isolated_client(packs: &[PathBuf], scratch: &Path) -> Result<Client, String> 
         mod_manager_state,
         field_menu,
         hot_reload_state: DevHotReloadState::new(false),
+        display_options,
     })
 }
 
@@ -105,7 +110,16 @@ impl Offscreen {
     /// Use a fallback Vulkan adapter. Choose the ICD in the launching process.
     /// No window system, host audio or physical input devices are needed.
     pub fn new(packs: &[PathBuf], scratch: &Path) -> Result<Self, String> {
-        let client = isolated_client(packs, scratch)?;
+        Self::with_display_options(packs, scratch, ClientDisplayOptions::default())
+    }
+
+    /// Boot the offscreen client with explicit shared display options.
+    pub fn with_display_options(
+        packs: &[PathBuf],
+        scratch: &Path,
+        display_options: ClientDisplayOptions,
+    ) -> Result<Self, String> {
+        let client = isolated_client(packs, scratch, display_options)?;
         let mut app = App::new();
         app.add_plugins(
             DefaultPlugins
@@ -358,10 +372,12 @@ mod tests {
                 .unwrap()
                 .as_nanos()
         ));
-        assert!(isolated_client(&[], &session).is_err());
+        assert!(isolated_client(&[], &session, ClientDisplayOptions::default()).is_err());
         assert!(!session.exists());
         let packs = [PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../packs/sandbox")];
-        let mut client = isolated_client(&packs, &session).unwrap();
+        let mut client =
+            isolated_client(&packs, &session, ClientDisplayOptions::default()).unwrap();
+        assert!(client.display_options.show_status_banner);
         assert_eq!(client.sim.tick_count(), 0);
         assert!(
             client
@@ -378,9 +394,22 @@ mod tests {
         client.settings.dirty = true;
         client.settings.save_if_dirty();
         let original = fs::read(session.join("settings.json")).unwrap();
-        assert!(isolated_client(&packs, &session).is_err());
+        assert!(isolated_client(&packs, &session, ClientDisplayOptions::default()).is_err());
         assert_eq!(fs::read(session.join("settings.json")).unwrap(), original);
         fs::remove_dir_all(&session).unwrap();
+
+        let hidden_session = session.with_extension("hidden");
+        let hidden = isolated_client(
+            &packs,
+            &hidden_session,
+            ClientDisplayOptions {
+                show_status_banner: false,
+            },
+        )
+        .unwrap();
+        assert!(!hidden.display_options.show_status_banner);
+        assert!(fs::read_dir(&hidden_session).unwrap().next().is_none());
+        fs::remove_dir_all(&hidden_session).unwrap();
     }
 
     #[test]

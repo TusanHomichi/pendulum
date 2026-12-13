@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use bevy::prelude::KeyCode;
 use clap::Parser;
 use kit_oracle::sha256;
+use pendulum_client::ClientDisplayOptions;
 use pendulum_client::offscreen::Offscreen;
 use pendulum_oracle::capture::{
     Plan,
@@ -31,6 +32,9 @@ struct Args {
     /// New directory for this capture and its isolated game state.
     #[arg(long)]
     out: PathBuf,
+    /// Hide the top-left desktop status banner while leaving in-game UI active.
+    #[arg(long)]
+    hide_status_banner: bool,
 }
 
 // Use the client's default bindings, including the menu's tab shortcuts.
@@ -96,7 +100,11 @@ fn main() -> Result<()> {
     let pack_sha256 = pack_hashes(&args.packs)?;
     let binary_sha256 = sha256(&fs::read(std::env::current_exe()?)?);
     let mut writer = Writer::create(&schedule, &args.out)?;
-    let mut client = Offscreen::new(&args.packs, &args.out.join("session"))?;
+    let display = ClientDisplayOptions {
+        show_status_banner: !args.hide_status_banner,
+    };
+    let mut client =
+        Offscreen::with_display_options(&args.packs, &args.out.join("session"), display)?;
     let adapter = client.adapter();
     let producer = Producer {
         binary_sha256,
@@ -106,6 +114,7 @@ fn main() -> Result<()> {
         device_type: format!("{:?}", adapter.device_type),
         driver: adapter.driver.clone(),
         driver_info: adapter.driver_info.clone(),
+        status_banner: display.show_status_banner,
     };
     let (initial, mut pads) = schedule.pads()?;
     let mut input = Input::new(initial);
@@ -159,5 +168,33 @@ mod tests {
         assert_eq!(keys.keys(0), []);
         assert_eq!(keys.keys(JOY_A | JOY_L), [KeyCode::KeyZ, KeyCode::KeyQ]);
         assert_eq!(keys.keys(JOY_X | JOY_START), [KeyCode::KeyC, KeyCode::F1]);
+    }
+
+    #[test]
+    fn hide_status_banner_flag_defaults_false_and_parses() {
+        let default_args = Args::try_parse_from([
+            "pendulum-readback",
+            "--tape",
+            "tape.json",
+            "--pack",
+            "packs/sandbox",
+            "--out",
+            "out",
+        ])
+        .expect("default readback args");
+        assert!(!default_args.hide_status_banner);
+
+        let hidden_args = Args::try_parse_from([
+            "pendulum-readback",
+            "--tape",
+            "tape.json",
+            "--pack",
+            "packs/sandbox",
+            "--out",
+            "out",
+            "--hide-status-banner",
+        ])
+        .expect("hidden banner readback args");
+        assert!(hidden_args.hide_status_banner);
     }
 }

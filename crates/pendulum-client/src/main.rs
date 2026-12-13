@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
-use pendulum_client::{ResolvedRuntimePaths, run_pack_smoke, run_windowed};
+use pendulum_client::{ClientDisplayOptions, ResolvedRuntimePaths, run_pack_smoke, run_windowed};
 use pendulum_core::{
     ScaffoldOptions, export_map_file_to_tmj, export_maps_dir_to_tmj, import_tmj_dir_to_maps,
     import_tmj_file_to_map, scaffold_pack, validate_packs,
@@ -49,6 +49,10 @@ struct Cli {
     /// Enable event-driven live hot-reload (`F5` manual reload, `F6` toggle auto-reload).
     #[arg(long)]
     dev: bool,
+
+    /// Hide the top-left desktop status banner while leaving in-game UI active.
+    #[arg(long)]
+    hide_status_banner: bool,
 }
 
 fn detect_portable_data_root(cwd: &Path, exe_dir: Option<&Path>) -> Option<PathBuf> {
@@ -82,6 +86,12 @@ fn resolve_runtime_paths(cli: &Cli, cwd: &Path, exe_dir: Option<&Path>) -> Resol
         rom_dir: resolve_path(cli.rom_dir.clone(), "roms", root),
         packs_dir: resolve_path(cli.packs_dir.clone(), "packs", root),
         save_dir: resolve_path(cli.save_dir.clone(), "saves", root),
+    }
+}
+
+fn resolve_display_options(cli: &Cli) -> ClientDisplayOptions {
+    ClientDisplayOptions {
+        show_status_banner: !cli.hide_status_banner,
     }
 }
 
@@ -365,7 +375,8 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let paths = resolve_runtime_paths(&cli, &cwd, exe_dir.as_deref());
-    run_windowed(paths, &cli.packs, cli.dev)
+    let display = resolve_display_options(&cli);
+    run_windowed(paths, &cli.packs, cli.dev, display)
 }
 
 #[cfg(test)]
@@ -761,11 +772,21 @@ mod tests {
     fn dev_and_packs_dir_cli_flags_parse() {
         let default_cli = Cli::try_parse_from(["pendulum"]).expect("default cli");
         assert!(!default_cli.dev);
+        assert!(!default_cli.hide_status_banner);
+        assert!(resolve_display_options(&default_cli).show_status_banner);
         assert_eq!(default_cli.packs_dir, None);
 
-        let dev_cli = Cli::try_parse_from(["pendulum", "--dev", "--packs-dir", "custom_packs"])
-            .expect("dev cli");
+        let dev_cli = Cli::try_parse_from([
+            "pendulum",
+            "--dev",
+            "--hide-status-banner",
+            "--packs-dir",
+            "custom_packs",
+        ])
+        .expect("dev cli");
         assert!(dev_cli.dev);
+        assert!(dev_cli.hide_status_banner);
+        assert!(!resolve_display_options(&dev_cli).show_status_banner);
         assert_eq!(dev_cli.packs_dir, Some(PathBuf::from("custom_packs")));
     }
 

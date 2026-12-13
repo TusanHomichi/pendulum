@@ -50,6 +50,10 @@ pub fn pack_hashes(packs: &[PathBuf]) -> io::Result<Vec<String>> {
         .collect()
 }
 
+const fn default_status_banner() -> bool {
+    true
+}
+
 /// Renderer and input provenance. Store hashes instead of local paths.
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -66,6 +70,9 @@ pub struct Producer {
     pub device_type: String,
     pub driver: String,
     pub driver_info: String,
+    /// Whether the top-left desktop status banner overlay was enabled.
+    #[serde(default = "default_status_banner")]
+    pub status_banner: bool,
 }
 
 impl Producer {
