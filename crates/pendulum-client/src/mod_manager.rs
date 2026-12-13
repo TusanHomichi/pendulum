@@ -6,6 +6,7 @@
 //! folders, shows the plan, edits the list and mounts what the resolver
 //! accepts.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -50,8 +51,84 @@ impl PackDirs {
     /// list need every pack. If [`PackSet::incomplete`] reports a gap,
     /// those settings stay in memory until a launch can read every place.
     pub fn open_settings(&self, path: &Path) -> SettingsState {
-        let set = self.scan();
-        SettingsState::open(path, &migration_context(&set), set.incomplete())
+        let mut set = self.scan();
+        let mut settings = SettingsState::open(path, &migration_context(&set), set.incomplete());
+        if !settings.upgrading() {
+            return settings;
+        }
+
+        // A v1 file can be the only source of an external root or overlay
+        // directory. The first typed migration discovers those paths. Run
+        // the same migration with their manifests before committing to a
+        // root or order. Neither pass writes a migrated file.
+        if !settings.settings.extra_pack_dirs.is_empty() {
+            let folders = self.clone().with_settings_extra(&settings);
+            let earlier_gap = set.incomplete();
+            set = folders.scan();
+            let gap = earlier_gap.or_else(|| set.incomplete());
+            settings = SettingsState::open(path, &migration_context(&set), gap);
+        }
+        self.retain_legacy_folders(&set, &mut settings);
+        settings
+    }
+
+    /// A resolved path has become an id. Keep its search location across
+    /// the first save, even when --pack already supplied it. Recheck at
+    /// mount before normalizing the list in case a drive disconnected.
+    fn retain_legacy_folders(&self, set: &PackSet, settings: &mut SettingsState) {
+        if !settings.upgrading() {
+            return;
+        }
+        let listed = settings
+            .mods
+            .root
+            .iter()
+            .chain(
+                settings
+                    .mods
+                    .entries
+                    .iter()
+                    .filter(|e| e.enabled)
+                    .map(|e| &e.id),
+            )
+            .collect::<BTreeSet<_>>();
+        let mut seen = BTreeSet::new();
+        let mut selected = Vec::new();
+        let mut duplicate = None;
+        for pack in set.found() {
+            let id = &pack.pack.manifest.id;
+            if listed.contains(id) {
+                if !seen.insert(id) {
+                    duplicate = Some(id);
+                }
+                selected.push(&pack.dir);
+            }
+        }
+        let folders = self.external_folders(selected.into_iter());
+        // A missing path has no position in the migrated list. An id
+        // shared by two folders cannot preserve the player's choice.
+        // Leave both copies visible to the resolver in that case.
+        if let Some(id) = duplicate {
+            settings.keep_legacy_file(format!("more than one pack has id {id}"));
+        } else if let Some(raw) = settings
+            .settings
+            .extra_pack_dirs
+            .iter()
+            .find(|raw| !folders.contains(raw))
+        {
+            settings.keep_legacy_file(format!("could not resolve legacy pack folder {raw}"));
+        }
+        for folder in folders {
+            if !settings.settings.extra_pack_dirs.contains(&folder) {
+                settings.settings.extra_pack_dirs.push(folder);
+            }
+        }
+    }
+
+    fn external_folders<'a>(&self, dirs: impl Iterator<Item = &'a PathBuf>) -> Vec<String> {
+        dirs.filter(|dir| !self.is_standard(dir))
+            .filter_map(|dir| canonical_or_owned(dir).to_str().map(str::to_string))
+            .collect()
     }
 
     /// Adds `settings`' extra folders.
@@ -163,6 +240,7 @@ pub fn boot_with_settings_or_fallback(
     }
 
     let set = dirs.scan();
+    dirs.retain_legacy_folders(&set, settings);
     settings.finish_initial_mods(&migration_context(&set), set.incomplete());
     let plan = set.plan(settings.mods.root.as_ref(), &settings.mods.entries);
     let entries = effective_entries(&settings.mods.entries, &plan);
@@ -514,11 +592,7 @@ impl ModManagerState {
             root: self.draft.root.clone(),
             entries: plan.entries.clone(),
         };
-        let extra: Vec<String> = mounted_dirs
-            .iter()
-            .filter(|dir| !self.dirs.is_standard(dir))
-            .filter_map(|dir| canonical_or_owned(dir).to_str().map(str::to_string))
-            .collect();
+        let extra = self.dirs.external_folders(mounted_dirs.iter());
         let mut saved_note = String::new();
         if settings.mods != mods || settings.settings.extra_pack_dirs != extra {
             settings.mods = mods.clone();
@@ -1032,6 +1106,166 @@ mod tests {
         assert_eq!(sim_res.sim.gold(), 555);
         assert!(!manager.open);
         assert!(manager.status_message.contains("unchanged"));
+    }
+
+    #[test]
+    fn legacy_external_folders_resolve_in_order_and_survive_the_first_save() {
+        let game = Game::new("legacy-external");
+        let external = game.root.join("other pack/game");
+        let addon = game.root.join("other pack/overlay");
+        write_pack(&external, "custom_root", PackKind::Sandbox, &[]);
+        write_pack(&addon, "skin", PackKind::Overlay, &["custom_root"]);
+        game.pack("unlisted", PackKind::Overlay, &["custom_root"]);
+        let legacy = serde_json::json!({
+            "version": 1,
+            "pack_order": [external, addon],
+            "audio": {"master_volume": 30}
+        })
+        .to_string();
+        fs::write(&game.settings_path, &legacy).unwrap();
+
+        for launch in 0..2 {
+            let mut state = game.settings();
+            assert_eq!(state.settings.audio.master_volume, 30);
+            assert_eq!(
+                state.mods.root.as_ref().map(|id| id.as_str()),
+                Some("custom_root")
+            );
+            assert_eq!(
+                state
+                    .mods
+                    .entries
+                    .iter()
+                    .map(|e| (e.id.as_str(), e.enabled))
+                    .collect::<Vec<_>>(),
+                [("skin", true), ("unlisted", false)]
+            );
+            let (boot, ..) = game.boot(&[], &mut state);
+            assert!(boot.notice.is_none(), "{:?}", boot.notice);
+            assert_eq!(ids(&boot.stack), ["custom_root", "skin"]);
+            if launch == 0 {
+                assert_eq!(fs::read_to_string(&game.settings_path).unwrap(), legacy);
+                state.dirty = true;
+                assert!(matches!(state.save_if_dirty(), SaveOutcome::Saved));
+                assert_eq!(
+                    fs::read_to_string(game.root.join("settings.json.v1.bak")).unwrap(),
+                    legacy
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn legacy_external_root_waits_for_the_original_folder_to_return() {
+        let game = Game::new("legacy-missing-root");
+        let external = game.root.join("offline/game");
+        let legacy = serde_json::json!({
+            "pack_order": [external], "audio": {"master_volume": 30}
+        })
+        .to_string();
+        fs::write(&game.settings_path, &legacy).unwrap();
+        let mut state = game.settings();
+        let _ = game.boot(&[], &mut state);
+        assert_eq!(state.settings.audio.master_volume, 30);
+        state.dirty = true;
+        assert!(matches!(state.save_if_dirty(), SaveOutcome::Locked(_)));
+        assert_eq!(fs::read_to_string(&game.settings_path).unwrap(), legacy);
+        assert!(!game.root.join("settings.json.v1.bak").exists());
+        write_pack(&external, "custom_game", PackKind::Sandbox, &[]);
+        let mut state = game.settings();
+        let (boot, ..) = game.boot(&[], &mut state);
+        assert_eq!(ids(&boot.stack), ["custom_game"]);
+        state.dirty = true;
+        assert!(matches!(state.save_if_dirty(), SaveOutcome::Saved));
+    }
+
+    #[test]
+    fn legacy_external_folders_keep_their_location_even_when_already_scanned() {
+        let mut game = Game::new("legacy-mounted");
+        let external = game.root.join("mounted elsewhere");
+        write_pack(&external, "mounted", PackKind::Overlay, &["sandbox"]);
+        game.dirs.extra.push(external.clone());
+        fs::write(
+            &game.settings_path,
+            serde_json::json!({
+                "version": 1, "pack_order": ["sandbox", external, external]
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let mut state = game.settings();
+        assert_eq!(
+            state.settings.extra_pack_dirs,
+            [canonical_or_owned(&external).to_str().unwrap()]
+        );
+        state.dirty = true;
+        assert!(matches!(state.save_if_dirty(), SaveOutcome::Saved));
+        game.dirs.extra.clear();
+        let mut state = game.settings();
+        let (boot, ..) = game.boot(&[], &mut state);
+        assert_eq!(ids(&boot.stack), ["sandbox", "mounted"]);
+
+        // The current file holds both the search location and the id.
+        // Losing the location no longer makes an upgrade ambiguous.
+        fs::rename(&external, game.root.join("unmounted")).unwrap();
+        let mut state = game.settings();
+        state.settings.audio.master_volume = 51;
+        state.dirty = true;
+        assert!(matches!(state.save_if_dirty(), SaveOutcome::Saved));
+        let state = game.settings();
+        assert_eq!(state.settings.audio.master_volume, 51);
+        assert_eq!(state.settings.extra_pack_dirs.len(), 1);
+    }
+
+    #[test]
+    fn legacy_external_overlay_disconnected_before_mount_keeps_its_order() {
+        let game = Game::new("legacy-disconnect");
+        let external = game.root.join("mounted elsewhere");
+        write_pack(&external, "mounted", PackKind::Overlay, &["sandbox"]);
+        let legacy = serde_json::json!({
+            "version": 1, "pack_order": ["sandbox", external]
+        })
+        .to_string();
+        fs::write(&game.settings_path, &legacy).unwrap();
+        let mut state = game.settings();
+        fs::rename(&external, game.root.join("unmounted")).unwrap();
+        let _ = game.boot(&[], &mut state);
+        state.dirty = true;
+        assert!(matches!(state.save_if_dirty(), SaveOutcome::Locked(_)));
+        assert_eq!(fs::read_to_string(&game.settings_path).unwrap(), legacy);
+    }
+
+    #[test]
+    fn legacy_external_overlay_does_not_silently_switch_to_a_different_copy() {
+        let game = Game::new("legacy-ambiguous");
+        let other = game.pack("overlay", PackKind::Overlay, &["sandbox"]);
+        let external = game.root.join("elsewhere/addon");
+        let old = serde_json::json!({
+            "version": 1, "pack_order": ["sandbox", external]
+        })
+        .to_string();
+        fs::write(&game.settings_path, &old).unwrap();
+        for present in [false, true] {
+            if present {
+                write_pack(&external, "overlay", PackKind::Overlay, &["sandbox"]);
+            }
+            let mut state = game.settings();
+            let (boot, ..) = game.boot(&[], &mut state);
+            assert!(
+                !ids(&boot.stack).iter().any(|id| id == "overlay"),
+                "loaded the wrong copy"
+            );
+            state.dirty = true;
+            assert!(matches!(state.save_if_dirty(), SaveOutcome::Locked(_)));
+            assert_eq!(fs::read_to_string(&game.settings_path).unwrap(), old);
+        }
+        fs::rename(other, game.root.join("removed")).unwrap();
+        let mut state = game.settings();
+        let (boot, ..) = game.boot(&[], &mut state);
+        assert_eq!(ids(&boot.stack), ["sandbox", "overlay"]);
+        state.dirty = true;
+        assert!(matches!(state.save_if_dirty(), SaveOutcome::Saved));
     }
 
     #[test]

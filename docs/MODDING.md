@@ -216,11 +216,13 @@ save never lands in the base game's slots.
   under `assets/`. Sprite animation `sheet` paths drop their `assets/` prefix.
 - **Settings:** a version 1 `settings.json` is upgraded on load: the old
   `pack_order` becomes the mod list (the first root listed becomes the
-  chosen root; folders outside `packs/` are kept as extra pack folders).
+  chosen root). The client reads external folders listed by path before
+  choosing the root and overlay order. It keeps their locations so the
+  next launch can find the same packs without `--pack`.
   The original file is kept as `settings.json.v1.bak` on the first save.
-  If a pack can't be read at that launch, the upgrade lasts only that
-  session and settings changes aren't saved until a launch that reads
-  every pack ([persistence](ARCHITECTURE.md#stage-2--display--post-processing-pass)).
+  An unreadable pack, an unresolved folder path, or two installed packs
+  with the same selected id keep the upgrade in memory. The next launch
+  retries the original file ([persistence](ARCHITECTURE.md#stage-2--display--post-processing-pass)).
 - **Sandbox saves** made before this change stay in `saves/`; the sandbox
   now saves in `saves/mods/sandbox`. Move slot files across to keep them out of
   the base game's `saves/`.
