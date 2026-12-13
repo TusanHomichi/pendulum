@@ -146,6 +146,161 @@ fn parses_extended_cutscene_and_negated_flag_commands() {
 }
 
 #[test]
+fn field_battle_preserves_priority_and_allows_shared_slots_and_enemies() {
+    let program = ScriptProgram::parse(
+        r#"
+        handler init("grove") {
+            start_field_battle("swarm", "west", "bee", 7, "east", "bee", 7, "center", "moth", 0)
+        }
+    "#,
+    )
+    .unwrap();
+    let ops = program.handler(&ScriptHandlerKind::Init, "grove").unwrap();
+    let [
+        ScriptOp::StartFieldBattle {
+            encounter_id,
+            candidates,
+        },
+    ] = ops
+    else {
+        panic!("expected one field battle, got {ops:?}");
+    };
+    assert_eq!(encounter_id, "swarm");
+    assert_eq!(
+        candidates
+            .iter()
+            .map(|c| (c.actor_id.as_str(), c.enemy_id.as_str(), c.slot))
+            .collect::<Vec<_>>(),
+        [
+            ("west", "bee", 7),
+            ("east", "bee", 7),
+            ("center", "moth", 0)
+        ]
+    );
+}
+
+#[test]
+fn field_battle_requires_complete_triples_unique_actors_and_decoded_slots() {
+    for (args, reason) in [
+        ("", "triples"),
+        (r#""swarm""#, "triples"),
+        (r#""swarm", "west", "bee""#, "triples"),
+        (r#""swarm", "west", "bee", 0, "east""#, "triples"),
+        (
+            r#""swarm", "west", "bee", 0, "west", "moth", 1"#,
+            "duplicate",
+        ),
+        (r#""swarm", "west", "bee", 8"#, "0..=7"),
+        (r#""swarm", "west", "bee", -1"#, "slot"),
+        (r#""swarm", "west", "bee", "0""#, "slot"),
+    ] {
+        let src = format!("handler init(\"grove\") {{\nstart_field_battle({args})\n}}");
+        let err = ScriptProgram::parse(&src).expect_err(args);
+        assert!(err.to_string().contains(reason), "{args}: {err}");
+    }
+}
+
+#[test]
+fn field_battle_boot_and_diagnostics_check_each_candidate_on_bound_maps() {
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    use crate::{
+        ContentError, ContentStack, DiagnosticSeverity, ScaffoldOptions, scaffold_pack,
+        validate_packs,
+    };
+
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!(
+        "pendulum-field-battle-{}-{nonce}",
+        std::process::id()
+    ));
+    scaffold_pack(
+        &dir,
+        &ScaffoldOptions {
+            id: "field_battle".into(),
+            name: "Field battle".into(),
+            author: "Tester".into(),
+            total_conversion: true,
+            dependency: None,
+            schemas_rel_path: None,
+        },
+    )
+    .unwrap();
+    fs::write(
+        dir.join("data/enemies.json"),
+        r#"{
+        "enemy.bee": {
+            "name": "Bee", "sprite": "sprites/bee",
+            "stats": {
+                "hp": 1, "mp": 0, "power": 1, "speed": 1,
+                "magic": 0, "defense": 1, "magic_defense": 1
+            },
+            "exp": 1, "gold": 0, "tech_points": 0
+        }
+    }"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.join("scripts/unbound.script"),
+        r#"handler init("other_map") {
+            start_field_battle("solo", "other_actor", "enemy.bee", 7)
+        }"#,
+    )
+    .unwrap();
+    let path = dir.join("scripts/opening_clearing.script");
+    let boot = || ContentStack::mount([&dir]).unwrap().load_database();
+    let write_battle = |actor: &str, enemy: &str| {
+        let line = format!(
+            r#"    start_field_battle("swarm", "guide", "enemy.bee", 0, "{actor}", "{enemy}", 0)"#
+        );
+        let source = format!(
+            r#"handler init("opening_clearing") {{
+  if flag("met_guide") {{
+{line}
+  }}
+}}"#
+        );
+        fs::write(&path, source).unwrap();
+        line
+    };
+
+    write_battle("shrine", "enemy.bee");
+    boot().expect("two actors can share an enemy and slot");
+    let report = validate_packs([&dir]);
+    assert!(report.is_ok(), "{}", report.format_human());
+
+    for (actor, enemy, code, missing) in [
+        ("shrin", "enemy.bee", "script.missing_actor", "\"shrin\""),
+        ("shrine", "enemy.be", "script.missing_enemy", "\"enemy.be\""),
+    ] {
+        let line = write_battle(actor, enemy);
+        let report = validate_packs([&dir]);
+        let err = boot().expect_err("missing candidate reference");
+        assert!(
+            matches!(&err, ContentError::MissingFieldActor { actor, .. } if actor == "shrin")
+                || matches!(&err, ContentError::MissingEnemy { enemy, .. } if enemy == "enemy.be"),
+            "{err}"
+        );
+        assert_eq!(report.error_count(), 1, "{}", report.format_human());
+        let diag = report
+            .diagnostics
+            .iter()
+            .find(|d| d.severity == DiagnosticSeverity::Error)
+            .unwrap();
+        assert_eq!(diag.code, code);
+        assert_eq!(diag.message, err.to_string());
+        assert_eq!(diag.line, Some(3));
+        assert_eq!(diag.column, Some(line.find(missing).unwrap() + 1));
+        assert_eq!(diag.span_len, missing.len());
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn rejects_invalid_arguments_and_unclosed_blocks() {
     let zero_actor_speed = r#"
         handler activate("npc") {

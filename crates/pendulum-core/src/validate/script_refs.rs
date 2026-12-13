@@ -10,6 +10,8 @@ use crate::script::{
     ScriptCondition, ScriptHandlerKind, ScriptOp, ScriptSpan, SpannedHandlerTarget, SpannedOpKind,
     SpannedScriptOp,
 };
+use crate::vfs::ContentError;
+use crate::vfs_validate::battle_reference_errors;
 
 use super::LoadedTable;
 
@@ -287,25 +289,37 @@ fn check_op(ctx: &CheckCtx<'_>, op: &SpannedScriptOp, diags: &mut Vec<Diagnostic
                     }
                 }
             }
-            ScriptOp::StartBattle {
-                encounter_id,
-                enemies,
-            } => {
-                if ctx.db.enemies.ok {
-                    for (i, enemy_id) in enemies.iter().enumerate() {
-                        if !ctx.db.enemies.entries.contains_key(enemy_id) {
-                            diags.push(ctx.error(
-                                span_for(i + 1),
-                                "script.missing_enemy",
-                                format!(
-                                    "script '{}' encounter '{}' references missing enemy '{}'",
-                                    ctx.script_id, encounter_id, enemy_id
-                                ),
-                                enemy_id,
-                                ctx.db.enemies.entries.keys().map(String::as_str),
-                            ));
-                        }
-                    }
+            ScriptOp::StartBattle { .. } | ScriptOp::StartFieldBattle { .. } => {
+                let enemies = ctx.db.enemies;
+                let bound = ctx.bound.filter(|_| ctx.db.maps.ok);
+                let errors = battle_reference_errors(
+                    ctx.script_id,
+                    leaf,
+                    |id| !enemies.ok || enemies.entries.contains_key(id),
+                    |id| bound.is_none_or(|b| b.actors.contains(id)),
+                );
+                for (arg, error) in errors {
+                    let span = span_for(arg);
+                    let message = error.to_string();
+                    diags.push(match &error {
+                        ContentError::MissingEnemy { enemy, .. } => ctx.error(
+                            span,
+                            "script.missing_enemy",
+                            message,
+                            enemy,
+                            enemies.entries.keys().map(String::as_str),
+                        ),
+                        ContentError::MissingFieldActor { actor, .. } => ctx.error(
+                            span,
+                            "script.missing_actor",
+                            message,
+                            actor,
+                            bound
+                                .into_iter()
+                                .flat_map(|b| b.actors.iter().map(String::as_str)),
+                        ),
+                        _ => unreachable!("unexpected battle reference error"),
+                    });
                 }
             }
             ScriptOp::StartMinigame { minigame_id } => {

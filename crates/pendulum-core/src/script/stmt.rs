@@ -1,7 +1,9 @@
+use std::collections::BTreeSet;
+
 use crate::diagnostics::suggest_closest;
 
 use super::parser::{ParserCtx, SourceLine};
-use super::{ScriptOp, ScriptSpan, SpannedOpKind, SpannedScriptOp};
+use super::{FieldEnemy, ScriptOp, ScriptSpan, SpannedOpKind, SpannedScriptOp};
 
 const DEFAULT_MOVE_SPEED_SUBPX: u16 = 24;
 
@@ -42,6 +44,7 @@ pub(super) const KNOWN_COMMANDS: &[&str] = &[
     "set_era",
     "travel_era",
     "start_battle",
+    "start_field_battle",
     "start_minigame",
     "open_shop",
     "trigger_ending",
@@ -332,6 +335,7 @@ pub(super) fn parse_statement(
                 enemies,
             }
         }
+        "start_field_battle" => parse_field_battle(ctx, line, &args)?,
         "start_minigame" => {
             expect_argc(ctx, line, name, &args, 1)?;
             ScriptOp::StartMinigame {
@@ -374,6 +378,61 @@ pub(super) fn parse_statement(
         kind: SpannedOpKind::Leaf(op),
         span: slice_span(line, line.code),
         arg_spans,
+    })
+}
+
+fn parse_field_battle(
+    ctx: &mut ParserCtx<'_>,
+    line: SourceLine<'_>,
+    args: &[&str],
+) -> Option<ScriptOp> {
+    let (triples, remainder) = args.get(1..).unwrap_or_default().as_chunks::<3>();
+    if triples.is_empty() || !remainder.is_empty() {
+        ctx.push_error(
+            "script.syntax",
+            slice_span(line, line.code),
+            line.raw,
+            "`start_field_battle` expects an encounter ID and one or more actor, enemy, slot triples",
+            None,
+        );
+        return None;
+    }
+    let encounter_id = unquote(ctx, line, args[0])?;
+    let mut candidates = Vec::with_capacity(triples.len());
+    let mut actors = BTreeSet::new();
+    for &[actor, enemy, slot_token] in triples {
+        let actor_id = unquote(ctx, line, actor)?;
+        if !actors.insert(actor) {
+            ctx.push_error(
+                "script.syntax",
+                slice_span(line, actor),
+                line.raw,
+                format!("duplicate field battle actor `{actor_id}`"),
+                None,
+            );
+            return None;
+        }
+        let enemy_id = unquote(ctx, line, enemy)?;
+        let slot = parse_u8(ctx, line, "field battle slot", slot_token)?;
+        if slot > 7 {
+            ctx.push_error(
+                "script.syntax",
+                slice_span(line, slot_token),
+                line.raw,
+                format!("field battle slot `{slot}` must be in 0..=7"),
+                None,
+            );
+            return None;
+        }
+        candidates.push(FieldEnemy {
+            actor_id,
+            enemy_id,
+            slot,
+        });
+    }
+    Some(ScriptOp::StartFieldBattle {
+        encounter_id,
+        candidates,
     })
 }
 

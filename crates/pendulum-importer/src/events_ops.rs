@@ -92,6 +92,7 @@ pub(crate) struct DecompileCtx<'a> {
     pub(crate) pc_obj_by_char: &'a BTreeMap<usize, usize>,
     pub(crate) guaranteed_actors: &'a BTreeSet<usize>,
     pub(crate) map_enemies: &'a [String],
+    pub(crate) field_candidates: Option<&'a str>,
     pub(crate) valid_dialogue: &'a BTreeMap<&'a str, &'a DialogueEntry>,
     pub(crate) warp_targets: &'a BTreeMap<String, WarpTargetInfo>,
     pub(crate) valid_items: Option<&'a BTreeSet<String>>,
@@ -137,6 +138,8 @@ pub(crate) struct DecompileState<'a> {
     pub(crate) str_table: Option<u32>,
     pub(crate) indent_depth: usize,
     pub(crate) branch_depth: usize,
+    /// An explicit scroll must hold on every incoming path.
+    pub(crate) scrolled: bool,
     pub(crate) call_depth: usize,
     pub(crate) remaining_calls: &'a mut usize,
     pub(crate) call_stack: &'a mut BTreeSet<(usize, usize)>,
@@ -518,12 +521,15 @@ pub(super) fn decompile_slice_with_stop(
                 }
             }
             0xE6 if ln >= 5 => {
+                state.scrolled = false;
                 out.push(format!("{indent}camera_reset(30)"));
             }
             0xE7 if ln >= 3 => {
+                state.scrolled = false;
                 // $C0:3E30 doubles the operands into eight-pixel scroll units.
                 // $C0:91AC waits for the top-left scroll to reach that origin.
                 if let Some((tx, ty)) = ctx.bounds.metatile_to_tile(ev[pos + 1], ev[pos + 2]) {
+                    state.scrolled = true;
                     out.push(format!("{indent}camera_scroll({tx}, {ty}, 30)"));
                 }
             }
@@ -551,31 +557,38 @@ pub(super) fn decompile_slice_with_stop(
                 }
             }
             0xD8 if ln >= 3 => {
-                let mut enemies: Vec<&str> = Vec::new();
-                if let Some(actor_enemy) = state.current_actor_enemy
-                    && ctx.has_enemy(actor_enemy)
-                {
-                    enemies.push(actor_enemy);
-                }
-                for map_enemy in ctx.map_enemies {
-                    if enemies.len() >= 4 {
-                        break;
-                    }
-                    if ctx.has_enemy(map_enemy) && !enemies.contains(&map_enemy.as_str()) {
-                        enemies.push(map_enemy.as_str());
-                    }
-                }
-                if !enemies.is_empty() {
-                    let quoted: Vec<String> =
-                        enemies.into_iter().map(|id| format!("\"{id}\"")).collect();
+                let encounter =
+                    format!("enc_{}_{:02x}_{:02x}", ctx.map_id, ev[pos + 1], ev[pos + 2]);
+                if let Some(args) = ctx.field_candidates.filter(|_| state.scrolled) {
                     out.push(format!(
-                        "{indent}start_battle(\"enc_{}_{:02x}_{:02x}\", {})",
-                        ctx.map_id,
-                        ev[pos + 1],
-                        ev[pos + 2],
-                        quoted.join(", ")
+                        r#"{indent}start_field_battle("{encounter}", {args})"#
                     ));
+                } else {
+                    // Retain the map approximation for unresolved loads and cameras.
+                    let mut enemies: Vec<&str> = Vec::new();
+                    if let Some(actor_enemy) = state.current_actor_enemy
+                        && ctx.has_enemy(actor_enemy)
+                    {
+                        enemies.push(actor_enemy);
+                    }
+                    for map_enemy in ctx.map_enemies {
+                        if enemies.len() >= 4 {
+                            break;
+                        }
+                        if ctx.has_enemy(map_enemy) && !enemies.contains(&map_enemy.as_str()) {
+                            enemies.push(map_enemy.as_str());
+                        }
+                    }
+                    if !enemies.is_empty() {
+                        let quoted: Vec<String> =
+                            enemies.into_iter().map(|id| format!(r#""{id}""#)).collect();
+                        out.push(format!(
+                            r#"{indent}start_battle("{encounter}", {})"#,
+                            quoted.join(", ")
+                        ));
+                    }
                 }
+                state.scrolled = false;
             }
             0xD9 if ln >= 7 => {
                 if let Some((tx, ty)) = ctx.bounds.metatile_to_tile(ev[pos + 1], ev[pos + 2]) {
@@ -757,6 +770,7 @@ fn inline_object_call(
         str_table: state.str_table,
         indent_depth: state.indent_depth,
         branch_depth: 0,
+        scrolled: state.scrolled,
         call_depth: state.call_depth + 1,
         remaining_calls: &mut *state.remaining_calls,
         call_stack: &mut *state.call_stack,
@@ -765,6 +779,7 @@ fn inline_object_call(
         current_actor_enemy: state.current_actor_enemy,
     };
     out.extend(decompile_slice(ctx, c_start, c_end, &mut callee_state));
+    state.scrolled &= callee_state.scrolled;
     state.call_stack.remove(&call_key);
 }
 
@@ -807,6 +822,7 @@ fn decompile_two_way_branch(
         str_table: state.str_table,
         indent_depth: child_indent_depth,
         branch_depth: state.branch_depth + depth_delta,
+        scrolled: state.scrolled,
         call_depth: state.call_depth,
         remaining_calls: &mut *state.remaining_calls,
         call_stack: &mut *state.call_stack,
@@ -816,6 +832,7 @@ fn decompile_two_way_branch(
     };
     let then_lines = decompile_slice(ctx, branch_start, then_end, &mut then_state);
     let then_table = then_state.str_table;
+    let then_scrolled = then_state.scrolled;
 
     let else_lines = if let Some((es, ee)) = else_range {
         let mut else_state = DecompileState {
@@ -824,6 +841,7 @@ fn decompile_two_way_branch(
             str_table: state.str_table,
             indent_depth: child_indent_depth,
             branch_depth: state.branch_depth + depth_delta,
+            scrolled: state.scrolled,
             call_depth: state.call_depth,
             remaining_calls: &mut *state.remaining_calls,
             call_stack: &mut *state.call_stack,
@@ -831,10 +849,13 @@ fn decompile_two_way_branch(
             extra_spawns: &mut *state.extra_spawns,
             current_actor_enemy: state.current_actor_enemy,
         };
-        decompile_slice(ctx, es, ee, &mut else_state)
+        let lines = decompile_slice(ctx, es, ee, &mut else_state);
+        state.scrolled &= else_state.scrolled;
+        lines
     } else {
         Vec::new()
     };
+    state.scrolled &= then_scrolled;
     state.str_table = then_table;
     (then_lines, else_lines, next_pos)
 }

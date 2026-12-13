@@ -54,8 +54,67 @@ struct InitProbe {
     pc_id: Option<usize>,
     npc_id: Option<usize>,
     enemy_id: Option<usize>,
+    enemy_slot: Option<u8>,
     pos: Option<(u16, u16)>,
     solid: Option<bool>,
+}
+
+// A later load can change both the enemy type and the battle record.
+// Check callable slots even if they were not inlined. A slot aliasing
+// its own init is not a second load. $7E can leave a hidden actor eligible
+// for battle, which cannot be inferred from ordinary visibility.
+fn has_dynamic_enemy(ev: &[u8], starts: &[usize], n_objs: usize) -> bool {
+    let mut checked = BTreeSet::new();
+    for obj in 1..n_objs {
+        let init = obj_slot(ev, obj, 0);
+        for slot in 0..16 {
+            let start = obj_slot(ev, obj, slot);
+            let is_init = start == init;
+            if !checked.insert((start, is_init)) {
+                continue;
+            }
+            if let Some((mut pos, end)) = fn_range(ev, starts, start) {
+                while pos < end {
+                    let len = op_len(ev, pos, end).clamp(1, end - pos);
+                    if ev[pos] == 0x7E || (ev[pos] == 0x83 && (!is_init || len < 3)) {
+                        return true;
+                    }
+                    pos += len;
+                }
+            }
+        }
+    }
+    false
+}
+
+// $C0:0617 visits objects in descending order, excluding object zero.
+// Use the live roster only if every probed enemy has a single ordinary
+// load, an actor on the cropped map and a representable battle record.
+fn field_candidates(
+    probes: &[Option<InitProbe>],
+    valid: Option<&BTreeSet<String>>,
+) -> Option<String> {
+    let mut args = Vec::new();
+    for (index, probe) in probes.iter().enumerate().skip(1).rev() {
+        let Some(p) = probe else { continue };
+        let Some(id) = p.enemy_id else { continue };
+        if p.is_pc {
+            continue;
+        }
+        let enemy = format!("enemy_{id:03}");
+        if p.pos.is_none() || p.npc_id.is_some() || valid.is_some_and(|ids| !ids.contains(&enemy)) {
+            return None;
+        }
+        // $C0:4799 encodes the slot in the low nibble. Bit 7 selects
+        // type 6, which needs a battle flag the engine does not model.
+        let raw = p.enemy_slot?;
+        let nibble = raw & 15;
+        if raw & 0x80 != 0 || !(3..=10).contains(&nibble) {
+            return None;
+        }
+        args.push(format!(r#""obj_{index:02}", "{enemy}", {}"#, nibble - 3));
+    }
+    (!args.is_empty()).then(|| args.join(", "))
 }
 
 /// Decompiles location event scripts from the ROM, populates [`MapDef::actors`] and
@@ -203,6 +262,8 @@ pub fn extract_location_events_with_context(
             probes.push(probe);
         }
 
+        let field_candidates = field_candidates(&probes, context.valid_enemies)
+            .filter(|_| !has_dynamic_enemy(ev, &fn_starts, n_objs));
         let mut handler_blocks: BTreeMap<(&'static str, String), Vec<String>> = BTreeMap::new();
         let mut spawned_obj_indices: Vec<(usize, String)> = Vec::new();
 
@@ -217,6 +278,7 @@ pub fn extract_location_events_with_context(
                 pc_obj_by_char: &pc_obj_by_char,
                 guaranteed_actors: &guaranteed_actors,
                 map_enemies: &map_enemies,
+                field_candidates: field_candidates.as_deref(),
                 valid_dialogue: &valid_dialogue,
                 warp_targets: &warp_targets,
                 valid_items: context.valid_items,
@@ -255,6 +317,7 @@ pub fn extract_location_events_with_context(
                         str_table: default_str_table,
                         indent_depth: 0,
                         branch_depth: 0,
+                        scrolled: false,
                         call_depth: 0,
                         remaining_calls: &mut remaining_calls,
                         call_stack: &mut call_stack,
@@ -277,6 +340,7 @@ pub fn extract_location_events_with_context(
                         str_table: default_str_table,
                         indent_depth: 0,
                         branch_depth: 0,
+                        scrolled: false,
                         call_depth: 0,
                         remaining_calls: &mut remaining_calls,
                         call_stack: &mut call_stack,
@@ -351,6 +415,7 @@ pub fn extract_location_events_with_context(
             pc_obj_by_char: &pc_obj_by_char,
             guaranteed_actors: &guaranteed_actors,
             map_enemies: &map_enemies,
+            field_candidates: field_candidates.as_deref(),
             valid_dialogue: &valid_dialogue,
             warp_targets: &warp_targets,
             valid_items: context.valid_items,
@@ -387,6 +452,7 @@ pub fn extract_location_events_with_context(
                 str_table: default_str_table,
                 indent_depth: 0,
                 branch_depth: 0,
+                scrolled: false,
                 call_depth: 0,
                 remaining_calls: &mut init_calls_left,
                 call_stack: &mut init_call_stack,
@@ -545,8 +611,14 @@ fn probe_object_init(ev: &[u8], start: usize, end: usize, bounds: LocInfo) -> In
             0x82 if ln >= 2 && probe.npc_id.is_none() => {
                 probe.npc_id = Some(usize::from(ev[pos + 1]));
             }
-            0x83 if ln >= 3 && probe.enemy_id.is_none() => {
-                probe.enemy_id = Some(usize::from(ev[pos + 1]));
+            0x83 => {
+                if ln >= 3 && probe.enemy_id.is_none() {
+                    probe.enemy_id = Some(usize::from(ev[pos + 1]));
+                    probe.enemy_slot = Some(ev[pos + 2]);
+                } else {
+                    // A conditional reload cannot be represented by one triple.
+                    probe.enemy_slot = None;
+                }
             }
             0x8B if ln >= 3 && probe.pos.is_none() => {
                 probe.pos = bounds.metatile_to_tile(ev[pos + 1], ev[pos + 2]);
@@ -1049,6 +1121,63 @@ mod tests {
     }
 
     #[test]
+    fn field_rosters_need_unambiguous_positioned_actors_in_descending_order() {
+        let bounds = LocInfo {
+            ev_id: 0,
+            x0: 0,
+            y0: 0,
+            x1: 7,
+            y1: 7,
+            width: 16,
+            height: 16,
+        };
+        let probe = |bytes: &[u8]| Some(probe_object_init(bytes, 0, bytes.len(), bounds));
+        let ordinary = |slot| probe(&[0x83, 4, slot, 0x8B, 2, 2]);
+        let mut probes = [ordinary(3), ordinary(0x13), ordinary(10)];
+        assert_eq!(
+            field_candidates(&probes, None).as_deref(),
+            Some(r#""obj_02", "enemy_004", 7, "obj_01", "enemy_004", 0"#)
+        );
+        assert_eq!(field_candidates(&probes, Some(&BTreeSet::new())), None);
+        for unsupported in [
+            ordinary(0x83),
+            ordinary(2),
+            ordinary(11),
+            probe(&[0x83, 4, 3]),
+            probe(&[0x83, 4, 3, 0x8B, 2, 2, 0x83]),
+            probe(&[0x83, 4, 3, 0x83, 4, 5, 0x8B, 2, 2]),
+        ] {
+            probes[1] = unsupported;
+            assert_eq!(field_candidates(&probes, None), None);
+        }
+    }
+
+    #[test]
+    fn reloads_in_any_callable_slot_prevent_static_actor_bindings() {
+        let mut ev = vec![0; 1 + 2 * OBJ_SLOT_TABLE_BYTES];
+        ev[0] = 2;
+        let init = ev.len();
+        ev.extend_from_slice(&[0x83, 4, 3, 0x00]);
+        let reload = ev.len();
+        ev.extend_from_slice(&[0x8B, 0x83, 0x7E, 0x83, 5, 6, 0x00]);
+        for slot in 0..16 {
+            let off = 1 + OBJ_SLOT_TABLE_BYTES + 2 * slot;
+            ev[off..off + 2].copy_from_slice(&((init - 1) as u16).to_le_bytes());
+        }
+        for slot in [1, 2, 15] {
+            let off = 1 + OBJ_SLOT_TABLE_BYTES + 2 * slot;
+            ev[off..off + 2].copy_from_slice(&((reload - 1) as u16).to_le_bytes());
+            let starts = collect_fn_starts(&ev, 2);
+            assert!(has_dynamic_enemy(&ev, &starts, 2));
+            assert!(!has_dynamic_enemy(&ev[..reload + 3], &starts, 2));
+            ev[off..off + 2].copy_from_slice(&((init - 1) as u16).to_le_bytes());
+        }
+        ev.truncate(reload);
+        ev.push(0x7E);
+        assert!(has_dynamic_enemy(&ev, &[init], 2));
+    }
+
+    #[test]
     fn decompiles_economy_shop_battle_camera_and_negated_flag_opcodes() {
         let mut rom_bytes = vec![0u8; HIROM_4MB_SIZE];
         let loc0 = LOCATION_TABLE_OFFSET;
@@ -1086,8 +1215,14 @@ mod tests {
             0xD8, 0x04, 0x20, // start_battle using map enemy actor (enemy_004)
             0x97, 3, 4, // move_player(6, 8)
             0xA7, 0x01, // face_player("down")
-            0xE6, 0, 0, 0, 0, // camera_reset(30)
-            0xB5, 18, // wait(18)
+            0xE7, 1, 1, // camera_scroll(2, 2, 30)
+            0xD8, 0x01, 0x02, // collect the live actors
+            0xE7, 1, 1, 0xE6, 0, 0, 0, 0, // camera_reset(30)
+            0xD8, 0x03, 0x04, // no explicit scroll left
+            0xE7, 1, 1, 0x16, 0x40, 0x00, 0x80, 0x06, // reset on just one path
+            0xE6, 0, 0, 0, 0, 0xD8, 0x05, 0x06, 0xE7, 1, 1, 0x04, 4,
+            3, // obj_02 function 3 resets the camera
+            0xD8, 0x07, 0x08, 0xB5, 18, // wait(18)
             0x16, 0x40, 0x00, 0x80, 0x04, // if var("rom_7f0140", "==", 0)
             0xCD, 0x0A, 0x00, // give_gold(10)
             0x15, 0x04, 0x06, 0x00, 0x04, // if var_cmp("rom_7f02_04", "==", "rom_7f02_06")
@@ -1099,7 +1234,9 @@ mod tests {
 
         // obj_02: spawned enemy_004 on loc_000 (supplied to 0xD8 map battle).
         let o2_init = ev.len();
-        ev.extend_from_slice(&[0x83, 0x04, 0x00, 0x8B, 4, 4, 0x00]);
+        ev.extend_from_slice(&[0x83, 0x04, 0x14, 0x8B, 4, 4, 0x00]);
+        let reset = ev.len();
+        ev.extend_from_slice(&[0xE6, 0, 0, 0, 0, 0x00]);
 
         set_slot(&mut ev, 0, 0, o0_init);
         for slot in 1..16 {
@@ -1114,6 +1251,7 @@ mod tests {
             set_slot(&mut ev, 2, slot, o2_init);
         }
 
+        set_slot(&mut ev, 2, 3, reset);
         let lz = wrap_lzss_literals(&ev);
         rom_bytes[0x37_0000..0x37_0000 + lz.len()].copy_from_slice(&lz);
         rom_bytes[EVENT_PTR_TABLE_OFFSET..EVENT_PTR_TABLE_OFFSET + 3]
@@ -1149,6 +1287,23 @@ mod tests {
             src.contains("start_battle(\"enc_loc_000_04_20\", \"enemy_004\")"),
             "{src}"
         );
+        assert!(
+            src.contains(r#"start_field_battle("enc_loc_000_01_02", "obj_02", "enemy_004", 1)"#),
+            "{src}"
+        );
+        assert!(
+            src.contains(r#"start_battle("enc_loc_000_03_04", "enemy_004")"#),
+            "{src}"
+        );
+        assert!(
+            src.contains(r#"start_battle("enc_loc_000_05_06", "enemy_004")"#),
+            "{src}"
+        );
+        assert!(
+            src.contains(r#"start_battle("enc_loc_000_07_08", "enemy_004")"#),
+            "{src}"
+        );
+        assert_eq!(src.matches("camera_reset(30)").count(), 3);
         assert!(src.contains("move_player(6, 8)"), "{src}");
         assert!(src.contains("face_player(\"down\")"), "{src}");
         assert!(src.contains("camera_reset(30)"), "{src}");

@@ -109,6 +109,14 @@ pub struct ScriptChoiceOption {
     pub ops: Vec<ScriptOp>,
 }
 
+/// One map actor eligible to join a field encounter, with its decoded battle slot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FieldEnemy {
+    pub actor_id: String,
+    pub enemy_id: String,
+    pub slot: u8,
+}
+
 /// Deterministic VM instruction compiled from a human-readable `.script` file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ScriptOp {
@@ -243,6 +251,11 @@ pub enum ScriptOp {
     StartBattle {
         encounter_id: String,
         enemies: Vec<String>,
+    },
+    StartFieldBattle {
+        encounter_id: String,
+        /// In priority order. Distinct actors can compete for the same slot.
+        candidates: Vec<FieldEnemy>,
     },
     StartMinigame {
         minigame_id: String,

@@ -323,12 +323,25 @@ events with a saved flag.
 | **Movement & Actors** | `move_actor("actor_id", x, y[, speed_subpx])`, `move_player(x, y[, speed_subpx])`, `face_actor("actor_id", "up\|down\|left\|right")`, `face_player("up\|down\|left\|right")`, `set_actor_visible("actor_id", true\|false)` |
 | **Camera & FX** | `camera_pan(x, y, ticks)`, `camera_scroll(x, y, ticks)`, `camera_reset(ticks)`, `fade_screen(alpha_pct, ticks[, r, g, b])`, `screen_shake(intensity_px, ticks)`, `portal_effect(ticks)`, `wait(ticks)` |
 | **Audio** | `play_music("track_id")`, `stop_music()`, `play_sfx("sfx_id")` |
-| **Maps, Encounters & Endings** | `warp("map_id", "spawn_id")`, `set_era("era_id")`, `travel_era("era_id"[, "spawn_id"])`, `start_battle("encounter_id", "enemy_1"[, ...])`, `start_minigame("minigame_id")`, `open_shop("shop_id")`, `board_vehicle()`, `trigger_ending(["ending_id"])` |
+| **Maps, Encounters & Endings** | `warp("map_id", "spawn_id")`, `set_era("era_id")`, `travel_era("era_id"[, "spawn_id"])`, `start_battle("encounter_id", "enemy_1"[, ...])`, `start_field_battle("encounter_id", "actor", "enemy", slot[, ...])`, `start_minigame("minigame_id")`, `open_shop("shop_id")`, `board_vehicle()`, `trigger_ending(["ending_id"])` |
 
 Both camera commands take map-local tile coordinates. `camera_pan` centres
 the view on the middle of that tile. `camera_scroll` aligns the top-left
 corner of the logical 256×224 frame with the top-left corner of the tile.
 The client still fits the displayed view to the map and window.
+
+Use `start_battle` for a fixed lineup. For a live group, pass one or more
+actor, enemy and slot triples to `start_field_battle`. Name each actor
+once. The command considers visible actors in argument order, using the
+logical camera (centred on the player if no camera command is active).
+Measure both the actor and the frame origin in whole 16-pixel cells.
+Offsets 1–14 horizontally and 1–13 vertically qualify.
+
+The first six qualifying actors write slots 0–7. A later write to the same
+slot replaces the earlier one. The fight uses occupied slots in ascending
+order and can include several actors of the same enemy type. With no
+qualifying actors the script continues immediately. See the
+[import limits](ORACLE.md#field-encounters) for cartridge events.
 
 ---
 
