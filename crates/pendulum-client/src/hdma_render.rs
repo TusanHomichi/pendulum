@@ -356,4 +356,59 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn plane_hdma_scanlines_stay_aligned_with_shifted_camera_and_parallax_plane() {
+        let mut packed = [Vec4::ZERO; HDMA_SCANLINE_PACKED_LEN];
+        for line in 0..SNES_SCANLINES {
+            packed[line / 4][line % 4] = line as f32;
+        }
+
+        let plane_w = 512.0;
+        let plane_h = 256.0;
+        let logical_h = 224.0;
+        let cam_center_unshifted = 144.0;
+        let cam_center_shifted = cam_center_unshifted - crate::world::PPU_BG_SCANLINE_OFFSET_PX;
+        let cam_top_shifted = cam_center_shifted + logical_h * 0.5;
+
+        // Check both standard (parallax_y = 1.0 -> center 128) and parallax (0.5 -> center 136).
+        for plane_center_y in [128.0_f32, 136.0_f32] {
+            let plane_top_y = plane_center_y + plane_h * 0.5;
+            let aligned = build_plane_hdma_uniform(
+                plane_w,
+                plane_h,
+                plane_center_y,
+                cam_center_shifted,
+                logical_h,
+                Some(&packed),
+                false,
+            );
+            for screen_row in [0usize, 1, 56, 112, 222, 223] {
+                let world_y = cam_top_shifted - (screen_row as f32 + 0.5);
+                let uv_y = (plane_top_y - world_y) / plane_h;
+                let out = apply_plane_hdma_uv(Vec2::new(0.25, uv_y), &aligned);
+                let decoded_line = (out.x - 0.25) * plane_w;
+                assert!(
+                    (decoded_line - screen_row as f32).abs() < 1e-4,
+                    "plane_center_y={plane_center_y}: row {screen_row} sampled line {decoded_line}"
+                );
+            }
+
+            // Negative control: feeding unshifted camera center drifts screen row 0 onto line 1.
+            let misaligned = build_plane_hdma_uniform(
+                plane_w,
+                plane_h,
+                plane_center_y,
+                cam_center_unshifted,
+                logical_h,
+                Some(&packed),
+                false,
+            );
+            let row0_world_y = cam_top_shifted - 0.5;
+            let row0_uv_y = (plane_top_y - row0_world_y) / plane_h;
+            let drifted = apply_plane_hdma_uv(Vec2::new(0.25, row0_uv_y), &misaligned);
+            let drifted_line = (drifted.x - 0.25) * plane_w;
+            assert!((drifted_line - 1.0).abs() < 1e-4);
+        }
+    }
 }

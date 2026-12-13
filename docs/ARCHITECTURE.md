@@ -106,7 +106,7 @@ Structured as a 3-stage pipeline in Bevy 0.20 (`wgpu` / WGSL / WESL) so every di
 * **SNES Color Math**: Per-layer additive/subtractive translucency (clouds, fog, portals, spell overlays).
 * **HDMA Scanline Uniforms**: Per-scanline scroll/tint/window masks (water shimmer, heat waves, gradients, spotlights).
 * **Mode 7 Planar Projection Pass**: Dedicated shader mode for overworld flight, racing sequences, and time-warp tunnels.
-* **Widescreen-Safe Camera**: Camera clamps to logical map bounds rather than assuming `256×224`. Small interior rooms narrower than the viewport center and pillarbox cleanly; wide outdoor maps reveal extra scenery with zero sprite pop-in.
+* **World camera** — `pendulum-core` clamps the view to the map. A small room stays centered and wide outdoor maps can show more scenery. For 2D maps, `MainCamera` samples row `VOFS + y + 1` for screen row `y`. This moves world sprites and tile layers together. Parallax uses the camera center before the offset. HDMA, the UI and Mode 7 keep their screen coordinates. See the [scanline tests](ORACLE.md#world-camera-sampling).
 
 ### Stage 2 — Display & Post-Processing Pass
 All exposed live in the in-game Settings overlay (persisted to `settings.json`):

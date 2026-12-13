@@ -152,6 +152,17 @@ older base packs before comparing them. The earlier bit expansion differs by
 one level at 5-bit values 3, 7, 24 and 28. Existing RGB8 mod colours pass
 through unchanged. Comparisons still require an exact match.
 
+### World camera sampling
+
+On 2D maps, including overlays and conversions, the [world camera](ARCHITECTURE.md)
+applies a one-row offset after clamping. The synthetic scanline test places a
+stripe on map row 23 and checks display row 22 and its neighbors. It also checks
+sprite alignment, parallax, screen-space effects and Mode 7.
+
+At the south edge, a sample below the map shows the black background. The
+comparison target is 256×224. Remaining differences include the bottom 13
+blanked rows in some scenes, screen-space objects and color math.
+
 The `pendulum-readback` tool uses the desktop client's Bevy systems and renders
 without a window. The world camera feeds the normal post-process material.
 The display and UI cameras draw into one 256×224 sRGB target in that order.
@@ -204,6 +215,7 @@ Repeat `--pack` for overlays. Use a fresh directory for each run.
   export XDG_RUNTIME_DIR
   unset DISPLAY WAYLAND_DISPLAY WGPU_ADAPTER_NAME
   cargo test --locked -p pendulum-readback --test display -- --ignored
+  cargo test --locked -p pendulum-client --test ppu_scanline -- --ignored --test-threads=1
   cargo build --locked -p pendulum-readback -p pendulum-oracle
   bin=${CARGO_TARGET_DIR:-target}/debug/pendulum-readback
   for run in native native-repeat; do

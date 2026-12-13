@@ -22,7 +22,7 @@ use crate::ppu_material::{
 pub use crate::ppu_png::decode_tile_sheet_png;
 use crate::world::{
     ActorSprite, BattleCombatantSprite, MainCamera, PartyFollowerSprite, PlayerSprite, SimResource,
-    WorldSyncSet,
+    WorldSyncSet, ppu_scanline_offset_px,
 };
 
 const PORTAL_TEX_SIZE: u32 = 128;
@@ -319,6 +319,20 @@ type ParallaxPlaneQuery<'w, 's> = Query<
     Without<MainCamera>,
 >;
 
+fn parallax_plane_xy(
+    base_x: f32,
+    base_y: f32,
+    parallax_x: f32,
+    parallax_y: f32,
+    cam_x: f32,
+    cam_y: f32,
+) -> (f32, f32) {
+    (
+        base_x + (cam_x - base_x) * (1.0 - parallax_x),
+        base_y + (cam_y - base_y) * (1.0 - parallax_y),
+    )
+}
+
 fn sync_parallax_planes(
     sim_res: Res<SimResource>,
     mut color_math_materials: ResMut<Assets<PpuColorMathMaterial>>,
@@ -326,9 +340,17 @@ fn sync_parallax_planes(
     mut planes_q: ParallaxPlaneQuery,
 ) {
     let hide_for_mode7 = sim_res.sim.is_mode7_active();
+    let scanline_offset = ppu_scanline_offset_px(hide_for_mode7);
     let cam_info = camera_q.single().ok().map(|(proj, tf)| {
         let (_, logical_h) = camera_logical_size(proj);
-        (tf.translation.x, tf.translation.y, logical_h)
+        (
+            tf.translation.x,
+            tf.translation.y,
+            // Parallax follows the world camera before scanline selection.
+            // HDMA below indexes the visible row after that selection.
+            tf.translation.y + scanline_offset,
+            logical_h,
+        )
     });
     let packed_scrolls = (!hide_for_mode7)
         .then(|| sim_res.sim.active_hdma())
@@ -344,12 +366,21 @@ fn sync_parallax_planes(
         } else {
             Visibility::Inherited
         };
-        let (cam_x, cam_y, logical_h) = cam_info.unwrap_or((plane.base_x, plane.base_y, 224.0));
+        let (cam_x, cam_y, cam_y_unshifted, logical_h) =
+            cam_info.unwrap_or((plane.base_x, plane.base_y, plane.base_y, 224.0));
         if (plane.parallax_x - 1.0).abs() > f32::EPSILON
             || (plane.parallax_y - 1.0).abs() > f32::EPSILON
         {
-            tf.translation.x = plane.base_x + (cam_x - plane.base_x) * (1.0 - plane.parallax_x);
-            tf.translation.y = plane.base_y + (cam_y - plane.base_y) * (1.0 - plane.parallax_y);
+            let (px, py) = parallax_plane_xy(
+                plane.base_x,
+                plane.base_y,
+                plane.parallax_x,
+                plane.parallax_y,
+                cam_x,
+                cam_y_unshifted,
+            );
+            tf.translation.x = px;
+            tf.translation.y = py;
         }
         if let Some(mut mat) = color_math_materials.get_mut(&plane.material) {
             mat.hdma = build_plane_hdma_uniform(
@@ -992,5 +1023,142 @@ mod tests {
             plane_bytes_tick30, initial_plane_bytes,
             "tile animation transition must re-rasterize indexed plane indices"
         );
+    }
+
+    #[test]
+    fn parallax_plane_uses_unshifted_camera_y_so_every_layer_gets_full_scanline_shift() {
+        let base_x = 128.0;
+        let base_y = 128.0;
+        let plane_h = 256.0;
+        let logical_h = 224.0;
+        let cam_x = 128.0;
+        let cam_y_unshifted = 144.0;
+        let cam_y_shifted = cam_y_unshifted - crate::world::PPU_BG_SCANLINE_OFFSET_PX;
+
+        for parallax_y in [0.0_f32, 0.25, 0.5, 1.0, 1.5] {
+            let (px, py) =
+                parallax_plane_xy(base_x, base_y, 1.0, parallax_y, cam_x, cam_y_unshifted);
+            assert!((px - base_x).abs() < 1e-6);
+            let expected_py = base_y + (cam_y_unshifted - base_y) * (1.0 - parallax_y);
+            assert!((py - expected_py).abs() < 1e-6);
+
+            let plane_top = py + plane_h * 0.5;
+            let unshifted_vofs = plane_top - (cam_y_unshifted + logical_h * 0.5);
+            let shifted_vofs = plane_top - (cam_y_shifted + logical_h * 0.5);
+            assert!(
+                (shifted_vofs - (unshifted_vofs + 1.0)).abs() < 1e-6,
+                "parallax_y={parallax_y} must receive exact +1.0 scanline shift"
+            );
+        }
+    }
+
+    #[test]
+    fn sync_parallax_planes_preserves_unshifted_parallax_and_hdma_scanline_alignment() {
+        use std::path::Path;
+
+        use pendulum_core::{ContentStack, sample_hdma_table};
+
+        use crate::hdma_render::apply_plane_hdma_uv;
+
+        let pack = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packs/sandbox");
+        let stack = ContentStack::mount([&pack]).expect("mount sandbox");
+        let db = stack.load_database().expect("load sandbox db");
+        let mut sim = pendulum_core::WorldSim::new(db).expect("boot sandbox");
+        sim.enter_map("clockwork_overworld", Some("from_square"))
+            .expect("enter overworld with water_shimmer HDMA");
+        assert!(!sim.is_mode7_active());
+        let hdma_cfg = sim
+            .active_hdma()
+            .cloned()
+            .expect("overworld has active HDMA");
+        let table = sample_hdma_table(&hdma_cfg, sim.tick_count());
+
+        let mut app = App::new();
+        app.insert_resource(Assets::<PpuColorMathMaterial>::default());
+        app.insert_resource(SimResource {
+            sim,
+            stack,
+            pack_generation: 0,
+            rendered_map_id: "clockwork_overworld".to_string(),
+            queued_confirm: false,
+            queued_cancel: false,
+        });
+        app.add_systems(Update, sync_parallax_planes);
+
+        let base_x = 256.0;
+        let base_y = 256.0;
+        let cam_y_unshifted = 300.0;
+        let cam_y_shifted = cam_y_unshifted - crate::world::PPU_BG_SCANLINE_OFFSET_PX;
+        app.world_mut().spawn((
+            MainCamera,
+            Projection::Orthographic(OrthographicProjection {
+                scaling_mode: ScalingMode::Fixed {
+                    width: 256.0,
+                    height: 224.0,
+                },
+                ..OrthographicProjection::default_2d()
+            }),
+            Transform::from_xyz(280.0, cam_y_shifted, 0.0),
+        ));
+
+        let mat_handle = app
+            .world_mut()
+            .resource_mut::<Assets<PpuColorMathMaterial>>()
+            .add(PpuColorMathMaterial {
+                texture: Handle::default(),
+                hdma: PpuPlaneHdmaUniform::default(),
+                palette_lut: Handle::default(),
+                blend: BlendMode::Normal,
+            });
+        let plane_entity = app
+            .world_mut()
+            .spawn((
+                PpuPlaneEntity {
+                    parallax_x: 0.5,
+                    parallax_y: 0.5,
+                    base_x,
+                    base_y,
+                    width: 512.0,
+                    height: 512.0,
+                    indexed_palette: true,
+                    material: mat_handle.clone(),
+                },
+                Transform::from_xyz(base_x, base_y, 0.0),
+                Visibility::Inherited,
+            ))
+            .id();
+
+        app.update();
+
+        let plane_tf = app
+            .world()
+            .get::<Transform>(plane_entity)
+            .expect("plane transform");
+        assert!((plane_tf.translation.x - 268.0).abs() < 1e-6);
+        assert!(
+            (plane_tf.translation.y - 278.0).abs() < 1e-6,
+            "parallax Y must use unshifted camera center (278.0), not shifted (277.5)"
+        );
+
+        let mat = app
+            .world()
+            .resource::<Assets<PpuColorMathMaterial>>()
+            .get(&mat_handle)
+            .expect("material");
+        let plane_top_y = plane_tf.translation.y + 256.0;
+        let cam_top_y = cam_y_shifted + 112.0;
+        assert!((mat.hdma.plane_viewport.z - plane_top_y).abs() < 1e-6);
+        assert!((mat.hdma.plane_viewport.w - cam_top_y).abs() < 1e-6);
+
+        for screen_row in [0usize, 56, 112, 223] {
+            let world_y = cam_top_y - (screen_row as f32 + 0.5);
+            let uv_y = (plane_top_y - world_y) / 512.0;
+            let shifted_uv = apply_plane_hdma_uv(Vec2::new(0.5, uv_y), &mat.hdma);
+            let expected_u = 0.5 + table[screen_row].scroll_x_px / 512.0;
+            assert!(
+                (shifted_uv.x - expected_u).abs() < 1e-6,
+                "screen row {screen_row} must sample HDMA line {screen_row}"
+            );
+        }
     }
 }
