@@ -61,6 +61,8 @@ Pass `--hide-status-banner` to omit the top-left status banner for this run.
 The in-game menus and dialogue stay visible, and the option leaves your
 saved settings unchanged.
 
+With `--dev`, the watcher filters paths **inside** each mounted pack. A pack under `target/` still reloads. A `target/` directory inside that pack is ignored, along with editor files, caches, OS metadata and temporary downloads. Backup and temporary suffixes such as `.bak` and `.tmp` match regardless of ASCII case. A rename to a real pack file triggers a reload.
+
 To author or edit pack maps visually in Tiled (`.tmj`):
 
 ```sh
