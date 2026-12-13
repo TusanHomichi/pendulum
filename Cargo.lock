@@ -3553,17 +3553,27 @@ checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 
 [[package]]
 name = "kit-diag"
-version = "0.3.6"
-source = "git+https://github.com/TusanHomichi/reborn-kit.git?rev=cdcf42ca13297b2c9f98f81c8479495236d72437#cdcf42ca13297b2c9f98f81c8479495236d72437"
+version = "0.4.0"
+source = "git+https://github.com/TusanHomichi/reborn-kit.git?rev=e811d68febc44fe82cc60d9acc0eab5d802e0e7f#e811d68febc44fe82cc60d9acc0eab5d802e0e7f"
 dependencies = [
  "serde",
  "serde_json",
 ]
 
 [[package]]
+name = "kit-oracle"
+version = "0.4.0"
+source = "git+https://github.com/TusanHomichi/reborn-kit.git?rev=e811d68febc44fe82cc60d9acc0eab5d802e0e7f#e811d68febc44fe82cc60d9acc0eab5d802e0e7f"
+dependencies = [
+ "schemars",
+ "serde",
+ "sha2",
+]
+
+[[package]]
 name = "kit-pack"
-version = "0.3.6"
-source = "git+https://github.com/TusanHomichi/reborn-kit.git?rev=cdcf42ca13297b2c9f98f81c8479495236d72437#cdcf42ca13297b2c9f98f81c8479495236d72437"
+version = "0.4.0"
+source = "git+https://github.com/TusanHomichi/reborn-kit.git?rev=e811d68febc44fe82cc60d9acc0eab5d802e0e7f#e811d68febc44fe82cc60d9acc0eab5d802e0e7f"
 dependencies = [
  "kit-diag",
  "semver",
@@ -3573,8 +3583,8 @@ dependencies = [
 
 [[package]]
 name = "kit-settings"
-version = "0.3.6"
-source = "git+https://github.com/TusanHomichi/reborn-kit.git?rev=cdcf42ca13297b2c9f98f81c8479495236d72437#cdcf42ca13297b2c9f98f81c8479495236d72437"
+version = "0.4.0"
+source = "git+https://github.com/TusanHomichi/reborn-kit.git?rev=e811d68febc44fe82cc60d9acc0eab5d802e0e7f#e811d68febc44fe82cc60d9acc0eab5d802e0e7f"
 dependencies = [
  "kit-diag",
  "kit-pack",
@@ -4740,6 +4750,7 @@ version = "0.2.0"
 dependencies = [
  "clap",
  "jsonschema",
+ "kit-oracle",
  "pendulum-audio",
  "pendulum-core",
  "pendulum-importer",
@@ -4748,7 +4759,6 @@ dependencies = [
  "schemars",
  "serde",
  "serde_json",
- "sha2",
  "thiserror 2.0.21",
 ]
 

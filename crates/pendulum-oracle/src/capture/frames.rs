@@ -3,6 +3,7 @@ use std::fs::OpenOptions;
 use std::io::{self, Write};
 use std::path::Path;
 
+use kit_oracle::{FrameReceipt, Rgb24};
 use schemars::JsonSchema;
 use serde::Serialize;
 
@@ -25,20 +26,12 @@ pub(super) struct FrameReceipts {
     #[schemars(extend("const" = "RGB24"))]
     format: String,
     #[schemars(length(min = 1))]
+    // The receipt format is shared. Only this producer restricts video modes.
+    #[schemars(extend("allOf" = [{"items": {"properties": {
+        "width": {"enum": [256, 512]},
+        "height": {"enum": [224, 239, 448, 478]}
+    }}}]))]
     frames: Vec<FrameReceipt>,
-}
-
-#[derive(Serialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct FrameReceipt {
-    #[schemars(range(min = 1))]
-    frame: u64,
-    #[schemars(extend("enum" = [256, 512]))]
-    width: usize,
-    #[schemars(extend("enum" = [224, 239, 448, 478]))]
-    height: usize,
-    #[schemars(regex(pattern = r"^[0-9a-f]{64}$"))]
-    sha256: String,
 }
 
 /// Export in tape order. Never create an output for an incomplete recording
@@ -57,14 +50,10 @@ pub fn export(tape: &Path, dir: &Path, out: &Path) -> io::Result<usize> {
             .into_iter()
             .map(|sample| {
                 let [_, _, image] = sample.files;
-                FrameReceipt {
-                    frame: sample.frame,
-                    width: sample.width,
-                    height: sample.height,
-                    sha256: image.sha256,
-                }
+                FrameReceipt::from_digest(sample.frame, sample.width, sample.height, image.sha256)
+                    .map_err(|error| invalid(error.to_string()))
             })
-            .collect(),
+            .collect::<io::Result<_>>()?,
     };
     let mut output = OpenOptions::new();
     output.write(true).create_new(true);
@@ -109,17 +98,20 @@ pub fn compare(tape: &Path, dir: &Path, other: &Path) -> io::Result<Comparison> 
         }
         let reference = sample.files[2].checked_bytes(dir)?;
         let candidate = second.files[2].checked_bytes(other)?;
-        let pixel = reference
-            .as_chunks::<3>()
-            .0
-            .iter()
-            .zip(candidate.as_chunks::<3>().0)
-            .position(|(a, b)| a != b)
+        let rgb = |bytes| {
+            Rgb24::new(sample.width, sample.height, bytes)
+                .map_err(|error| invalid(error.to_string()))
+        };
+        let left = rgb(&reference)?;
+        let right = rgb(&candidate)?;
+        let pixel = left
+            .first_mismatch(right, left.bounds())
+            .map_err(|error| invalid(error.to_string()))?
             .ok_or_else(|| invalid("different frame hashes for identical pixels"))?;
         return Ok(Comparison::Pixel {
             frame,
-            x: pixel % sample.width,
-            y: pixel / sample.width,
+            x: pixel.x,
+            y: pixel.y,
         });
     }
     Ok(Comparison::Matched {

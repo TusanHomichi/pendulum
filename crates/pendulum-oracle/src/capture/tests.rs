@@ -324,6 +324,9 @@ fn frame_receipts_bind_the_recording_and_pin_only_complete_rgb_files() {
     for (pointer, value) in [
         ("/clock", json!("wrong clock")),
         ("/frames/0/width", json!(255)),
+        ("/frames/1/width", json!(320)),
+        ("/frames/1/frame", json!(0)),
+        ("/frames/1/sha256", json!("A".repeat(64))),
         ("/frames/0/height", json!(225)),
         ("/frames/0/sha256", json!("bad digest")),
     ] {
@@ -346,6 +349,12 @@ fn frame_receipts_bind_the_recording_and_pin_only_complete_rgb_files() {
         .enumerate()
     {
         let rgb = fs::read(f.dir.join(sample["files"][2]["path"].as_str().unwrap())).unwrap();
+        let receipt: kit_oracle::FrameReceipt =
+            serde_json::from_value(report["frames"][i].clone()).unwrap();
+        let image = kit_oracle::Rgb24::new(256, 224, &rgb).unwrap();
+        receipt
+            .verify(sample["frame"].as_u64().unwrap(), image)
+            .unwrap();
         assert_eq!(
             report["frames"][i],
             json!({
