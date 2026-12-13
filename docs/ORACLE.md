@@ -223,7 +223,15 @@ visibility and compacts occupied slots for battle. It does not interpret
 the two request flags. The first recorded fight had stationary candidates
 during the delay. Other fights can still differ.
 
-Known differences still fail the comparison.
-The entry diagnostic misses menu inputs and the battle, so later
-experience and money differences require event alignment
-([#63](https://github.com/TusanHomichi/pendulum/issues/63)).
+On battle exit, `$C1:845A` calls `$FD:AAB0` to replace `$7F:01EE`
+with the eight removal marks at `$7E:AE85+k`, one bit per original
+battle slot. The recorded fight shows one removal during combat and
+both at the reward, with the byte updated only by the latter sample.
+Reimport to get the `removed_slots` argument on live encounters.
+The simulation retains the occupied slot mask until victory, when all
+enemies have been removed. Fixed lineups lack slot information. Defeat,
+escape and status-driven removals are unverified.
+
+The entry diagnostic misses menu inputs and the battle. Use
+`--states` with snapshots taken at corresponding events to compare
+rewards and saves ([#63](https://github.com/TusanHomichi/pendulum/issues/63)).

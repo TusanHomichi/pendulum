@@ -393,8 +393,9 @@ impl WorldSim {
                     self.drain_script_queue();
                 }
                 BattleTickOutcome::FinishedDefeat => {
-                    self.apply_battle_defeat(&battle);
+                    // Re-entry can enqueue a fresh init handler, including a retry.
                     self.pending_ops.clear();
+                    self.apply_battle_defeat(&battle);
                 }
             }
             return;
@@ -1405,6 +1406,50 @@ mod tests {
         }
         assert!(sim.active_dialogue().is_none());
         assert!(sim.player_pos_px().0 > 4.0 * 16.0);
+    }
+
+    #[test]
+    fn defeat_discards_only_the_lost_battles_continuation() {
+        use crate::{ScriptProgram, battle::BattlePhase};
+
+        let pack = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packs/sandbox");
+        let mut db = ContentStack::mount([pack])
+            .unwrap()
+            .load_database()
+            .unwrap();
+        let map = db.maps.get_mut(&db.entry_map).unwrap();
+        let actor = &mut map.actors[0];
+        actor.tile_x = 4;
+        actor.tile_y = 4;
+        db.scripts.insert(
+            map.script.clone().unwrap(),
+            ScriptProgram::parse(&format!(
+                r#"handler init("{}") {{
+                    camera_scroll(0, 0, 0)
+                    start_field_battle("retry", "{}", "enemy.clockwork_beetle", 5, removed_slots="mask")
+                    add_var("returns", 1)
+                }}"#, map.id, actor.id
+            )).unwrap(),
+        );
+        let mut sim = WorldSim::new(db).unwrap();
+        sim.set_var_value("mask", 7);
+        let confirm = InputFrame {
+            confirm_pressed: true,
+            ..Default::default()
+        };
+        sim.active_battle.as_mut().unwrap().phase = BattlePhase::Defeat;
+        sim.tick(confirm);
+        assert_eq!(sim.var("mask"), 7);
+        assert_eq!(sim.var("returns"), 0);
+
+        // Defeat already ran init again. The new battle owns the new queue.
+        sim.active_battle.as_mut().unwrap().phase = BattlePhase::Victory {
+            rewards: Default::default(),
+            ticks_elapsed: 0,
+        };
+        sim.tick(confirm);
+        assert_eq!(sim.var("mask"), 1 << 5);
+        assert_eq!(sim.var("returns"), 1);
     }
 
     #[test]

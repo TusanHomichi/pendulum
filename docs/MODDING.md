@@ -340,7 +340,14 @@ Offsets 1–14 horizontally and 1–13 vertically qualify.
 The first six qualifying actors write slots 0–7. A later write to the same
 slot replaces the earlier one. The fight uses occupied slots in ascending
 order and can include several actors of the same enemy type. With no
-qualifying actors the script continues immediately. See the
+qualifying actors the script continues immediately.
+
+An optional final argument such as `removed_slots="result"` names a
+variable to replace on victory, before the next statement runs. Bit
+`k` records the removal of the enemy in slot `k`, even when earlier
+slots were empty. A victory currently requires removing every enemy.
+An empty group or defeat leaves the variable alone. Omit the argument
+to keep the fight independent of event variables. See the
 [import limits](ORACLE.md#field-encounters) for cartridge events.
 
 ---

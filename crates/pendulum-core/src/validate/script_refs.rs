@@ -43,7 +43,11 @@ pub(super) fn collect_set_flags_from_ops(ops: &[SpannedScriptOp], out: &mut BTre
                 out.insert(flag.clone());
             }
             SpannedOpKind::Leaf(
-                ScriptOp::SetVar { name, .. }
+                ScriptOp::StartFieldBattle {
+                    removed_slots: Some(name),
+                    ..
+                }
+                | ScriptOp::SetVar { name, .. }
                 | ScriptOp::AddVar { name, .. }
                 | ScriptOp::SubVar { name, .. }
                 | ScriptOp::CopyVar { dst: name, .. }

@@ -386,7 +386,28 @@ fn parse_field_battle(
     line: SourceLine<'_>,
     args: &[&str],
 ) -> Option<ScriptOp> {
-    let (triples, remainder) = args.get(1..).unwrap_or_default().as_chunks::<3>();
+    let mut group = args.get(1..).unwrap_or_default();
+    let mut removed_slots = None;
+    if let Some((arg, rest)) = group.split_last()
+        && let Some(("removed_slots", value)) = arg
+            .split_once('=')
+            .map(|(key, value)| (key.trim(), value.trim()))
+    {
+        let name = unquote(ctx, line, value)?;
+        if name.trim().is_empty() {
+            ctx.push_error(
+                "script.syntax",
+                slice_span(line, arg),
+                line.raw,
+                "removed_slots needs a variable name",
+                None,
+            );
+            return None;
+        }
+        removed_slots = Some(name);
+        group = rest;
+    }
+    let (triples, remainder) = group.as_chunks::<3>();
     if triples.is_empty() || !remainder.is_empty() {
         ctx.push_error(
             "script.syntax",
@@ -433,6 +454,7 @@ fn parse_field_battle(
     Some(ScriptOp::StartFieldBattle {
         encounter_id,
         candidates,
+        removed_slots,
     })
 }
 

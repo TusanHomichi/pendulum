@@ -1288,7 +1288,7 @@ mod tests {
             "{src}"
         );
         assert!(
-            src.contains(r#"start_field_battle("enc_loc_000_01_02", "obj_02", "enemy_004", 1)"#),
+            src.contains(r#"start_field_battle("enc_loc_000_01_02", "obj_02", "enemy_004", 1, removed_slots="rom_7f01ee")"#),
             "{src}"
         );
         assert!(

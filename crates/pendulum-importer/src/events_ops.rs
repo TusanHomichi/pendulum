@@ -560,8 +560,11 @@ pub(super) fn decompile_slice_with_stop(
                 let encounter =
                     format!("enc_{}_{:02x}_{:02x}", ctx.map_id, ev[pos + 1], ev[pos + 2]);
                 if let Some(args) = ctx.field_candidates.filter(|_| state.scrolled) {
+                    // $C1:845A calls $FD:AAB0 to rebuild the removal byte
+                    // from eight per-slot marks. Only victory is verified.
+                    let removed = crate::events_mem::rom_global_var_name(0xee, true);
                     out.push(format!(
-                        r#"{indent}start_field_battle("{encounter}", {args})"#
+                        r#"{indent}start_field_battle("{encounter}", {args}, removed_slots="{removed}")"#
                     ));
                 } else {
                     // Retain the map approximation for unresolved loads and cameras.

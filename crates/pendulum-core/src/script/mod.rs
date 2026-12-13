@@ -256,6 +256,8 @@ pub enum ScriptOp {
         encounter_id: String,
         /// In priority order. Distinct actors can compete for the same slot.
         candidates: Vec<FieldEnemy>,
+        /// Optional variable assigned the original slot mask on victory.
+        removed_slots: Option<String>,
     },
     StartMinigame {
         minigame_id: String,

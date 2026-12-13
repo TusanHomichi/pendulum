@@ -358,7 +358,12 @@ const BEETLE: &str = "enemy.clockwork_beetle";
 const NODE: &str = "enemy.sentinel_node";
 
 fn field_battle(candidates: &[(i16, i16, bool, &str, u8)]) -> WorldSim {
+    field_battle_result(candidates, false)
+}
+
+fn field_battle_result(candidates: &[(i16, i16, bool, &str, u8)], report: bool) -> WorldSim {
     let mut db = sandbox();
+    db.enemies.get_mut(BEETLE).unwrap().stats.hp = 1;
     let map = db.maps.get_mut(&db.entry_map).unwrap();
     let template = map.actors[0].clone();
     map.actors.clear();
@@ -381,7 +386,13 @@ fn field_battle(candidates: &[(i16, i16, bool, &str, u8)]) -> WorldSim {
         }
         battle.push_str(&format!(", \"{id}\", \"{enemy}\", {slot}"));
     }
-    script.push_str(&format!("{battle})\n  set_flag(\"continued\", true)\n}}\n"));
+    script.push_str("  set_var(\"rom_7f0123\", 129)\n");
+    if report {
+        battle.push_str(", removed_slots=\"rom_7f0123\"");
+    }
+    script.push_str(&format!(
+        "{battle})\n  copy_var(\"result\", \"rom_7f0123\")\n  set_flag(\"continued\", true)\n}}\n"
+    ));
     db.scripts.insert(
         map.script.clone().unwrap(),
         ScriptProgram::parse(&script).unwrap(),
@@ -434,4 +445,47 @@ fn an_empty_field_battle_continues_the_handler() {
     let sim = field_battle(&[(1, 3, false, NODE, 1), (15, 3, true, NODE, 2)]);
     assert!(sim.active_battle().is_none());
     assert!(sim.flag("continued"));
+}
+
+#[test]
+fn field_victory_replaces_the_requested_byte_before_the_handler_resumes() {
+    for report in [true, false] {
+        let mut sim = field_battle_result(
+            &[
+                (2, 3, true, BEETLE, 6),
+                (3, 3, true, NODE, 3),
+                (4, 3, true, BEETLE, 3),
+                (5, 3, false, NODE, 4),
+            ],
+            report,
+        );
+        assert_eq!(roster(&sim), [BEETLE, BEETLE]);
+        for tick in 0..10_000 {
+            if sim.active_battle().is_none() {
+                break;
+            }
+            assert_eq!(sim.var("rom_7f0123"), 129);
+            sim.tick(InputFrame {
+                confirm_pressed: tick % 8 == 0,
+                ..Default::default()
+            });
+        }
+        assert!(sim.flag("continued"));
+        let expected = if report { (1 << 3) | (1 << 6) } else { 129 };
+        assert_eq!(sim.var("result"), expected);
+        assert_eq!(sim.portable_save_data().vars["rom_7f0123"], expected);
+        for bit in 0..8 {
+            assert_eq!(
+                sim.flag(&format!("rom_7f0123_b{bit}")),
+                expected & (1 << bit) != 0
+            );
+        }
+    }
+}
+
+#[test]
+fn empty_field_selection_leaves_the_result_alone() {
+    let sim = field_battle_result(&[(1, 3, false, NODE, 1)], true);
+    assert!(sim.flag("continued"));
+    assert_eq!(sim.var("result"), 129);
 }

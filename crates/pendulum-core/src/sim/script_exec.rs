@@ -297,7 +297,7 @@ impl WorldSim {
 
     // $C0:0617 tests whole metatiles, relative to the logical scroll origin.
     // The client may show a different area when it fits the map to a window.
-    fn field_enemies(&self, candidates: &[FieldEnemy]) -> Vec<String> {
+    fn field_enemies(&self, candidates: &[FieldEnemy]) -> (Vec<String>, u8) {
         let (x, y) = self
             .camera_override
             .map(|c| (c.x_px, c.y_px))
@@ -322,7 +322,15 @@ impl WorldSim {
         for candidate in eligible.take(6) {
             slots[usize::from(candidate.slot)] = Some(&candidate.enemy_id);
         }
-        slots.into_iter().flatten().cloned().collect()
+        let mut mask = 0;
+        let mut enemies = Vec::new();
+        for (slot, enemy) in slots.into_iter().enumerate() {
+            if let Some(enemy) = enemy {
+                mask |= 1 << slot;
+                enemies.push(enemy.clone());
+            }
+        }
+        (enemies, mask)
     }
 
     /// Returns true if an instruction yielded or transferred control, including
@@ -660,9 +668,19 @@ impl WorldSim {
                 ScriptOp::StartFieldBattle {
                     encounter_id,
                     candidates,
+                    removed_slots,
                 } => {
-                    let enemies = self.field_enemies(&candidates);
+                    let (enemies, mask) = self.field_enemies(&candidates);
                     if !enemies.is_empty() {
+                        // Victory requires every enemy to be gone. Only victory
+                        // resumes the queue: defeat and a failed start clear it.
+                        // Put the assignment before the rest of the handler.
+                        if let Some(name) = removed_slots {
+                            self.pending_ops.push_front(ScriptOp::SetVar {
+                                name,
+                                value: u16::from(mask),
+                            });
+                        }
                         self.pending_ops.push_front(ScriptOp::StartBattle {
                             encounter_id,
                             enemies,
