@@ -9,7 +9,7 @@ use kit_oracle::sha256;
 use pendulum_client::offscreen::Offscreen;
 use pendulum_oracle::capture::{
     Plan,
-    client::{Producer, Writer, pack_hashes},
+    client::{Producer, Schedule, Writer, pack_hashes},
 };
 use pendulum_oracle::{
     JOY_A, JOY_B, JOY_DOWN, JOY_L, JOY_LEFT, JOY_R, JOY_RIGHT, JOY_START, JOY_UP, JOY_X,
@@ -18,10 +18,13 @@ use pendulum_oracle::{
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 #[derive(Parser)]
-#[command(about = "Read the client display, aligning tick zero with the first tape sample")]
+#[command(about = "Read the native display from entry or a separate input route")]
 struct Args {
     #[arg(long)]
     tape: PathBuf,
+    /// Independent native input runs and checkpoint boundaries for this tape.
+    #[arg(long)]
+    route: Option<PathBuf>,
     /// Explicit root pack followed by any overlays in load order.
     #[arg(long = "pack", required = true)]
     packs: Vec<PathBuf>,
@@ -67,9 +70,9 @@ impl Input {
     }
 }
 
-fn validate(plan: &Plan, packs: &[PathBuf], out: &Path) -> Result<()> {
+fn validate(schedule: &Schedule<'_>, packs: &[PathBuf], out: &Path) -> Result<()> {
     let supported = KEYS.iter().fold(0, |mask, (button, _)| mask | button);
-    if (plan.entry_buttons() & !supported) != 0 {
+    if (schedule.buttons() & !supported) != 0 {
         return Err("unsupported input after entry (Select or Y)".into());
     }
     let parent = out
@@ -88,10 +91,11 @@ fn validate(plan: &Plan, packs: &[PathBuf], out: &Path) -> Result<()> {
 fn main() -> Result<()> {
     let args = Args::parse();
     let plan = Plan::read(&args.tape)?;
-    validate(&plan, &args.packs, &args.out)?;
+    let schedule = Schedule::new(&plan, args.route.as_deref())?;
+    validate(&schedule, &args.packs, &args.out)?;
     let pack_sha256 = pack_hashes(&args.packs)?;
     let binary_sha256 = sha256(&fs::read(std::env::current_exe()?)?);
-    let mut writer = Writer::create(&plan, &args.out)?;
+    let mut writer = Writer::create(&schedule, &args.out)?;
     let mut client = Offscreen::new(&args.packs, &args.out.join("session"))?;
     let adapter = client.adapter();
     let producer = Producer {
@@ -103,11 +107,11 @@ fn main() -> Result<()> {
         driver: adapter.driver.clone(),
         driver_info: adapter.driver_info.clone(),
     };
-    let (initial, mut pads) = plan.entry_pads()?;
+    let (initial, mut pads) = schedule.pads()?;
     let mut input = Input::new(initial);
-    let mut current = plan.checkpoints().next().ok_or("no entry sample")?;
-    for frame in plan.checkpoints() {
-        for _ in current..frame {
+    let mut current = 0;
+    for (frame, update) in schedule.points() {
+        for _ in current..update {
             let keys = input.keys(pads.next().ok_or("input ended before sample")?);
             client.step(&keys);
         }
@@ -126,14 +130,19 @@ fn main() -> Result<()> {
             ""
         };
         println!("tape frame {frame}, native tick {tick}{overlay}");
-        current = frame;
+        current = update;
     }
     if pack_hashes(&args.packs)? != producer.pack_sha256 {
         return Err("mounted files changed during capture".into());
     }
     writer.finish(producer)?;
     println!(
-        "From-entry display frames written: {}",
+        "{} display frames written: {}",
+        if args.route.is_some() {
+            "Native route"
+        } else {
+            "From-entry"
+        },
         plan.checkpoints().len()
     );
     Ok(())

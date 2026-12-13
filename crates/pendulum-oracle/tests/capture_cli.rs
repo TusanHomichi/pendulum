@@ -12,6 +12,7 @@ fn oracle() -> Command {
 fn the_cli_exports_distinct_v1_schemas_without_a_cartridge() {
     for (kind, fields) in [
         ("tape", ["seed", "runs", "checkpoints"]),
+        ("native-route", ["tape_sha256", "runs", "updates"]),
         ("client", ["tape_sha256", "producer", "samples"]),
         (
             "frame-receipts",
@@ -116,6 +117,8 @@ fn comparing_display_frames_requires_exactly_one_of_repeat_and_client() {
     assert_eq!(run(&[]), Some(2));
     assert_eq!(run(&["--repeat", "b", "--client", "c"]), Some(2));
     assert_eq!(run(&["--client", "c"]), Some(1));
+    assert_eq!(run(&["--repeat", "b", "--route", "file"]), Some(2));
+    assert_eq!(run(&["--client", "c", "--route", "file"]), Some(1));
     assert_eq!(run(&["--repeat", "b"]), Some(1));
 }
 
@@ -126,6 +129,8 @@ fn comparing_state_requires_exactly_one_source_with_no_implicit_entry_replay() {
         &["--client", "where", "--states", "folder"],
         &["--states", "where", "--from-entry"],
         &["--client", "where", "--from-entry"],
+        &["--from-entry", "--route", "file"],
+        &["--states", "folder", "--route", "file"],
     ] {
         let out = oracle()
             .args([

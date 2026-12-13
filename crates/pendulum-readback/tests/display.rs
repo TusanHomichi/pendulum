@@ -67,6 +67,14 @@ fn unsupported_buttons_and_output_inside_a_mount_are_refused_before_boot() {
         assert!(String::from_utf8_lossy(&r.stderr).contains(reason));
         assert!(!dir.0.join(out).exists());
     }
+    let out = "mismatched-route";
+    let mut command = dir.command(out, &pack, 0, false);
+    let path = dir.0.join("route.json");
+    let file = json!({"version":1,"tape_sha256":"0".repeat(64),"runs":[],"updates":[0,0,0,0,0,0]});
+    fs::write(&path, serde_json::to_vec(&file).unwrap()).unwrap();
+    let result = command.arg("--route").arg(&path).output().unwrap();
+    assert!(!result.status.success());
+    assert!(!dir.0.join(out).exists());
 }
 
 #[test]
@@ -139,5 +147,48 @@ fn the_same_display_and_live_state_survive_another_boot_and_extra_readbacks() {
         read("first", "00000032.rgb"),
         read("settings", "00000032.rgb")
     );
+    // Pair six reference samples to independent updates, including a
+    // repeated boundary and one that follows several initial steps. The
+    // reference's Select is unsupported by this client and must not leak
+    // into the new run. Every image and state comes from the same Bevy
+    // path as the dense entry capture above.
+    let mut cmd = dir.command("routed", &pack, 512, false);
+    let updates = [3_usize, 30, 31, 31, 33, 34];
+    let route = json!({
+        "version":1, "tape_sha256":kit_oracle::sha256(&fs::read(dir.0.join("routed.input.json")).unwrap()),
+        "runs":[{"frames":30,"pad":16},{"frames":1,"pad":4},{"frames":3,"pad":0}],
+        "updates":updates,
+    });
+    let path = dir.0.join("route.json");
+    let bytes = serde_json::to_vec(&route).unwrap();
+    fs::write(&path, &bytes).unwrap();
+    let result = cmd
+        .env_remove("DISPLAY")
+        .env_remove("WAYLAND_DISPLAY")
+        .arg("--route")
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let routed = receipt("routed");
+    assert_eq!(routed["clock"]["native_route"]["updates"], json!(updates));
+    assert_eq!(
+        routed["clock"]["native_route"]["route_sha256"],
+        kit_oracle::sha256(&bytes)
+    );
+    for (point, update) in updates.into_iter().enumerate() {
+        let sample = &routed["samples"][point];
+        assert_eq!(sample["tick"], dense["samples"][update]["tick"]);
+        let frame = sample["image"]["frame"].as_u64().unwrap();
+        for ext in ["rgb", "state.json"] {
+            let at = read("routed", &format!("{frame:08}.{ext}"));
+            let expected = read("dense", &format!("{:08}.{ext}", update + 1));
+            assert!(at == expected, "point {point}, update {update}, {ext}");
+        }
+    }
     assert!(!dir.0.join("settings.json").exists());
 }

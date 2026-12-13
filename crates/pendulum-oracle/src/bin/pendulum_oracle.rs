@@ -60,9 +60,12 @@ enum Command {
         /// A separate sealed reference recording of the same tape.
         #[arg(long, required_unless_present = "client", conflicts_with = "client")]
         repeat: Option<PathBuf>,
-        /// Native display frames on the first-checkpoint input clock.
+        /// Native display frames on the selected input clock.
         #[arg(long, required_unless_present = "repeat")]
         client: Option<PathBuf>,
+        /// The same independent route used to produce this client capture.
+        #[arg(long, requires = "client", conflicts_with = "repeat")]
+        route: Option<PathBuf>,
     },
     /// Compare projected fields of all sealed WRAM samples at zero tolerance.
     CompareRecording {
@@ -80,6 +83,9 @@ enum Command {
         /// The complete native display and live-state capture.
         #[arg(long, conflicts_with = "from_entry")]
         client: Option<PathBuf>,
+        /// The same independent route used to produce this client capture.
+        #[arg(long, requires = "client", conflicts_with_all = ["states", "from_entry"])]
+        route: Option<PathBuf>,
         /// Diagnostic run aligning native tick zero with the first sample's frame.
         #[arg(long)]
         from_entry: bool,
@@ -197,6 +203,7 @@ fn run(cli: Cli) -> Result<bool, Box<dyn std::error::Error>> {
             dir,
             repeat,
             client,
+            route,
         } => {
             use pendulum_oracle::capture::{
                 client,
@@ -205,8 +212,12 @@ fn run(cli: Cli) -> Result<bool, Box<dyn std::error::Error>> {
             let result = match (repeat, client) {
                 (Some(other), None) => compare(&tape, &dir, &other)?,
                 (None, Some(native)) => {
-                    let result = client::compare(&tape, &dir, &native)?;
-                    println!("From-entry diagnostic (native timing unverified)");
+                    let result = client::compare(&tape, &dir, &native, route.as_deref())?;
+                    if route.is_some() {
+                        println!("Native route (caller-paired events, timing unverified)");
+                    } else {
+                        println!("From-entry diagnostic (native timing unverified)");
+                    }
                     result
                 }
                 _ => return Err("select one frame source".into()),
@@ -231,17 +242,24 @@ fn run(cli: Cli) -> Result<bool, Box<dyn std::error::Error>> {
             dir,
             states,
             client,
+            route,
             from_entry,
             packs,
         } => {
             use pendulum_oracle::capture::comparison::{Source, compare};
             let source = match (states.as_deref(), client.as_deref(), from_entry) {
                 (Some(dir), None, false) => Source::States(dir),
-                (None, Some(dir), false) => Source::Client(dir),
+                (None, Some(dir), false) => Source::Client {
+                    dir,
+                    route: route.as_deref(),
+                },
                 (None, None, true) => Source::FromEntry,
                 _ => return Err("select --states, --client or --from-entry".into()),
             };
             let report = compare(&tape, &dir, source, &packs)?;
+            if route.is_some() {
+                println!("Native route (caller-paired events, timing unverified)");
+            }
             println!("{}", report.summary());
             Ok(report.is_clean())
         }
