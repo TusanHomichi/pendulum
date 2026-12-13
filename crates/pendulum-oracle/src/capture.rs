@@ -14,6 +14,7 @@ use sha2::{Digest, Sha256};
 use crate::{JOY_DOWN, JOY_LEFT, JOY_RIGHT, JOY_UP, SRAM_DUMP_SIZE, WRAM_DUMP_SIZE};
 
 pub mod comparison;
+pub mod frames;
 
 const CLOCK: &str = "1-based FrameRendered, input held until return";
 const MANIFEST: &str = "manifest.json";
@@ -23,6 +24,7 @@ const SEAL: &str = "manifest.sha256";
 pub enum Schema {
     Tape,
     Manifest,
+    FrameReceipts,
 }
 
 impl Schema {
@@ -30,6 +32,7 @@ impl Schema {
         match self {
             Self::Tape => schema_for!(Tape),
             Self::Manifest => schema_for!(Manifest),
+            Self::FrameReceipts => schema_for!(frames::FrameReceipts),
         }
     }
 }
@@ -309,12 +312,17 @@ pub fn verify(tape: &Path, dir: &Path) -> io::Result<usize> {
 
 fn verified(tape: &Path, dir: &Path) -> io::Result<(Plan, Manifest)> {
     let plan = Plan::read(tape)?;
+    let (manifest, _) = verified_manifest(&plan, dir)?;
+    Ok((plan, manifest))
+}
+
+fn verified_manifest(plan: &Plan, dir: &Path) -> io::Result<(Manifest, String)> {
     let seal = read_file(dir, SEAL, Some(65))?;
-    let (expected, manifest) = check(&plan, dir, None)?;
+    let (expected, manifest) = check(plan, dir, None)?;
     if expected.as_bytes() != seal {
         return Err(invalid("manifest SHA-256 mismatch"));
     }
-    Ok((plan, manifest))
+    Ok((manifest, expected.trim_end().to_owned()))
 }
 
 /// Run an explicitly selected local driver. A failed or partial run never gets a seal.

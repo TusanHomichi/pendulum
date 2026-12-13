@@ -308,3 +308,154 @@ fn comparing_a_recording_checks_every_artifact_and_requires_every_native_state()
     fs::write(f.dir.join("00000003-press.rgb"), vec![1; 256 * 224 * 3]).unwrap();
     assert!(compare().is_err());
 }
+
+#[test]
+fn frame_receipts_bind_the_recording_and_pin_only_complete_rgb_files() {
+    let f = Fixture::new();
+    let out = f.dir.join("frames.json");
+    assert_eq!(frames::export(&f.tape, &f.dir, &out).unwrap(), 2);
+    let bytes = fs::read(&out).unwrap();
+    let report: Value = serde_json::from_slice(&bytes).unwrap();
+    let schema = jsonschema::draft202012::new(
+        &serde_json::to_value(Schema::FrameReceipts.schema()).unwrap(),
+    )
+    .unwrap();
+    assert!(schema.is_valid(&report));
+    for (pointer, value) in [
+        ("/clock", json!("wrong clock")),
+        ("/frames/0/width", json!(255)),
+        ("/frames/0/height", json!(225)),
+        ("/frames/0/sha256", json!("bad digest")),
+    ] {
+        let mut bad = report.clone();
+        *bad.pointer_mut(pointer).unwrap() = value;
+        assert!(!schema.is_valid(&bad), "{pointer}");
+    }
+    let repeat = f.dir.join("repeat.json");
+    frames::export(&f.tape, &f.dir, &repeat).unwrap();
+    assert_eq!(bytes, fs::read(&repeat).unwrap());
+    assert_eq!(
+        report["recording_sha256"],
+        digest(&fs::read(f.dir.join(MANIFEST)).unwrap())
+    );
+    assert_eq!(report["tape_sha256"], digest(&fs::read(&f.tape).unwrap()));
+    for (i, sample) in f.manifest["checkpoints"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .enumerate()
+    {
+        let rgb = fs::read(f.dir.join(sample["files"][2]["path"].as_str().unwrap())).unwrap();
+        assert_eq!(
+            report["frames"][i],
+            json!({
+                "frame":sample["frame"], "width":256, "height":224, "sha256":digest(&rgb)
+            })
+        );
+    }
+    assert!(frames::export(&f.tape, &f.dir, &out).is_err());
+    assert_eq!(bytes, fs::read(&out).unwrap());
+    fs::remove_file(f.dir.join("00000003-press.rgb")).unwrap();
+    let missing = f.dir.join("partial.json");
+    assert!(frames::export(&f.tape, &f.dir, &missing).is_err());
+    assert!(!missing.exists());
+}
+
+#[test]
+fn comparing_a_recording_to_itself_cannot_prove_repeatability() {
+    let f = Fixture::new();
+    assert_eq!(
+        frames::compare(&f.tape, &f.dir, &f.dir.join("."))
+            .unwrap_err()
+            .to_string(),
+        "expected two distinct recording directories"
+    );
+}
+
+#[test]
+fn rgb_comparison_finds_the_first_pixel_in_frame_then_raster_order() {
+    let f = Fixture::new();
+    let other = Fixture::new();
+    let compare = || frames::compare(&f.tape, &f.dir, &other.dir);
+    let mut manifest = other.manifest.clone();
+    assert_eq!(compare().unwrap(), frames::Comparison::Matched { count: 2 });
+    let frame = other.dir.join("00000003-press.rgb");
+    let mut bytes = fs::read(&frame).unwrap();
+    for channel in 0..3 {
+        let index = 3 * (256 * 17 + 23) + channel;
+        bytes[index] ^= 1;
+        *bytes.last_mut().unwrap() ^= 1;
+        fs::write(&frame, &bytes).unwrap();
+        assert!(compare().unwrap_err().to_string().contains("SHA-256"));
+        manifest["checkpoints"][1]["files"][2]["sha256"] = json!(digest(&bytes));
+        other.write(&manifest);
+        assert_eq!(
+            compare().unwrap(),
+            frames::Comparison::Pixel {
+                frame: 3,
+                x: 23,
+                y: 17
+            }
+        );
+        bytes[index] ^= 1;
+        *bytes.last_mut().unwrap() ^= 1;
+    }
+    let first = other.dir.join("00000002-start.rgb");
+    let mut bytes = fs::read(&first).unwrap();
+    *bytes.last_mut().unwrap() ^= 1;
+    fs::write(&first, &bytes).unwrap();
+    manifest["checkpoints"][0]["files"][2]["sha256"] = json!(digest(&bytes));
+    other.write(&manifest);
+    assert_eq!(
+        compare().unwrap(),
+        frames::Comparison::Pixel {
+            frame: 2,
+            x: 255,
+            y: 223
+        }
+    );
+    fs::write(&first, &bytes[1..]).unwrap();
+    assert!(compare().unwrap_err().to_string().contains("size"));
+    fs::remove_file(&first).unwrap();
+    assert!(compare().is_err());
+}
+
+#[test]
+fn the_same_byte_count_can_describe_different_frame_shapes() {
+    let a = Fixture::new();
+    let b = Fixture::new();
+    let rgb = vec![0; 256 * 448 * 3];
+    for (f, width, height) in [(&a, 256, 448), (&b, 512, 224)] {
+        let mut manifest = f.manifest.clone();
+        let sample = &mut manifest["checkpoints"][0];
+        sample["width"] = json!(width);
+        sample["height"] = json!(height);
+        sample["files"][2]["size"] = json!(rgb.len());
+        sample["files"][2]["sha256"] = json!(digest(&rgb));
+        fs::write(f.dir.join("00000002-start.rgb"), &rgb).unwrap();
+        f.write(&manifest);
+    }
+    assert_eq!(
+        frames::compare(&a.tape, &a.dir, &b.dir).unwrap(),
+        frames::Comparison::Dimensions { frame: 2 }
+    );
+}
+
+#[test]
+fn matching_pixels_do_not_imply_identical_receipts() {
+    let a = Fixture::new();
+    let b = Fixture::new();
+    let mut manifest = b.manifest.clone();
+    manifest["driver_sha256"] = json!(digest(b"rebuilt driver"));
+    b.write(&manifest);
+    assert_eq!(
+        frames::compare(&a.tape, &a.dir, &b.dir).unwrap(),
+        frames::Comparison::Matched { count: 2 }
+    );
+    let receipt = |f: &Fixture| {
+        let path = f.dir.join("receipt.json");
+        frames::export(&f.tape, &f.dir, &path).unwrap();
+        fs::read(path).unwrap()
+    };
+    assert_ne!(receipt(&a), receipt(&b));
+}

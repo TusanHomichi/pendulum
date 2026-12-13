@@ -12,6 +12,10 @@ fn oracle() -> Command {
 fn the_cli_exports_distinct_v1_schemas_without_a_cartridge() {
     for (kind, fields) in [
         ("tape", ["seed", "runs", "checkpoints"]),
+        (
+            "frame-receipts",
+            ["recording_sha256", "tape_sha256", "frames"],
+        ),
         ("manifest", ["tape_sha256", "driver_sha256", "checkpoints"]),
     ] {
         let output = oracle().args(["capture-schema", kind]).output().unwrap();
@@ -63,10 +67,28 @@ fn recording_and_offline_verification_reject_conflicting_pad_directions() {
         .arg(&recording)
         .output()
         .unwrap();
+    let receipts = oracle()
+        .args(["frame-receipts", "--tape"])
+        .arg(&tape)
+        .arg("--dir")
+        .arg(&recording)
+        .arg("--out")
+        .arg(dir.join("receipt.json"))
+        .output()
+        .unwrap();
+    let compare = oracle()
+        .args(["compare-frames", "--tape"])
+        .arg(&tape)
+        .arg("--dir")
+        .arg(&recording)
+        .arg("--repeat")
+        .arg(dir.join("repeat"))
+        .output()
+        .unwrap();
     assert!(!recording.exists());
     std::fs::remove_file(tape).unwrap();
     std::fs::remove_dir(dir).unwrap();
-    for output in [record, verify] {
+    for output in [record, verify, receipts, compare] {
         assert_eq!(output.status.code(), Some(1));
         let error = String::from_utf8_lossy(&output.stderr);
         assert!(error.contains("controller mask"), "{error}");

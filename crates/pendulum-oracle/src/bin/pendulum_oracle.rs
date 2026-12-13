@@ -42,6 +42,24 @@ enum Command {
         #[arg(long)]
         dir: PathBuf,
     },
+    /// Export full-frame RGB24 hashes from a verified recording to a new file.
+    FrameReceipts {
+        #[arg(long)]
+        tape: PathBuf,
+        #[arg(long)]
+        dir: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// Compare full RGB24 frames of two sealed recordings of the same tape.
+    CompareFrames {
+        #[arg(long)]
+        tape: PathBuf,
+        #[arg(long)]
+        dir: PathBuf,
+        #[arg(long)]
+        repeat: PathBuf,
+    },
     /// Compare projected fields of all sealed WRAM samples at zero tolerance.
     CompareRecording {
         #[arg(long)]
@@ -61,7 +79,7 @@ enum Command {
         #[arg(required = true)]
         packs: Vec<PathBuf>,
     },
-    /// Print the v1 JSON Schema for input tapes or capture manifests.
+    /// Print the v1 JSON Schema for input tapes, capture manifests or frame receipts.
     CaptureSchema {
         #[arg(value_enum)]
         kind: pendulum_oracle::capture::Schema,
@@ -161,6 +179,28 @@ fn run(cli: Cli) -> Result<bool, Box<dyn std::error::Error>> {
             let count = pendulum_oracle::capture::verify(&tape, &dir)?;
             println!("Checkpoints verified: {count}");
             Ok(true)
+        }
+        Command::FrameReceipts { tape, dir, out } => {
+            let count = pendulum_oracle::capture::frames::export(&tape, &dir, &out)?;
+            println!("Frame receipts written: {count}");
+            Ok(true)
+        }
+        Command::CompareFrames { tape, dir, repeat } => {
+            use pendulum_oracle::capture::frames::{Comparison, compare};
+            match compare(&tape, &dir, &repeat)? {
+                Comparison::Matched { count } => {
+                    println!("RGB files matched at zero tolerance: {count}");
+                    Ok(true)
+                }
+                Comparison::Dimensions { frame } => {
+                    println!("FAIL: different dimensions at frame {frame}");
+                    Ok(false)
+                }
+                Comparison::Pixel { frame, x, y } => {
+                    println!("FAIL: first RGB difference at frame {frame}, x={x}, y={y}");
+                    Ok(false)
+                }
+            }
         }
         Command::CompareRecording {
             tape,
