@@ -147,6 +147,11 @@ pixel difference before checking whether the receipts agree.
 
 ## Read the native display
 
+The importer rounds each BGR555 channel to the nearest 8-bit value. Reimport
+older base packs before comparing them. The earlier bit expansion differs by
+one level at 5-bit values 3, 7, 24 and 28. Existing RGB8 mod colours pass
+through unchanged. Comparisons still require an exact match.
+
 The `pendulum-readback` tool uses the desktop client's Bevy systems and renders
 without a window. The world camera feeds the normal post-process material.
 The display and UI cameras draw into one 256×224 sRGB target in that order.
