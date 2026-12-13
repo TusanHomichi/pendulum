@@ -125,9 +125,15 @@ fn the_schema_names_only_the_current_version() {
 fn invalid_wrappers_are_refused_by_schema_and_loader() {
     let schema = validator();
     let saved = saved();
-    let edits: [(&str, Value); 10] = [
+    let edits = [
         ("/extra", json!(1)),
         ("/mods", json!("all")),
+        ("/mods", json!([])),
+        ("/mods", json!(["base"])),
+        ("/mods/entries", json!([["hard_mode", false]])),
+        ("/game", json!([])),
+        ("/game/audio", json!([])),
+        ("/game/graphics", json!([])),
         ("/mods/order", json!([])),
         ("/mods/root", json!("con")),
         ("/mods/entries", json!({"id": "a"})),
