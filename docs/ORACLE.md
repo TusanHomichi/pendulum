@@ -21,8 +21,8 @@ the checkout.
 
 ## Input tapes
 
-Use `pendulum-oracle capture-schema tape` or `capture-schema manifest` to
-print the JSON Schema for either file. The recorder also checks the
+Use `pendulum-oracle capture-schema` with `tape`, `manifest` or `frame-receipts`
+to print the corresponding JSON Schema. The recorder also checks the
 relationships between frames, inputs, files and hashes.
 
 A version 1 tape has four fields.
@@ -101,6 +101,47 @@ Matching runs establish repeatability for that build. To check input
 delivery, repeat with the same seed and all buttons released. Check for
 agreement before the first press and a difference after the game reacts.
 Native parity needs a separate comparison at the same event.
+
+## Pinned frame receipts
+
+Set `work` to the private run directory printed above. The two exports
+verify the complete recordings independently. Each output file must be new.
+
+```sh
+(
+  set -eu
+  umask 077
+  for run in first repeat; do
+    cargo run --locked -p pendulum-oracle --bin pendulum-oracle -- \
+      frame-receipts --tape "$SNES_TAPE" --dir "$work/$run" --out "$work/$run.json"
+  done
+  cargo run --locked -p pendulum-oracle --bin pendulum-oracle -- \
+    compare-frames --tape "$SNES_TAPE" --dir "$work/first" --repeat "$work/repeat"
+  cmp "$work/first.json" "$work/repeat.json"
+)
+```
+
+`capture-schema frame-receipts` describes the version 1 document. The
+SHA-256 of the verified manifest identifies the recording. The tape hash,
+seed, clock and pixel format apply to every receipt. Each entry in tape
+order identifies the frame number, width, height and SHA-256 of the full
+RGB24 image. Keep the document with the private recordings.
+
+`compare-frames` requires two distinct directories and verifies both
+sealed recordings against one input tape. Only independent boots establish
+repeatability. The tool cannot distinguish a copied recording from a replay.
+For each frame the tool checks the dimensions and the verified RGB hashes.
+If the hashes differ it scans the pixels in raster order and reports the
+first differing frame and zero-based coordinates from the top left.
+Differences print `FAIL` on stdout. Invalid recordings
+produce errors on stderr. Both exit with status 1. Compare the receipts as
+well to check the full manifest, including RAM hashes and driver provenance.
+If the earlier directory diff failed, this sequence can locate the first
+pixel difference before checking whether the receipts agree.
+
+The client's headless smoke check rasterizes map planes and counts opaque
+pixels. It cannot supply the final scene with sprites, shader effects and
+overlays at the tape's frame clock.
 
 ## Compare a recording with native state
 
