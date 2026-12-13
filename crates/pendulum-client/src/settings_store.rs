@@ -93,6 +93,33 @@ impl SettingsState {
         }
     }
 
+    /// Only a legacy list needs to be resolved against newly discovered
+    /// folders. A current file already distinguishes roots and overlays.
+    pub(crate) fn upgrading(&self) -> bool {
+        match &self.store {
+            Store::Writable(store) => store
+                .notices()
+                .iter()
+                .any(|n| matches!(n, Notice::Migrated { .. })),
+            Store::Locked(store) => {
+                store.from_file() && matches!(store.reason(), LockReason::IncompleteContext { .. })
+            }
+        }
+    }
+
+    /// The completed scan can still leave a legacy folder unresolved.
+    /// Keep a more specific lock from the store if it already refused.
+    pub(crate) fn keep_legacy_file(&mut self, reason: String) {
+        if matches!(self.store, Store::Writable(_)) {
+            self.boot_lock.get_or_insert_with(|| {
+                Arc::new(LockReason::IncompleteContext {
+                    reason,
+                    error: None,
+                })
+            });
+        }
+    }
+
     /// Boot can discover more packs after opening the settings file. Only
     /// defaults need a list built here. Keep any earlier lock and notices.
     pub fn finish_initial_mods(&mut self, cx: &MigrationContext, gap: Option<String>) {
