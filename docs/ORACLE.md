@@ -200,6 +200,29 @@ By the active battle sample the game has cleared the scroll words.
 The importer still uses a fixed 30-tick pan. Its speed and behaviour at
 map edges remain unverified.
 
+### Field encounters
+
+Reimport to use the [live roster command](MODDING.md) for supported
+`$D8` encounters. The request at `$C0:3A83` stores two battle parameters.
+The collector at `$C0:0617` walks objects in descending index order,
+excluding object zero. It checks visibility and position against the
+settled scroll. The builder at `$C0:04ED` uses the first six qualifying
+objects, so a lower object index wins a slot collision within those six.
+For ordinary `$83` loads, subtract three from the low nibble of the second
+operand to get the record index (`$C0:4799`). The battle loader reads the
+records in slot order (`$FD:B2A6`).
+
+The importer needs an explicit scroll and an unambiguous set of positioned
+enemy actors. Without those, or with a reload, special visibility
+(`$7E`), a type-6 load or an unsupported slot, it keeps the earlier
+`start_battle` approximation of up to four distinct types. Look for
+`start_field_battle` in the generated script to identify live selection.
+The simulation samples when the command executes. It skips the cartridge's
+scroll-settling delay, considers only real objects, uses ordinary actor
+visibility and compacts occupied slots for battle. It does not interpret
+the two request flags. The first recorded fight had stationary candidates
+during the delay. Other fights can still differ.
+
 Known differences still fail the comparison.
 The entry diagnostic misses menu inputs and the battle, so later
 experience and money differences require event alignment

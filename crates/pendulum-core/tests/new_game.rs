@@ -353,3 +353,85 @@ handler init("{map}") {{
         loaded.to_save_data().party_vitals
     );
 }
+
+const BEETLE: &str = "enemy.clockwork_beetle";
+const NODE: &str = "enemy.sentinel_node";
+
+fn field_battle(candidates: &[(i16, i16, bool, &str, u8)]) -> WorldSim {
+    let mut db = sandbox();
+    let map = db.maps.get_mut(&db.entry_map).unwrap();
+    let template = map.actors[0].clone();
+    map.actors.clear();
+    map.tile_size = 8;
+    let mut script = format!(
+        "handler init(\"{}\") {{\n  camera_scroll(2, 2, 0)\n",
+        map.id
+    );
+    let mut battle = String::from("  start_field_battle(\"group\"");
+    for (i, &(dx, dy, visible, enemy, slot)) in candidates.iter().enumerate() {
+        let id = format!("actor_{i}");
+        map.actors.push(pendulum_schema::ActorSpawn {
+            id: id.clone(),
+            tile_x: (2 + 2 * dx) as u16,
+            tile_y: (2 + 2 * dy) as u16,
+            ..template.clone()
+        });
+        if !visible {
+            script.push_str(&format!("  set_actor_visible(\"{id}\", false)\n"));
+        }
+        battle.push_str(&format!(", \"{id}\", \"{enemy}\", {slot}"));
+    }
+    script.push_str(&format!("{battle})\n  set_flag(\"continued\", true)\n}}\n"));
+    db.scripts.insert(
+        map.script.clone().unwrap(),
+        ScriptProgram::parse(&script).unwrap(),
+    );
+    WorldSim::new(db).unwrap()
+}
+
+fn roster(sim: &WorldSim) -> Vec<&str> {
+    sim.active_battle()
+        .unwrap()
+        .enemies
+        .iter()
+        .map(|enemy| enemy.def_id.as_str())
+        .collect()
+}
+
+#[test]
+fn field_battle_filters_before_counting_and_keeps_repeated_enemies_in_slot_order() {
+    let sim = field_battle(&[
+        (-1, 1, true, NODE, 0),
+        (0, 1, true, NODE, 0),
+        (15, 1, true, NODE, 0),
+        (1, 0, true, NODE, 0),
+        (1, 14, true, NODE, 0),
+        (3, 4, false, NODE, 0),
+        (14, 13, true, BEETLE, 7),
+        (1, 1, true, BEETLE, 1),
+        (5, 6, true, NODE, 3),
+    ]);
+    assert_eq!(roster(&sim), [BEETLE, NODE, BEETLE]);
+    assert!(!sim.flag("continued"));
+}
+
+#[test]
+fn field_battle_consumes_six_candidates_before_resolving_slot_collisions() {
+    let sim = field_battle(&[
+        (1, 3, true, NODE, 1),
+        (2, 3, true, NODE, 2),
+        (3, 3, true, NODE, 3),
+        (4, 3, true, NODE, 4),
+        (5, 3, true, NODE, 5),
+        (6, 3, true, BEETLE, 1),
+        (7, 3, true, BEETLE, 0),
+    ]);
+    assert_eq!(roster(&sim), [BEETLE, NODE, NODE, NODE, NODE]);
+}
+
+#[test]
+fn an_empty_field_battle_continues_the_handler() {
+    let sim = field_battle(&[(1, 3, false, NODE, 1), (15, 3, true, NODE, 2)]);
+    assert!(sim.active_battle().is_none());
+    assert!(sim.flag("continued"));
+}

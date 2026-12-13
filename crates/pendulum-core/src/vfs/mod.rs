@@ -118,6 +118,12 @@ pub enum ContentError {
     InvalidEnemyAi { ai_script: String, reason: String },
     #[error("shop '{shop}' references missing item '{item}'")]
     MissingShopItem { shop: String, item: String },
+    #[error("script '{script}' encounter '{encounter}' references missing field actor '{actor}'")]
+    MissingFieldActor {
+        script: String,
+        encounter: String,
+        actor: String,
+    },
     #[error("script '{script}' encounter '{encounter}' references missing enemy '{enemy}'")]
     MissingEnemy {
         script: String,

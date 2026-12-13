@@ -55,6 +55,57 @@ pub(crate) fn validate_eras_and_maps(
     Ok(())
 }
 
+/// Boot and script diagnostics check the same references in source order.
+/// Keep the argument index so diagnostics can point to the individual ID.
+pub(crate) fn battle_reference_errors(
+    script_id: &str,
+    op: &ScriptOp,
+    has_enemy: impl Fn(&str) -> bool,
+    has_actor: impl Fn(&str) -> bool,
+) -> Vec<(usize, ContentError)> {
+    let mut errors = Vec::new();
+    let missing_enemy = |encounter: &str, enemy: &str| ContentError::MissingEnemy {
+        script: script_id.to_string(),
+        encounter: encounter.to_string(),
+        enemy: enemy.to_string(),
+    };
+    match op {
+        ScriptOp::StartBattle {
+            encounter_id,
+            enemies,
+        } => {
+            for (i, enemy) in enemies.iter().enumerate() {
+                if !has_enemy(enemy) {
+                    errors.push((i + 1, missing_enemy(encounter_id, enemy)));
+                }
+            }
+        }
+        ScriptOp::StartFieldBattle {
+            encounter_id,
+            candidates,
+        } => {
+            for (i, candidate) in candidates.iter().enumerate() {
+                let arg = 1 + 3 * i;
+                if !has_actor(&candidate.actor_id) {
+                    errors.push((
+                        arg,
+                        ContentError::MissingFieldActor {
+                            script: script_id.to_string(),
+                            encounter: encounter_id.clone(),
+                            actor: candidate.actor_id.clone(),
+                        },
+                    ));
+                }
+                if !has_enemy(&candidate.enemy_id) {
+                    errors.push((arg + 1, missing_enemy(encounter_id, &candidate.enemy_id)));
+                }
+            }
+        }
+        _ => {}
+    }
+    errors
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn validate_script_references(
     script_id: &str,
@@ -66,20 +117,31 @@ pub(crate) fn validate_script_references(
     maps: &BTreeMap<String, MapDef>,
     endings: &BTreeMap<String, EndingDef>,
 ) -> Result<(), ContentError> {
+    // A script can be shared across maps. An unbound script has no actor
+    // constraint, while a bound map with zero actors admits none.
+    let bound_actors = std::cell::LazyCell::new(|| {
+        let mut actors: Option<BTreeSet<&str>> = None;
+        for map in maps
+            .values()
+            .filter(|map| map.script.as_deref() == Some(script_id))
+        {
+            actors
+                .get_or_insert_with(BTreeSet::new)
+                .extend(map.actors.iter().map(|actor| actor.id.as_str()));
+        }
+        actors
+    });
     for op in ops {
         match op {
-            ScriptOp::StartBattle {
-                encounter_id,
-                enemies: encounter_enemies,
-            } => {
-                for enemy_id in encounter_enemies {
-                    if !enemies.contains_key(enemy_id) {
-                        return Err(ContentError::MissingEnemy {
-                            script: script_id.to_string(),
-                            encounter: encounter_id.clone(),
-                            enemy: enemy_id.clone(),
-                        });
-                    }
+            ScriptOp::StartBattle { .. } | ScriptOp::StartFieldBattle { .. } => {
+                let errors = battle_reference_errors(
+                    script_id,
+                    op,
+                    |id| enemies.contains_key(id),
+                    |id| bound_actors.as_ref().is_none_or(|ids| ids.contains(id)),
+                );
+                if let Some((_, error)) = errors.into_iter().next() {
+                    return Err(error);
                 }
             }
             ScriptOp::StartMinigame { minigame_id } => {

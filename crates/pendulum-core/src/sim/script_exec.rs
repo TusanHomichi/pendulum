@@ -1,7 +1,7 @@
 use pendulum_schema::DialogueEntry;
 
 use crate::battle::BattleState;
-use crate::script::{ScriptCondition, ScriptOp};
+use crate::script::{FieldEnemy, ScriptCondition, ScriptOp};
 use crate::viewport::{SNES_LOGICAL_HEIGHT, SNES_LOGICAL_WIDTH};
 
 use super::rpg::{add_inventory, decrement_inventory};
@@ -293,6 +293,36 @@ impl WorldSim {
             ScriptCondition::HasGold(amount) => self.gold >= *amount,
             ScriptCondition::Era(era_id) => self.current_era.as_deref() == Some(era_id.as_str()),
         }
+    }
+
+    // $C0:0617 tests whole metatiles, relative to the logical scroll origin.
+    // The client may show a different area when it fits the map to a window.
+    fn field_enemies(&self, candidates: &[FieldEnemy]) -> Vec<String> {
+        let (x, y) = self
+            .camera_override
+            .map(|c| (c.x_px, c.y_px))
+            .unwrap_or_else(|| self.player_pos_px());
+        let left = ((x - SNES_LOGICAL_WIDTH as f32 / 2.0) / 16.0).floor() as i32;
+        let top = ((y - SNES_LOGICAL_HEIGHT as f32 / 2.0) / 16.0).floor() as i32;
+        let eligible = candidates.iter().filter(|candidate| {
+            self.actors.iter().any(|actor| {
+                if actor.id != candidate.actor_id || !actor.visible {
+                    return false;
+                }
+                let (px, py) = actor.pos_px();
+                let dx = (px / 16.0).floor() as i32 - left;
+                let dy = (py / 16.0).floor() as i32 - top;
+                (1..=14).contains(&dx) && (1..=13).contains(&dy)
+            })
+        });
+
+        // $C0:04ED consumes six entries before resolving slot collisions.
+        // Later writes win. BattleState expects a dense list in slot order.
+        let mut slots = [None; 8];
+        for candidate in eligible.take(6) {
+            slots[usize::from(candidate.slot)] = Some(&candidate.enemy_id);
+        }
+        slots.into_iter().flatten().cloned().collect()
     }
 
     /// Returns true if an instruction yielded or transferred control, including
@@ -625,6 +655,18 @@ impl WorldSim {
                             Some(era_id),
                         );
                         return true;
+                    }
+                }
+                ScriptOp::StartFieldBattle {
+                    encounter_id,
+                    candidates,
+                } => {
+                    let enemies = self.field_enemies(&candidates);
+                    if !enemies.is_empty() {
+                        self.pending_ops.push_front(ScriptOp::StartBattle {
+                            encounter_id,
+                            enemies,
+                        });
                     }
                 }
                 ScriptOp::StartBattle {
