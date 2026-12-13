@@ -535,6 +535,7 @@ mod display {
             device_type: "example".into(),
             driver: String::new(),
             driver_info: String::new(),
+            status_banner: true,
         }
     }
 
@@ -727,6 +728,16 @@ mod display {
             jsonschema::draft202012::new(&serde_json::to_value(Schema::Client.schema()).unwrap())
                 .unwrap();
         assert!(schema.is_valid(&receipt));
+        assert_eq!(receipt["producer"]["status_banner"], json!(true));
+        let mut hidden = receipt.clone();
+        hidden["producer"]["status_banner"] = json!(false);
+        assert!(schema.is_valid(&hidden));
+        let mut legacy = receipt.clone();
+        legacy["producer"]
+            .as_object_mut()
+            .unwrap()
+            .remove("status_banner");
+        assert!(schema.is_valid(&legacy));
         for (path, value) in [
             ("/version", json!(2)),
             ("/clock", json!("power on")),
@@ -736,6 +747,7 @@ mod display {
             ("/producer/adapter", json!("")),
             ("/producer/pack_sha256", json!([])),
             ("/producer/pack_sha256/0", json!("bad")),
+            ("/producer/status_banner", json!("hidden")),
             ("/samples", json!([])),
             ("/samples/0/image/width", json!(512)),
             ("/samples/1/image/height", json!(448)),
@@ -896,5 +908,64 @@ mod display {
         fs::remove_file(&image).unwrap();
         symlink(f.dir.join("00000002-start.rgb"), &image).unwrap();
         assert!(client::compare(&f.tape, &f.dir, &good, None).is_err());
+    }
+
+    #[test]
+    fn status_banner_provenance_is_sealed_and_defaults_true_for_legacy_v1_manifests() {
+        let f = Fixture::new();
+        let plan = Plan::read(&f.tape).unwrap();
+        let dir = f.dir.join("hidden-banner");
+        let schedule = client::Schedule::new(&plan, None).unwrap();
+        let mut writer = Writer::create(&schedule, &dir).unwrap();
+        for (tick, frame) in plan.checkpoints().enumerate() {
+            writer
+                .sample(frame, &state(tick as u64), &vec![frame as u8; SIZE])
+                .unwrap();
+        }
+        writer
+            .finish(Producer {
+                status_banner: false,
+                ..producer()
+            })
+            .unwrap();
+
+        let manifest_path = dir.join("client.json");
+        let seal_path = dir.join("client.sha256");
+        let manifest: Value = serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
+        assert_eq!(manifest["producer"]["status_banner"], json!(false));
+        assert_eq!(
+            client::compare(&f.tape, &f.dir, &dir, None).unwrap(),
+            Comparison::Matched { count: 2 }
+        );
+
+        // Editing status_banner without resealing breaks the manifest seal.
+        let mut tampered = manifest.clone();
+        tampered["producer"]["status_banner"] = json!(true);
+        fs::write(&manifest_path, serde_json::to_vec(&tampered).unwrap()).unwrap();
+        assert!(client::compare(&f.tape, &f.dir, &dir, None).is_err());
+
+        // Legacy v1 manifests omitting status_banner remain verifiable and default to true.
+        let mut legacy = manifest.clone();
+        legacy["producer"]
+            .as_object_mut()
+            .unwrap()
+            .remove("status_banner");
+        let parsed: Producer = serde_json::from_value(legacy["producer"].clone()).unwrap();
+        assert!(parsed.status_banner);
+        let legacy_bytes = serde_json::to_vec(&legacy).unwrap();
+        fs::write(&manifest_path, &legacy_bytes).unwrap();
+        fs::write(&seal_path, format!("{}\n", digest(&legacy_bytes))).unwrap();
+        assert_eq!(
+            client::compare(&f.tape, &f.dir, &dir, None).unwrap(),
+            Comparison::Matched { count: 2 }
+        );
+
+        // Non-boolean status_banner fails even when resealed.
+        let mut invalid = manifest;
+        invalid["producer"]["status_banner"] = json!("false");
+        let invalid_bytes = serde_json::to_vec(&invalid).unwrap();
+        fs::write(&manifest_path, &invalid_bytes).unwrap();
+        fs::write(&seal_path, format!("{}\n", digest(&invalid_bytes))).unwrap();
+        assert!(client::compare(&f.tape, &f.dir, &dir, None).is_err());
     }
 }

@@ -78,22 +78,69 @@ fn unsupported_buttons_and_output_inside_a_mount_are_refused_before_boot() {
 }
 
 #[test]
+fn help_lists_hide_status_banner_and_refusals_still_fire_with_it() {
+    let help = Command::new(env!("CARGO_BIN_EXE_pendulum-readback"))
+        .arg("--help")
+        .output()
+        .unwrap();
+    assert!(help.status.success());
+    let stdout = String::from_utf8_lossy(&help.stdout);
+    assert!(
+        stdout.contains("--hide-status-banner"),
+        "missing --hide-status-banner in help:\n{stdout}"
+    );
+
+    let dir = Scratch::new();
+    let pack = dir.0.join("pack");
+    fs::create_dir(&pack).unwrap();
+    let result = dir
+        .command("select-clean", &pack, 512, false)
+        .arg("--hide-status-banner")
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("unsupported input"));
+    assert!(!dir.0.join("select-clean").exists());
+}
+
+#[test]
 #[ignore = "needs a software Vulkan adapter selected as documented in the verification guide"]
 fn the_same_display_and_live_state_survive_another_boot_and_extra_readbacks() {
+    fn diff_pixels(a: &[u8], b: &[u8]) -> Vec<(usize, usize)> {
+        assert_eq!(a.len(), 256 * 224 * 3);
+        assert_eq!(b.len(), 256 * 224 * 3);
+        let mut diffs = Vec::new();
+        for y in 0..224 {
+            for x in 0..256 {
+                let i = (y * 256 + x) * 3;
+                if a[i..i + 3] != b[i..i + 3] {
+                    diffs.push((x, y));
+                }
+            }
+        }
+        diffs
+    }
+
     let dir = Scratch::new();
     let pack = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packs/sandbox");
     let read = |name: &str, file: &str| fs::read(dir.0.join(name).join(file)).unwrap();
     let receipt = |name: &str| serde_json::from_slice::<Value>(&read(name, "client.json")).unwrap();
-    for (name, pad) in [
-        ("first", 4),
-        ("again", 4),
-        ("dense", 4),
-        ("neutral", 0),
-        ("settings", 256),
+    for (name, pad, banner) in [
+        ("first", 4, true),
+        ("again", 4, true),
+        ("dense", 4, true),
+        ("neutral", 0, true),
+        ("settings", 256, true),
+        ("clean_neutral", 0, false),
+        ("clean_menu", 4, false),
+        ("clean_settings", 256, false),
     ] {
         let mut cmd = dir.command(name, &pack, pad, name == "dense");
         cmd.env_remove("DISPLAY").env_remove("WAYLAND_DISPLAY");
-        if name == "again" {
+        if !banner {
+            cmd.arg("--hide-status-banner");
+        }
+        if matches!(name, "again" | "clean_menu") {
             cmd.env("LP_NUM_THREADS", "1");
         }
         let result = cmd.output().unwrap();
@@ -105,6 +152,7 @@ fn the_same_display_and_live_state_survive_another_boot_and_extra_readbacks() {
         let manifest = receipt(name);
         assert_eq!(manifest["producer"]["backend"], "Vulkan");
         assert_eq!(manifest["producer"]["device_type"], "Cpu");
+        assert_eq!(manifest["producer"]["status_banner"], json!(banner));
         assert_eq!(
             read(name, "client.sha256"),
             format!("{}\n", kit_oracle::sha256(&read(name, "client.json"))).as_bytes()
@@ -190,5 +238,66 @@ fn the_same_display_and_live_state_survive_another_boot_and_extra_readbacks() {
             assert!(at == expected, "point {point}, update {update}, {ext}");
         }
     }
+
+    // Repeatability before diverging frame-32 input, and state invariance vs default runs.
+    for frame in ["00000001.rgb", "00000031.rgb"] {
+        assert!(read("clean_neutral", frame) == read("clean_menu", frame));
+        assert!(read("clean_neutral", frame) == read("clean_settings", frame));
+    }
+    for frame in [1, 31, 32, 33, 34, 35] {
+        let state_file = format!("{frame:08}.state.json");
+        assert_eq!(
+            read("clean_neutral", &state_file),
+            read("neutral", &state_file)
+        );
+        assert_eq!(read("clean_menu", &state_file), read("first", &state_file));
+        assert_eq!(
+            read("clean_settings", &state_file),
+            read("settings", &state_file)
+        );
+    }
+    // Positive control: default vs hidden differs strictly inside the top-left StatusBanner box.
+    for frame in ["00000001.rgb", "00000032.rgb"] {
+        let diffs = diff_pixels(&read("neutral", frame), &read("clean_neutral", frame));
+        assert!(!diffs.is_empty(), "expected StatusBanner diff in {frame}");
+        assert!(
+            diffs.iter().any(|&(x, y)| x >= 12 && (12..40).contains(&y)),
+            "expected StatusBanner pixels in x>=12, y=12..40 for {frame}"
+        );
+        assert!(
+            diffs.iter().all(|&(x, y)| x >= 12 && (12..64).contains(&y)),
+            "unexpected pixel change outside StatusBanner region in {frame}"
+        );
+    }
+    // Negative control: Field Menu and Settings still render onto UiCamera when banner is hidden.
+    let menu_diffs = diff_pixels(
+        &read("clean_neutral", "00000032.rgb"),
+        &read("clean_menu", "00000032.rgb"),
+    );
+    assert!(
+        menu_diffs.iter().any(|&(_, y)| y >= 64),
+        "Field Menu overlay must remain visible below StatusBanner region"
+    );
+    let settings_diffs = diff_pixels(
+        &read("clean_neutral", "00000032.rgb"),
+        &read("clean_settings", "00000032.rgb"),
+    );
+    assert!(
+        settings_diffs.iter().any(|&(_, y)| y >= 64),
+        "Settings overlay must remain visible below StatusBanner region"
+    );
+    assert!(read("clean_menu", "00000032.rgb") != read("clean_settings", "00000032.rgb"));
+    // Below the status banner, the Field Menu capture matches the default run bit-for-bit.
+    let menu_vs_default = diff_pixels(
+        &read("first", "00000032.rgb"),
+        &read("clean_menu", "00000032.rgb"),
+    );
+    assert!(!menu_vs_default.is_empty());
+    assert!(
+        menu_vs_default
+            .iter()
+            .all(|&(x, y)| x >= 12 && (12..64).contains(&y))
+    );
+    assert!(!dir.0.join("clean_neutral/session/settings.json").exists());
     assert!(!dir.0.join("settings.json").exists());
 }

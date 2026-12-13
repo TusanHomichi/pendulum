@@ -156,9 +156,13 @@ The `pendulum-readback` tool uses the desktop client's Bevy systems and renders
 without a window. The world camera feeds the normal post-process material.
 The display and UI cameras draw into one 256×224 sRGB target in that order.
 The client reads it after submission, removes alpha and row padding, and
-writes RGB24. This includes the status banner, menus and fades. A menu
-sized for a desktop window can wrap or clip at this resolution. The `smoke`
-command checks individual outputs such as map planes.
+writes RGB24. By default this includes the top-left desktop status banner,
+menus and fades. Pass `--hide-status-banner` (shared with the `pendulum`
+desktop client) to omit only the banner for this run. Both clients keep the
+UI camera, dialogue, menus, battle HUD, settings and display effects.
+The option leaves `settings.json` unchanged.
+A menu sized for a desktop window can wrap or clip at this resolution. The
+`smoke` command checks individual outputs such as map planes.
 
 The default clock is an **entry diagnostic**. The first sample is the booted
 client at native tick zero. It skips the intro. A button already held
@@ -223,7 +227,9 @@ shared frame receipt, plus the digest of the adjacent
 pins before giving a verdict. The state comparison also requires the same
 ordered pack contents, including overlays. Pass their paths after the
 base pack in the same order used for capture. Producer metadata pins the
-executable, the ordered pack contents and the graphics adapter and driver. Restrict exact
+executable, the ordered pack contents, the graphics adapter and driver, and
+whether the desktop status banner was enabled (`producer.status_banner`,
+defaulting to `true` for earlier v1 captures that omit the field). Restrict exact
 repeatability claims to the tested build and driver. The comparator
 verifies both complete sets before reporting the earliest dimension or
 pixel difference. It uses no scaling, clipping or tolerance. A changed
