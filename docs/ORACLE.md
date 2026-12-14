@@ -161,6 +161,33 @@ second layer. The third layer keeps its own 8-bit index. For tiles of equal
 priority, the importer now puts `bg1` in front of `bg2`. Custom maps keep
 their authored grids and `z_order` values.
 
+### Imported map edits
+
+Reimport a pack to get event-driven map changes. The US handlers for
+`0xE4` and `0xE5` (`$C0:3D97`, `$C0:3DC5`) use the plane flags at
+`$C0:AF4E`. The importer converts inclusive source bounds into
+[`copy_tiles`](MODDING.md) operations. It keeps the original 64×64
+metatile coordinate space, including source cells outside the playable
+crop. One 16×16 metatile covers four 8×8 tiles. Both opcodes update the
+native map on execution. Separate timing of transfers to VRAM remains
+unmodeled.
+
+The load hook at `$C0:595C` also runs object zero's second function.
+The importer keeps its tile copies, local setup and conditions. When a
+prior actor action would yield, the importer can run the copies first
+only if the statements commute. Conflicting writes, condition changes
+or a blocking action keep the original order. Check
+`ExtractedEvents::tile_copy_audit` for these cases, skipped instructions
+and partial properties.
+
+An expanded tile needs both its low byte and bank bit. Collision needs
+both shape and terrain. A disjoint copy can establish that a later
+instruction already has the missing property at the destination. That
+evidence expires when either region changes and must hold on every
+incoming branch. The importer skips combinations it cannot represent.
+Sprite priority flags and the original transfer schedule still need
+independent verification.
+
 ### World camera sampling
 
 On 2D maps, including overlays and conversions, the [world camera](ARCHITECTURE.md)

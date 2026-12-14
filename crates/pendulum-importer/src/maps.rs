@@ -102,7 +102,7 @@ pub fn decode_raw_map(bytes: &[u8]) -> Option<RawMap> {
     decode_with_terrain(bytes).map(|(raw, _)| raw)
 }
 
-fn decode_with_terrain(bytes: &[u8]) -> Option<(RawMap, Vec<bool>)> {
+pub(crate) fn decode_with_terrain(bytes: &[u8]) -> Option<(RawMap, Vec<bool>)> {
     if bytes.len() < 6 {
         return None;
     }
@@ -464,7 +464,7 @@ pub(crate) fn extract_maps_for_route(
     Ok(maps)
 }
 
-fn expand_layer(
+pub(crate) fn expand_layer(
     x0: usize,
     y0: usize,
     meta_w: usize,
@@ -515,7 +515,7 @@ pub(crate) const fn decode_bg_word(word: u16) -> TileCell {
     }
 }
 
-fn expand_collision(
+pub(crate) fn expand_collision(
     solid: &[bool],
     l1_w: usize,
     x0: usize,
@@ -529,7 +529,10 @@ fn expand_collision(
 
     for my in 0..meta_h {
         for mx in 0..meta_w {
-            let is_solid = solid[(y0 + my) * l1_w + (x0 + mx)];
+            // Sparse source patches can extend past a shorter collision
+            // plane. Never let a column beyond its edge alias the next row.
+            let sx = x0 + mx;
+            let is_solid = sx < l1_w && solid.get((y0 + my) * l1_w + sx).copied().unwrap_or(false);
             let dx = mx * 2;
             let dy = my * 2;
             out[dy * width_8 + dx] = is_solid;

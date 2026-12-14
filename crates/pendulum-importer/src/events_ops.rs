@@ -1,14 +1,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use pendulum_schema::{DialogueEntry, MapSpawn, SpawnAnchor};
+use pendulum_schema::{DialogueEntry, MapSpawn};
 
 use crate::audio::SONG_COUNT;
-use crate::campaign::OVERWORLD_MAP_COUNT;
+use crate::events::copies::TileCopySink;
+use crate::events::ops_decode::{decode_color_fade_stmt, emit_battle_op, emit_warp_op};
+use crate::events::phase::{CondExpr, LeafStmt, StateKey, Stmt, push_conditional_stmt};
 use crate::events_mem::{
-    decode_branch_opcode, decode_memory_mutation_op, emit_conditional_block, op_len,
+    decode_branch_opcode, decode_memory_mutation_stmt, is_local_memory_mutation_op, op_len,
     split_then_else_branch,
 };
-use crate::maps::{OVERWORLD_LOC_BASE, decode_exit_facing};
 
 pub(crate) const OBJ_SLOT_TABLE_BYTES: usize = 32;
 pub(super) const MAX_INLINED_CALLS_PER_HANDLER: usize = 32;
@@ -84,6 +85,7 @@ pub(crate) struct WarpTargetInfo {
 
 pub(crate) struct DecompileCtx<'a> {
     pub(crate) map_id: &'a str,
+    pub(crate) has_l3: bool,
     pub(crate) ev: &'a [u8],
     pub(crate) bounds: LocInfo,
     pub(crate) n_objs: usize,
@@ -114,7 +116,7 @@ impl DecompileCtx<'_> {
         self.valid_shops.is_none_or(|shops| shops.contains(shop_id))
     }
 
-    fn has_enemy(&self, enemy_id: &str) -> bool {
+    pub(crate) fn has_enemy(&self, enemy_id: &str) -> bool {
         self.valid_enemies
             .is_none_or(|enemies| enemies.contains(enemy_id))
     }
@@ -143,32 +145,43 @@ pub(crate) struct DecompileState<'a> {
     pub(crate) call_depth: usize,
     pub(crate) remaining_calls: &'a mut usize,
     pub(crate) call_stack: &'a mut BTreeSet<(usize, usize)>,
-    pub(crate) referenced_flags: &'a mut BTreeSet<String>,
-    pub(crate) extra_spawns: &'a mut BTreeMap<String, BTreeMap<String, MapSpawn>>,
+    pub(crate) extra_spawns: Option<&'a mut BTreeMap<String, BTreeMap<String, MapSpawn>>>,
     pub(crate) current_actor_enemy: Option<&'a str>,
+    /// True while decompiling `obj_00` slot 1 (`$C0:595C` map-load hook) so only
+    /// synchronous tile-copy commands, their branches/helpers, and local scratch
+    /// variables are emitted.
+    pub(crate) in_map_load_slot: bool,
+    pub(crate) copies: TileCopySink<'a>,
 }
 
-fn emit_set_visible(out: &mut Vec<String>, indent: &str, target: ActorTarget<'_>, visible: bool) {
+fn emit_set_visible(out: &mut Vec<Stmt>, target: ActorTarget<'_>, visible: bool) {
     if let ActorTarget::Actor(obj_id) = target {
-        out.push(format!(
-            "{indent}set_actor_visible(\"{obj_id}\", {visible})"
-        ));
+        out.push(Stmt::Leaf(LeafStmt::actor_sync(
+            format!("set_actor_visible(\"{obj_id}\", {visible})"),
+            obj_id.to_string(),
+        )));
     }
 }
 
-fn emit_face(out: &mut Vec<String>, indent: &str, target: ActorTarget<'_>, dir: &str) {
+fn emit_face(out: &mut Vec<Stmt>, target: ActorTarget<'_>, dir: &str) {
     match target {
         ActorTarget::Actor(obj_id) => {
-            out.push(format!("{indent}face_actor(\"{obj_id}\", \"{dir}\")"));
+            out.push(Stmt::Leaf(LeafStmt::actor_sync(
+                format!("face_actor(\"{obj_id}\", \"{dir}\")"),
+                obj_id.to_string(),
+            )));
         }
-        ActorTarget::Player => out.push(format!("{indent}face_player(\"{dir}\")")),
+        ActorTarget::Player => {
+            out.push(Stmt::Leaf(LeafStmt::player_sync(format!(
+                "face_player(\"{dir}\")"
+            ))));
+        }
         ActorTarget::None => {}
     }
 }
 
 fn emit_move(
-    out: &mut Vec<String>,
-    indent: &str,
+    out: &mut Vec<Stmt>,
     target: ActorTarget<'_>,
     tx: u16,
     ty: u16,
@@ -176,18 +189,26 @@ fn emit_move(
 ) {
     match (target, speed_subpx) {
         (ActorTarget::Actor(obj_id), Some(speed)) => {
-            out.push(format!(
-                "{indent}move_actor(\"{obj_id}\", {tx}, {ty}, {speed})"
-            ));
+            out.push(Stmt::Leaf(LeafStmt::actor_move(
+                format!("move_actor(\"{obj_id}\", {tx}, {ty}, {speed})"),
+                obj_id.to_string(),
+            )));
         }
         (ActorTarget::Actor(obj_id), None) => {
-            out.push(format!("{indent}move_actor(\"{obj_id}\", {tx}, {ty})"));
+            out.push(Stmt::Leaf(LeafStmt::actor_move(
+                format!("move_actor(\"{obj_id}\", {tx}, {ty})"),
+                obj_id.to_string(),
+            )));
         }
         (ActorTarget::Player, Some(speed)) => {
-            out.push(format!("{indent}move_player({tx}, {ty}, {speed})"));
+            out.push(Stmt::Leaf(LeafStmt::player_move(format!(
+                "move_player({tx}, {ty}, {speed})"
+            ))));
         }
         (ActorTarget::Player, None) => {
-            out.push(format!("{indent}move_player({tx}, {ty})"));
+            out.push(Stmt::Leaf(LeafStmt::player_move(format!(
+                "move_player({tx}, {ty})"
+            ))));
         }
         (ActorTarget::None, _) => {}
     }
@@ -207,7 +228,7 @@ pub(super) fn decompile_slice(
     start: usize,
     end: usize,
     state: &mut DecompileState<'_>,
-) -> Vec<String> {
+) -> Vec<Stmt> {
     decompile_slice_with_stop(ctx, start, end, state).0
 }
 
@@ -216,13 +237,15 @@ pub(super) fn decompile_slice_with_stop(
     start: usize,
     end: usize,
     state: &mut DecompileState<'_>,
-) -> (Vec<String>, usize) {
+) -> (Vec<Stmt>, usize) {
     if state.indent_depth >= MAX_BRANCH_DEPTH || start >= end {
+        if start < end {
+            state.copies.synced.clear();
+        }
         return (Vec::new(), start);
     }
 
     let ev = ctx.ev;
-    let indent = "  ".repeat(state.indent_depth + 1);
     let mut out = Vec::new();
     let mut pos = start;
 
@@ -234,7 +257,8 @@ pub(super) fn decompile_slice_with_stop(
             break;
         }
 
-        if op == 0xB8 && ln >= 4 && (0xC0..=0xFF).contains(&ev[pos + 3]) {
+        if !state.in_map_load_slot && op == 0xB8 && ln >= 4 && (0xC0..=0xFF).contains(&ev[pos + 3])
+        {
             let addr = u32::from(ev[pos + 1])
                 | (u32::from(ev[pos + 2]) << 8)
                 | (u32::from(ev[pos + 3]) << 16);
@@ -243,38 +267,43 @@ pub(super) fn decompile_slice_with_stop(
             continue;
         }
 
-        if op == 0xEA && ln >= 2 {
+        if !state.in_map_load_slot && op == 0xEA && ln >= 2 {
             let song = ev[pos + 1];
-            if song == 0xFF {
-                out.push(format!("{indent}stop_music()"));
+            let line = if song == 0xFF {
+                "stop_music()".to_string()
             } else {
-                out.push(format!("{indent}play_music(\"track_{song:02x}\")"));
-            }
+                format!("play_music(\"track_{song:02x}\")")
+            };
+            out.push(Stmt::Leaf(LeafStmt::music(line)));
             pos += ln;
             continue;
         }
 
-        if op == 0xEC && ln >= 4 {
+        if !state.in_map_load_slot && op == 0xEC && ln >= 4 {
             let cmd = ev[pos + 1];
             let arg1 = ev[pos + 2];
             if cmd == 0x10
                 || (matches!(cmd, 0x11 | 0x14) && (arg1 == 0xFF || usize::from(arg1) < SONG_COUNT))
             {
-                if arg1 == 0xFF {
-                    out.push(format!("{indent}stop_music()"));
+                let line = if arg1 == 0xFF {
+                    "stop_music()".to_string()
                 } else {
-                    out.push(format!("{indent}play_music(\"track_{arg1:02x}\")"));
-                }
+                    format!("play_music(\"track_{arg1:02x}\")")
+                };
+                out.push(Stmt::Leaf(LeafStmt::music(line)));
             } else if matches!(cmd, 0x18..=0x1A) {
-                out.push(format!("{indent}play_sfx(\"sfx_{arg1:02x}\")"));
+                out.push(Stmt::Leaf(LeafStmt::sfx(format!(
+                    "play_sfx(\"sfx_{arg1:02x}\")"
+                ))));
             }
             pos += ln;
             continue;
         }
 
-        if let Some(stmt) = decode_memory_mutation_op(ev, pos, ln, &indent, state.referenced_flags)
+        if (!state.in_map_load_slot || is_local_memory_mutation_op(op))
+            && let Some(leaf) = decode_memory_mutation_stmt(ev, pos, ln)
         {
-            out.push(stmt);
+            out.push(Stmt::Leaf(leaf));
             pos += ln;
             continue;
         }
@@ -307,21 +336,116 @@ pub(super) fn decompile_slice_with_stop(
                         state,
                         &mut out,
                     );
+                } else {
+                    state.copies.synced.clear();
+                }
+            }
+            0x02..=0x07 => {
+                state.copies.synced.clear();
+            }
+            0xE4 | 0xE5 => {
+                pos += state.copies.emit(ctx, pos, ln, end, &mut out);
+                continue;
+            }
+            0xCF if ln >= 3 => {
+                let target = pos + 2 + usize::from(ev[pos + 2]);
+                let raw_id = ev[pos + 1];
+                let item_id = format!("item_{raw_id:03}");
+                if target >= pos + 3 && target <= end {
+                    if raw_id > 0 && ctx.has_item(&item_id) {
+                        let (then_stmts, else_stmts, next_pos) = decompile_two_way_branch(
+                            ctx,
+                            pos + 3,
+                            target,
+                            end,
+                            state,
+                            state.indent_depth + 1,
+                        );
+                        push_conditional_stmt(
+                            &mut out,
+                            CondExpr::HasItem { item_id, raw_id },
+                            then_stmts,
+                            else_stmts,
+                        );
+                        pos = next_pos;
+                    } else {
+                        state.copies.synced.clear();
+                        pos = split_then_else_branch(ev, pos + 3, target, end).2;
+                    }
+                    continue;
+                }
+            }
+            0xD2 if ln >= 3 => {
+                let target = pos + 2 + usize::from(ev[pos + 2]);
+                let char_id = format!("pc_{}", ev[pos + 1]);
+                if target >= pos + 3 && target <= end {
+                    if ev[pos + 1] < 7 && ctx.has_character(&char_id) {
+                        let (then_stmts, else_stmts, next_pos) = decompile_two_way_branch(
+                            ctx,
+                            pos + 3,
+                            target,
+                            end,
+                            state,
+                            state.indent_depth + 1,
+                        );
+                        push_conditional_stmt(
+                            &mut out,
+                            CondExpr::InParty { char_id },
+                            then_stmts,
+                            else_stmts,
+                        );
+                        pos = next_pos;
+                    } else {
+                        state.copies.synced.clear();
+                        pos = split_then_else_branch(ev, pos + 3, target, end).2;
+                    }
+                    continue;
+                }
+            }
+            0x12..=0x16 | 0x18 | 0x1A => {
+                if let Some(br) = decode_branch_opcode(ev, pos, ln, end) {
+                    if let Some(cond) = br.cond {
+                        let (then_stmts, else_stmts, next_pos) = decompile_two_way_branch(
+                            ctx,
+                            br.body_start,
+                            br.target,
+                            end,
+                            state,
+                            state.indent_depth + 1,
+                        );
+                        push_conditional_stmt(&mut out, cond, then_stmts, else_stmts);
+                        pos = next_pos;
+                    } else {
+                        state.copies.synced.clear();
+                        pos = split_then_else_branch(ev, br.body_start, br.target, end).2;
+                    }
+                    continue;
+                }
+            }
+            _ if state.in_map_load_slot => {
+                if !matches!(op, 0x00 | 0x11) {
+                    state.copies.audit.record_obj00_slot1_skipped_op(op);
                 }
             }
             0x0A if ln >= 2 && (ev[pos + 1] & 1) == 0 => {
                 let target_obj = usize::from(ev[pos + 1] >> 1);
                 if target_obj < ctx.n_objs && ctx.is_spawned_actor(target_obj, state.root_obj_idx) {
-                    out.push(format!(
-                        "{indent}set_actor_visible(\"obj_{target_obj:02}\", false)"
-                    ));
+                    let actor_id = format!("obj_{target_obj:02}");
+                    out.push(Stmt::Leaf(LeafStmt::actor_sync(
+                        format!("set_actor_visible(\"{actor_id}\", false)"),
+                        actor_id,
+                    )));
                 }
             }
             0xBB | 0xC1 | 0xC2 if ln >= 2 => {
                 if let Some(tbl) = state.str_table {
                     let key = format!("dlg.{tbl:06x}.{:03}", ev[pos + 1]);
                     if ctx.valid_dialogue.contains_key(key.as_str()) {
-                        out.push(format!("{indent}say(\"{key}\")"));
+                        out.push(Stmt::Leaf(LeafStmt::barrier(
+                            format!("say(\"{key}\")"),
+                            Vec::new(),
+                            Vec::new(),
+                        )));
                     }
                 }
             }
@@ -343,7 +467,7 @@ pub(super) fn decompile_slice_with_stop(
                                 && target >= next + 5
                                 && target <= end
                             {
-                                let (then_lines, else_lines, after_branch) =
+                                let (then_stmts, else_stmts, after_branch) =
                                     decompile_two_way_branch(
                                         ctx,
                                         next + 5,
@@ -352,113 +476,143 @@ pub(super) fn decompile_slice_with_stop(
                                         state,
                                         state.indent_depth + 2,
                                     );
-                                if then_lines.is_empty() && else_lines.is_empty() {
-                                    out.push(format!("{indent}say(\"{key}\")"));
+                                if then_stmts.is_empty() && else_stmts.is_empty() {
+                                    out.push(Stmt::Leaf(LeafStmt::barrier(
+                                        format!("say(\"{key}\")"),
+                                        Vec::new(),
+                                        Vec::new(),
+                                    )));
                                 } else {
                                     let then_is_opt0 = (val == 0 && cmp_op == 0x00)
                                         || (val == 1 && cmp_op == 0x01);
-                                    let (opt0_lines, opt1_lines) = if then_is_opt0 {
-                                        (then_lines, else_lines)
+                                    let (opt0_body, opt1_body) = if then_is_opt0 {
+                                        (then_stmts, else_stmts)
                                     } else {
-                                        (else_lines, then_lines)
+                                        (else_stmts, then_stmts)
                                     };
-                                    let inner_indent = "  ".repeat(state.indent_depth + 2);
-                                    out.push(format!("{indent}choice(\"{key}\") {{"));
-                                    out.push(format!("{inner_indent}option(\"{opt0}\") {{"));
-                                    out.extend(opt0_lines);
-                                    out.push(format!("{inner_indent}}}"));
-                                    out.push(format!("{inner_indent}option(\"{opt1}\") {{"));
-                                    out.extend(opt1_lines);
-                                    out.push(format!("{inner_indent}}}"));
-                                    out.push(format!("{indent}}}"));
+                                    out.push(Stmt::Choice {
+                                        dialogue_id: key,
+                                        opt0_label: opt0,
+                                        opt0_body,
+                                        opt1_label: opt1,
+                                        opt1_body,
+                                    });
                                 }
                                 pos = after_branch;
                                 continue;
                             }
                         }
-                        out.push(format!("{indent}say(\"{key}\")"));
+                        out.push(Stmt::Leaf(LeafStmt::barrier(
+                            format!("say(\"{key}\")"),
+                            Vec::new(),
+                            Vec::new(),
+                        )));
                     }
                 }
             }
             0xCA if ln >= 2 && ev[pos + 1] > 0 => {
-                let item_id = format!("item_{:03}", ev[pos + 1]);
+                let raw_id = ev[pos + 1];
+                let item_id = format!("item_{raw_id:03}");
                 if ctx.has_item(&item_id) {
-                    out.push(format!("{indent}give_item(\"{item_id}\", 1)"));
+                    out.push(Stmt::Leaf(LeafStmt::sync_state(
+                        format!("give_item(\"{item_id}\", 1)"),
+                        vec![StateKey::Item(raw_id)],
+                        vec![StateKey::Item(raw_id)],
+                        None,
+                    )));
                 }
             }
             0xC9 if ln >= 2 && ev[pos + 1] > 0 => {
-                let item_id = format!("item_{:03}", ev[pos + 1]);
+                let raw_id = ev[pos + 1];
+                let item_id = format!("item_{raw_id:03}");
                 if ctx.has_item(&item_id) {
-                    out.push(format!("{indent}take_item(\"{item_id}\", 1)"));
+                    out.push(Stmt::Leaf(LeafStmt::sync_state(
+                        format!("take_item(\"{item_id}\", 1)"),
+                        vec![StateKey::Item(raw_id)],
+                        vec![StateKey::Item(raw_id)],
+                        None,
+                    )));
                 }
             }
             0xCD | 0xCC if ln >= 3 => {
                 let amount = u16::from_le_bytes([ev[pos + 1], ev[pos + 2]]);
                 if amount > 0 {
                     let cmd = if op == 0xCD { "give_gold" } else { "take_gold" };
-                    out.push(format!("{indent}{cmd}({amount})"));
+                    out.push(Stmt::Leaf(LeafStmt::sync_state(
+                        format!("{cmd}({amount})"),
+                        vec![StateKey::Gold],
+                        vec![StateKey::Gold],
+                        None,
+                    )));
                 }
             }
             0xC8 if ln >= 2 => {
                 let shop_id = format!("shop_{:02}", ev[pos + 1]);
                 if ctx.has_shop(&shop_id) {
-                    out.push(format!("{indent}open_shop(\"{shop_id}\")"));
+                    out.push(Stmt::Leaf(LeafStmt::barrier(
+                        format!("open_shop(\"{shop_id}\")"),
+                        vec![StateKey::Gold],
+                        vec![StateKey::Gold],
+                    )));
                 }
             }
             0xE8 if ln >= 2 => {
-                out.push(format!("{indent}play_sfx(\"sfx_{:02x}\")", ev[pos + 1]));
+                out.push(Stmt::Leaf(LeafStmt::sfx(format!(
+                    "play_sfx(\"sfx_{:02x}\")",
+                    ev[pos + 1]
+                ))));
             }
             0x7C | 0x7D if ln >= 2 && (ev[pos + 1] & 1) == 0 => {
                 let target_obj = usize::from(ev[pos + 1] >> 1);
                 if target_obj < ctx.n_objs && ctx.is_spawned_actor(target_obj, state.root_obj_idx) {
                     let visible = op == 0x7C;
-                    out.push(format!(
-                        "{indent}set_actor_visible(\"obj_{target_obj:02}\", {visible})"
-                    ));
+                    let actor_id = format!("obj_{target_obj:02}");
+                    out.push(Stmt::Leaf(LeafStmt::actor_sync(
+                        format!("set_actor_visible(\"{actor_id}\", {visible})"),
+                        actor_id,
+                    )));
                 }
             }
             0x90 | 0x91 => {
-                emit_set_visible(&mut out, &indent, state.actor_target, op == 0x90);
+                emit_set_visible(&mut out, state.actor_target, op == 0x90);
             }
             0xF0 if ln >= 2 => {
                 let ticks = (u16::from(ev[pos + 1]) * 4).clamp(8, 60);
-                out.push(format!("{indent}fade_screen(100, {ticks})"));
+                out.push(Stmt::Leaf(LeafStmt::visual_timed(
+                    format!("fade_screen(100, {ticks})"),
+                    ticks,
+                )));
             }
             0xF1 if ln >= 2 && ev[pos + 1] == 0x00 => {
-                out.push(format!("{indent}fade_screen(0, 15)"));
+                out.push(Stmt::Leaf(LeafStmt::visual_timed(
+                    "fade_screen(0, 15)".to_string(),
+                    15,
+                )));
             }
             0xF1 if ln >= 3 && (ev[pos + 1] & 0xE0) != 0 => {
-                let col = ev[pos + 1];
-                let param = ev[pos + 2];
-                let alpha_pct = ((u16::from(col & 0x1F) * 100) / 31).min(100) as u8;
-                let ticks = (u16::from(param & 0x7F).max(1) * 4).clamp(4, 60);
-                if alpha_pct == 0 {
-                    out.push(format!("{indent}fade_screen(0, {ticks})"));
-                } else if (param & 0x80) != 0 {
-                    out.push(format!(
-                        "{indent}fade_screen({alpha_pct}, {ticks}, 0, 0, 0)"
-                    ));
-                } else {
-                    let r = if (col & 0x20) != 0 { 255 } else { 0 };
-                    let g = if (col & 0x40) != 0 { 255 } else { 0 };
-                    let b = if (col & 0x80) != 0 { 255 } else { 0 };
-                    out.push(format!(
-                        "{indent}fade_screen({alpha_pct}, {ticks}, {r}, {g}, {b})"
-                    ));
-                }
+                out.push(decode_color_fade_stmt(ev[pos + 1], ev[pos + 2]));
             }
             0xF2 => {
-                out.push(format!("{indent}fade_screen(0, 15)"));
+                out.push(Stmt::Leaf(LeafStmt::visual_timed(
+                    "fade_screen(0, 15)".to_string(),
+                    15,
+                )));
             }
             0xF4 if ln >= 2 => {
-                if ev[pos + 1] != 0 {
-                    out.push(format!("{indent}screen_shake(3, 30)"));
+                let line = if ev[pos + 1] != 0 {
+                    "screen_shake(3, 30)".to_string()
                 } else {
-                    out.push(format!("{indent}screen_shake(0, 0)"));
-                }
+                    "screen_shake(0, 0)".to_string()
+                };
+                out.push(Stmt::Leaf(LeafStmt::screen_shake(line)));
             }
             0xF8 => {
-                out.push(format!("{indent}heal_party()"));
+                out.push(Stmt::Leaf(LeafStmt::sync_state(
+                    "heal_party()".to_string(),
+                    Vec::new(),
+                    Vec::new(),
+                    None,
+                )));
             }
             0x0F | 0x17 | 0x1B | 0x1D => {
                 let dir = match op {
@@ -467,27 +621,21 @@ pub(super) fn decompile_slice_with_stop(
                     0x1B => "left",
                     _ => "right",
                 };
-                emit_face(&mut out, &indent, state.actor_target, dir);
+                emit_face(&mut out, state.actor_target, dir);
             }
             0xA6 if ln >= 2 => {
-                emit_face(
-                    &mut out,
-                    &indent,
-                    state.actor_target,
-                    decode_dir_byte(ev[pos + 1]),
-                );
+                emit_face(&mut out, state.actor_target, decode_dir_byte(ev[pos + 1]));
             }
             0xA7 if ln >= 2 => {
-                out.push(format!(
-                    "{indent}face_player(\"{}\")",
+                out.push(Stmt::Leaf(LeafStmt::player_sync(format!(
+                    "face_player(\"{}\")",
                     decode_dir_byte(ev[pos + 1])
-                ));
+                ))));
             }
             0x8B if ln >= 3 => {
                 if let Some((tx, ty)) = ctx.bounds.metatile_to_tile(ev[pos + 1], ev[pos + 2]) {
                     emit_move(
                         &mut out,
-                        &indent,
                         state.actor_target,
                         tx,
                         ty,
@@ -502,7 +650,6 @@ pub(super) fn decompile_slice_with_stop(
                 {
                     emit_move(
                         &mut out,
-                        &indent,
                         state.actor_target,
                         tx,
                         ty,
@@ -512,17 +659,22 @@ pub(super) fn decompile_slice_with_stop(
             }
             0x92 | 0x96 | 0xA0 if ln >= 3 => {
                 if let Some((tx, ty)) = ctx.bounds.metatile_to_tile(ev[pos + 1], ev[pos + 2]) {
-                    emit_move(&mut out, &indent, state.actor_target, tx, ty, None);
+                    emit_move(&mut out, state.actor_target, tx, ty, None);
                 }
             }
             0x97 if ln >= 3 => {
                 if let Some((tx, ty)) = ctx.bounds.metatile_to_tile(ev[pos + 1], ev[pos + 2]) {
-                    out.push(format!("{indent}move_player({tx}, {ty})"));
+                    out.push(Stmt::Leaf(LeafStmt::player_move(format!(
+                        "move_player({tx}, {ty})"
+                    ))));
                 }
             }
             0xE6 if ln >= 5 => {
                 state.scrolled = false;
-                out.push(format!("{indent}camera_reset(30)"));
+                out.push(Stmt::Leaf(LeafStmt::visual_timed(
+                    "camera_reset(30)".to_string(),
+                    30,
+                )));
             }
             0xE7 if ln >= 3 => {
                 state.scrolled = false;
@@ -530,199 +682,63 @@ pub(super) fn decompile_slice_with_stop(
                 // $C0:91AC waits for the top-left scroll to reach that origin.
                 if let Some((tx, ty)) = ctx.bounds.metatile_to_tile(ev[pos + 1], ev[pos + 2]) {
                     state.scrolled = true;
-                    out.push(format!("{indent}camera_scroll({tx}, {ty}, 30)"));
+                    out.push(Stmt::Leaf(LeafStmt::visual_timed(
+                        format!("camera_scroll({tx}, {ty}, 30)"),
+                        30,
+                    )));
                 }
             }
             0xAD | 0xB5 | 0xB6 if ln >= 2 => {
                 let cap = if op == 0xAD { 240 } else { 120 };
                 let ticks = u16::from(ev[pos + 1]).clamp(1, cap);
-                out.push(format!("{indent}wait({ticks})"));
+                out.push(Stmt::Leaf(LeafStmt::wait(format!("wait({ticks})"), ticks)));
             }
             0xD0 | 0xD4 if ln >= 2 && ev[pos + 1] < 7 => {
                 let char_id = format!("pc_{}", ev[pos + 1]);
                 if ctx.has_character(&char_id) {
-                    out.push(format!("{indent}add_party(\"{char_id}\")"));
+                    out.push(Stmt::Leaf(LeafStmt::sync_state(
+                        format!("add_party(\"{char_id}\")"),
+                        vec![StateKey::Party],
+                        vec![StateKey::Party],
+                        None,
+                    )));
                 }
             }
             0xD1 | 0xD6 if ln >= 2 && ev[pos + 1] < 7 => {
                 let char_id = format!("pc_{}", ev[pos + 1]);
                 if ctx.has_character(&char_id) {
-                    out.push(format!("{indent}remove_party(\"{char_id}\")"));
+                    out.push(Stmt::Leaf(LeafStmt::sync_state(
+                        format!("remove_party(\"{char_id}\")"),
+                        vec![StateKey::Party],
+                        vec![StateKey::Party],
+                        None,
+                    )));
                 }
             }
             0xD3 if ln >= 2 && ev[pos + 1] < 7 => {
                 let char_id = format!("pc_{}", ev[pos + 1]);
                 if ctx.has_character(&char_id) {
-                    out.push(format!("{indent}set_party_leader(\"{char_id}\")"));
+                    out.push(Stmt::Leaf(LeafStmt::sync_state(
+                        format!("set_party_leader(\"{char_id}\")"),
+                        vec![StateKey::Party],
+                        vec![StateKey::Party],
+                        None,
+                    )));
                 }
             }
             0xD8 if ln >= 3 => {
-                let encounter =
-                    format!("enc_{}_{:02x}_{:02x}", ctx.map_id, ev[pos + 1], ev[pos + 2]);
-                if let Some(args) = ctx.field_candidates.filter(|_| state.scrolled) {
-                    // $C1:845A calls $FD:AAB0 to rebuild the removal byte
-                    // from eight per-slot marks. Only victory is verified.
-                    let removed = crate::events_mem::rom_global_var_name(0xee, true);
-                    out.push(format!(
-                        r#"{indent}start_field_battle("{encounter}", {args}, removed_slots="{removed}")"#
-                    ));
-                } else {
-                    // Retain the map approximation for unresolved loads and cameras.
-                    let mut enemies: Vec<&str> = Vec::new();
-                    if let Some(actor_enemy) = state.current_actor_enemy
-                        && ctx.has_enemy(actor_enemy)
-                    {
-                        enemies.push(actor_enemy);
-                    }
-                    for map_enemy in ctx.map_enemies {
-                        if enemies.len() >= 4 {
-                            break;
-                        }
-                        if ctx.has_enemy(map_enemy) && !enemies.contains(&map_enemy.as_str()) {
-                            enemies.push(map_enemy.as_str());
-                        }
-                    }
-                    if !enemies.is_empty() {
-                        let quoted: Vec<String> =
-                            enemies.into_iter().map(|id| format!(r#""{id}""#)).collect();
-                        out.push(format!(
-                            r#"{indent}start_battle("{encounter}", {})"#,
-                            quoted.join(", ")
-                        ));
-                    }
-                }
-                state.scrolled = false;
+                emit_battle_op(ctx, pos, state, &mut out);
             }
             0xD9 if ln >= 7 => {
                 if let Some((tx, ty)) = ctx.bounds.metatile_to_tile(ev[pos + 1], ev[pos + 2]) {
-                    out.push(format!("{indent}move_player({tx}, {ty})"));
+                    out.push(Stmt::Leaf(LeafStmt::player_move(format!(
+                        "move_player({tx}, {ty})"
+                    ))));
                 }
             }
             0xDC..=0xE2 if ln >= 5 => {
-                let dst_word = u16::from_le_bytes([ev[pos + 1], ev[pos + 2]]);
-                let target_loc = usize::from(dst_word & 0x01FF);
-                let target_map = if (OVERWORLD_LOC_BASE..OVERWORLD_LOC_BASE + OVERWORLD_MAP_COUNT)
-                    .contains(&target_loc)
-                {
-                    format!("ow_{:02}", target_loc - OVERWORLD_LOC_BASE)
-                } else {
-                    format!("loc_{target_loc:03}")
-                };
-                if let Some(&info) = ctx.warp_targets.get(&target_map) {
-                    if matches!(op, 0xDC | 0xDD) {
-                        out.push(format!("{indent}portal_effect(45)"));
-                    }
-                    let spawn_id = if info.width > 0 && info.height > 0 {
-                        let dst_x = usize::from(ev[pos + 3]);
-                        let dst_y = usize::from(ev[pos + 4]);
-                        let (spawn_x, spawn_y) = if info.is_overworld {
-                            (
-                                dst_x.min(usize::from(info.width - 1)) as u16,
-                                dst_y.min(usize::from(info.height - 1)) as u16,
-                            )
-                        } else {
-                            (
-                                (dst_x.saturating_sub(info.tx0) * 2)
-                                    .min(usize::from(info.width - 1))
-                                    as u16,
-                                (dst_y.saturating_sub(info.ty0) * 2)
-                                    .min(usize::from(info.height - 1))
-                                    as u16,
-                            )
-                        };
-                        let facing = decode_exit_facing(dst_word);
-                        let sid = format!("ev_{spawn_x}_{spawn_y}_{facing}");
-                        state
-                            .extra_spawns
-                            .entry(target_map.clone())
-                            .or_default()
-                            .entry(sid.clone())
-                            .or_insert_with(|| MapSpawn {
-                                anchor: SpawnAnchor::Center,
-                                id: sid.clone(),
-                                tile_x: spawn_x,
-                                tile_y: spawn_y,
-                                facing: facing.to_string(),
-                            });
-                        sid
-                    } else {
-                        "default".to_string()
-                    };
-                    out.push(format!("{indent}warp(\"{target_map}\", \"{spawn_id}\")"));
-                }
-            }
-            0xCF if ln >= 3 => {
-                let target = pos + 2 + usize::from(ev[pos + 2]);
-                let item_id = format!("item_{:03}", ev[pos + 1]);
-                if target >= pos + 3 && target <= end {
-                    if ev[pos + 1] > 0 && ctx.has_item(&item_id) {
-                        let (then_lines, else_lines, next_pos) = decompile_two_way_branch(
-                            ctx,
-                            pos + 3,
-                            target,
-                            end,
-                            state,
-                            state.indent_depth + 1,
-                        );
-                        emit_conditional_block(
-                            &mut out,
-                            &indent,
-                            &format!("has_item(\"{item_id}\")"),
-                            then_lines,
-                            else_lines,
-                        );
-                        pos = next_pos;
-                    } else {
-                        pos = split_then_else_branch(ev, pos + 3, target, end).2;
-                    }
-                    continue;
-                }
-            }
-            0xD2 if ln >= 3 => {
-                let target = pos + 2 + usize::from(ev[pos + 2]);
-                let char_id = format!("pc_{}", ev[pos + 1]);
-                if target >= pos + 3 && target <= end {
-                    if ev[pos + 1] < 7 && ctx.has_character(&char_id) {
-                        let (then_lines, else_lines, next_pos) = decompile_two_way_branch(
-                            ctx,
-                            pos + 3,
-                            target,
-                            end,
-                            state,
-                            state.indent_depth + 1,
-                        );
-                        emit_conditional_block(
-                            &mut out,
-                            &indent,
-                            &format!("in_party(\"{char_id}\")"),
-                            then_lines,
-                            else_lines,
-                        );
-                        pos = next_pos;
-                    } else {
-                        pos = split_then_else_branch(ev, pos + 3, target, end).2;
-                    }
-                    continue;
-                }
-            }
-            0x12..=0x16 | 0x18 | 0x1A => {
-                if let Some(br) = decode_branch_opcode(ev, pos, ln, end, state.referenced_flags) {
-                    if let Some(cond) = br.cond_expr {
-                        let (then_lines, else_lines, next_pos) = decompile_two_way_branch(
-                            ctx,
-                            br.body_start,
-                            br.target,
-                            end,
-                            state,
-                            state.indent_depth + 1,
-                        );
-                        emit_conditional_block(&mut out, &indent, &cond, then_lines, else_lines);
-                        pos = next_pos;
-                    } else {
-                        pos = split_then_else_branch(ev, br.body_start, br.target, end).2;
-                    }
-                    continue;
-                }
+                state.copies.synced.clear();
+                emit_warp_op(ctx, pos, op, state, &mut out);
             }
             _ => {}
         }
@@ -739,22 +755,26 @@ fn inline_object_call(
     target_slot: usize,
     target_override: Option<ActorTarget<'_>>,
     state: &mut DecompileState<'_>,
-    out: &mut Vec<String>,
+    out: &mut Vec<Stmt>,
 ) {
     let ev = ctx.ev;
     if target_obj >= ctx.n_objs || target_slot == 0 {
+        state.copies.synced.clear();
         return;
     }
     let f_init = obj_slot(ev, target_obj, 0);
     let f_target = obj_slot(ev, target_obj, target_slot);
     if f_target == f_init {
+        state.copies.synced.clear();
         return;
     }
     let Some((c_start, c_end)) = fn_range(ev, ctx.fn_starts, f_target) else {
+        state.copies.synced.clear();
         return;
     };
     let call_key = (target_obj, c_start);
     if !state.call_stack.insert(call_key) {
+        state.copies.synced.clear();
         return;
     }
     *state.remaining_calls -= 1;
@@ -778,12 +798,14 @@ fn inline_object_call(
         call_depth: state.call_depth + 1,
         remaining_calls: &mut *state.remaining_calls,
         call_stack: &mut *state.call_stack,
-        referenced_flags: &mut *state.referenced_flags,
-        extra_spawns: &mut *state.extra_spawns,
+        extra_spawns: state.extra_spawns.as_deref_mut(),
         current_actor_enemy: state.current_actor_enemy,
+        in_map_load_slot: state.in_map_load_slot,
+        copies: state.copies.branch(),
     };
     out.extend(decompile_slice(ctx, c_start, c_end, &mut callee_state));
     state.scrolled &= callee_state.scrolled;
+    state.copies.synced = callee_state.copies.synced;
     state.call_stack.remove(&call_key);
 }
 
@@ -816,7 +838,7 @@ fn decompile_two_way_branch(
     end: usize,
     state: &mut DecompileState<'_>,
     child_indent_depth: usize,
-) -> (Vec<String>, Vec<String>, usize) {
+) -> (Vec<Stmt>, Vec<Stmt>, usize) {
     let depth_delta = child_indent_depth.saturating_sub(state.indent_depth);
     let (then_end, else_range, next_pos) =
         split_then_else_branch(ctx.ev, branch_start, target, end);
@@ -830,15 +852,17 @@ fn decompile_two_way_branch(
         call_depth: state.call_depth,
         remaining_calls: &mut *state.remaining_calls,
         call_stack: &mut *state.call_stack,
-        referenced_flags: &mut *state.referenced_flags,
-        extra_spawns: &mut *state.extra_spawns,
+        extra_spawns: state.extra_spawns.as_deref_mut(),
         current_actor_enemy: state.current_actor_enemy,
+        in_map_load_slot: state.in_map_load_slot,
+        copies: state.copies.branch(),
     };
-    let then_lines = decompile_slice(ctx, branch_start, then_end, &mut then_state);
+    let then_stmts = decompile_slice(ctx, branch_start, then_end, &mut then_state);
     let then_table = then_state.str_table;
     let then_scrolled = then_state.scrolled;
+    let then_synced = then_state.copies.synced;
 
-    let else_lines = if let Some((es, ee)) = else_range {
+    let else_stmts = if let Some((es, ee)) = else_range {
         let mut else_state = DecompileState {
             root_obj_idx: state.root_obj_idx,
             actor_target: state.actor_target,
@@ -849,19 +873,22 @@ fn decompile_two_way_branch(
             call_depth: state.call_depth,
             remaining_calls: &mut *state.remaining_calls,
             call_stack: &mut *state.call_stack,
-            referenced_flags: &mut *state.referenced_flags,
-            extra_spawns: &mut *state.extra_spawns,
+            extra_spawns: state.extra_spawns.as_deref_mut(),
             current_actor_enemy: state.current_actor_enemy,
+            in_map_load_slot: state.in_map_load_slot,
+            copies: state.copies.branch(),
         };
-        let lines = decompile_slice(ctx, es, ee, &mut else_state);
+        let stmts = decompile_slice(ctx, es, ee, &mut else_state);
         state.scrolled &= else_state.scrolled;
-        lines
+        state.copies.synced = then_synced.intersect(&else_state.copies.synced);
+        stmts
     } else {
+        state.copies.synced = state.copies.synced.intersect(&then_synced);
         Vec::new()
     };
     state.scrolled &= then_scrolled;
     state.str_table = then_table;
-    (then_lines, else_lines, next_pos)
+    (then_stmts, else_stmts, next_pos)
 }
 
 pub(super) fn obj_slot(ev: &[u8], obj_idx: usize, slot: usize) -> usize {
