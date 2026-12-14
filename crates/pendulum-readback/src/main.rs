@@ -1,11 +1,11 @@
 //! Development host for unscaled, composited display captures.
 //! The client binary has no dependency on the oracle or its private inputs.
-use std::fs;
+use std::fs::File;
 use std::path::{Path, PathBuf};
 
 use bevy::prelude::KeyCode;
 use clap::Parser;
-use kit_oracle::sha256;
+use kit_oracle::sha256_reader;
 use pendulum_client::ClientDisplayOptions;
 use pendulum_client::offscreen::Offscreen;
 use pendulum_oracle::capture::{
@@ -98,7 +98,7 @@ fn main() -> Result<()> {
     let schedule = Schedule::new(&plan, args.route.as_deref())?;
     validate(&schedule, &args.packs, &args.out)?;
     let pack_sha256 = pack_hashes(&args.packs)?;
-    let binary_sha256 = sha256(&fs::read(std::env::current_exe()?)?);
+    let binary_sha256 = sha256_reader(File::open(std::env::current_exe()?)?)?;
     let mut writer = Writer::create(&schedule, &args.out)?;
     let display = ClientDisplayOptions {
         show_status_banner: !args.hide_status_banner,
