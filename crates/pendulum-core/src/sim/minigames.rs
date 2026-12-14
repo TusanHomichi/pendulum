@@ -648,7 +648,7 @@ mod tests {
     use std::collections::BTreeMap;
     use std::path::Path;
 
-    use pendulum_schema::{MapDef, MapKind, MapSpawn, MinigameDef, Mode7Config};
+    use pendulum_schema::{MapDef, MapKind, MapSpawn, MinigameDef, Mode7Config, SpawnAnchor};
 
     use crate::script::ScriptProgram;
     use crate::vfs::{ContentStack, GameDatabase};
@@ -694,6 +694,7 @@ mod tests {
                 tile_x: 8,
                 tile_y: 28,
                 facing: "up".to_string(),
+                anchor: SpawnAnchor::Center,
             }],
             exits: Vec::new(),
             actors: Vec::new(),

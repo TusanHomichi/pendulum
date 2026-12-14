@@ -305,6 +305,9 @@
     "MapSpawn": {
       "description": "Named entry point on a map.",
       "properties": {
+        "anchor": {
+          "$ref": "#/$defs/SpawnAnchor"
+        },
         "facing": {
           "default": "down",
           "type": "string"
@@ -424,6 +427,21 @@
         }
       },
       "type": "object"
+    },
+    "SpawnAnchor": {
+      "description": "Placement point within a tile cell for a [`MapSpawn`].",
+      "oneOf": [
+        {
+          "const": "center",
+          "description": "Center of the tile cell: `(tile * tile_size + tile_size / 2)` pixels.",
+          "type": "string"
+        },
+        {
+          "const": "origin",
+          "description": "Top-left grid vertex of the tile cell: `(tile * tile_size)` pixels.",
+          "type": "string"
+        }
+      ]
     },
     "TileAnimationDef": {
       "description": "Deterministic background tile animation replacing `tile_id` across `frames`.",

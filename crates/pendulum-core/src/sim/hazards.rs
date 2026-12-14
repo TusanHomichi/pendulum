@@ -1,7 +1,7 @@
 use pendulum_schema::{TileZone, WindHazardConfig};
 
 use super::WorldSim;
-use super::types::{Direction, SUBPIXELS_PER_PIXEL, WALK_SPEED_SUBPX, tile_center_subpx};
+use super::types::{SUBPIXELS_PER_PIXEL, WALK_SPEED_SUBPX, resolve_map_spawn};
 
 /// Active phase of a periodic map wind-gust hazard.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -197,22 +197,9 @@ impl WorldSim {
 
     fn reset_player_to_current_map_spawn(&mut self, spawn_id: &str) {
         let map = self.current_map().clone();
-        let tile_px = i32::from(map.tile_size);
-        let spawn = map
-            .spawns
-            .iter()
-            .find(|sp| sp.id == spawn_id)
-            .or_else(|| map.spawns.first());
-        let (tile_x, tile_y, facing) = match spawn {
-            Some(sp) => (
-                i32::from(sp.tile_x),
-                i32::from(sp.tile_y),
-                Direction::from_name(&sp.facing),
-            ),
-            None => (1, 1, Direction::Down),
-        };
-        self.player_x_subpx = tile_center_subpx(tile_x, tile_px);
-        self.player_y_subpx = tile_center_subpx(tile_y, tile_px);
+        let (player_x_subpx, player_y_subpx, facing) = resolve_map_spawn(&map, Some(spawn_id));
+        self.player_x_subpx = player_x_subpx;
+        self.player_y_subpx = player_y_subpx;
         self.prev_player_x_subpx = self.player_x_subpx;
         self.prev_player_y_subpx = self.player_y_subpx;
         self.facing = facing;
@@ -257,9 +244,10 @@ mod tests {
     use std::collections::BTreeMap;
     use std::path::Path;
 
-    use pendulum_schema::{MapDef, MapKind, MapSpawn};
+    use pendulum_schema::{MapDef, MapKind, MapSpawn, SpawnAnchor};
 
-    use crate::sim::InputFrame;
+    use crate::sim::types::tile_center_subpx;
+    use crate::sim::{Direction, InputFrame};
     use crate::vfs::{ContentStack, GameDatabase};
 
     use super::*;
@@ -317,12 +305,14 @@ mod tests {
                     tile_x: 5,
                     tile_y: 6,
                     facing: "up".to_string(),
+                    anchor: SpawnAnchor::Center,
                 },
                 MapSpawn {
                     id: "slip_base".to_string(),
                     tile_x: 5,
                     tile_y: 8,
                     facing: "up".to_string(),
+                    anchor: SpawnAnchor::Center,
                 },
             ],
             exits: Vec::new(),
@@ -526,5 +516,47 @@ mod tests {
         let calmed = sim.wind_hazard().unwrap();
         assert!(calmed.suppressed_by_flag);
         assert_eq!(calmed.phase, WindPhase::Calm);
+    }
+
+    #[test]
+    fn wind_slip_reset_honors_origin_spawn_anchor() {
+        let cfg = WindHazardConfig {
+            calm_ticks: 0,
+            warning_ticks: 0,
+            gust_ticks: 20,
+            push_x_subpx: 0,
+            push_y_subpx: 24,
+            calm_flag: None,
+            shelter_zones: Vec::new(),
+            slip_zones: vec![TileZone {
+                id: "edge".to_string(),
+                tile_x: 0,
+                tile_y: 9,
+                width: 12,
+                height: 2,
+            }],
+            slip_reset_map: None,
+            slip_reset_spawn: Some("slip_base".to_string()),
+        };
+        let mut sim = custom_wind_sim(cfg, false);
+        let slip_spawn = sim
+            .db
+            .maps
+            .get_mut("wind_test")
+            .expect("wind_test")
+            .spawns
+            .iter_mut()
+            .find(|s| s.id == "slip_base")
+            .expect("slip_base");
+        slip_spawn.anchor = SpawnAnchor::Origin;
+
+        for _ in 0..40 {
+            sim.tick(InputFrame::default());
+            if sim.wind_hazard().expect("wind hazard").slip_count == 1 {
+                break;
+            }
+        }
+        assert_eq!(sim.wind_hazard().expect("wind hazard").slip_count, 1);
+        assert_eq!(sim.player_pos_px(), (80.0, 128.0));
     }
 }

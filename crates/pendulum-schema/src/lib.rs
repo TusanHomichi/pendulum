@@ -19,8 +19,8 @@ pub use data::{
 };
 pub use map::{
     ActorSpawn, BlendMode, HdmaEffectConfig, HdmaPreset, LandingZone, MapDef, MapExit, MapKind,
-    MapLayer, MapSpawn, Mode7Config, TileAnimationDef, TileAnimationFrame, TileCell, TileZone,
-    WindHazardConfig,
+    MapLayer, MapSpawn, Mode7Config, SpawnAnchor, TileAnimationDef, TileAnimationFrame, TileCell,
+    TileZone, WindHazardConfig,
 };
 pub use pack::{ModFile, PackManifest, PendulumExt};
 pub use palette::{PaletteCycle, PaletteDef, PaletteKeyframeAnim, Rgba8};
@@ -133,5 +133,35 @@ mod tests {
                 filename
             );
         }
+    }
+
+    #[test]
+    fn map_spawn_anchor_defaults_and_round_trips() {
+        let legacy_json = r#"{"id":"start","tile_x":55,"tile_y":35,"facing":"down"}"#;
+        let legacy: MapSpawn = serde_json::from_str(legacy_json).expect("parse legacy spawn");
+        assert_eq!(legacy.anchor, SpawnAnchor::Center);
+        let serialized_center = serde_json::to_value(&legacy).expect("serialize center spawn");
+        assert!(
+            serialized_center.get("anchor").is_none(),
+            "center anchor should be omitted for backwards-compatible JSON"
+        );
+
+        let explicit_center: MapSpawn =
+            serde_json::from_str(r#"{"id":"start","tile_x":55,"tile_y":35,"anchor":"center"}"#)
+                .expect("parse explicit center");
+        assert_eq!(explicit_center, legacy);
+
+        let origin = MapSpawn {
+            id: "from_loc_001_00".to_string(),
+            tile_x: 55,
+            tile_y: 35,
+            facing: "down".to_string(),
+            anchor: SpawnAnchor::Origin,
+        };
+        let origin_json = serde_json::to_string(&origin).expect("serialize origin spawn");
+        assert_eq!(serde_json::to_value(&origin).unwrap()["anchor"], "origin");
+        let round_tripped: MapSpawn =
+            serde_json::from_str(&origin_json).expect("round-trip origin spawn");
+        assert_eq!(round_tripped, origin);
     }
 }

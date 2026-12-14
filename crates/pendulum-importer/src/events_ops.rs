@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use pendulum_schema::{DialogueEntry, MapSpawn};
+use pendulum_schema::{DialogueEntry, MapSpawn, SpawnAnchor};
 
 use crate::audio::SONG_COUNT;
 use crate::campaign::OVERWORLD_MAP_COUNT;
@@ -638,6 +638,7 @@ pub(super) fn decompile_slice_with_stop(
                             .or_default()
                             .entry(sid.clone())
                             .or_insert_with(|| MapSpawn {
+                                anchor: SpawnAnchor::Center,
                                 id: sid.clone(),
                                 tile_x: spawn_x,
                                 tile_y: spawn_y,

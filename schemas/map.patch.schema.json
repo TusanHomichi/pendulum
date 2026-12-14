@@ -1108,6 +1108,12 @@
               "items": {
                 "additionalProperties": false,
                 "properties": {
+                  "anchor": {
+                    "enum": [
+                      "center",
+                      "origin"
+                    ]
+                  },
                   "facing": {
                     "maxLength": 4294967295,
                     "type": "string"
@@ -2183,6 +2189,12 @@
               "items": {
                 "additionalProperties": false,
                 "properties": {
+                  "anchor": {
+                    "enum": [
+                      "center",
+                      "origin"
+                    ]
+                  },
                   "facing": {
                     "maxLength": 4294967295,
                     "type": "string"

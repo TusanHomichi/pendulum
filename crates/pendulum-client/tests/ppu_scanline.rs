@@ -305,6 +305,7 @@ fn base_map(
         layers,
         collision: vec![false; size.0 * size.1],
         spawns: vec![MapSpawn {
+            anchor: pendulum_schema::SpawnAnchor::Center,
             id: "start".to_string(),
             tile_x: spawn.0,
             tile_y: spawn.1,

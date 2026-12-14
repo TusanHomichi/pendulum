@@ -143,11 +143,11 @@ pub(super) fn validate_maps(
                         None,
                     ));
                 }
-                if spawn.tile_x >= map.width || spawn.tile_y >= map.height {
+                if !spawn.fits(map.width, map.height) {
                     diags.push(diag_at_json_key(
                         "vfs.invalid_spawn",
                         format!(
-                            "map '{map_id}' spawn '{}' at ({}, {}) is outside map bounds ({}x{})",
+                            "map '{map_id}' spawn '{}' at ({}, {}) extends outside map bounds ({}x{})",
                             spawn.id, spawn.tile_x, spawn.tile_y, map.width, map.height
                         ),
                         &rec.file,

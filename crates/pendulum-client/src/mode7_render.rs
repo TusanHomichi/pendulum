@@ -689,7 +689,9 @@ mod tests {
 
     #[test]
     fn race_hud_and_rival_projection_format_and_project_accurately() {
-        use pendulum_schema::{MapKind, MapSpawn, MinigameDef, MinigameKind, Mode7RaceConfig};
+        use pendulum_schema::{
+            MapKind, MapSpawn, MinigameDef, MinigameKind, Mode7RaceConfig, SpawnAnchor,
+        };
 
         let pack = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../..")
@@ -725,6 +727,7 @@ mod tests {
                 tile_x: 8,
                 tile_y: 28,
                 facing: "up".to_string(),
+                anchor: SpawnAnchor::Center,
             }],
             exits: Vec::new(),
             actors: Vec::new(),

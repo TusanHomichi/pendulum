@@ -323,7 +323,7 @@ mod tests {
     use std::collections::BTreeMap;
     use std::path::Path;
 
-    use pendulum_schema::{LandingZone, MapDef, MapKind, MapSpawn, Mode7Config};
+    use pendulum_schema::{LandingZone, MapDef, MapKind, MapSpawn, Mode7Config, SpawnAnchor};
 
     use crate::script::ScriptProgram;
     use crate::sim::Direction;
@@ -397,6 +397,7 @@ mod tests {
                     tile_x: 3,
                     tile_y: 5,
                     facing: "right".to_string(),
+                    anchor: SpawnAnchor::Center,
                 }],
                 exits: Vec::new(),
                 actors: Vec::new(),

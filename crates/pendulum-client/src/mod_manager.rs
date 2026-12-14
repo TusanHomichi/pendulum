@@ -669,7 +669,7 @@ mod tests {
 
     use kit_pack::manifest::MANIFEST_FILE;
     use kit_settings::SaveOutcome;
-    use pendulum_schema::{MapDef, MapKind, MapSpawn, ModFile, PendulumExt};
+    use pendulum_schema::{MapDef, MapKind, MapSpawn, ModFile, PendulumExt, SpawnAnchor};
 
     use super::*;
 
@@ -735,6 +735,7 @@ mod tests {
                 tile_x: 0,
                 tile_y: 0,
                 facing: "down".to_string(),
+                anchor: SpawnAnchor::Center,
             }],
             exits: Vec::new(),
             actors: Vec::new(),

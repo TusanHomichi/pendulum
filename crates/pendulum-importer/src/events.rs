@@ -655,7 +655,7 @@ fn render_script_source(
 #[cfg(test)]
 mod tests {
     use pendulum_core::{ScriptHandlerKind, ScriptProgram};
-    use pendulum_schema::{MapKind, MapLayer, MapSpawn};
+    use pendulum_schema::{MapKind, MapLayer, MapSpawn, SpawnAnchor};
 
     use super::*;
     use crate::rom::HIROM_4MB_SIZE;
@@ -694,6 +694,7 @@ mod tests {
                 tile_x: 2,
                 tile_y: 2,
                 facing: "down".to_string(),
+                anchor: SpawnAnchor::Center,
             }],
             exits: Vec::new(),
             actors: Vec::new(),
@@ -2282,5 +2283,84 @@ mod tests {
         assert!(actor_by_id(&sim, "obj_02").visible);
         assert_eq!(actor_by_id(&sim, "obj_02").facing, Direction::Right);
         assert!(!actor_by_id(&sim, "obj_03").visible);
+    }
+
+    #[test]
+    fn scripted_warps_keep_centered_entries_even_at_the_world_boundary() {
+        use crate::maps::OVERWORLD_LOC_BASE;
+
+        let mut rom_bytes = vec![0u8; HIROM_4MB_SIZE];
+
+        // loc_000: ev_id=0, bounds (0,0)..(4,4)
+        let loc0 = LOCATION_TABLE_OFFSET;
+        rom_bytes[loc0 + 8..loc0 + 10].copy_from_slice(&0u16.to_le_bytes());
+        rom_bytes[loc0 + 10..loc0 + 14].copy_from_slice(&[0, 0, 4, 4]);
+        // loc_001: ev_id=1 (unpopulated target)
+        let loc1 = LOCATION_TABLE_OFFSET + LOCATION_STRIDE;
+        rom_bytes[loc1 + 8..loc1 + 10].copy_from_slice(&1u16.to_le_bytes());
+
+        // Event with 2 objects: obj_00 init runs two warps (indoor loc_001 + overworld ow_00).
+        let n_objs = 2u8;
+        let code_base = 1 + usize::from(n_objs) * OBJ_SLOT_TABLE_BYTES;
+        let mut ev = vec![0u8; code_base];
+        ev[0] = n_objs;
+        let set_slot = |ev_buf: &mut [u8], obj: usize, slot: usize, abs_idx: usize| {
+            let rel = (abs_idx - 1) as u16;
+            let off = 1 + obj * OBJ_SLOT_TABLE_BYTES + slot * 2;
+            ev_buf[off..off + 2].copy_from_slice(&rel.to_le_bytes());
+        };
+        let o0_init = ev.len();
+        ev.push(0x00);
+        let o1_init = ev.len();
+        ev.extend_from_slice(&[0x82, 0x01, 0x8B, 2, 2, 0x00]);
+        let o1_act = ev.len();
+        let ow_dst = (OVERWORLD_LOC_BASE as u16).to_le_bytes();
+        // 0xE0 to loc_001 (2, 3) and 0xE0 to ow_00 (0, 0)
+        ev.extend_from_slice(&[
+            0xE0, 0x01, 0x00, 2, 3, // indoor warp -> (4, 6), Center
+            0xE0, ow_dst[0], ow_dst[1], 0, 0, // A vertex here would straddle the edge.
+            0x00,
+        ]);
+        set_slot(&mut ev, 0, 0, o0_init);
+        set_slot(&mut ev, 1, 0, o1_init);
+        set_slot(&mut ev, 1, 1, o1_act);
+
+        let ev_lz = wrap_lzss_literals(&ev);
+        rom_bytes[0x3E_0000..0x3E_0000 + ev_lz.len()].copy_from_slice(&ev_lz);
+        rom_bytes[EVENT_PTR_TABLE_OFFSET..EVENT_PTR_TABLE_OFFSET + 3]
+            .copy_from_slice(&[0x00, 0x00, 0xFE]);
+
+        let rom = RomImage::from_bytes(rom_bytes).expect("synthetic rom");
+        let mut ow_map = make_empty_map("ow_00", 32, 32);
+        ow_map.kind = MapKind::Overworld;
+        ow_map.collision.fill(true); // all cells start solid
+        let mut maps = vec![
+            make_empty_map("loc_000", 10, 10),
+            make_empty_map("loc_001", 10, 10),
+            ow_map,
+        ];
+        let dialogues = BTreeMap::new();
+        extract_location_events_with_context(
+            &rom,
+            &mut maps,
+            &dialogues,
+            &EventContextTables::default(),
+        )
+        .expect("extract events");
+
+        let indoor_spawn = maps[1]
+            .spawns
+            .iter()
+            .find(|s| s.id == "ev_4_6_up")
+            .expect("indoor event spawn");
+        assert_eq!(indoor_spawn.anchor, SpawnAnchor::Center);
+
+        let ow_spawn = maps[2]
+            .spawns
+            .iter()
+            .find(|s| s.id == "ev_0_0_up")
+            .expect("overworld event spawn");
+        assert_eq!(ow_spawn.anchor, SpawnAnchor::Center);
+        assert!(ow_spawn.fits(maps[2].width, maps[2].height));
     }
 }

@@ -951,7 +951,7 @@ pub fn validate_save_for_db(save: &SaveData, db: &GameDatabase) -> Result<(), Si
 mod tests {
     use pendulum_schema::{
         AoeGeometry, CharacterDef, CharacterStats, DialogueEntry, Element, ItemKind, MapDef,
-        MapKind, MapSpawn, MultipartRole, ShopDef, TechDef, TechKind,
+        MapKind, MapSpawn, MultipartRole, ShopDef, SpawnAnchor, TechDef, TechKind,
     };
 
     use crate::battle::{BattleMode, BattleState};
@@ -1171,6 +1171,7 @@ mod tests {
                     tile_x: 3,
                     tile_y: 3,
                     facing: "down".to_string(),
+                    anchor: SpawnAnchor::Center,
                 }],
                 exits: Vec::new(),
                 actors: Vec::new(),

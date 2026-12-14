@@ -659,7 +659,7 @@ mod tests {
         use kit_pack::manifest::{MANIFEST_FILE, PackKind};
         use pendulum_core::{ContentStack, WorldSim};
         use pendulum_schema::{
-            EraDef, MapDef, MapKind, MapSpawn, ModFile, PendulumExt, WindHazardConfig,
+            EraDef, MapDef, MapKind, MapSpawn, ModFile, PendulumExt, SpawnAnchor, WindHazardConfig,
         };
 
         let nanos = std::time::SystemTime::now()
@@ -724,6 +724,7 @@ mod tests {
                 tile_x: 0,
                 tile_y: 0,
                 facing: "down".to_string(),
+                anchor: SpawnAnchor::Center,
             }],
             exits: Vec::new(),
             actors: Vec::new(),

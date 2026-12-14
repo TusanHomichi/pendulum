@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use pendulum_schema::{CharacterStats, ItemKind};
+use pendulum_schema::{CharacterStats, ItemKind, MapDef, MapSpawn, SpawnAnchor};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -417,6 +417,8 @@ pub struct SaveData {
 pub enum SimError {
     #[error("map '{0}' does not exist in loaded database")]
     UnknownMap(String),
+    #[error("map '{map}' spawn '{spawn}' places the player outside map bounds")]
+    InvalidSpawn { map: String, spawn: String },
     #[error("era '{0}' does not exist in loaded database")]
     UnknownEra(String),
     #[error("save has not cleared the campaign yet; New Game+ requires a cleared save")]
@@ -448,8 +450,45 @@ pub enum SimError {
     },
 }
 
+pub(crate) const fn tile_origin_subpx(tile: i32, tile_px: i32) -> i32 {
+    tile * tile_px * SUBPIXELS_PER_PIXEL
+}
+
 pub(crate) const fn tile_center_subpx(tile: i32, tile_px: i32) -> i32 {
     (tile * tile_px + tile_px / 2) * SUBPIXELS_PER_PIXEL
+}
+
+pub(crate) fn spawn_pos_subpx(spawn: &MapSpawn, tile_px: i32) -> (i32, i32) {
+    let tx = i32::from(spawn.tile_x);
+    let ty = i32::from(spawn.tile_y);
+    match spawn.anchor {
+        SpawnAnchor::Center => (
+            tile_center_subpx(tx, tile_px),
+            tile_center_subpx(ty, tile_px),
+        ),
+        SpawnAnchor::Origin => (
+            tile_origin_subpx(tx, tile_px),
+            tile_origin_subpx(ty, tile_px),
+        ),
+    }
+}
+
+pub(crate) fn resolve_map_spawn(map: &MapDef, spawn_id: Option<&str>) -> (i32, i32, Direction) {
+    let tile_px = i32::from(map.tile_size);
+    let spawn = spawn_id
+        .and_then(|sid| map.spawns.iter().find(|s| s.id == sid))
+        .or_else(|| map.spawns.first());
+    match spawn {
+        Some(sp) => {
+            let (x, y) = spawn_pos_subpx(sp, tile_px);
+            (x, y, Direction::from_name(&sp.facing))
+        }
+        None => (
+            tile_center_subpx(1, tile_px),
+            tile_center_subpx(1, tile_px),
+            Direction::Down,
+        ),
+    }
 }
 
 pub(crate) fn subpx_to_px(x_subpx: i32, y_subpx: i32) -> (f32, f32) {

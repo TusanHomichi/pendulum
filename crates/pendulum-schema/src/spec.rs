@@ -538,4 +538,24 @@ mod tests {
         };
         assert_eq!(layer.fields["tiles"].ty, Ty::Any);
     }
+
+    #[test]
+    fn map_spawn_anchor_is_optional_enum_in_pack_spec() {
+        let spec = pack_spec();
+        let Ty::Struct(map) = &spec.docs["maps"].root else {
+            panic!("a map is a struct");
+        };
+        let Ty::List { item, .. } = &map.fields["spawns"].ty else {
+            panic!("spawns is a list");
+        };
+        let Ty::Struct(spawn) = &**item else {
+            panic!("a spawn is a struct");
+        };
+        let anchor = &spawn.fields["anchor"];
+        assert!(!anchor.required, "anchor must stay optional for old packs");
+        assert_eq!(
+            anchor.ty,
+            Ty::Enum(vec!["center".to_owned(), "origin".to_owned()])
+        );
+    }
 }

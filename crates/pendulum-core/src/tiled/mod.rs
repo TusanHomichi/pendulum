@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
-use pendulum_schema::{BlendMode, MapDef, MapKind};
+use pendulum_schema::{BlendMode, MapDef, MapKind, SpawnAnchor};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -486,6 +486,25 @@ pub(super) fn parse_map_kind(value: &str, context: &str) -> Result<MapKind, Tile
     }
 }
 
+pub(super) fn spawn_anchor_name(anchor: SpawnAnchor) -> &'static str {
+    match anchor {
+        SpawnAnchor::Center => "center",
+        SpawnAnchor::Origin => "origin",
+    }
+}
+
+pub(super) fn parse_spawn_anchor(value: &str, context: &str) -> Result<SpawnAnchor, TiledError> {
+    match value {
+        "center" => Ok(SpawnAnchor::Center),
+        "origin" => Ok(SpawnAnchor::Origin),
+        other => Err(TiledError::InvalidProperty {
+            context: context.to_string(),
+            property: "anchor".to_string(),
+            reason: format!("unknown spawn anchor '{other}' (expected 'center' or 'origin')"),
+        }),
+    }
+}
+
 fn read_json_file<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, TiledError> {
     let text = fs::read_to_string(path).map_err(|source| TiledError::Io {
         path: path.to_path_buf(),
@@ -900,6 +919,7 @@ mod tests {
                 tile_x: 1,
                 tile_y: 1,
                 facing: "up".to_string(),
+                anchor: SpawnAnchor::Center,
             }],
             exits: vec![MapExit {
                 id: "south_gate".to_string(),
@@ -3821,5 +3841,103 @@ mod tests {
         bad.tilesets[0].tiles[0].animation[0].duration = 0;
         let err = tiled_to_map_def(&bad).expect_err("0ms tile animation frame must fail");
         assert!(matches!(err, TiledError::InvalidProperty { .. }), "{err:?}");
+    }
+
+    #[test]
+    fn round_trips_spawn_anchor_and_rejects_invalid_anchor_property() {
+        let map = MapDef {
+            id: "spawn_anchor_map".to_string(),
+            name: "Spawn Anchor Map".to_string(),
+            width: 4,
+            height: 4,
+            tile_size: 8,
+            kind: MapKind::Overworld,
+            era: None,
+            mode7: None,
+            wind_hazard: None,
+            hdma: None,
+            tileset: None,
+            palette: None,
+            music: None,
+            script: None,
+            tile_animations: Vec::new(),
+            layers: vec![MapLayer {
+                name: "bg1".to_string(),
+                z_order: 0,
+                tileset: None,
+                blend: BlendMode::Normal,
+                opacity: 1.0,
+                parallax_x: 1.0,
+                parallax_y: 1.0,
+                tiles: vec![
+                    TileCell {
+                        tile: 1,
+                        ..TileCell::default()
+                    };
+                    16
+                ],
+            }],
+            collision: vec![false; 16],
+            spawns: vec![
+                MapSpawn {
+                    id: "center_spawn".to_string(),
+                    tile_x: 1,
+                    tile_y: 1,
+                    facing: "up".to_string(),
+                    anchor: SpawnAnchor::Center,
+                },
+                MapSpawn {
+                    id: "ow_vertex".to_string(),
+                    tile_x: 2,
+                    tile_y: 2,
+                    facing: "down".to_string(),
+                    anchor: SpawnAnchor::Origin,
+                },
+            ],
+            exits: Vec::new(),
+            actors: Vec::new(),
+        };
+
+        let tiled = map_def_to_tiled(&map).expect("export map with origin spawn");
+        let spawns_layer = tiled
+            .layers
+            .iter()
+            .find(|l| l.name == "spawns")
+            .expect("spawns layer");
+        assert!(
+            spawns_layer.objects[0]
+                .properties
+                .iter()
+                .all(|p| p.name != "anchor"),
+            "default center spawn should omit anchor property"
+        );
+        assert!(
+            spawns_layer.objects[1]
+                .properties
+                .iter()
+                .any(|p| p.name == "anchor" && p.value.as_str() == Some("origin")),
+            "origin spawn must export anchor='origin'"
+        );
+
+        let reimported = tiled_to_map_def(&tiled).expect("reimport map with origin spawn");
+        assert_eq!(reimported.spawns[0].anchor, SpawnAnchor::Center);
+        assert_eq!(reimported.spawns[1].anchor, SpawnAnchor::Origin);
+
+        let mut bad = tiled;
+        bad.layers
+            .iter_mut()
+            .find(|l| l.name == "spawns")
+            .expect("spawns layer")
+            .objects[1]
+            .properties
+            .iter_mut()
+            .find(|p| p.name == "anchor")
+            .expect("anchor prop")
+            .value = serde_json::json!("corner");
+        let err = tiled_to_map_def(&bad).expect_err("invalid anchor must fail");
+        assert!(
+            matches!(err, TiledError::InvalidProperty { ref property, .. } if property == "anchor"),
+            "{err:?}"
+        );
     }
 }

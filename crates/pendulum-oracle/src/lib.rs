@@ -536,6 +536,7 @@ mod tests {
                     tile_x: 128,
                     tile_y: 2,
                     facing: "down".to_string(),
+                    anchor: pendulum_schema::SpawnAnchor::Center,
                 }],
                 exits: Vec::new(),
                 actors: Vec::new(),
