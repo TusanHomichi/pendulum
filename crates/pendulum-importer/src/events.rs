@@ -659,7 +659,7 @@ mod tests {
 
     use super::*;
     use crate::rom::HIROM_4MB_SIZE;
-    use crate::tilesets::tests::wrap_lzss_literals;
+    use crate::test_lzss::wrap_lzss_literals;
 
     fn make_empty_map(id: &str, width: u16, height: u16) -> MapDef {
         MapDef {

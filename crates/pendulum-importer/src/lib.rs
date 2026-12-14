@@ -19,6 +19,10 @@ pub mod tables;
 pub mod text;
 pub mod tilesets;
 
+#[cfg(test)]
+#[path = "../tests/support/lzss.rs"]
+mod test_lzss;
+
 pub use audio::{
     ExtractedAudio, ExtractedSfxData, ExtractedSpcTrack, SPC_FILE_SIZE, SfxBankRecord,
     SfxBanksManifest, SfxSampleEntry, extract_audio,

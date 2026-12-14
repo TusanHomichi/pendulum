@@ -485,7 +485,7 @@ mod tests {
         SPRITE_ANIM_FRAMES_PTRS_OFFSET, SPRITE_ASM_PTRS_OFFSET, SPRITE_GFX_PTRS_OFFSET,
     };
     use crate::tables::TECH_TP_OFFSET;
-    use crate::tilesets::tests::wrap_lzss_literals;
+    use crate::test_lzss::wrap_lzss_literals;
     use crate::tilesets::{
         FONT_8X8_OFFSET, L12_TILESET_COUNT, L12_TILESET_TABLE_OFFSET, TILE_ASSEMBLY_PTRS_OFFSET,
         TILESET_GFX_PTRS_OFFSET,

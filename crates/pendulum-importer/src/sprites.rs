@@ -582,7 +582,7 @@ fn parse_single_dir_clips(
 mod tests {
     use super::*;
     use crate::rom::HIROM_4MB_SIZE;
-    use crate::tilesets::tests::wrap_lzss_literals;
+    use crate::test_lzss::wrap_lzss_literals;
 
     /// Encodes a single 8x8 4bpp tile whose pixel `(x, y)` has color `px_fn(x, y) & 0x0F`.
     fn encode_tile_4bpp(px_fn: impl Fn(usize, usize) -> u8) -> [u8; 32] {

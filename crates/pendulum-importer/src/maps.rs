@@ -670,7 +670,7 @@ fn attach_location_exits(
 mod tests {
     use super::*;
     use crate::rom::HIROM_4MB_SIZE;
-    use crate::tilesets::tests::wrap_lzss_literals;
+    use crate::test_lzss::wrap_lzss_literals;
 
     #[test]
     fn terrain_uses_the_selected_elevation_independent_of_the_high_bit() {

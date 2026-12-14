@@ -318,7 +318,7 @@ fn jump_target(ev: &[u8], pos: usize, ln: usize, start: usize, end: usize) -> Op
 mod tests {
     use super::*;
     use crate::rom::HIROM_4MB_SIZE;
-    use crate::tilesets::tests::wrap_lzss_literals;
+    use crate::test_lzss::wrap_lzss_literals;
 
     #[test]
     fn audits_synthetic_event_coverage_and_jump_alignment() {
