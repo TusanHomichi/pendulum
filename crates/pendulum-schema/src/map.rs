@@ -411,6 +411,75 @@ const fn default_tile_anim_ticks() -> u16 {
     12
 }
 
+/// Bitmask targeting the `"bg1"` layer in `copy_tiles`.
+pub const TILE_COPY_MASK_BG1: u8 = 0x01;
+/// Bitmask targeting the `"bg2"` layer in `copy_tiles`.
+pub const TILE_COPY_MASK_BG2: u8 = 0x02;
+/// Bitmask targeting the `"bg3"` layer in `copy_tiles`.
+pub const TILE_COPY_MASK_BG3: u8 = 0x04;
+/// Bitmask targeting the map collision plane in `copy_tiles`.
+pub const TILE_COPY_MASK_COLLISION: u8 = 0x08;
+/// Union of all valid `copy_tiles` plane bits (`1..=15`).
+pub const TILE_COPY_MASK_ALL: u8 =
+    TILE_COPY_MASK_BG1 | TILE_COPY_MASK_BG2 | TILE_COPY_MASK_BG3 | TILE_COPY_MASK_COLLISION;
+/// Maximum backing-canvas tile count (`512 * 512`) allowed for runtime `copy_tiles`.
+pub const MAX_TILE_COPY_CANVAS_TILES: usize = 262_144;
+/// Maximum number of sparse off-screen patches allowed in one [`TileCopyConfig`].
+pub const MAX_TILE_COPY_PATCHES: usize = 1024;
+
+/// Tile payload for one named map layer inside a [`TileCopyPatch`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TileCopyLayerPatch {
+    /// Target copyable layer name (`"bg1"`, `"bg2"`, or `"bg3"`).
+    pub name: String,
+    /// Row-major `(patch.width * cell_tiles) * (patch.height * cell_tiles)` cells
+    /// (opaque bulk grid to the pack engine).
+    #[schemars(extend("x-pendulum-opaque" = true))]
+    pub tiles: Vec<TileCell>,
+}
+
+/// One rectangular backing-canvas region pre-populated with off-screen tile/collision data.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TileCopyPatch {
+    /// Top-left X coordinate in backing-canvas copy-cell units.
+    pub x: u16,
+    /// Top-left Y coordinate in backing-canvas copy-cell units.
+    pub y: u16,
+    /// Patch width in copy-cell units (must be >= 1).
+    pub width: u16,
+    /// Patch height in copy-cell units (must be >= 1).
+    pub height: u16,
+    /// Per-layer tile payloads for this region.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub layers: Vec<TileCopyLayerPatch>,
+    /// Optional row-major `(width * cell_tiles) * (height * cell_tiles)` solidity flags
+    /// (empty means this patch does not supply collision data).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(extend("x-pendulum-opaque" = true))]
+    pub collision: Vec<bool>,
+}
+
+/// Backing-canvas geometry and sparse off-screen patches for runtime `copy_tiles`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TileCopyConfig {
+    /// Map tiles per logical copy cell along each axis (must be >= 1; default `1`).
+    #[serde(default = "default_one")]
+    pub cell_tiles: u16,
+    /// Backing-canvas width in copy-cell units (must be >= 1).
+    pub canvas_width: u16,
+    /// Backing-canvas height in copy-cell units (must be >= 1).
+    pub canvas_height: u16,
+    /// X offset of the visible cropped map inside the backing canvas (in copy-cell units).
+    #[serde(default)]
+    pub crop_origin_x: u16,
+    /// Y offset of the visible cropped map inside the backing canvas (in copy-cell units).
+    #[serde(default)]
+    pub crop_origin_y: u16,
+    /// Sparse backing-canvas patches stamped before the live visible map.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub patches: Vec<TileCopyPatch>,
+}
+
 /// Complete map definition (`maps/<map_id>.json`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct MapDef {
@@ -440,6 +509,8 @@ pub struct MapDef {
     pub script: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tile_animations: Vec<TileAnimationDef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tile_copy: Option<TileCopyConfig>,
     pub layers: Vec<MapLayer>,
     /// Row-major `width * height` solidity flags (`true` blocks movement; one
     /// value to the pack engine, so a patch replaces the whole grid).

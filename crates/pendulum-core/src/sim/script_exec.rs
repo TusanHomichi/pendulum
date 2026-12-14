@@ -1,7 +1,7 @@
 use pendulum_schema::DialogueEntry;
 
 use crate::battle::BattleState;
-use crate::script::{FieldEnemy, ScriptCondition, ScriptOp};
+use crate::script::{FieldEnemy, ScriptCondition, ScriptHandlerKind, ScriptOp};
 use crate::viewport::{SNES_LOGICAL_HEIGHT, SNES_LOGICAL_WIDTH};
 
 use super::rpg::{add_inventory, decrement_inventory};
@@ -10,6 +10,19 @@ use super::types::{
     InputFrame, MoveTarget, step_point_toward, tile_center_subpx,
 };
 use super::{MAX_PARTY_SIZE, WorldSim};
+
+/// Result of draining `WorldSim::pending_ops` synchronously.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ScriptDrainOutcome {
+    /// Every queued instruction finished without yielding or transferring control.
+    Completed,
+    /// Execution paused on a blocking action (dialogue, wait, move, battle, etc.)
+    /// and will resume remaining `pending_ops` on later ticks.
+    Yielded,
+    /// Execution transferred to another map or aborted the queue (`warp`, `travel_era`,
+    /// or failed battle start); any previously queued ops are discarded.
+    Interrupted,
+}
 
 impl WorldSim {
     pub(super) fn step_active_move(&mut self, mv: ActiveMove) -> bool {
@@ -333,9 +346,67 @@ impl WorldSim {
         (enemies, mask)
     }
 
+    /// Drains an entry map's optional `new_game` and `init` handlers in order.
+    ///
+    /// Runs `new_game` outside `in_init_drain` so `copy_tiles` edits from
+    /// `new_game` are tagged as non-`init` (preserved across disk saves and hot
+    /// reload), then drains `init` under `in_init_drain = true` unless
+    /// `new_game` yielded (queueing `init` behind it) or transferred/aborted.
+    /// Returns `true` when a `new_game` handler was present.
+    pub(super) fn drain_map_entry_handlers(
+        &mut self,
+        script_id: Option<&str>,
+        map_id: &str,
+        new_game: bool,
+    ) -> bool {
+        let (new_game_ops, init_ops) = script_id
+            .and_then(|id| self.db.scripts.get(id))
+            .map(|program| {
+                (
+                    new_game
+                        .then(|| program.handler(&ScriptHandlerKind::NewGame, map_id))
+                        .flatten()
+                        .map(ToOwned::to_owned),
+                    program
+                        .handler(&ScriptHandlerKind::Init, map_id)
+                        .map(ToOwned::to_owned),
+                )
+            })
+            .unwrap_or((None, None));
+        let seed_story = new_game_ops.is_some();
+        let mut run_init_now = true;
+        if let Some(ops) = new_game_ops {
+            self.pending_ops.extend(ops);
+            match self.drain_script_queue_outcome() {
+                ScriptDrainOutcome::Completed => {}
+                ScriptDrainOutcome::Yielded => {
+                    if let Some(ops) = init_ops.as_ref() {
+                        self.pending_ops.extend(ops.iter().cloned());
+                    }
+                    run_init_now = false;
+                }
+                ScriptDrainOutcome::Interrupted => run_init_now = false,
+            }
+        }
+        if run_init_now && let Some(ops) = init_ops {
+            self.pending_ops.extend(ops);
+            self.in_init_drain = true;
+            self.drain_script_queue();
+            self.in_init_drain = false;
+        }
+        seed_story
+    }
+
     /// Returns true if an instruction yielded or transferred control, including
     /// a warp to another spawn on this same map. Otherwise the queue ran dry.
     pub(super) fn drain_script_queue(&mut self) -> bool {
+        !matches!(
+            self.drain_script_queue_outcome(),
+            ScriptDrainOutcome::Completed
+        )
+    }
+
+    fn drain_script_queue_outcome(&mut self) -> ScriptDrainOutcome {
         while let Some(op) = self.pending_ops.pop_front() {
             match op {
                 ScriptOp::Say { dialogue_id } => {
@@ -345,7 +416,7 @@ impl WorldSim {
                         speaker,
                         lines,
                     });
-                    return true;
+                    return ScriptDrainOutcome::Yielded;
                 }
                 ScriptOp::Choice {
                     dialogue_id,
@@ -366,7 +437,7 @@ impl WorldSim {
                         selected: 0,
                     });
                     self.active_choice_branches = branches;
-                    return true;
+                    return ScriptDrainOutcome::Yielded;
                 }
                 ScriptOp::SetFlag { flag, value } => {
                     self.set_flag_value(&flag, value);
@@ -408,7 +479,7 @@ impl WorldSim {
                 }
                 ScriptOp::Warp { map_id, spawn_id } => {
                     let _ = self.enter_map(&map_id, Some(&spawn_id));
-                    return true;
+                    return ScriptDrainOutcome::Interrupted;
                 }
                 ScriptOp::PlayMusic { track_id } => {
                     self.active_music = Some(track_id);
@@ -422,7 +493,7 @@ impl WorldSim {
                 ScriptOp::Wait { ticks } => {
                     self.wait_ticks = ticks;
                     if ticks > 0 {
-                        return true;
+                        return ScriptDrainOutcome::Yielded;
                     }
                 }
                 ScriptOp::MoveActor {
@@ -441,7 +512,7 @@ impl WorldSim {
                         target_y_subpx: tile_center_subpx(i32::from(tile_y), tile_px),
                         speed_subpx: i32::from(speed_subpx.max(1)),
                     });
-                    return true;
+                    return ScriptDrainOutcome::Yielded;
                 }
                 ScriptOp::MovePlayer {
                     tile_x,
@@ -455,7 +526,7 @@ impl WorldSim {
                         target_y_subpx: tile_center_subpx(i32::from(tile_y), tile_px),
                         speed_subpx: i32::from(speed_subpx.max(1)),
                     });
-                    return true;
+                    return ScriptDrainOutcome::Yielded;
                 }
                 ScriptOp::FaceActor { actor_id, facing } => {
                     if let Some(actor) = self.actors.iter_mut().find(|a| a.id == actor_id) {
@@ -468,6 +539,13 @@ impl WorldSim {
                 ScriptOp::SetActorVisible { actor_id, visible } => {
                     if let Some(actor) = self.actors.iter_mut().find(|a| a.id == actor_id) {
                         actor.visible = visible;
+                    }
+                }
+                ScriptOp::CopyTiles(copy) => {
+                    if !self.apply_tile_copy(copy) {
+                        // The remaining handler can rely on the edited collision and tiles.
+                        self.pending_ops.clear();
+                        return ScriptDrainOutcome::Interrupted;
                     }
                 }
                 ScriptOp::CameraPan {
@@ -519,7 +597,7 @@ impl WorldSim {
                             total_ticks: ticks,
                             clear_on_finish: false,
                         });
-                        return true;
+                        return ScriptDrainOutcome::Yielded;
                     }
                 }
                 ScriptOp::CameraReset { ticks } => {
@@ -544,7 +622,7 @@ impl WorldSim {
                             total_ticks: ticks,
                             clear_on_finish: true,
                         });
-                        return true;
+                        return ScriptDrainOutcome::Yielded;
                     }
                 }
                 ScriptOp::FadeScreen {
@@ -564,7 +642,7 @@ impl WorldSim {
                             elapsed_ticks: 0,
                             total_ticks: ticks,
                         });
-                        return true;
+                        return ScriptDrainOutcome::Yielded;
                     }
                 }
                 ScriptOp::ScreenShake {
@@ -580,7 +658,7 @@ impl WorldSim {
                     } else {
                         self.screen_effect.portal_ticks_remaining = ticks;
                         self.screen_effect.portal_total_ticks = ticks;
-                        return true;
+                        return ScriptDrainOutcome::Yielded;
                     }
                 }
                 ScriptOp::AddParty { character_id } => {
@@ -662,7 +740,7 @@ impl WorldSim {
                             target_spawn.as_deref(),
                             Some(era_id),
                         );
-                        return true;
+                        return ScriptDrainOutcome::Interrupted;
                     }
                 }
                 ScriptOp::StartFieldBattle {
@@ -714,30 +792,30 @@ impl WorldSim {
                             self.pre_battle_music = self.active_music.clone();
                             self.active_music = Some("battle_theme".to_string());
                             self.active_battle = Some(battle);
-                            return true;
+                            return ScriptDrainOutcome::Yielded;
                         }
                         Err(_) => {
                             self.queued_sfx.push("sfx.buzzer".to_string());
                             self.pending_ops.clear();
-                            return true;
+                            return ScriptDrainOutcome::Interrupted;
                         }
                     }
                 }
                 ScriptOp::StartMinigame { minigame_id } => {
                     if self.start_minigame(&minigame_id) {
-                        return true;
+                        return ScriptDrainOutcome::Yielded;
                     }
                     self.queued_sfx.push("sfx.buzzer".to_string());
                 }
                 ScriptOp::OpenShop { shop_id } => {
                     if self.open_shop(&shop_id).is_ok() {
-                        return true;
+                        return ScriptDrainOutcome::Yielded;
                     }
                     self.queued_sfx.push("sfx.buzzer".to_string());
                 }
                 ScriptOp::TriggerEnding { ending_id } => {
                     if self.start_ending(ending_id.as_deref()) {
-                        return true;
+                        return ScriptDrainOutcome::Yielded;
                     }
                     self.queued_sfx.push("sfx.buzzer".to_string());
                 }
@@ -758,6 +836,6 @@ impl WorldSim {
                 }
             }
         }
-        false
+        ScriptDrainOutcome::Completed
     }
 }

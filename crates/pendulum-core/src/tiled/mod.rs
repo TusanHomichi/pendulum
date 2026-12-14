@@ -12,6 +12,7 @@ use pendulum_schema::{BlendMode, MapDef, MapKind, SpawnAnchor};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::sim::validate_map_tile_copy;
 use crate::vfs::ContentError;
 use crate::vfs_validate::{
     validate_map_hdma, validate_map_mode7, validate_map_tile_animations, validate_map_wind_hazard,
@@ -532,6 +533,7 @@ pub fn import_tmj_file_to_map(
     validate_map_wind_hazard(&map)?;
     validate_map_hdma(&map)?;
     validate_map_tile_animations(&map)?;
+    validate_map_tile_copy(&map)?;
     write_json_pretty(output, &map)?;
     Ok(map)
 }
@@ -799,6 +801,7 @@ mod tests {
             music: Some("square_theme".to_string()),
             script: Some("full_feature_script".to_string()),
             tile_animations: Vec::new(),
+            tile_copy: None,
             layers: vec![
                 MapLayer {
                     name: "bg2".to_string(),
@@ -1030,6 +1033,7 @@ mod tests {
             music: None,
             script: None,
             tile_animations: Vec::new(),
+            tile_copy: None,
             layers: vec![MapLayer {
                 name: "bg2".to_string(),
                 z_order: 0,
@@ -1639,6 +1643,7 @@ mod tests {
             music: None,
             script: None,
             tile_animations: Vec::new(),
+            tile_copy: None,
             layers: vec![
                 MapLayer {
                     name: "bg2".to_string(),
@@ -1957,6 +1962,7 @@ mod tests {
             music: None,
             script: None,
             tile_animations: Vec::new(),
+            tile_copy: None,
             layers: vec![MapLayer {
                 name: "bg2".to_string(),
                 z_order: 0,
@@ -2007,6 +2013,7 @@ mod tests {
             music: None,
             script: None,
             tile_animations: Vec::new(),
+            tile_copy: None,
             layers: vec![
                 MapLayer {
                     name: "bg1".to_string(),
@@ -2204,6 +2211,7 @@ mod tests {
             music: None,
             script: None,
             tile_animations: Vec::new(),
+            tile_copy: None,
             layers: vec![
                 make_layer("top", 20),
                 make_layer("bottom", -5),
@@ -2919,6 +2927,7 @@ mod tests {
             music: None,
             script: None,
             tile_animations: Vec::new(),
+            tile_copy: None,
             layers: vec![
                 MapLayer {
                     name: "collision".to_string(),
@@ -3018,6 +3027,7 @@ mod tests {
             music: None,
             script: None,
             tile_animations: Vec::new(),
+            tile_copy: None,
             layers: vec![
                 MapLayer {
                     name: "bg2".to_string(),
@@ -3627,6 +3637,7 @@ mod tests {
             music: None,
             script: None,
             tile_animations: Vec::new(),
+            tile_copy: None,
             layers: vec![top_layer.clone(), bottom_layer.clone(), mid_layer.clone()],
             collision: vec![false; 4],
             spawns: Vec::new(),
@@ -3715,6 +3726,7 @@ mod tests {
                     ],
                 },
             ],
+            tile_copy: None,
             layers: vec![
                 MapLayer {
                     name: "ground".to_string(),
@@ -3789,6 +3801,7 @@ mod tests {
             music: None,
             script: None,
             tile_animations: Vec::new(),
+            tile_copy: None,
             layers: vec![MapLayer {
                 name: "bg1".to_string(),
                 z_order: 0,
@@ -3984,4 +3997,6 @@ mod tests {
             Err(TiledError::InvalidProperty { ref reason, .. }) if reason == "expected boolean value"
         ));
     }
+
+    mod tile_copy;
 }

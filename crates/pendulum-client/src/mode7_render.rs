@@ -76,6 +76,7 @@ struct Mode7FlightHudText;
 struct Mode7RenderState {
     rendered_pack_generation: u64,
     rendered_map_id: String,
+    rendered_map_tile_revision: u64,
     last_palette_sig: u64,
     last_tile_anim_sig: u64,
     ground_image: Option<Handle<Image>>,
@@ -344,8 +345,10 @@ fn sync_mode7_ground_texture(
     let pal_sig = palette_cycle_signature(palette, tick);
     let anim_sig = tile_animation_signature(map, tick);
 
+    let map_tile_revision = sim_res.sim.map_tile_revision();
     let needs_refresh = state.rendered_pack_generation != sim_res.pack_generation
         || state.rendered_map_id != map.id
+        || state.rendered_map_tile_revision != map_tile_revision
         || state.last_palette_sig != pal_sig
         || state.last_tile_anim_sig != anim_sig;
     if !needs_refresh {
@@ -377,6 +380,7 @@ fn sync_mode7_ground_texture(
     }
     state.rendered_pack_generation = sim_res.pack_generation;
     state.rendered_map_id = map.id.clone();
+    state.rendered_map_tile_revision = map_tile_revision;
     state.last_palette_sig = pal_sig;
     state.last_tile_anim_sig = anim_sig;
 }
@@ -720,6 +724,7 @@ mod tests {
             music: None,
             script: None,
             tile_animations: Vec::new(),
+            tile_copy: None,
             layers: Vec::new(),
             collision: vec![false; 16 * 32],
             spawns: vec![MapSpawn {

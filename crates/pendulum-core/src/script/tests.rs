@@ -845,3 +845,40 @@ fn parses_var_conditions_and_mutations_and_rejects_bad_operator() {
             .any(|d| d.message.contains("unsupported comparison operator"))
     );
 }
+
+#[test]
+fn parses_and_rejects_copy_tiles_syntax() {
+    let valid = r#"
+        handler init("room") {
+            copy_tiles(19, 2, 9, 11, 19, 18, 15)
+        }
+    "#;
+    let prog = ScriptProgram::parse(valid).expect("parse valid copy_tiles");
+    assert_eq!(
+        prog.handler(&ScriptHandlerKind::Init, "room"),
+        Some(
+            &[ScriptOp::CopyTiles(super::AppliedTileCopy {
+                src_x: 19,
+                src_y: 2,
+                width: 9,
+                height: 11,
+                dst_x: 19,
+                dst_y: 18,
+                mask: 15,
+            })][..]
+        )
+    );
+
+    for bad in [
+        "handler init(\"room\") {\n  copy_tiles(0, 0, 0, 1, 0, 0, 1)\n}\n",
+        "handler init(\"room\") {\n  copy_tiles(0, 0, 1, 0, 0, 0, 1)\n}\n",
+        "handler init(\"room\") {\n  copy_tiles(0, 0, 1, 1, 0, 0, 0)\n}\n",
+        "handler init(\"room\") {\n  copy_tiles(0, 0, 1, 1, 0, 0, 16)\n}\n",
+        "handler init(\"room\") {\n  copy_tiles(0, 0, 1, 1, 0, 0)\n}\n",
+    ] {
+        assert!(
+            ScriptProgram::parse(bad).is_err(),
+            "expected syntax error for:\n{bad}"
+        );
+    }
+}

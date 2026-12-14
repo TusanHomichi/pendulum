@@ -4,16 +4,18 @@ use std::collections::BTreeMap;
 use kit_tiled::{TileLayerDataError, TileLayerRef};
 use pendulum_schema::{
     BlendMode, HdmaEffectConfig, MapDef, MapKind, MapLayer, Mode7Config, TileAnimationDef,
-    TileAnimationFrame, TileCell, WindHazardConfig,
+    TileAnimationFrame, TileCell, TileCopyConfig, WindHazardConfig,
 };
 
+use crate::sim::validate_map_tile_copy;
 use crate::vfs_validate::{
     validate_map_hdma, validate_map_mode7, validate_map_tile_animations, validate_map_wind_hazard,
 };
 
 use super::objects::{ObjectGrid, ParsedObjects, import_objectgroup};
 use super::props::{
-    get_bool_prop, get_i16_prop, get_non_empty_string_prop, get_string_prop, get_u32_prop,
+    get_bool_prop, get_i16_prop, get_json_prop, get_non_empty_string_prop, get_string_prop,
+    get_u32_prop,
 };
 use super::{
     TILED_FLIP_ALL, TILED_FLIP_D, TILED_FLIP_H, TILED_FLIP_V, TiledError, TiledLayer, TiledMap,
@@ -664,16 +666,10 @@ pub fn tiled_to_map_def_with_defaults(
     }
 
     let mode7 = match (
-        get_non_empty_string_prop(&tiled.properties, "mode7_json", "map")?,
+        get_json_prop::<Mode7Config>(&tiled.properties, "mode7_json", "map")?,
         parsed_objects.landing_zones,
     ) {
-        (Some(raw), zones) => {
-            let mut cfg: Mode7Config =
-                serde_json::from_str(&raw).map_err(|err| TiledError::InvalidProperty {
-                    context: "map".to_string(),
-                    property: "mode7_json".to_string(),
-                    reason: err.to_string(),
-                })?;
+        (Some(mut cfg), zones) => {
             if let Some(z) = zones {
                 cfg.landing_zones = z;
             }
@@ -687,17 +683,11 @@ pub fn tiled_to_map_def_with_defaults(
     };
 
     let wind_hazard = match (
-        get_non_empty_string_prop(&tiled.properties, "wind_hazard_json", "map")?,
+        get_json_prop::<WindHazardConfig>(&tiled.properties, "wind_hazard_json", "map")?,
         parsed_objects.wind_shelters,
         parsed_objects.wind_slips,
     ) {
-        (Some(raw), shelters, slips) => {
-            let mut cfg: WindHazardConfig =
-                serde_json::from_str(&raw).map_err(|err| TiledError::InvalidProperty {
-                    context: "map".to_string(),
-                    property: "wind_hazard_json".to_string(),
-                    reason: err.to_string(),
-                })?;
+        (Some(mut cfg), shelters, slips) => {
             if let Some(s) = shelters {
                 cfg.shelter_zones = s;
             }
@@ -714,18 +704,8 @@ pub fn tiled_to_map_def_with_defaults(
         }),
     };
 
-    let hdma = match get_non_empty_string_prop(&tiled.properties, "hdma_json", "map")? {
-        Some(raw) => {
-            let cfg: HdmaEffectConfig =
-                serde_json::from_str(&raw).map_err(|err| TiledError::InvalidProperty {
-                    context: "map".to_string(),
-                    property: "hdma_json".to_string(),
-                    reason: err.to_string(),
-                })?;
-            Some(cfg)
-        }
-        None => None,
-    };
+    let hdma = get_json_prop::<HdmaEffectConfig>(&tiled.properties, "hdma_json", "map")?;
+    let tile_copy = get_json_prop::<TileCopyConfig>(&tiled.properties, "tile_copy_json", "map")?;
 
     let map_tileset = match get_non_empty_string_prop(&tiled.properties, "tileset", "map")? {
         Some(ts) => Some(ts),
@@ -812,6 +792,7 @@ pub fn tiled_to_map_def_with_defaults(
         music: get_non_empty_string_prop(&tiled.properties, "music", "map")?,
         script: get_non_empty_string_prop(&tiled.properties, "script", "map")?,
         tile_animations,
+        tile_copy,
         layers,
         collision: collision.unwrap_or_else(|| vec![false; expected_cells]),
         spawns: parsed_objects.spawns,
@@ -823,6 +804,7 @@ pub fn tiled_to_map_def_with_defaults(
     validate_map_wind_hazard(&map)?;
     validate_map_hdma(&map)?;
     validate_map_tile_animations(&map)?;
+    validate_map_tile_copy(&map)?;
     Ok(map)
 }
 

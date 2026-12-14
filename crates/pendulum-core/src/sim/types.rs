@@ -380,6 +380,8 @@ impl PartyVitals {
     }
 }
 
+pub use crate::script::AppliedTileCopy;
+
 /// Portable save game payload keyed by string IDs and active pack list.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SaveData {
@@ -411,6 +413,8 @@ pub struct SaveData {
     pub clear_count: u8,
     #[serde(default)]
     pub unlocked_endings: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub map_tile_copies: Vec<AppliedTileCopy>,
 }
 
 #[derive(Debug, Error)]
@@ -448,6 +452,8 @@ pub enum SimError {
         x_subpx: i32,
         y_subpx: i32,
     },
+    #[error("map '{map}' has invalid tile copy configuration or state: {reason}")]
+    InvalidTileCopy { map: String, reason: String },
 }
 
 pub(crate) const fn tile_origin_subpx(tile: i32, tile_px: i32) -> i32 {

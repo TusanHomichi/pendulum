@@ -24,6 +24,30 @@ pub enum ScriptHandlerKind {
     Custom(String),
 }
 
+impl ScriptHandlerKind {
+    /// Scope map-relative operations to the maps that can trigger this handler.
+    /// Custom events have no narrower target than the script itself.
+    pub(crate) fn applies_to(&self, target: &str, map: &pendulum_schema::MapDef) -> bool {
+        match self {
+            Self::Init | Self::NewGame | Self::EnterRow(_) => map.id == target,
+            Self::Activate | Self::Touch => map.actors.iter().any(|actor| actor.id == target),
+            Self::Custom(_) => true,
+        }
+    }
+}
+
+/// A rectangular copy in map cells. A save replays the same operation as a script.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct AppliedTileCopy {
+    pub src_x: u16,
+    pub src_y: u16,
+    pub width: u16,
+    pub height: u16,
+    pub dst_x: u16,
+    pub dst_y: u16,
+    pub mask: u8,
+}
+
 /// Comparison operator used by `var(...)` and `var_cmp(...)` conditions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VarCompareOp {
@@ -205,6 +229,10 @@ pub enum ScriptOp {
         actor_id: String,
         visible: bool,
     },
+    /// Copy a rectangular region `(src_x..src_x+width, src_y..src_y+height)` to
+    /// `(dst_x, dst_y)` in backing-canvas copy-cell units across `mask` (`1..=15`:
+    /// `1=bg1`, `2=bg2`, `4=bg3`, `8=collision`) using in-place row-major order.
+    CopyTiles(AppliedTileCopy),
     CameraPan {
         tile_x: u16,
         tile_y: u16,

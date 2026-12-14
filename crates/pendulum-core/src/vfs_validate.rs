@@ -5,8 +5,8 @@ use pendulum_schema::{
     MapDef, MapExit, MinigameDef, MinigameKind, ShopDef, TechDef, TechKind,
 };
 
-use crate::script::{ScriptCondition, ScriptOp};
-use crate::sim::can_character_equip;
+use crate::script::{ScriptCondition, ScriptHandlerKind, ScriptOp};
+use crate::sim::{can_character_equip, validate_tile_copy_op_for_map};
 use crate::vfs::ContentError;
 
 pub(crate) use crate::vfs_validate_enemy::{
@@ -107,17 +107,29 @@ pub(crate) fn battle_reference_errors(
     errors
 }
 
-#[allow(clippy::too_many_arguments)]
+pub(crate) struct ScriptTables<'a> {
+    pub(crate) enemies: &'a BTreeMap<String, EnemyDef>,
+    pub(crate) shops: &'a BTreeMap<String, ShopDef>,
+    pub(crate) eras: &'a BTreeMap<String, EraDef>,
+    pub(crate) minigames: &'a BTreeMap<String, MinigameDef>,
+    pub(crate) maps: &'a BTreeMap<String, MapDef>,
+    pub(crate) endings: &'a BTreeMap<String, EndingDef>,
+}
+
 pub(crate) fn validate_script_references(
     script_id: &str,
+    handler: &(ScriptHandlerKind, String),
     ops: &[ScriptOp],
-    enemies: &BTreeMap<String, EnemyDef>,
-    shops: &BTreeMap<String, ShopDef>,
-    eras: &BTreeMap<String, EraDef>,
-    minigames: &BTreeMap<String, MinigameDef>,
-    maps: &BTreeMap<String, MapDef>,
-    endings: &BTreeMap<String, EndingDef>,
+    tables: &ScriptTables<'_>,
 ) -> Result<(), ContentError> {
+    let ScriptTables {
+        enemies,
+        shops,
+        eras,
+        minigames,
+        maps,
+        endings,
+    } = tables;
     // A script can be shared across maps. An unbound script has no actor
     // constraint, while a bound map with zero actors admits none.
     let bound_actors = std::cell::LazyCell::new(|| {
@@ -197,6 +209,20 @@ pub(crate) fn validate_script_references(
                     });
                 }
             }
+            ScriptOp::CopyTiles(copy) => {
+                for map in maps.values().filter(|map| {
+                    map.script.as_deref() == Some(script_id)
+                        && handler.0.applies_to(&handler.1, map)
+                }) {
+                    if let Err(reason) = validate_tile_copy_op_for_map(map, copy) {
+                        return Err(ContentError::InvalidScriptTileCopy {
+                            script: script_id.to_owned(),
+                            map: map.id.clone(),
+                            reason: reason.to_string(),
+                        });
+                    }
+                }
+            }
             ScriptOp::If {
                 condition,
                 then_ops,
@@ -211,25 +237,12 @@ pub(crate) fn validate_script_references(
                         era: era_id.clone(),
                     });
                 }
-                validate_script_references(
-                    script_id, then_ops, enemies, shops, eras, minigames, maps, endings,
-                )?;
-                validate_script_references(
-                    script_id, else_ops, enemies, shops, eras, minigames, maps, endings,
-                )?;
+                validate_script_references(script_id, handler, then_ops, tables)?;
+                validate_script_references(script_id, handler, else_ops, tables)?;
             }
             ScriptOp::Choice { options, .. } => {
                 for option in options {
-                    validate_script_references(
-                        script_id,
-                        &option.ops,
-                        enemies,
-                        shops,
-                        eras,
-                        minigames,
-                        maps,
-                        endings,
-                    )?;
+                    validate_script_references(script_id, handler, &option.ops, tables)?;
                 }
             }
             _ => {}

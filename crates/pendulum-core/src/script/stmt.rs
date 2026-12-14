@@ -1,5 +1,7 @@
 use std::collections::BTreeSet;
 
+use pendulum_schema::TILE_COPY_MASK_ALL;
+
 use crate::diagnostics::suggest_closest;
 
 use super::parser::{ParserCtx, SourceLine};
@@ -31,6 +33,7 @@ pub(super) const KNOWN_COMMANDS: &[&str] = &[
     "face_actor",
     "face_player",
     "set_actor_visible",
+    "copy_tiles",
     "camera_pan",
     "camera_scroll",
     "camera_reset",
@@ -206,6 +209,55 @@ pub(super) fn parse_statement(
                 actor_id: unquote(ctx, line, args[0])?,
                 visible: parse_bool(ctx, line, args[1])?,
             }
+        }
+        "copy_tiles" => {
+            expect_argc(ctx, line, name, &args, 7)?;
+            let src_x = parse_u16(ctx, line, "src_x", args[0])?;
+            let src_y = parse_u16(ctx, line, "src_y", args[1])?;
+            let width = parse_u16(ctx, line, "width", args[2])?;
+            if width == 0 {
+                ctx.push_error(
+                    "script.syntax",
+                    slice_span(line, args[2]),
+                    line.raw,
+                    "copy_tiles width must be >= 1",
+                    Some("use a positive integer width".to_string()),
+                );
+                return None;
+            }
+            let height = parse_u16(ctx, line, "height", args[3])?;
+            if height == 0 {
+                ctx.push_error(
+                    "script.syntax",
+                    slice_span(line, args[3]),
+                    line.raw,
+                    "copy_tiles height must be >= 1",
+                    Some("use a positive integer height".to_string()),
+                );
+                return None;
+            }
+            let dst_x = parse_u16(ctx, line, "dst_x", args[4])?;
+            let dst_y = parse_u16(ctx, line, "dst_y", args[5])?;
+            let mask = parse_u8(ctx, line, "layer mask", args[6])?;
+            if mask == 0 || (mask & !TILE_COPY_MASK_ALL) != 0 {
+                ctx.push_error(
+                    "script.syntax",
+                    slice_span(line, args[6]),
+                    line.raw,
+                    format!("copy_tiles mask `{mask}` must be in 1..={TILE_COPY_MASK_ALL}"),
+                    Some("bitmask: 1=bg1, 2=bg2, 4=bg3, 8=collision".to_string()),
+                );
+                return None;
+            }
+            ScriptOp::CopyTiles(super::AppliedTileCopy {
+                src_x,
+                src_y,
+                width,
+                height,
+                dst_x,
+                dst_y,
+                mask,
+            })
         }
         "camera_pan" | "camera_scroll" => {
             expect_argc(ctx, line, name, &args, 3)?;

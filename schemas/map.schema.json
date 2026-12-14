@@ -535,6 +535,138 @@
       ],
       "type": "object"
     },
+    "TileCopyConfig": {
+      "description": "Backing-canvas geometry and sparse off-screen patches for runtime `copy_tiles`.",
+      "properties": {
+        "canvas_height": {
+          "description": "Backing-canvas height in copy-cell units (must be >= 1).",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "canvas_width": {
+          "description": "Backing-canvas width in copy-cell units (must be >= 1).",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "cell_tiles": {
+          "default": 1,
+          "description": "Map tiles per logical copy cell along each axis (must be >= 1; default `1`).",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "crop_origin_x": {
+          "default": 0,
+          "description": "X offset of the visible cropped map inside the backing canvas (in copy-cell units).",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "crop_origin_y": {
+          "default": 0,
+          "description": "Y offset of the visible cropped map inside the backing canvas (in copy-cell units).",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "patches": {
+          "description": "Sparse backing-canvas patches stamped before the live visible map.",
+          "items": {
+            "$ref": "#/$defs/TileCopyPatch"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "canvas_width",
+        "canvas_height"
+      ],
+      "type": "object"
+    },
+    "TileCopyLayerPatch": {
+      "description": "Tile payload for one named map layer inside a [`TileCopyPatch`].",
+      "properties": {
+        "name": {
+          "description": "Target copyable layer name (`\"bg1\"`, `\"bg2\"`, or `\"bg3\"`).",
+          "type": "string"
+        },
+        "tiles": {
+          "description": "Row-major `(patch.width * cell_tiles) * (patch.height * cell_tiles)` cells\n(opaque bulk grid to the pack engine).",
+          "items": {
+            "$ref": "#/$defs/TileCell"
+          },
+          "type": "array",
+          "x-pendulum-opaque": true
+        }
+      },
+      "required": [
+        "name",
+        "tiles"
+      ],
+      "type": "object"
+    },
+    "TileCopyPatch": {
+      "description": "One rectangular backing-canvas region pre-populated with off-screen tile/collision data.",
+      "properties": {
+        "collision": {
+          "description": "Optional row-major `(width * cell_tiles) * (height * cell_tiles)` solidity flags\n(empty means this patch does not supply collision data).",
+          "items": {
+            "type": "boolean"
+          },
+          "type": "array",
+          "x-pendulum-opaque": true
+        },
+        "height": {
+          "description": "Patch height in copy-cell units (must be >= 1).",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "layers": {
+          "description": "Per-layer tile payloads for this region.",
+          "items": {
+            "$ref": "#/$defs/TileCopyLayerPatch"
+          },
+          "type": "array"
+        },
+        "width": {
+          "description": "Patch width in copy-cell units (must be >= 1).",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "x": {
+          "description": "Top-left X coordinate in backing-canvas copy-cell units.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "y": {
+          "description": "Top-left Y coordinate in backing-canvas copy-cell units.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "x",
+        "y",
+        "width",
+        "height"
+      ],
+      "type": "object"
+    },
     "TileZone": {
       "description": "Rectangular zone in tile coordinates used by wind shelter and cliff slip triggers.",
       "properties": {
@@ -761,6 +893,16 @@
         "$ref": "#/$defs/TileAnimationDef"
       },
       "type": "array"
+    },
+    "tile_copy": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/TileCopyConfig"
+        },
+        {
+          "type": "null"
+        }
+      ]
     },
     "tile_size": {
       "default": 16,

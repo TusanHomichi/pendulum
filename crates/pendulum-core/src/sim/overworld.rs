@@ -390,6 +390,7 @@ mod tests {
                 music: None,
                 script: script_id,
                 tile_animations: Vec::new(),
+                tile_copy: None,
                 layers: Vec::new(),
                 collision,
                 spawns: vec![MapSpawn {

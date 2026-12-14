@@ -451,6 +451,7 @@ pub(crate) fn extract_maps_for_route(
             music: (music != 0xFF).then(|| format!("track_{music:02x}")),
             script: None,
             tile_animations: Vec::new(),
+            tile_copy: None,
             layers,
             collision,
             spawns: vec![default_spawn],

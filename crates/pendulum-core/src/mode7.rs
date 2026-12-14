@@ -541,6 +541,7 @@ mod tests {
             music: None,
             script: None,
             tile_animations: Vec::new(),
+            tile_copy: None,
             layers: vec![MapLayer {
                 name: "base".to_string(),
                 z_order: 0,

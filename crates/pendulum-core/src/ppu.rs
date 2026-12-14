@@ -1058,6 +1058,7 @@ mod tests {
             music: None,
             script: None,
             tile_animations: Vec::new(),
+            tile_copy: None,
             layers: vec![
                 MapLayer {
                     name: "bg1".to_string(),
@@ -1298,6 +1299,7 @@ mod tests {
             music: None,
             script: None,
             tile_animations: Vec::new(),
+            tile_copy: None,
             layers: vec![
                 MapLayer {
                     name: "bg_sky".to_string(),
@@ -1389,6 +1391,7 @@ mod tests {
             music: None,
             script: None,
             tile_animations: Vec::new(),
+            tile_copy: None,
             layers: vec![MapLayer {
                 name: "base".to_string(),
                 z_order: 0,
@@ -1468,6 +1471,7 @@ mod tests {
             music: None,
             script: None,
             tile_animations: Vec::new(),
+            tile_copy: None,
             layers: vec![
                 MapLayer {
                     name: "ground".to_string(),
@@ -1559,6 +1563,7 @@ mod tests {
                     },
                 ],
             }],
+            tile_copy: None,
             layers: vec![MapLayer {
                 name: "water".to_string(),
                 z_order: 0,
@@ -1657,6 +1662,7 @@ mod tests {
             music: None,
             script: None,
             tile_animations: Vec::new(),
+            tile_copy: None,
             layers: vec![make_layer("lower", 0, 1), make_layer("upper", 10, 2)],
             collision: vec![false],
             spawns: Vec::new(),

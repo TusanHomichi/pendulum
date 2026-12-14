@@ -311,17 +311,12 @@ fn validate_rules(stack: &ContentStack, diags: &mut Vec<Diagnostic>) {
         known_flags: &known_flags,
     };
     for (script_id, parsed) in &scripts {
-        let ops: Vec<&SpannedScriptOp> = parsed
-            .spanned_handlers
-            .values()
-            .flat_map(|v| v.iter())
-            .collect();
         let ast = ScriptFileAst {
             id: script_id,
             path: &parsed.path,
             raw_lines: parsed.raw_lines.iter().map(String::as_str).collect(),
             handler_targets: &parsed.handler_targets,
-            ops,
+            handlers: &parsed.spanned_handlers,
         };
         let bound = bound_by_script.get(script_id);
         validate_script_ast(&ast, &db, bound, diags);

@@ -272,6 +272,7 @@ cargo run -p pendulum-client -- tmj import target/tmj --out packs/my_story/maps
 
 - Visual tilelayers preserve `z_order`, `blend`, `tileset`, `opacity`, `parallax_x`/`parallax_y`, per-cell sub-palettes (`palettes`), H/V tile flips, and `*:priority` high-priority overlays.
 - Collision uses the hidden `collision` layer; spawns, exits, actors, Mode 7 `landing_zones`, and wind `wind_shelters`/`wind_slips` map to Tiled `objectgroup` layers in pixel coordinates aligned to `tile_size`.
+- Optional `tile_copy` backing-canvas settings, off-screen layer patches, and off-screen patch `collision` round-trip through the map's `tile_copy_json` string property (alongside `mode7_json`, `wind_hazard_json`, and `hdma_json`). Leaving `tile_copy_json` unset or empty omits `tile_copy`; omitted JSON fields use `TileCopyConfig` defaults (`cell_tiles: 1`, `crop_origin_x/y: 0`, empty `patches`/patch `layers`/patch `collision`), and invalid, duplicate, or mistyped values are rejected on import.
 - A spawn defaults to the center of its tile. Use `"anchor": "origin"` to
   stand on the top-left corner of the tile. The player's collision box then
   spans four tiles, so both tile coordinates must be positive. Imported
