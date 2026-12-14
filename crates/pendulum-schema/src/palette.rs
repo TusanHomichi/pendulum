@@ -22,6 +22,14 @@ const fn default_alpha() -> u8 {
     255
 }
 
+const fn is_zero_u16(value: &u16) -> bool {
+    *value == 0
+}
+
+const fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 /// Optional SNES-style animated palette color cycling range.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PaletteCycle {
@@ -40,6 +48,9 @@ pub struct PaletteKeyframeAnim {
     pub start_index: u8,
     /// Number of 60Hz ticks each keyframe remains active.
     pub interval_ticks: u16,
+    /// Optional 60Hz ticks after clock start before the first keyframe applies (`0` starts immediately).
+    #[serde(default, skip_serializing_if = "is_zero_u16")]
+    pub initial_delay_ticks: u16,
     /// Ordered sequence of replacement color slices written starting at `start_index`.
     pub frames: Vec<Vec<Rgba8>>,
 }
@@ -53,4 +64,7 @@ pub struct PaletteDef {
     pub cycles: Vec<PaletteCycle>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub keyframes: Vec<PaletteKeyframeAnim>,
+    /// Optional map-entry animation clock (`false` uses the global simulation tick clock; `true` uses active ticks elapsed since entering the current map).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub reset_on_map_enter: bool,
 }

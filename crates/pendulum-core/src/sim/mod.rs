@@ -57,6 +57,7 @@ pub(super) const MAX_PARTY_SIZE: usize = 3;
 pub struct WorldSim {
     pub(super) db: GameDatabase,
     pub(super) tick: u64,
+    pub(super) map_tick: u64,
     pub(super) map_id: String,
     pub(super) active_map: Option<Box<MapDef>>,
     active_tile_canvas: Option<tile_copy::RuntimeTileCanvas>,
@@ -120,6 +121,63 @@ impl WorldSim {
 
     pub fn tick_count(&self) -> u64 {
         self.tick
+    }
+
+    /// Active 60Hz ticks elapsed since entering the current map (resets on map load,
+    /// pauses during modal overlays, and persists across saves and hot reloads).
+    pub fn map_tick_count(&self) -> u64 {
+        self.map_tick
+    }
+
+    /// Returns the single animation clock tick for `palette`: active map ticks when
+    /// `palette.reset_on_map_enter` is set, otherwise the global simulation tick.
+    pub fn palette_tick_for(&self, palette: Option<&pendulum_schema::PaletteDef>) -> u64 {
+        if palette.is_some_and(|p| p.reset_on_map_enter) {
+            self.map_tick
+        } else {
+            self.tick
+        }
+    }
+
+    /// Returns `true` when the active map or any live rendered sprite on it uses a
+    /// palette whose keyframes reset on map entry (`reset_on_map_enter`).
+    pub(super) fn current_map_uses_map_clock(&self) -> bool {
+        let palette_uses_map_clock = |palette_id: Option<&str>| {
+            palette_id
+                .and_then(|id| self.db.palettes.get(id))
+                .is_some_and(|palette| palette.reset_on_map_enter)
+        };
+        let sprite_uses_map_clock = |sprite_id: &str| {
+            self.db
+                .sprite_anims
+                .get(sprite_id)
+                .is_some_and(|anim| palette_uses_map_clock(anim.palette.as_deref()))
+        };
+        if palette_uses_map_clock(self.current_map().palette.as_deref()) {
+            return true;
+        }
+        let leader_sprite = self
+            .party
+            .first()
+            .and_then(|id| self.db.characters.get(id))
+            .map(|c| c.sprite.as_str())
+            .unwrap_or("sprites/hero");
+        if sprite_uses_map_clock(leader_sprite)
+            || self
+                .followers
+                .iter()
+                .any(|f| sprite_uses_map_clock(&f.sprite))
+            || self.actors.iter().any(|a| sprite_uses_map_clock(&a.sprite))
+        {
+            return true;
+        }
+        self.active_battle.as_ref().is_some_and(|battle| {
+            battle
+                .party
+                .iter()
+                .chain(&battle.enemies)
+                .any(|c| sprite_uses_map_clock(&c.sprite))
+        })
     }
 
     pub fn current_map(&self) -> &MapDef {
@@ -356,6 +414,8 @@ impl WorldSim {
             return;
         }
 
+        self.map_tick = self.map_tick.saturating_add(1);
+
         if self.tick_active_choice(input, prev_y) {
             return;
         }
@@ -492,6 +552,7 @@ impl WorldSim {
         self.last_touched_actor = None;
         self.suppressed_exit_ids.clear();
         self.reset_active_map_tiles();
+        self.map_tick = 0;
         self.in_init_drain = false;
 
         self.map_id = map.id.clone();

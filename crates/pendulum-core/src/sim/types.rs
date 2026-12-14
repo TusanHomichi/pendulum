@@ -382,11 +382,17 @@ impl PartyVitals {
 
 pub use crate::script::AppliedTileCopy;
 
+const fn is_zero_u64(value: &u64) -> bool {
+    *value == 0
+}
+
 /// Portable save game payload keyed by string IDs and active pack list.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SaveData {
     pub pack_ids: Vec<String>,
     pub tick: u64,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub map_tick: u64,
     pub map_id: String,
     pub player_x_subpx: i32,
     pub player_y_subpx: i32,

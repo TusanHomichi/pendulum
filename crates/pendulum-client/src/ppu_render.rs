@@ -6,8 +6,8 @@ use bevy::prelude::*;
 use bevy::sprite_render::Material2dPlugin;
 use pendulum_core::{
     CombatantSide, Direction, PpuPlaneFormat, TileSheet, TileSheetData, palette_cycle_signature,
-    rasterize_map_planes_for_gpu, rasterize_sprite_sheet_rgba, render_portal_distortion_rgba,
-    resolve_sprite_frame, tile_animation_signature,
+    rasterize_map_planes_for_gpu_with_clocks, rasterize_sprite_sheet_rgba,
+    render_portal_distortion_rgba, resolve_sprite_frame, tile_animation_signature,
 };
 use pendulum_schema::{BlendMode, PaletteDef, SpriteAnimDef, SpriteFrame};
 
@@ -152,9 +152,10 @@ fn sync_map_ppu_planes(
         .palette
         .as_deref()
         .and_then(|id| sim_res.sim.db().palettes.get(id));
-    let tick = sim_res.sim.tick_count();
-    let pal_sig = palette_cycle_signature(palette, tick);
-    let anim_sig = tile_animation_signature(map, tick);
+    let sim_tick = sim_res.sim.tick_count();
+    let pal_tick = sim_res.sim.palette_tick_for(palette);
+    let pal_sig = palette_cycle_signature(palette, pal_tick);
+    let anim_sig = tile_animation_signature(map, sim_tick);
 
     let pack_changed = state.rendered_pack_generation != sim_res.pack_generation
         || state.rendered_map_id.is_empty();
@@ -169,7 +170,8 @@ fn sync_map_ppu_planes(
 
     let refresh_lut =
         pack_changed || map_changed || palette_changed || state.palette_lut_image.is_none();
-    let lut_handle = ensure_palette_lut_handle(&mut images, &mut state, palette, tick, refresh_lut);
+    let lut_handle =
+        ensure_palette_lut_handle(&mut images, &mut state, palette, pal_tick, refresh_lut);
 
     if !pack_changed
         && !map_changed
@@ -226,7 +228,8 @@ fn sync_map_ppu_planes(
         }
     }
 
-    let planes = rasterize_map_planes_for_gpu(map, palette, tick, &state.tilesets);
+    let planes =
+        rasterize_map_planes_for_gpu_with_clocks(map, palette, pal_tick, sim_tick, &state.tilesets);
     let tile_px = f32::from(map.tile_size);
     let base_x = f32::from(map.width) * tile_px * 0.5;
     let base_y = f32::from(map.height) * tile_px * 0.5;
@@ -577,7 +580,7 @@ fn apply_anim_to_sprite(
     sprite: &mut Sprite,
     transform: &mut Transform,
 ) {
-    let Some(handle) = ensure_sprite_image(sim_res, images, sprite_handles, anim, tick) else {
+    let Some(handle) = ensure_sprite_image(sim_res, images, sprite_handles, anim) else {
         return;
     };
     let Some(frame) = resolve_sprite_frame(anim, clip_name, tick) else {
@@ -630,23 +633,23 @@ fn ensure_sprite_image(
     images: &mut Assets<Image>,
     sprite_handles: &mut BTreeMap<String, CachedSpriteTexture>,
     anim: &SpriteAnimDef,
-    tick: u64,
 ) -> Option<Handle<Image>> {
     let palette = anim
         .palette
         .as_deref()
         .and_then(|id| sim_res.sim.db().palettes.get(id));
+    let pal_tick = sim_res.sim.palette_tick_for(palette);
 
     if let Some(cached) = sprite_handles.get_mut(&anim.id) {
-        refresh_cached_sprite_texture(cached, palette, tick, images);
+        refresh_cached_sprite_texture(cached, palette, pal_tick, images);
         return Some(cached.handle.clone());
     }
 
     let path = sim_res.stack.resolve_file(&anim.sheet)?;
     let sheet = decode_tile_sheet_png(&path, 4).ok()?;
-    let rgba = rasterize_sprite_sheet_rgba(&sheet, palette, tick);
+    let rgba = rasterize_sprite_sheet_rgba(&sheet, palette, pal_tick);
     let handle = images.add(rgba_to_bevy_image(sheet.width, sheet.height, rgba));
-    let last_palette_sig = palette_cycle_signature(palette, tick);
+    let last_palette_sig = palette_cycle_signature(palette, pal_tick);
     sprite_handles.insert(
         anim.id.clone(),
         CachedSpriteTexture {
@@ -807,6 +810,7 @@ mod tests {
                 reverse: false,
             }],
             keyframes: Vec::new(),
+            reset_on_map_enter: false,
         };
 
         let sheet = TileSheet {
@@ -1165,5 +1169,192 @@ mod tests {
                 "screen row {screen_row} must sample HDMA line {screen_row}"
             );
         }
+    }
+
+    #[test]
+    fn gpu_opt_in_map_entry_palette_keyframes_delay_reset_and_pause() {
+        use std::path::Path;
+
+        use pendulum_core::ContentStack;
+        use pendulum_schema::PaletteKeyframeAnim;
+
+        let pack = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packs/sandbox");
+        let stack = ContentStack::mount([&pack]).expect("mount sandbox");
+        let mut db = stack.load_database().expect("load sandbox db");
+
+        let base_c = Rgba8 {
+            r: 14,
+            g: 28,
+            b: 42,
+            a: 255,
+        };
+        let f0_c = Rgba8 {
+            r: 40,
+            g: 90,
+            b: 140,
+            a: 255,
+        };
+        let f1_c = Rgba8 {
+            r: 70,
+            g: 120,
+            b: 170,
+            a: 255,
+        };
+        let f2_c = Rgba8 {
+            r: 100,
+            g: 150,
+            b: 200,
+            a: 255,
+        };
+        let f3_c = Rgba8 {
+            r: 130,
+            g: 180,
+            b: 230,
+            a: 255,
+        };
+
+        let ow_pal_id = db.maps["clockwork_overworld"]
+            .palette
+            .clone()
+            .expect("overworld palette id");
+        let ow_pal = db
+            .palettes
+            .get_mut(&ow_pal_id)
+            .expect("overworld palette def");
+        if ow_pal.colors.len() < 48 {
+            ow_pal.colors.resize(48, base_c);
+        }
+        ow_pal.colors[33] = base_c;
+        ow_pal.cycles.clear();
+        ow_pal.keyframes = vec![PaletteKeyframeAnim {
+            start_index: 33,
+            interval_ticks: 10,
+            initial_delay_ticks: 10,
+            frames: vec![vec![f0_c], vec![f1_c], vec![f2_c], vec![f3_c]],
+        }];
+        ow_pal.reset_on_map_enter = true;
+
+        let mut sim = pendulum_core::WorldSim::new(db).expect("boot sandbox");
+        for _ in 0..47 {
+            sim.tick(pendulum_core::InputFrame::default());
+        }
+        sim.enter_map("clockwork_overworld", Some("from_square"))
+            .expect("enter overworld");
+
+        let mut app = App::new();
+        app.insert_resource(Assets::<Image>::default());
+        app.insert_resource(Assets::<Mesh>::default());
+        app.insert_resource(Assets::<PpuColorMathMaterial>::default());
+        app.init_resource::<PpuRenderState>();
+        app.insert_resource(SimResource {
+            sim,
+            stack,
+            pack_generation: 0,
+            rendered_map_id: "clockwork_overworld".to_string(),
+            queued_confirm: false,
+            queued_cancel: false,
+        });
+        app.add_systems(Update, sync_map_ppu_planes);
+
+        let lut_color_33 = |app: &App, handle: &Handle<Image>| -> [u8; 4] {
+            let data = app
+                .world()
+                .resource::<Assets<Image>>()
+                .get(handle)
+                .and_then(|img| img.data.as_ref())
+                .expect("lut bytes");
+            [
+                data[33 * 4],
+                data[33 * 4 + 1],
+                data[33 * 4 + 2],
+                data[33 * 4 + 3],
+            ]
+        };
+
+        // Entry (`tick = 47, map_tick = 0`): base color, not drifted by prior indoor ticks.
+        app.update();
+        let lut_handle = app
+            .world()
+            .resource::<PpuRenderState>()
+            .palette_lut_image
+            .clone()
+            .expect("lut handle");
+        let plane_handle = app.world().resource::<PpuRenderState>().planes[0]
+            .image
+            .clone();
+        let initial_plane = app
+            .world()
+            .resource::<Assets<Image>>()
+            .get(&plane_handle)
+            .and_then(|img| img.data.clone())
+            .expect("initial plane");
+        assert_eq!(lut_color_33(&app, &lut_handle), [14, 28, 42, 255]);
+
+        // Pre-delay tick 9 still holds base color.
+        {
+            let mut sim_res = app.world_mut().resource_mut::<SimResource>();
+            for _ in 0..9 {
+                sim_res.sim.tick(pendulum_core::InputFrame::default());
+            }
+        }
+        app.update();
+        assert_eq!(lut_color_33(&app, &lut_handle), [14, 28, 42, 255]);
+
+        // Tick 10 activates frame 0 and updates only the palette LUT (no plane re-rasterization).
+        {
+            let mut sim_res = app.world_mut().resource_mut::<SimResource>();
+            sim_res.sim.tick(pendulum_core::InputFrame::default());
+        }
+        app.update();
+        assert_eq!(lut_color_33(&app, &lut_handle), [40, 90, 140, 255]);
+        let plane_after_kf = app
+            .world()
+            .resource::<Assets<Image>>()
+            .get(&plane_handle)
+            .and_then(|img| img.data.clone())
+            .expect("plane after keyframe");
+        assert_eq!(plane_after_kf, initial_plane);
+
+        // Advance to `map_tick = 56` (frame 0), pause across menu updates, then advance 67 to `123` (frame 3).
+        {
+            let mut sim_res = app.world_mut().resource_mut::<SimResource>();
+            for _ in 0..46 {
+                sim_res.sim.tick(pendulum_core::InputFrame::default());
+            }
+        }
+        app.update();
+        assert_eq!(lut_color_33(&app, &lut_handle), [40, 90, 140, 255]);
+        // Menu open pauses `sim.tick()`; rendering updates preserve exact LUT color.
+        for _ in 0..20 {
+            app.update();
+        }
+        assert_eq!(lut_color_33(&app, &lut_handle), [40, 90, 140, 255]);
+        {
+            let mut sim_res = app.world_mut().resource_mut::<SimResource>();
+            for _ in 0..67 {
+                sim_res.sim.tick(pendulum_core::InputFrame::default());
+            }
+        }
+        app.update();
+        assert_eq!(lut_color_33(&app, &lut_handle), [130, 180, 230, 255]);
+
+        // Exiting to indoor map and re-entering overworld resets phase to base color at `map_tick = 0`.
+        {
+            let mut sim_res = app.world_mut().resource_mut::<SimResource>();
+            sim_res
+                .sim
+                .enter_map("clockwork_square", Some("default"))
+                .expect("exit overworld");
+        }
+        app.update();
+        {
+            let mut sim_res = app.world_mut().resource_mut::<SimResource>();
+            sim_res
+                .sim
+                .enter_map("clockwork_overworld", Some("from_square"))
+                .expect("re-enter overworld");
+        }
+        app.update();
+        assert_eq!(lut_color_33(&app, &lut_handle), [14, 28, 42, 255]);
     }
 }

@@ -41,6 +41,7 @@ impl WorldSim {
         let mut sim = Self {
             db,
             tick: 0,
+            map_tick: 0,
             map_id: String::new(),
             active_map: None,
             active_tile_canvas: None,

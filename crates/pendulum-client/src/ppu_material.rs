@@ -233,6 +233,7 @@ mod tests {
                 reverse: false,
             }],
             keyframes: Vec::new(),
+            reset_on_map_enter: false,
         };
 
         let lut0 = build_palette_lut_rgba(Some(&pal), 0);
@@ -295,6 +296,7 @@ mod tests {
             ],
             cycles: Vec::new(),
             keyframes: Vec::new(),
+            reset_on_map_enter: false,
         };
 
         let lut = build_palette_lut_rgba(Some(&pal), 0);

@@ -26,15 +26,16 @@ pub use diagnostics::{Diagnostic, DiagnosticSeverity, ValidationReport, suggest_
 pub use hdma::{HdmaScanlineSample, SNES_SCANLINES, evaluate_hdma_scanline, sample_hdma_table};
 pub use mode7::{
     FLIGHT_TRANSITION_TICKS, FlightPhase, MODE7_CRAFT_SCREEN_V, Mode7Camera, OverworldFlightState,
-    composite_mode7_ground_rgba, mode7_project_world, mode7_unproject_uv, rasterize_mode7_frame,
+    composite_mode7_ground_rgba, composite_mode7_ground_rgba_with_clocks, mode7_project_world,
+    mode7_unproject_uv, rasterize_mode7_frame,
 };
 pub use ppu::{
     PpuPlaneBuffer, PpuPlaneFormat, TileSheet, TileSheetData, blend_pixel, eval_cycled_palette,
-    palette_cycle_signature, rasterize_map_planes, rasterize_sprite_sheet_rgba,
-    render_portal_distortion_rgba, resolve_animated_tile, resolve_sprite_frame,
-    tile_animation_signature,
+    palette_cycle_signature, rasterize_map_planes, rasterize_map_planes_with_clocks,
+    rasterize_sprite_sheet_rgba, render_portal_distortion_rgba, resolve_animated_tile,
+    resolve_sprite_frame, tile_animation_signature,
 };
-pub use ppu_gpu::rasterize_map_planes_for_gpu;
+pub use ppu_gpu::{rasterize_map_planes_for_gpu, rasterize_map_planes_for_gpu_with_clocks};
 pub use save_store::{SAVE_SLOT_COUNT, SaveSlotSummary, SaveStore, SaveStoreError};
 pub use scaffold::{
     ScaffoldError, ScaffoldOptions, ScaffoldOutcome, scaffold_pack, vscode_settings_json,

@@ -94,6 +94,7 @@ pub fn probe_palette(id: &str) -> PaletteDef {
         colors,
         cycles: Vec::new(),
         keyframes: Vec::new(),
+        reset_on_map_enter: false,
     }
 }
 

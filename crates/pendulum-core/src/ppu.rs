@@ -188,6 +188,15 @@ pub struct PpuPlaneBuffer {
     pub blend: BlendMode,
 }
 
+// Keep cache invalidation and color sampling on the same frame, including
+// the interval before the first copy. Take the remainder before narrowing
+// the clock so a long tape plays identically on 32- and 64-bit hosts.
+fn keyframe_at(anim: &pendulum_schema::PaletteKeyframeAnim, tick: u64) -> Option<usize> {
+    let elapsed = tick.checked_sub(u64::from(anim.initial_delay_ticks))?;
+    let frame = elapsed.checked_div(u64::from(anim.interval_ticks))?;
+    Some(frame.checked_rem(anim.frames.len() as u64)? as usize)
+}
+
 /// Evaluates `palette.colors` with every valid `PaletteCycle` and `PaletteKeyframeAnim` for `tick`.
 pub fn eval_cycled_palette(palette: &PaletteDef, tick: u64) -> Vec<Rgba8> {
     let mut colors = palette.colors.clone();
@@ -210,14 +219,13 @@ pub fn eval_cycled_palette(palette: &PaletteDef, tick: u64) -> Vec<Rgba8> {
         }
     }
     for anim in &palette.keyframes {
-        if anim.interval_ticks == 0 || anim.frames.is_empty() {
-            continue;
-        }
         let start = usize::from(anim.start_index);
         if start >= colors.len() {
             continue;
         }
-        let frame_idx = ((tick / u64::from(anim.interval_ticks)) as usize) % anim.frames.len();
+        let Some(frame_idx) = keyframe_at(anim, tick) else {
+            continue;
+        };
         let frame = &anim.frames[frame_idx];
         let count = frame.len().min(colors.len() - start);
         colors[start..start + count].copy_from_slice(&frame[..count]);
@@ -261,10 +269,11 @@ pub fn palette_cycle_signature(palette: Option<&PaletteDef>, tick: u64) -> u64 {
             continue;
         }
         active_count += 1;
-        let frame_idx = (tick / u64::from(anim.interval_ticks)) % (anim.frames.len() as u64);
         mix(2);
         mix(idx as u64);
-        mix(frame_idx);
+        // Reserve zero for a static palette and give the initial delay a
+        // different signature from the first frame even if their colors match.
+        mix(keyframe_at(anim, tick).map_or(u64::MAX, |frame| frame as u64));
     }
     if active_count == 0 { 0 } else { hash.max(1) }
 }
@@ -431,11 +440,22 @@ pub fn blend_pixel(dst: Rgba8, src: Rgba8, mode: BlendMode, opacity: f32) -> Rgb
     }
 }
 
-/// Rasterizes all map background layers into priority-split, color-math-composited RGBA planes.
+/// Rasterizes map background layers into priority-split, color-math-composited RGBA planes for a shared `tick`.
 pub fn rasterize_map_planes(
     map: &MapDef,
     palette: Option<&PaletteDef>,
     tick: u64,
+    tilesets: &BTreeMap<String, TileSheet>,
+) -> Vec<PpuPlaneBuffer> {
+    rasterize_map_planes_with_clocks(map, palette, tick, tick, tilesets)
+}
+
+/// Rasterizes map background layers using separate `palette_tick` and `tile_anim_tick` clocks.
+pub fn rasterize_map_planes_with_clocks(
+    map: &MapDef,
+    palette: Option<&PaletteDef>,
+    palette_tick: u64,
+    tile_anim_tick: u64,
     tilesets: &BTreeMap<String, TileSheet>,
 ) -> Vec<PpuPlaneBuffer> {
     let tile_px = u32::from(map.tile_size);
@@ -446,7 +466,7 @@ pub fn rasterize_map_planes(
     }
 
     let pixel_count = (width * height) as usize;
-    let cycled_palette = palette.map(|p| eval_cycled_palette(p, tick));
+    let cycled_palette = palette.map(|p| eval_cycled_palette(p, palette_tick));
     let transparent = Rgba8 {
         r: 0,
         g: 0,
@@ -491,7 +511,7 @@ pub fn rasterize_map_planes(
             rasterize_layer_into(
                 map,
                 layer,
-                tick,
+                tile_anim_tick,
                 cycled_palette.as_deref(),
                 tilesets,
                 Some(raster_blend),
@@ -519,7 +539,7 @@ pub fn rasterize_map_planes(
             rasterize_layer_into(
                 map,
                 layer,
-                tick,
+                tile_anim_tick,
                 cycled_palette.as_deref(),
                 tilesets,
                 None,
@@ -543,7 +563,7 @@ pub fn rasterize_map_planes(
                 rasterize_layer_into(
                     map,
                     layer,
-                    tick,
+                    tile_anim_tick,
                     cycled_palette.as_deref(),
                     tilesets,
                     Some(layer.blend),
@@ -563,7 +583,7 @@ pub fn rasterize_map_planes(
             rasterize_layer_into(
                 map,
                 layer,
-                tick,
+                tile_anim_tick,
                 cycled_palette.as_deref(),
                 tilesets,
                 Some(BlendMode::Normal),
@@ -582,7 +602,7 @@ pub fn rasterize_map_planes(
         rasterize_layer_into(
             map,
             layer,
-            tick,
+            tile_anim_tick,
             cycled_palette.as_deref(),
             tilesets,
             Some(BlendMode::Normal),
@@ -920,6 +940,7 @@ mod tests {
                 },
             ],
             keyframes: Vec::new(),
+            reset_on_map_enter: false,
         };
 
         let at0 = eval_cycled_palette(&pal, 0);
@@ -951,6 +972,7 @@ mod tests {
                 reverse: true,
             }],
             keyframes: Vec::new(),
+            reset_on_map_enter: false,
         };
         let rev5 = eval_cycled_palette(&reverse_pal, 5);
         assert_eq!(rev5[1].r, 20);
@@ -962,6 +984,7 @@ mod tests {
             colors: pal.colors.clone(),
             cycles: Vec::new(),
             keyframes: Vec::new(),
+            reset_on_map_enter: false,
         };
         assert_eq!(palette_cycle_signature(Some(&no_cycles), 42), 0);
         assert_eq!(palette_cycle_signature(None, 42), 0);
@@ -974,11 +997,13 @@ mod tests {
             keyframes: vec![pendulum_schema::PaletteKeyframeAnim {
                 start_index: 2,
                 interval_ticks: 8,
+                initial_delay_ticks: 0,
                 frames: vec![
                     vec![rgba(100, 10, 10, 255), rgba(110, 20, 20, 255)],
                     vec![rgba(200, 30, 30, 255), rgba(210, 40, 40, 255)],
                 ],
             }],
+            reset_on_map_enter: false,
         };
         let kf0 = eval_cycled_palette(&kf_pal, 0);
         let kf8 = eval_cycled_palette(&kf_pal, 8);
@@ -996,6 +1021,75 @@ mod tests {
             palette_cycle_signature(Some(&kf_pal), 0),
             palette_cycle_signature(Some(&kf_pal), 16)
         );
+    }
+
+    #[test]
+    fn keyframe_initial_delay_holds_base_palette_then_advances_on_schedule() {
+        let base = rgba(12, 24, 36, 255);
+        let f0 = rgba(40, 80, 120, 255);
+        let f1 = rgba(80, 120, 160, 255);
+        let f2 = rgba(120, 160, 200, 255);
+        let f3 = rgba(160, 200, 240, 255);
+
+        let mut pal = PaletteDef {
+            id: "delayed_kf".to_string(),
+            colors: vec![rgba(0, 0, 0, 0), base],
+            cycles: Vec::new(),
+            keyframes: vec![pendulum_schema::PaletteKeyframeAnim {
+                start_index: 1,
+                interval_ticks: 10,
+                initial_delay_ticks: 10,
+                frames: vec![vec![f0], vec![f1], vec![f2], vec![f3]],
+            }],
+            reset_on_map_enter: true,
+        };
+
+        // Pre-delay ticks keep the base palette intact while exposing a non-zero pre-delay signature.
+        assert_eq!(eval_cycled_palette(&pal, 0)[1], base);
+        assert_eq!(eval_cycled_palette(&pal, 9)[1], base);
+        assert_ne!(palette_cycle_signature(Some(&pal), 0), 0);
+        assert_eq!(
+            palette_cycle_signature(Some(&pal), 0),
+            palette_cycle_signature(Some(&pal), 9)
+        );
+
+        // Crossing `initial_delay_ticks` (9 -> 10) activates frame 0 and invalidates the signature.
+        assert_eq!(eval_cycled_palette(&pal, 10)[1], f0);
+        assert_eq!(eval_cycled_palette(&pal, 19)[1], f0);
+        assert_eq!(eval_cycled_palette(&pal, 20)[1], f1);
+        assert_eq!(eval_cycled_palette(&pal, 30)[1], f2);
+        assert_eq!(eval_cycled_palette(&pal, 40)[1], f3);
+        assert_eq!(eval_cycled_palette(&pal, 56)[1], f0);
+        assert_eq!(eval_cycled_palette(&pal, 98)[1], f0);
+        assert_eq!(eval_cycled_palette(&pal, 123)[1], f3);
+        assert_eq!(eval_cycled_palette(&pal, 165)[1], f3);
+
+        assert_ne!(
+            palette_cycle_signature(Some(&pal), 9),
+            palette_cycle_signature(Some(&pal), 10)
+        );
+        assert_eq!(
+            palette_cycle_signature(Some(&pal), 10),
+            palette_cycle_signature(Some(&pal), 19)
+        );
+        assert_ne!(
+            palette_cycle_signature(Some(&pal), 19),
+            palette_cycle_signature(Some(&pal), 20)
+        );
+        assert_eq!(
+            palette_cycle_signature(Some(&pal), 56),
+            palette_cycle_signature(Some(&pal), 98)
+        );
+        assert_eq!(
+            palette_cycle_signature(Some(&pal), 123),
+            palette_cycle_signature(Some(&pal), 165)
+        );
+
+        // Mutation check: removing `initial_delay_ticks` shifts ticks 9, 56, and 123 to different frames.
+        pal.keyframes[0].initial_delay_ticks = 0;
+        assert_eq!(eval_cycled_palette(&pal, 9)[1], f0);
+        assert_eq!(eval_cycled_palette(&pal, 56)[1], f1);
+        assert_eq!(eval_cycled_palette(&pal, 123)[1], f0);
     }
 
     #[test]
@@ -1061,6 +1155,7 @@ mod tests {
             colors,
             cycles: Vec::new(),
             keyframes: Vec::new(),
+            reset_on_map_enter: false,
         };
 
         let map = MapDef {
@@ -1295,6 +1390,7 @@ mod tests {
             ],
             cycles: Vec::new(),
             keyframes: Vec::new(),
+            reset_on_map_enter: false,
         };
 
         let make_cell = |tile: u16, high_priority: bool| TileCell {
@@ -1471,6 +1567,7 @@ mod tests {
             ],
             cycles: Vec::new(),
             keyframes: Vec::new(),
+            reset_on_map_enter: false,
         };
         let tile = |t: u16| TileCell {
             tile: t,
@@ -1558,6 +1655,7 @@ mod tests {
             ],
             cycles: Vec::new(),
             keyframes: Vec::new(),
+            reset_on_map_enter: false,
         };
         let map = MapDef {
             id: "anim_map".to_string(),
@@ -1656,6 +1754,7 @@ mod tests {
                 reverse: false,
             }],
             keyframes: Vec::new(),
+            reset_on_map_enter: false,
         };
 
         let make_layer = |name: &str, z_order: i16, tile: u16| MapLayer {

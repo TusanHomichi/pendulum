@@ -87,6 +87,7 @@ fn cpu_and_gpu_plane_builders_match_exact_5bit_addition_across_subpalettes_and_c
             reverse: false,
         }],
         keyframes: Vec::new(),
+        reset_on_map_enter: false,
     };
 
     let mut tilesets = BTreeMap::new();
@@ -239,6 +240,7 @@ fn gpu_additive_5bit_preserves_mod_additive_fallback_parallax_alpha_empty_and_hi
         ],
         cycles: Vec::new(),
         keyframes: Vec::new(),
+        reset_on_map_enter: false,
     };
     let cell = |tile: u16, high_priority: bool| TileCell {
         tile,

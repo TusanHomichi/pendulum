@@ -679,6 +679,7 @@ impl WorldSim {
         SaveData {
             pack_ids: self.db.pack_ids.clone(),
             tick: self.tick,
+            map_tick: self.map_tick,
             map_id: self.map_id.clone(),
             player_x_subpx,
             player_y_subpx,
@@ -708,6 +709,9 @@ impl WorldSim {
     /// re-evaluate init-only edits.
     pub fn portable_save_data(&self) -> SaveData {
         let mut save = self.to_save_data();
+        if !self.current_map_uses_map_clock() {
+            save.map_tick = 0;
+        }
         save.party_vitals.retain(|id, vitals| {
             self.roster.contains(id)
                 || self.equipment.contains_key(id)
@@ -791,6 +795,7 @@ impl WorldSim {
         self.parked_vehicles = save.parked_vehicles.clone();
         self.sync_overworld_flight_for_current_map();
         self.tick = save.tick;
+        self.map_tick = save.map_tick;
         self.set_restored_position(save.player_x_subpx, save.player_y_subpx);
         self.facing = save.facing;
         self.apply_saved_script_state(save);

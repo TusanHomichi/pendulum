@@ -47,6 +47,13 @@
           },
           "type": "array"
         },
+        "initial_delay_ticks": {
+          "description": "Optional 60Hz ticks after clock start before the first keyframe applies (`0` starts immediately).",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
         "interval_ticks": {
           "description": "Number of 60Hz ticks each keyframe remains active.",
           "format": "uint16",
@@ -130,6 +137,10 @@
         "$ref": "#/$defs/PaletteKeyframeAnim"
       },
       "type": "array"
+    },
+    "reset_on_map_enter": {
+      "description": "Optional map-entry animation clock (`false` uses the global simulation tick clock; `true` uses active ticks elapsed since entering the current map).",
+      "type": "boolean"
     }
   },
   "required": [

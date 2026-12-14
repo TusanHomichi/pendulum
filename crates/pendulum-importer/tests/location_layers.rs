@@ -165,6 +165,7 @@ fn extract_maps_applies_p0_bank_bits_and_snes_mode1_bg1_over_bg2_priority() {
         ],
         cycles: Vec::new(),
         keyframes: Vec::new(),
+        reset_on_map_enter: false,
     };
     let mut indices = vec![0u8; 32 * 8];
     for row in indices.as_chunks_mut::<32>().0 {
@@ -266,6 +267,7 @@ fn extract_maps_decodes_bg3_additive_5bit_and_rasterizes_exact_gpu_sum() {
         colors,
         cycles: Vec::new(),
         keyframes: Vec::new(),
+        reset_on_map_enter: false,
     };
 
     let mut tilesets = BTreeMap::new();

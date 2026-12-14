@@ -15,13 +15,13 @@ use crate::maps::{
 pub use crate::overworld_bank06::{
     OVERWORLD_COLLISION_OFFSET, OVERWORLD_ERA_HDRS_OFFSET, OVERWORLD_EXITS_OFFSET,
     OVERWORLD_GFX_PTRS_OFFSET, OVERWORLD_METATILES_OFFSET, OVERWORLD_PALETTES_OFFSET,
-    OVERWORLD_PTRS_OFFSET,
+    OVERWORLD_PTRS_OFFSET, OVERWORLD_SCRIPTS_OFFSET,
 };
 use crate::overworld_bank06::{
     OVERWORLD_GRID_BYTES, OVERWORLD_LAYER_BYTES, OVERWORLD_TILE_H, OVERWORLD_TILE_W,
     expand_overworld_fallback_layer, expand_overworld_metatile_layer, extract_overworld_collision,
-    extract_overworld_metatiles, extract_overworld_palette, extract_overworld_tileset,
-    read_overworld_era_header,
+    extract_overworld_metatiles, extract_overworld_palette, extract_overworld_palette_keyframes,
+    extract_overworld_tileset, read_overworld_era_header,
 };
 use crate::rom::RomImage;
 use crate::tilesets::{IndexedImage, decompress_snes_ptr};
@@ -96,11 +96,14 @@ pub fn extract_overworld_and_eras(
         if let Some(img) = tileset_img {
             tilesets.push(img);
         }
+        let keyframes = extract_overworld_palette_keyframes(rom, &hdr)?;
+        let reset_on_map_enter = !keyframes.is_empty();
         palettes.push(PaletteDef {
             id: map_id.clone(),
             colors,
             cycles: Vec::new(),
-            keyframes: Vec::new(),
+            keyframes,
+            reset_on_map_enter,
         });
 
         let raw_l2 = &raw[..OVERWORLD_LAYER_BYTES];

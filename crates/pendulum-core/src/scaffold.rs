@@ -289,6 +289,7 @@ fn scaffold_total_conversion(
             reverse: false,
         }],
         keyframes: Vec::new(),
+        reset_on_map_enter: false,
     };
     write_json(&dir.join("palettes/starter.json"), &palette, written)?;
 
