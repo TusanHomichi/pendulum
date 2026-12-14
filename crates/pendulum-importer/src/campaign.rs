@@ -707,7 +707,7 @@ pub(crate) mod tests {
         OVERWORLD_PALETTE_BYTES,
     };
     use crate::rom::HIROM_4MB_SIZE;
-    use crate::tilesets::tests::wrap_lzss_literals;
+    use crate::test_lzss::wrap_lzss_literals;
 
     pub(crate) fn write_synthetic_bank06_overworld(bytes: &mut [u8]) {
         // Era 0 descriptor at 0x06_FD10 (pointer 0xFD10 stored at 0x06_FD00).
