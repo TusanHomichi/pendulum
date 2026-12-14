@@ -21,6 +21,9 @@ pub mod tile_copy;
 pub mod tilesets;
 
 #[cfg(test)]
+#[path = "../tests/support/load_event.rs"]
+mod test_load_event;
+#[cfg(test)]
 #[path = "../tests/support/lzss.rs"]
 mod test_lzss;
 

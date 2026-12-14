@@ -6,33 +6,7 @@ fn two_handlers(bounds: [u8; 4], init: &[u8], hook: &[u8]) -> RomImage {
     let mut bytes = vec![0u8; HIROM_4MB_SIZE];
     let room = LOCATION_TABLE_OFFSET + 10;
     bytes[room..room + bounds.len()].copy_from_slice(&bounds);
-    let mut ev = vec![0u8; 1 + OBJ_SLOT_TABLE_BYTES];
-    ev[0] = 1;
-    let mut append = |body: &[u8]| {
-        let start = u16::try_from(ev.len() - 1).unwrap();
-        ev.extend_from_slice(body);
-        ev.push(0);
-        start
-    };
-    let init = append(init);
-    let hook = append(hook);
-    let idle = append(&[]);
-    for (i, dst) in ev[1..=OBJ_SLOT_TABLE_BYTES]
-        .as_chunks_mut::<2>()
-        .0
-        .iter_mut()
-        .enumerate()
-    {
-        let offset = match i {
-            0 => init,
-            1 => hook,
-            _ => idle,
-        };
-        dst.copy_from_slice(&offset.to_le_bytes());
-    }
-    let stream = wrap_lzss_literals(&ev);
-    bytes[0x37_0000..0x37_0000 + stream.len()].copy_from_slice(&stream);
-    bytes[EVENT_PTR_TABLE_OFFSET..EVENT_PTR_TABLE_OFFSET + 3].copy_from_slice(&[0, 0, 0xF7]);
+    crate::test_load_event::write_load_event(&mut bytes, init, hook);
     RomImage::from_bytes(bytes).expect("synthetic event table")
 }
 

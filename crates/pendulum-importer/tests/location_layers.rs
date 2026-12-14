@@ -1,20 +1,20 @@
 //! Exercise bank selection through extraction and the public GPU plane rasterizer.
 
+#[path = "support/load_event.rs"]
+mod load_event;
 #[path = "support/lzss.rs"]
-mod lzss;
+mod test_lzss;
 
 use std::collections::BTreeMap;
 
-use lzss::wrap_lzss_literals;
 use pendulum_importer::maps::{LOCATION_TABLE_OFFSET, MAP_PTRS_OFFSET};
-use pendulum_importer::{HIROM_4MB_SIZE, RomImage, TileAssembly, extract_maps};
+use pendulum_importer::{
+    EVENT_PTR_TABLE_OFFSET, HIROM_4MB_SIZE, RomImage, TileAssembly, extract_maps,
+};
 use pendulum_schema::BlendMode;
+use test_lzss::wrap_lzss_literals;
 
-#[test]
-fn extract_maps_applies_p0_bank_bits_and_snes_mode1_bg1_over_bg2_priority() {
-    use pendulum_core::{PpuPlaneFormat, TileSheet, TileSheetData, rasterize_map_planes_for_gpu};
-    use pendulum_schema::{PaletteDef, Rgba8};
-
+fn layered_room() -> (Vec<u8>, TileAssembly, TileAssembly) {
     let mut bytes = vec![0u8; HIROM_4MB_SIZE];
 
     let mut l12_metatiles = vec![[0u16; 4]; 259];
@@ -54,6 +54,56 @@ fn extract_maps_applies_p0_bank_bits_and_snes_mode1_bg1_over_bg2_priority() {
     bytes[loc0 + 4..loc0 + 6].copy_from_slice(&1u16.to_le_bytes());
     bytes[loc0 + 10..loc0 + 14].copy_from_slice(&[0, 0, 3, 0]);
 
+    (bytes, l12_asm, l3_asm)
+}
+
+#[test]
+fn load_event_keeps_all_three_layers_and_collision_before_the_first_actor_wait() {
+    use pendulum_core::{AppliedTileCopy, ScriptHandlerKind, ScriptOp, ScriptProgram};
+    use pendulum_importer::extract_location_events;
+
+    let (mut bytes, l12, l3) = layered_room();
+    // A one-cell copy transfers the two banked layers, then the third
+    // layer at the same coordinates. The second write shares properties.
+    let mut hook = Vec::new();
+    for planes in [0x3B, 0x3C] {
+        hook.extend_from_slice(&[0xE4, 12, 9, 12, 9, 1, 0, planes]);
+    }
+    load_event::write_load_event(&mut bytes, &[0xAD, 8], &hook);
+    let rom = RomImage::from_bytes(bytes).unwrap();
+    let mut maps = extract_maps(&rom, &[Some(l12)], &[Some(l3)]).unwrap();
+    let events = extract_location_events(&rom, &mut maps, &BTreeMap::new()).unwrap();
+    let [script] = events.scripts.as_slice() else {
+        panic!("expected one map script");
+    };
+    let program = ScriptProgram::parse(&script.source).unwrap();
+    let init = program
+        .handler(&ScriptHandlerKind::Init, &maps[0].id)
+        .unwrap();
+    let copy = |mask| {
+        ScriptOp::CopyTiles(AppliedTileCopy {
+            src_x: 12,
+            src_y: 9,
+            width: 1,
+            height: 1,
+            dst_x: 1,
+            dst_y: 0,
+            mask,
+        })
+    };
+    let [first, second, ScriptOp::Wait { .. }] = init else {
+        panic!("expected both copies at load before the wait, got {init:?}");
+    };
+    assert_eq!(*first, copy(11));
+    assert_eq!(*second, copy(12));
+}
+
+#[test]
+fn extract_maps_applies_p0_bank_bits_and_snes_mode1_bg1_over_bg2_priority() {
+    use pendulum_core::{PpuPlaneFormat, TileSheet, TileSheetData, rasterize_map_planes_for_gpu};
+    use pendulum_schema::{PaletteDef, Rgba8};
+
+    let (bytes, l12_asm, l3_asm) = layered_room();
     let rom = RomImage::from_bytes(bytes).expect("synthetic rom");
     let maps = extract_maps(&rom, &[Some(l12_asm)], &[Some(l3_asm)]).expect("extract maps");
     assert_eq!(maps.len(), 1);
