@@ -3,10 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use kit_diag::SourceMap;
 use kit_pack::KitPackErrorKind;
@@ -22,177 +19,12 @@ use pendulum_core::{
     ContentError, ContentStack, PackSet, WorldSim, validate_and_mount, validate_packs,
 };
 use pendulum_schema::spec::content_spec;
-use pendulum_schema::{
-    BlendMode, MapDef, MapExit, MapKind, MapLayer, MapSpawn, ModFile, PendulumExt, SpawnAnchor,
-    TileCell, WindHazardConfig,
-};
+use pendulum_schema::{MapDef, MapExit, ModFile, PendulumExt, WindHazardConfig};
 use serde_json::{Value, json};
 
-static NEXT_ID: AtomicU64 = AtomicU64::new(0);
-
-struct TempDir(PathBuf);
-
-impl TempDir {
-    fn new(tag: &str) -> Self {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("clock")
-            .as_nanos();
-        let seq = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!(
-            "pendulum-compact-maps-{tag}-{}-{nanos}-{seq}",
-            std::process::id()
-        ));
-        fs::create_dir_all(&dir).expect("create temp dir");
-        Self(dir)
-    }
-
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-fn write_file(path: &Path, body: &str) {
-    fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
-    fs::write(path, body).expect("write");
-}
-
-fn synth_map(id: &str, name: &str, width: u16, height: u16, seed: u16) -> MapDef {
-    let cells = usize::from(width) * usize::from(height);
-    let tiles: Vec<TileCell> = (0..cells)
-        .map(|i| TileCell {
-            tile: (seed + (i as u16 % 64)) + 1,
-            palette: (i % 8) as u8,
-            flip_x: (i & 1) != 0,
-            flip_y: (i & 2) != 0,
-            high_priority: (i & 4) != 0,
-        })
-        .collect();
-    MapDef {
-        id: id.to_owned(),
-        name: name.to_owned(),
-        width,
-        height,
-        tile_size: 16,
-        kind: MapKind::Interior,
-        era: None,
-        mode7: None,
-        wind_hazard: None,
-        hdma: None,
-        tileset: None,
-        palette: None,
-        music: Some("theme_base".to_owned()),
-        script: None,
-        tile_animations: Vec::new(),
-        tile_copy: None,
-        layers: vec![MapLayer {
-            name: "bg1".to_owned(),
-            z_order: 0,
-            tileset: None,
-            blend: BlendMode::Normal,
-            opacity: 0.75,
-            parallax_x: 1.0,
-            parallax_y: 0.5,
-            tiles,
-        }],
-        collision: vec![false; cells],
-        spawns: vec![MapSpawn {
-            id: "start".to_owned(),
-            tile_x: 1,
-            tile_y: 1,
-            facing: "down".to_owned(),
-            anchor: SpawnAnchor::Center,
-        }],
-        exits: Vec::new(),
-        actors: Vec::new(),
-    }
-}
-
-fn write_synth_base_pack(dir: &Path, map_count: usize) -> Vec<MapDef> {
-    let manifest =
-        ModFile::new("synth_base", "Synth Base", "0.1.0", PackKind::Base).with_game(PendulumExt {
-            entry_map: Some("room_00".to_owned()),
-            entry_spawn: Some("start".to_owned()),
-        });
-    write_file(
-        &dir.join(MANIFEST_FILE),
-        &serde_json::to_string_pretty(&manifest).expect("manifest json"),
-    );
-    write_file(
-        &dir.join("data/characters.json"),
-        &json!({
-            "hero.lead": {
-                "name": "Lead",
-                "sprite": "sprites/lead",
-                "base_stats": {
-                    "hp": 40, "mp": 8, "power": 5, "speed": 6,
-                    "magic": 4, "defense": 5, "magic_defense": 4
-                }
-            }
-        })
-        .to_string(),
-    );
-    write_file(
-        &dir.join("data/items.json"),
-        &json!({
-            "item.herb": {
-                "name": "Herb",
-                "kind": "consumable",
-                "price": 10,
-                "power": 20,
-                "description": "Synthetic herb."
-            }
-        })
-        .to_string(),
-    );
-
-    let mut maps = Vec::with_capacity(map_count);
-    for i in 0..map_count {
-        let id = format!("room_{i:02}");
-        let mut map = synth_map(&id, &format!("Room {i}"), 8, 8, (i as u16) * 10);
-        if i + 1 < map_count {
-            map.exits.push(MapExit {
-                id: format!("to_{:02}", i + 1),
-                tile_x: 7,
-                tile_y: 1,
-                width: 1,
-                height: 1,
-                target_map: format!("room_{:02}", i + 1),
-                target_spawn: "start".to_owned(),
-            });
-        }
-        write_file(
-            &dir.join(format!("maps/{id}.json")),
-            &serde_json::to_string_pretty(&map).expect("map json"),
-        );
-        maps.push(map);
-    }
-    maps
-}
-
-fn write_overlay(dir: &Path, id: &str, extra_manifest: Value, files: &[(&str, &str)]) {
-    let mut doc = json!({
-        "schema_version": 1,
-        "id": id,
-        "name": id,
-        "version": "0.1.0",
-        "kind": "overlay",
-        "requires": { "synth_base": "*" }
-    });
-    for (k, v) in extra_manifest.as_object().expect("manifest object") {
-        doc[k] = v.clone();
-    }
-    write_file(&dir.join(MANIFEST_FILE), &doc.to_string());
-    for (rel, body) in files {
-        write_file(&dir.join(rel), body);
-    }
-}
+#[path = "support/map_pack.rs"]
+mod map_pack;
+use map_pack::{TempDir, synth_map, write_file, write_overlay, write_synth_base_pack};
 
 fn assert_all_files_parsed_once(sources: &SourceMap) {
     assert!(
@@ -300,21 +132,22 @@ fn compact_maps_preserve_authored_patches_exact_mount_bytes_and_single_parse() {
     );
 
     // 1. Single-pass `validate_and_mount` (via `PackSet::check` -> `load_checked`).
-    let (report, stack) = validate_and_mount([base.path(), overlay.path()]);
+    let (report, mounted) = validate_and_mount([base.path(), overlay.path()]);
     assert!(
         report.is_ok(),
         "expected clean validation: {}",
         report.format_human()
     );
-    let stack = stack.expect("validated stack");
-    assert_all_files_parsed_once(stack.sources());
+    let mounted = mounted.expect("validated mount");
+    assert_all_files_parsed_once(mounted.stack().sources());
 
-    // 2. Silently corrupt one map and remove another on disk BEFORE `load_database`:
-    // the mounted stack must still decode the exact bytes from the same mount.
+    // 2. Silently corrupt one map and remove another on disk BEFORE unpacking
+    // the validated database or calling `load_database`: both must reflect the
+    // exact bytes from the same mount.
     write_file(&base.path().join("maps/room_00.json"), "{corrupted on disk");
     fs::remove_file(base.path().join("maps/room_02.json")).expect("remove room_02");
 
-    let db = stack.load_database().expect("load from validated stack");
+    let (stack, db) = mounted.into_parts().expect("validated database");
     assert_all_files_parsed_once(stack.sources());
     assert_eq!(db.maps.len(), 7);
     assert_eq!(db.maps["room_00"], expected_maps[0]);
@@ -546,11 +379,11 @@ fn compact_maps_hot_reload_preserves_state_and_rejects_broken_reload() {
     let base = TempDir::new("hot-reload");
     let orig_maps = write_synth_base_pack(base.path(), 3);
 
-    let (report, stack) = validate_and_mount([base.path()]);
+    let (report, mounted) = validate_and_mount([base.path()]);
     assert!(report.is_ok(), "{}", report.format_human());
-    let stack = stack.expect("initial stack");
+    let (stack, db) = mounted.expect("initial mount").into_parts().expect("db");
     assert_all_files_parsed_once(stack.sources());
-    let mut sim = WorldSim::new(stack.load_database().expect("db")).expect("sim");
+    let mut sim = WorldSim::new(db).expect("sim");
 
     let mut save = sim.to_save_data();
     save.gold = 555;
@@ -559,8 +392,8 @@ fn compact_maps_hot_reload_preserves_state_and_rejects_broken_reload() {
     save.player_y_subpx = (3 * 16 + 8) * SUBPIXELS_PER_PIXEL;
     sim.restore_save(&save).expect("restore save");
 
-    // 1. Valid edit on disk reloads via `validate_and_mount`, parses once,
-    // updates the map, and preserves live sim state.
+    // 1. Valid edit on disk reloads via `validate_and_mount`, parses and decodes
+    // once, updates the map, and preserves live sim state.
     let mut edited = orig_maps[0].clone();
     edited.name = "Room 0 Reloaded".to_owned();
     edited.layers[0].tiles[0].tile = 999;
@@ -569,12 +402,14 @@ fn compact_maps_hot_reload_preserves_state_and_rejects_broken_reload() {
         &serde_json::to_string_pretty(&edited).expect("edited json"),
     );
 
-    let (reload_report, reloaded_stack) = validate_and_mount([base.path()]);
+    let (reload_report, reloaded_mount) = validate_and_mount([base.path()]);
     assert!(reload_report.is_ok(), "{}", reload_report.format_human());
-    let reloaded_stack = reloaded_stack.expect("reloaded stack");
+    let (reloaded_stack, reloaded_db) = reloaded_mount
+        .expect("reloaded mount")
+        .into_parts()
+        .expect("reloaded db");
     assert_all_files_parsed_once(reloaded_stack.sources());
-    let new_sim =
-        WorldSim::new(reloaded_stack.load_database().expect("reloaded db")).expect("reloaded sim");
+    let new_sim = WorldSim::new(reloaded_db).expect("reloaded sim");
     let (sim, outcome) = new_sim
         .restore_hot_reload_snapshot(sim.hot_reload_snapshot())
         .expect("restore snapshot");
@@ -587,9 +422,9 @@ fn compact_maps_hot_reload_preserves_state_and_rejects_broken_reload() {
     // 2. Broken edit on disk is rejected by `validate_and_mount` while the
     // already-mounted `reloaded_stack` still decodes its exact prior mount bytes.
     write_file(&base.path().join("maps/room_00.json"), "{broken reload");
-    let (bad_report, bad_stack) = validate_and_mount([base.path()]);
+    let (bad_report, bad_mount) = validate_and_mount([base.path()]);
     assert!(!bad_report.is_ok());
-    assert!(bad_stack.is_none());
+    assert!(bad_mount.is_none());
     let still_prior = reloaded_stack
         .load_database()
         .expect("prior mounted stack stays intact");

@@ -956,7 +956,7 @@ fn diagnostics_use_the_checked_manifest_and_map_after_disk_changes() {
     let stack = packs.check(&plan).unwrap();
     let findings = || {
         let mut diags = Vec::new();
-        crate::validate::validate_rules(&stack, &mut diags);
+        assert!(crate::validate::validate_rules(&stack, &mut diags, false).is_none());
         diags
     };
     let original = findings();

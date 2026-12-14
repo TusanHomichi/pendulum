@@ -23,8 +23,8 @@ fn unrelated_overlay_patch_does_not_hijack_or_blank_map_rule_diagnostics() {
     );
 
     // Control: base-only locates `vfs.missing_map` in the base map with line/col/source_line.
-    let (base_report, base_stack) = validate_and_mount([base.path()]);
-    assert_all_files_parsed_once(base_stack.expect("base stack").sources());
+    let (base_report, base_mount) = validate_and_mount([base.path()]);
+    assert_all_files_parsed_once(base_mount.expect("base mount").stack().sources());
     let base_diag = base_report
         .diagnostics
         .iter()
@@ -48,8 +48,8 @@ fn unrelated_overlay_patch_does_not_hijack_or_blank_map_rule_diagnostics() {
         json!({}),
         &[("patches/maps/room_00.json", r#"{"music": "missing_room"}"#)],
     );
-    let (patched_report, patched_stack) = validate_and_mount([base.path(), overlay.path()]);
-    assert_all_files_parsed_once(patched_stack.expect("patched stack").sources());
+    let (patched_report, patched_mount) = validate_and_mount([base.path(), overlay.path()]);
+    assert_all_files_parsed_once(patched_mount.expect("patched mount").stack().sources());
     let patched_diag = patched_report
         .diagnostics
         .iter()
@@ -407,8 +407,8 @@ fn depth_128_table_preserves_diagnostic_locations_for_base_and_replace() {
     let base_ai_path = base.path().join("data/enemy_ai.json");
     write_file(&base_ai_path, &base_ai_body);
 
-    let (base_report, base_stack) = validate_and_mount([base.path()]);
-    assert_all_files_parsed_once(base_stack.expect("depth128 stack").sources());
+    let (base_report, base_mount) = validate_and_mount([base.path()]);
+    assert_all_files_parsed_once(base_mount.expect("depth128 mount").stack().sources());
     for ai_id in ["ai.deep", "ai.sibling"] {
         let diag = base_report
             .diagnostics

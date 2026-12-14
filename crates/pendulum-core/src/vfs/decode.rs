@@ -17,6 +17,8 @@ pub(crate) fn table<T: DeserializeOwned>(
     if content.get(doc).is_none() {
         return Ok(BTreeMap::new());
     }
+    #[cfg(test)]
+    decode_counts::record(doc);
     let rows = content
         .rows::<T>(doc)
         .map_err(|error| ContentError::Decode {
@@ -62,6 +64,8 @@ pub(crate) fn family_docs<T: DeserializeOwned>(
         if !composed {
             return Err(decode_error("not composed".to_owned()));
         }
+        #[cfg(test)]
+        decode_counts::record(name);
         let decoded = content
             .decode_as(name)
             .map_err(|e| decode_error(e.to_string()))?;
@@ -89,4 +93,28 @@ pub(crate) fn family_values<T: DeserializeOwned>(
         out.insert(key, value);
     }
     Ok(out)
+}
+
+#[cfg(test)]
+pub(crate) mod decode_counts {
+    use std::cell::RefCell;
+    use std::collections::BTreeMap;
+
+    thread_local! {
+        static COUNTS: RefCell<BTreeMap<String, usize>> = const { RefCell::new(BTreeMap::new()) };
+    }
+
+    pub(super) fn record(doc: &str) {
+        COUNTS.with(|counts| {
+            *counts.borrow_mut().entry(doc.to_owned()).or_default() += 1;
+        });
+    }
+
+    pub(crate) fn reset() {
+        COUNTS.with(|counts| counts.borrow_mut().clear());
+    }
+
+    pub(crate) fn snapshot() -> BTreeMap<String, usize> {
+        COUNTS.with(|counts| counts.borrow().clone())
+    }
 }

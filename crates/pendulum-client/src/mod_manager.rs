@@ -574,14 +574,14 @@ impl ModManagerState {
             .collect();
         let unchanged = effective == current;
 
-        let (report, stack) = validate_plan(set, &plan);
+        let (report, mounted) = validate_plan(set, &plan);
         if !report.is_ok() {
             return Err(fail(self, summarize_report_failure(&report)));
         }
         if !unchanged {
-            let stack = stack.ok_or_else(|| fail(self, "packs did not mount".to_string()))?;
-            let db = stack
-                .load_database()
+            let (stack, db) = mounted
+                .ok_or_else(|| fail(self, "packs did not mount".to_string()))?
+                .into_parts()
                 .map_err(|err| fail(self, format!("Failed to mount load order: {err}")))?;
             let sim = WorldSim::new(db)
                 .map_err(|err| fail(self, format!("Failed to mount load order: {err}")))?;

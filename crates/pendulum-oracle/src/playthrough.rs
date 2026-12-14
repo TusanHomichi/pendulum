@@ -138,7 +138,7 @@ pub fn verify_campaign_playthrough(
     packs: &[PathBuf],
     strict: bool,
 ) -> Result<CampaignPlaythroughReport, String> {
-    let (validation, stack) = validate_and_mount(packs);
+    let (validation, mounted) = validate_and_mount(packs);
     let validation_errors = validation.error_count();
     let validation_warnings = validation.warning_count();
     let mut issues = Vec::new();
@@ -148,8 +148,10 @@ pub fn verify_campaign_playthrough(
         ));
     }
 
-    let stack = stack.ok_or_else(|| validation.format_human())?;
-    let db = stack.load_database().map_err(|err| err.to_string())?;
+    let (stack, db) = mounted
+        .ok_or_else(|| validation.format_human())?
+        .into_parts()
+        .map_err(|err| err.to_string())?;
     let pack_count = stack.packs().len();
     let total_maps = db.maps.len();
 

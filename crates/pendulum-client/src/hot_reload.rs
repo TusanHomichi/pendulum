@@ -197,13 +197,15 @@ pub fn reload_sim_preserving_state(
     sim_res: &mut SimResource,
     menu: &mut FieldMenuState,
 ) -> Result<ReloadOutcome, String> {
-    let (report, stack) = validate_and_mount(pack_dirs);
+    let (report, mounted) = validate_and_mount(pack_dirs);
     if !report.is_ok() {
         return Err(summarize_report_failure(&report));
     }
 
-    let stack = stack.ok_or_else(|| "packs did not mount".to_string())?;
-    let db = stack.load_database().map_err(|err| err.to_string())?;
+    let (stack, db) = mounted
+        .ok_or_else(|| "packs did not mount".to_string())?
+        .into_parts()
+        .map_err(|err| err.to_string())?;
     let new_sim = WorldSim::new(db).map_err(|err| err.to_string())?;
     let snapshot = sim_res.sim.hot_reload_snapshot();
     let (new_sim, restored) = new_sim
