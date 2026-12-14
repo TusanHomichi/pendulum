@@ -4,7 +4,7 @@ use std::f32::consts::TAU;
 use pendulum_schema::{MapDef, Mode7Config, PaletteDef, Rgba8};
 use serde::{Deserialize, Serialize};
 
-use crate::ppu::{TileSheet, blend_pixel, rasterize_map_planes};
+use crate::ppu::{TileSheet, blend_pixel, rasterize_map_planes_with_clocks};
 use crate::sim::Direction;
 use crate::sim::types::{SUBPIXELS_PER_PIXEL, subpx_to_px};
 
@@ -281,6 +281,17 @@ pub fn composite_mode7_ground_rgba(
     tick: u64,
     tilesets: &BTreeMap<String, TileSheet>,
 ) -> (u32, u32, Vec<u8>) {
+    composite_mode7_ground_rgba_with_clocks(map, palette, tick, tick, tilesets)
+}
+
+/// Flattens all map planes for Mode 7 projection using separate `palette_tick` and `tile_anim_tick` clocks.
+pub fn composite_mode7_ground_rgba_with_clocks(
+    map: &MapDef,
+    palette: Option<&PaletteDef>,
+    palette_tick: u64,
+    tile_anim_tick: u64,
+    tilesets: &BTreeMap<String, TileSheet>,
+) -> (u32, u32, Vec<u8>) {
     let tile_px = u32::from(map.tile_size);
     let width = (u32::from(map.width) * tile_px).max(1);
     let height = (u32::from(map.height) * tile_px).max(1);
@@ -298,7 +309,8 @@ pub fn composite_mode7_ground_rgba(
     let pixel_count = (width * height) as usize;
     let mut pixels = vec![backdrop; pixel_count];
 
-    let planes = rasterize_map_planes(map, palette, tick, tilesets);
+    let planes =
+        rasterize_map_planes_with_clocks(map, palette, palette_tick, tile_anim_tick, tilesets);
     for plane in planes {
         if plane.width != width || plane.height != height {
             continue;
@@ -524,6 +536,7 @@ mod tests {
             ],
             cycles: Vec::new(),
             keyframes: Vec::new(),
+            reset_on_map_enter: false,
         };
         let map = MapDef {
             id: "ow_test".to_string(),

@@ -281,4 +281,39 @@ mod tests {
             ])
         );
     }
+
+    #[test]
+    fn palette_keyframe_timing_fields_default_and_round_trip() {
+        let legacy_json = r#"{
+            "id": "pal_legacy",
+            "colors": [{"r": 10, "g": 20, "b": 30}],
+            "keyframes": [{
+                "start_index": 0,
+                "interval_ticks": 8,
+                "frames": [[{"r": 1, "g": 2, "b": 3}]]
+            }]
+        }"#;
+        let legacy: PaletteDef =
+            serde_json::from_str(legacy_json).expect("parse legacy palette def");
+        assert!(!legacy.reset_on_map_enter);
+        assert_eq!(legacy.keyframes[0].initial_delay_ticks, 0);
+        let serialized_legacy = serde_json::to_value(&legacy).expect("serialize legacy palette");
+        assert!(serialized_legacy.get("reset_on_map_enter").is_none());
+        assert!(
+            serialized_legacy["keyframes"][0]
+                .get("initial_delay_ticks")
+                .is_none()
+        );
+
+        let mut opt_in = legacy;
+        opt_in.reset_on_map_enter = true;
+        opt_in.keyframes[0].initial_delay_ticks = 10;
+        let serialized_opt_in = serde_json::to_value(&opt_in).expect("serialize opt-in palette");
+        assert_eq!(serialized_opt_in["reset_on_map_enter"], true);
+        assert_eq!(serialized_opt_in["keyframes"][0]["initial_delay_ticks"], 10);
+        let encoded = serde_json::to_string(&opt_in).expect("encode opt-in palette");
+        let decoded: PaletteDef =
+            serde_json::from_str(&encoded).expect("round-trip opt-in palette");
+        assert_eq!(decoded, opt_in);
+    }
 }

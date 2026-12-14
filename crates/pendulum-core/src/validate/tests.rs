@@ -43,6 +43,7 @@ fn write_synth_pack(dir: &Path, map_count: usize) -> Vec<MapDef> {
         ],
         cycles: Vec::new(),
         keyframes: Vec::new(),
+        reset_on_map_enter: false,
     };
     write_file(
         &dir.join("palettes/pal_base.json"),

@@ -102,6 +102,7 @@ pub fn extract_location_palettes(rom: &RomImage) -> Result<Vec<PaletteDef>, Impo
             colors,
             cycles,
             keyframes,
+            reset_on_map_enter: false,
         });
     }
 
@@ -246,6 +247,7 @@ fn decode_keyframe_palette_anim(
     Some(PaletteKeyframeAnim {
         start_index,
         interval_ticks,
+        initial_delay_ticks: 0,
         frames,
     })
 }
@@ -280,6 +282,7 @@ pub fn extract_sprite_palettes(rom: &RomImage) -> Result<Vec<PaletteDef>, Import
             colors,
             cycles: Vec::new(),
             keyframes: Vec::new(),
+            reset_on_map_enter: false,
         });
     }
 

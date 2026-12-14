@@ -6,7 +6,7 @@ use bevy::shader::ShaderRef;
 use bevy::sprite_render::{AlphaMode2d, Material2d, Material2dPlugin};
 use pendulum_core::{
     ActiveMode7Race, MODE7_CRAFT_SCREEN_V, Mode7Camera, RacePhase, WorldSim,
-    composite_mode7_ground_rgba, mode7_project_world, palette_cycle_signature,
+    composite_mode7_ground_rgba_with_clocks, mode7_project_world, palette_cycle_signature,
     tile_animation_signature,
 };
 use pendulum_schema::{FontStyle, FramePacing, InputBindings, MapDef, Mode7Config};
@@ -341,9 +341,10 @@ fn sync_mode7_ground_texture(
         .palette
         .as_deref()
         .and_then(|id| sim_res.sim.db().palettes.get(id));
-    let tick = sim_res.sim.tick_count();
-    let pal_sig = palette_cycle_signature(palette, tick);
-    let anim_sig = tile_animation_signature(map, tick);
+    let sim_tick = sim_res.sim.tick_count();
+    let pal_tick = sim_res.sim.palette_tick_for(palette);
+    let pal_sig = palette_cycle_signature(palette, pal_tick);
+    let anim_sig = tile_animation_signature(map, sim_tick);
 
     let map_tile_revision = sim_res.sim.map_tile_revision();
     let needs_refresh = state.rendered_pack_generation != sim_res.pack_generation
@@ -355,8 +356,13 @@ fn sync_mode7_ground_texture(
         return;
     }
 
-    let (width, height, rgba) =
-        composite_mode7_ground_rgba(map, palette, tick, &ppu_state.tilesets);
+    let (width, height, rgba) = composite_mode7_ground_rgba_with_clocks(
+        map,
+        palette,
+        pal_tick,
+        sim_tick,
+        &ppu_state.tilesets,
+    );
     let updated_in_place = state
         .ground_image
         .as_ref()

@@ -7,7 +7,7 @@ use pendulum_audio::{
 };
 use pendulum_core::{
     BattleMode, BattleState, BattleTickOutcome, ContentStack, EquipmentLoadout, InputFrame,
-    Mode7Camera, PartyVitals, TileSheet, WorldSim, composite_mode7_ground_rgba,
+    Mode7Camera, PartyVitals, TileSheet, WorldSim, composite_mode7_ground_rgba_with_clocks,
     rasterize_map_planes, rasterize_mode7_frame, validate_and_mount,
 };
 use pendulum_schema::{AudioSettings, MapDef, MapKind};
@@ -245,8 +245,13 @@ fn check_overworld_mode7(
         .palette
         .as_deref()
         .and_then(|id| sim.db().palettes.get(id));
-    let (gw, gh, ground_rgba) =
-        composite_mode7_ground_rgba(&ow_map, palette, sim.tick_count(), &tilesets);
+    let (gw, gh, ground_rgba) = composite_mode7_ground_rgba_with_clocks(
+        &ow_map,
+        palette,
+        sim.palette_tick_for(palette),
+        sim.tick_count(),
+        &tilesets,
+    );
     let cam = Mode7Camera::from_craft(gw as f32 * 0.5, gh as f32 * 0.5, 0.0, 44.0, &mode7_cfg);
     let frame = rasterize_mode7_frame(
         &ground_rgba,

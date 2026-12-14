@@ -4,8 +4,8 @@ use pendulum_schema::{BlendMode, MapDef, MapLayer, PaletteDef, Rgba8};
 
 use crate::ppu::{
     IndexedPixelSample, PpuPlaneBuffer, PpuPlaneFormat, TileSheet, TileSheetData, blend_pixel,
-    eval_cycled_palette, has_visible_pixels, pack_rgba, rasterize_layer_into, rasterize_map_planes,
-    resolve_animated_tile,
+    eval_cycled_palette, has_visible_pixels, pack_rgba, rasterize_layer_into,
+    rasterize_map_planes_with_clocks, resolve_animated_tile,
 };
 
 /// Rasterizes map background layers for the GPU, keeping indexed-palette layers as 8-bit LUT indices.
@@ -13,6 +13,17 @@ pub fn rasterize_map_planes_for_gpu(
     map: &MapDef,
     palette: Option<&PaletteDef>,
     tick: u64,
+    tilesets: &BTreeMap<String, TileSheet>,
+) -> Vec<PpuPlaneBuffer> {
+    rasterize_map_planes_for_gpu_with_clocks(map, palette, tick, tick, tilesets)
+}
+
+/// Rasterizes map background layers for the GPU using separate `palette_tick` and `tile_anim_tick` clocks.
+pub fn rasterize_map_planes_for_gpu_with_clocks(
+    map: &MapDef,
+    palette: Option<&PaletteDef>,
+    palette_tick: u64,
+    tile_anim_tick: u64,
     tilesets: &BTreeMap<String, TileSheet>,
 ) -> Vec<PpuPlaneBuffer> {
     let tile_px = u32::from(map.tile_size);
@@ -23,9 +34,9 @@ pub fn rasterize_map_planes_for_gpu(
     }
 
     let Some(pal) = palette else {
-        return rasterize_map_planes(map, None, tick, tilesets);
+        return rasterize_map_planes_with_clocks(map, None, palette_tick, tile_anim_tick, tilesets);
     };
-    let cycled_palette = eval_cycled_palette(pal, tick);
+    let cycled_palette = eval_cycled_palette(pal, palette_tick);
     let pal_all_opaque = palette_non_zero_indices_always_opaque(pal);
 
     let mut ordered_layers: Vec<(usize, &MapLayer)> = map.layers.iter().enumerate().collect();
@@ -63,9 +74,14 @@ pub fn rasterize_map_planes_for_gpu(
 
         let add_5bit =
             !is_parallax && layer.opacity >= 1.0 && layer.blend == BlendMode::Additive5Bit;
-        if let Some((low_idx, low_has, high_idx, high_has)) =
-            try_rasterize_indexed_layer(map, layer, sheet, tick, pal.colors.len(), eff_alpha)
-        {
+        if let Some((low_idx, low_has, high_idx, high_has)) = try_rasterize_indexed_layer(
+            map,
+            layer,
+            sheet,
+            tile_anim_tick,
+            pal.colors.len(),
+            eff_alpha,
+        ) {
             let can_merge = !is_parallax
                 && layer.blend == BlendMode::Normal
                 && layer.opacity >= 1.0
@@ -104,7 +120,7 @@ pub fn rasterize_map_planes_for_gpu(
             rasterize_layer_into(
                 map,
                 layer,
-                tick,
+                tile_anim_tick,
                 Some(&cycled_palette),
                 tilesets,
                 None,
@@ -128,7 +144,7 @@ pub fn rasterize_map_planes_for_gpu(
         rasterize_layer_into(
             map,
             layer,
-            tick,
+            tile_anim_tick,
             Some(&cycled_palette),
             tilesets,
             Some(raster_blend),

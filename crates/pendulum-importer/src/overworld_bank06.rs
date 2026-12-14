@@ -1,3 +1,7 @@
+mod palette;
+
+pub(crate) use palette::extract_overworld_palette_keyframes;
+
 use pendulum_schema::{Rgba8, TileCell};
 
 use crate::export::ImportError;
@@ -20,6 +24,8 @@ pub const OVERWORLD_PTRS_OFFSET: usize = 0x06_FF20;
 pub const OVERWORLD_COLLISION_OFFSET: usize = 0x06_FF80;
 /// Verified US v1.0 file offset of 3-byte HiROM pointers to LZSS-compressed overworld exit tables (indexed by `hdr[21]`).
 pub const OVERWORLD_EXITS_OFFSET: usize = 0x06_FFC0;
+/// Verified US v1.0 file offset of 3-byte HiROM pointers to LZSS-compressed overworld era scripts (indexed by `hdr[22]`, loaded to `$7F:0400`).
+pub const OVERWORLD_SCRIPTS_OFFSET: usize = 0x06_FFE0;
 
 pub(crate) const OVERWORLD_META_W: usize = 96;
 pub(crate) const OVERWORLD_META_H: usize = 64;
@@ -140,10 +146,12 @@ const DEFAULT_OVERWORLD_PALETTE: [Rgba8; 16] = [
 pub(crate) struct OverworldEraHeader {
     pub gfx_chunks: [u8; 8],
     pub palette_idx: usize,
+    pub keyframe_palette_idx: Option<usize>,
     pub metatile_idx: usize,
     pub map_idx: usize,
     pub collision_idx: usize,
     pub exit_idx: usize,
+    pub script_idx: Option<usize>,
 }
 
 /// Decoded L2 + L1 metatile assemblies (`256` entries each of four 16-bit SNES BG words).
@@ -176,10 +184,13 @@ pub(crate) fn read_overworld_era_header(
             return Ok(OverworldEraHeader {
                 gfx_chunks,
                 palette_idx: usize::from(hdr[10]),
+                keyframe_palette_idx: ((hdr[11] & CHUNK_SKIP_FLAG) == 0)
+                    .then_some(usize::from(hdr[11])),
                 metatile_idx: usize::from(hdr[16]),
                 map_idx: usize::from(hdr[17]),
                 collision_idx: usize::from(hdr[18]),
                 exit_idx: usize::from(hdr[21]),
+                script_idx: ((hdr[22] & CHUNK_SKIP_FLAG) == 0).then_some(usize::from(hdr[22])),
             });
         }
     }
@@ -187,10 +198,12 @@ pub(crate) fn read_overworld_era_header(
     Ok(OverworldEraHeader {
         gfx_chunks: [CHUNK_SKIP_FLAG; 8],
         palette_idx: idx,
+        keyframe_palette_idx: None,
         metatile_idx: idx,
         map_idx: idx,
         collision_idx: idx,
         exit_idx: idx,
+        script_idx: None,
     })
 }
 

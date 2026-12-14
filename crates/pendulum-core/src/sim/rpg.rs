@@ -679,6 +679,7 @@ impl WorldSim {
         SaveData {
             pack_ids: self.db.pack_ids.clone(),
             tick: self.tick,
+            map_tick: self.map_tick,
             map_id: self.map_id.clone(),
             player_x_subpx,
             player_y_subpx,
@@ -708,6 +709,17 @@ impl WorldSim {
     /// re-evaluate init-only edits.
     pub fn portable_save_data(&self) -> SaveData {
         let mut save = self.to_save_data();
+        // A pack using only the global clock has no extra state to persist.
+        // Keep the map clock in hot-reload snapshots in case the mod changes.
+        if !self
+            .current_map()
+            .palette
+            .as_ref()
+            .and_then(|id| self.db.palettes.get(id))
+            .is_some_and(|palette| palette.reset_on_map_enter)
+        {
+            save.map_tick = 0;
+        }
         save.party_vitals.retain(|id, vitals| {
             self.roster.contains(id)
                 || self.equipment.contains_key(id)
@@ -791,6 +803,7 @@ impl WorldSim {
         self.parked_vehicles = save.parked_vehicles.clone();
         self.sync_overworld_flight_for_current_map();
         self.tick = save.tick;
+        self.map_tick = save.map_tick;
         self.set_restored_position(save.player_x_subpx, save.player_y_subpx);
         self.facing = save.facing;
         self.apply_saved_script_state(save);
