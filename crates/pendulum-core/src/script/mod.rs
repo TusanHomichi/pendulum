@@ -48,6 +48,12 @@ pub struct AppliedTileCopy {
     pub mask: u8,
 }
 
+impl AppliedTileCopy {
+    pub(crate) const fn is_noop(self) -> bool {
+        self.src_x == self.dst_x && self.src_y == self.dst_y
+    }
+}
+
 /// Comparison operator used by `var(...)` and `var_cmp(...)` conditions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VarCompareOp {

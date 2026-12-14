@@ -766,9 +766,17 @@ impl WorldSim {
         self.parked_vehicles = save.parked_vehicles.clone();
         self.current_era = None;
         self.enter_map_with_era(&save.map_id, None, save.current_era.clone())?;
-        if !save.map_tile_copies.is_empty() && self.map_tile_copies != save.map_tile_copies {
+        let saved_edits = save
+            .map_tile_copies
+            .iter()
+            .copied()
+            .filter(|op| !op.is_noop());
+        if saved_edits.clone().next().is_some()
+            && self.map_tile_copies.iter().copied().ne(saved_edits.clone())
+        {
+            let init_copies = std::mem::take(&mut self.map_tile_copies);
             self.reset_active_map_tiles();
-            for &op in &save.map_tile_copies {
+            for op in saved_edits {
                 if !self.apply_tile_copy(op) {
                     return Err(SimError::InvalidTileCopy {
                         map: save.map_id.clone(),
@@ -776,7 +784,9 @@ impl WorldSim {
                     });
                 }
             }
-            self.map_tile_copy_provenance = super::tile_copy::TileCopyProvenance::IncludesNonInit;
+            if self.map_tile_copies == init_copies {
+                self.map_tile_copy_provenance = super::tile_copy::TileCopyProvenance::InitOnly;
+            }
         }
         self.parked_vehicles = save.parked_vehicles.clone();
         self.sync_overworld_flight_for_current_map();

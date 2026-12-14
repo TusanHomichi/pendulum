@@ -1,8 +1,9 @@
 use std::collections::BTreeSet;
 
 use pendulum_schema::{
-    MAX_TILE_COPY_CANVAS_TILES, MAX_TILE_COPY_PATCHES, MapDef, TILE_COPY_MASK_ALL,
-    TILE_COPY_MASK_BG1, TILE_COPY_MASK_BG2, TILE_COPY_MASK_BG3, TILE_COPY_MASK_COLLISION, TileCell,
+    MAX_TILE_COPY_CANVAS_TILES, MAX_TILE_COPY_PATCH_TILES, MAX_TILE_COPY_PATCHES, MapDef,
+    TILE_COPY_MASK_ALL, TILE_COPY_MASK_BG1, TILE_COPY_MASK_BG2, TILE_COPY_MASK_BG3,
+    TILE_COPY_MASK_COLLISION, TileCell,
 };
 
 use crate::vfs::ContentError;
@@ -219,8 +220,7 @@ pub(crate) fn collect_map_tile_copy_errors(map: &MapDef) -> Vec<ContentError> {
     let map_layer_names: BTreeSet<&str> = map.layers.iter().map(|l| l.name.as_str()).collect();
 
     // Bound the combined work even when many sparse patches overlap.
-    // One full canvas for each colour plane and one for collision.
-    let mut remaining = MAX_TILE_COPY_CANVAS_TILES * (COPYABLE_LAYER_NAMES.len() + 1);
+    let mut remaining = MAX_TILE_COPY_PATCH_TILES;
     for (idx, patch) in cfg.patches.iter().enumerate() {
         if patch.width == 0 || patch.height == 0 {
             errors.push(err(format!(
@@ -607,13 +607,14 @@ fn find_dead_copy_indices(log: &[AppliedTileCopy], next: AppliedTileCopy) -> Vec
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum TileCopyProvenance {
     /// Every active edit on this map visit (if any) originated strictly from the
-    /// map's synchronous `init` handler, so hot reload may re-evaluate a new
-    /// pack's `init` handler instead of replaying the previous pack's `init` ops.
+    /// map's synchronous `init` handler, so hot reload re-evaluates `init` when
+    /// the map's `init` program or progression gates change and preserves the
+    /// active init edits when they remain unchanged and valid.
     InitOnly,
     /// At least one active edit originated outside synchronous `init` (`new_game`,
     /// an interactive handler, a post-yield script op, or a replayed save whose
-    /// `map_tile_copies` differed from `init`), so hot reload preserves the active
-    /// edit log when it remains valid for the remounted map.
+    /// effective `map_tile_copies` differed from `init`), so hot reload preserves
+    /// the active edit log when it remains valid for the remounted map.
     IncludesNonInit,
 }
 
@@ -651,7 +652,7 @@ impl WorldSim {
             return false;
         }
         // In-place row-major copy onto identical coordinates is an exact no-op.
-        if op.src_x == op.dst_x && op.src_y == op.dst_y {
+        if op.is_noop() {
             return true;
         }
 

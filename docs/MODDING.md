@@ -272,7 +272,7 @@ cargo run -p pendulum-client -- tmj import target/tmj --out packs/my_story/maps
 
 - Visual tilelayers preserve `z_order`, `blend`, `tileset`, `opacity`, `parallax_x`/`parallax_y`, per-cell sub-palettes (`palettes`), H/V tile flips, and `*:priority` high-priority overlays.
 - Collision uses the hidden `collision` layer; spawns, exits, actors, Mode 7 `landing_zones`, and wind `wind_shelters`/`wind_slips` map to Tiled `objectgroup` layers in pixel coordinates aligned to `tile_size`.
-- Optional `tile_copy` backing-canvas settings, off-screen layer patches, and off-screen patch `collision` round-trip through the map's `tile_copy_json` string property (alongside `mode7_json`, `wind_hazard_json`, and `hdma_json`). Leaving `tile_copy_json` unset or empty omits `tile_copy`; omitted JSON fields use `TileCopyConfig` defaults (`cell_tiles: 1`, `crop_origin_x/y: 0`, empty `patches`/patch `layers`/patch `collision`), and invalid, duplicate, or mistyped values are rejected on import.
+- Optional `tile_copy` backing-canvas settings, off-screen layer patches, and off-screen patch `collision` round-trip through the map's `tile_copy_json` string property (alongside `mode7_json`, `wind_hazard_json`, and `hdma_json`). Leaving `tile_copy_json` unset or empty omits `tile_copy`. Omitted JSON fields use `TileCopyConfig` defaults (`cell_tiles: 1`, `crop_origin_x/y: 0`, empty `patches`/patch `layers`/patch `collision`), and invalid, duplicate, or mistyped values are rejected on import.
 - A spawn defaults to the center of its tile. Use `"anchor": "origin"` to
   stand on the top-left corner of the tile. The player's collision box then
   spans four tiles, so both tile coordinates must be positive. Imported
@@ -330,9 +330,42 @@ events with a saved flag.
 | **Inventory & Gold** | `give_item("item_id", count)`, `take_item("item_id", count)`, `give_gold(amount)`, `take_gold(amount)` |
 | **Party & Healing** | `add_party("character_id")`, `remove_party("character_id")`, `set_party_leader("character_id")`, `heal_party()` |
 | **Movement & Actors** | `move_actor("actor_id", x, y[, speed_subpx])`, `move_player(x, y[, speed_subpx])`, `face_actor("actor_id", "up\|down\|left\|right")`, `face_player("up\|down\|left\|right")`, `set_actor_visible("actor_id", true\|false)` |
+| **Map edits** | `copy_tiles(src_x, src_y, width, height, dst_x, dst_y, mask)` |
 | **Camera & FX** | `camera_pan(x, y, ticks)`, `camera_scroll(x, y, ticks)`, `camera_reset(ticks)`, `fade_screen(alpha_pct, ticks[, r, g, b])`, `screen_shake(intensity_px, ticks)`, `portal_effect(ticks)`, `wait(ticks)` |
 | **Audio** | `play_music("track_id")`, `stop_music()`, `play_sfx("sfx_id")` |
 | **Maps, Encounters & Endings** | `warp("map_id", "spawn_id")`, `set_era("era_id")`, `travel_era("era_id"[, "spawn_id"])`, `start_battle("encounter_id", "enemy_1"[, ...])`, `start_field_battle("encounter_id", "actor", "enemy", slot[, ...])`, `start_minigame("minigame_id")`, `open_shop("shop_id")`, `board_vehicle()`, `trigger_ending(["ending_id"])` |
+
+Use `copy_tiles(1, 2, 3, 1, 6, 4, 9)` to copy a three-cell row
+from (1, 2) to (6, 4) on both `bg1` and the collision grid. Add the
+mask values for the planes to copy.
+
+| Plane | Value |
+| --- | ---: |
+| `bg1` | 1 |
+| `bg2` | 2 |
+| `bg3` | 4 |
+| Collision | 8 |
+
+Coordinates start at zero. By default a cell is one tile, and both
+rectangles must fit on the map. A map can set `tile_copy` to include
+off-screen cells. Its `canvas_width`, `canvas_height`, `crop_origin_x`
+and `crop_origin_y` use cells, each `cell_tiles` tiles on a side.
+Patches can supply initial off-screen tiles. The visible map takes
+precedence where it overlaps a patch. The canvas can hold 262,144
+tiles, with up to 1,024 patches and 1,048,576 patch tiles across
+all planes.
+
+Copies run in place, left to right and then down. Copying a row one
+cell to the right repeats its first cell across the destination.
+Edits last until you leave the map. Saves keep up to 256 operations
+after removing overwritten edits. A copy that exceeds the limit
+stops that script before it can apply dependent changes.
+
+A hot reload keeps valid interactive edits. If all edits came from
+the initial, synchronous part of `init`, changing that handler or
+its progression conditions makes the game evaluate it again.
+An unrelated reload keeps a one-time edit even if the script has
+already set its own flag.
 
 Both camera commands take map-local tile coordinates. `camera_pan` centres
 the view on the middle of that tile. `camera_scroll` aligns the top-left

@@ -19,10 +19,10 @@ pub use data::{
 };
 pub use map::{
     ActorSpawn, BlendMode, HdmaEffectConfig, HdmaPreset, LandingZone, MAX_TILE_COPY_CANVAS_TILES,
-    MAX_TILE_COPY_PATCHES, MapDef, MapExit, MapKind, MapLayer, MapSpawn, Mode7Config, SpawnAnchor,
-    TILE_COPY_MASK_ALL, TILE_COPY_MASK_BG1, TILE_COPY_MASK_BG2, TILE_COPY_MASK_BG3,
-    TILE_COPY_MASK_COLLISION, TileAnimationDef, TileAnimationFrame, TileCell, TileCopyConfig,
-    TileCopyLayerPatch, TileCopyPatch, TileZone, WindHazardConfig,
+    MAX_TILE_COPY_PATCH_TILES, MAX_TILE_COPY_PATCHES, MapDef, MapExit, MapKind, MapLayer, MapSpawn,
+    Mode7Config, SpawnAnchor, TILE_COPY_MASK_ALL, TILE_COPY_MASK_BG1, TILE_COPY_MASK_BG2,
+    TILE_COPY_MASK_BG3, TILE_COPY_MASK_COLLISION, TileAnimationDef, TileAnimationFrame, TileCell,
+    TileCopyConfig, TileCopyLayerPatch, TileCopyPatch, TileZone, WindHazardConfig,
 };
 pub use pack::{ModFile, PackManifest, PendulumExt};
 pub use palette::{PaletteCycle, PaletteDef, PaletteKeyframeAnim, Rgba8};

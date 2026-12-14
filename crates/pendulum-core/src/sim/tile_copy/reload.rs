@@ -1,5 +1,64 @@
+use std::collections::BTreeMap;
+
+use pendulum_schema::MapDef;
+
+use crate::script::{ScriptHandlerKind, ScriptOp};
+use crate::vfs::GameDatabase;
+
 use super::super::types::{spawn_pos_subpx, tile_center_subpx};
 use super::{SaveData, SimError, TileCopyProvenance, WorldSim, validate_saved_tile_copies};
+
+fn map_init_ops<'a>(db: &'a GameDatabase, map_id: &str) -> Option<&'a [ScriptOp]> {
+    let script_id = db.maps.get(map_id)?.script.as_deref()?;
+    db.scripts
+        .get(script_id)?
+        .handler(&ScriptHandlerKind::Init, map_id)
+}
+
+/// Typed baseline captured under [`HotReloadTileEditPolicy::ReevaluateInit`] so
+/// unchanged `init` reloads preserve one-shot/drifted `init` edits while any
+/// altered or removed `init` program or changed progression gate re-evaluates.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct InitReloadBaseline {
+    map_id: String,
+    init_ops: Option<Vec<ScriptOp>>,
+    flags: BTreeMap<String, bool>,
+    vars: BTreeMap<String, u16>,
+    inventory: BTreeMap<String, u16>,
+    party: Vec<String>,
+    gold: u32,
+    effective_era: Option<String>,
+}
+
+impl InitReloadBaseline {
+    fn capture(sim: &WorldSim, save: &SaveData) -> Self {
+        Self {
+            map_id: save.map_id.clone(),
+            init_ops: map_init_ops(&sim.db, &save.map_id).map(ToOwned::to_owned),
+            flags: save.flags.clone(),
+            vars: save.vars.clone(),
+            inventory: save.inventory.clone(),
+            party: save.party.clone(),
+            gold: save.gold,
+            effective_era: save
+                .current_era
+                .clone()
+                .or_else(|| sim.db.maps.get(&save.map_id).and_then(|m| m.era.clone())),
+        }
+    }
+
+    fn matches(&self, db: &GameDatabase, map: &MapDef, save: &SaveData) -> bool {
+        let effective_era = save.current_era.as_deref().or(map.era.as_deref());
+        self.map_id == save.map_id
+            && self.init_ops.as_deref() == map_init_ops(db, &save.map_id)
+            && self.flags == save.flags
+            && self.vars == save.vars
+            && self.inventory == save.inventory
+            && self.party == save.party
+            && self.gold == save.gold
+            && self.effective_era.as_deref() == effective_era
+    }
+}
 
 /// How live `copy_tiles` edits from the previous simulation are reconciled when
 /// applying a [`HotReloadSnapshot`] onto a newly mounted pack.
@@ -7,9 +66,10 @@ use super::{SaveData, SimError, TileCopyProvenance, WorldSim, validate_saved_til
 pub enum HotReloadTileEditPolicy {
     /// Active edits on the current map came solely from synchronous `init` (never
     /// `new_game`, interactive handlers, post-yield script ops, or non-`init`
-    /// restored saves). Drop them during hot reload so the newly mounted pack's
-    /// `init` handler is deliberately re-evaluated against the restored snapshot
-    /// state.
+    /// restored saves). Re-evaluate the newly mounted pack's `init` handler
+    /// whenever the map's `init` program or progression gates changed; keep the
+    /// captured `init` edits (such as one-shot conditional `init` bridges) when
+    /// both are unchanged and the edits remain valid for the remounted map.
     ReevaluateInit,
     /// Active edits include non-`init` mutations (`new_game`, interactive triggers,
     /// post-yield script ops, or restored save edits). Replay the active
@@ -24,12 +84,14 @@ pub enum HotReloadTileEditPolicy {
 /// Unlike [`WorldSim::portable_save_data`], which always keeps exact active
 /// `map_tile_copies` for durable disk save slots (including `new_game` and
 /// one-shot `init` edits), a `HotReloadSnapshot` pairs that portable [`SaveData`]
-/// with a [`HotReloadTileEditPolicy`] so [`WorldSim::restore_hot_reload_snapshot`]
-/// can re-evaluate init-only map edits on remount without weakening real saves.
+/// with a [`HotReloadTileEditPolicy`] (and typed `init` baseline when
+/// `ReevaluateInit`) so [`WorldSim::restore_hot_reload_snapshot`] refreshes
+/// altered `init` handlers while keeping unchanged one-shot `init` edits intact.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HotReloadSnapshot {
     pub save: SaveData,
     pub tile_edits: HotReloadTileEditPolicy,
+    init_baseline: Option<InitReloadBaseline>,
 }
 
 /// Outcome of restoring a live [`HotReloadSnapshot`] into a freshly mounted
@@ -49,13 +111,18 @@ impl WorldSim {
     /// ([`HotReloadTileEditPolicy::PreserveActive`]).
     #[must_use]
     pub fn hot_reload_snapshot(&self) -> HotReloadSnapshot {
+        let save = self.portable_save_data();
         let tile_edits = match self.map_tile_copy_provenance {
             TileCopyProvenance::InitOnly => HotReloadTileEditPolicy::ReevaluateInit,
             TileCopyProvenance::IncludesNonInit => HotReloadTileEditPolicy::PreserveActive,
         };
+        let init_baseline = (tile_edits == HotReloadTileEditPolicy::ReevaluateInit
+            && !save.map_tile_copies.is_empty())
+        .then(|| InitReloadBaseline::capture(self, &save));
         HotReloadSnapshot {
-            save: self.portable_save_data(),
+            save,
             tile_edits,
+            init_baseline,
         }
     }
 
@@ -77,21 +144,25 @@ impl WorldSim {
                 },
             ));
         };
-        let discarded = match snapshot.tile_edits {
-            HotReloadTileEditPolicy::ReevaluateInit => {
-                snapshot.save.map_tile_copies.clear();
-                false
-            }
-            HotReloadTileEditPolicy::PreserveActive => {
-                let invalid = validate_saved_tile_copies(&snapshot.save, map).is_err();
-                if invalid {
-                    snapshot.save.map_tile_copies.clear();
-                }
-                invalid
-            }
-        };
+        // A one-shot init may already have set its own guard. Replaying a
+        // saved edit is the only way to keep that guard from closing a bridge
+        // during an unrelated reload. A changed handler gets a fresh run.
+        let preserve_init = snapshot.tile_edits == HotReloadTileEditPolicy::ReevaluateInit
+            && snapshot
+                .init_baseline
+                .as_ref()
+                .is_some_and(|baseline| baseline.matches(&self.db, map, &snapshot.save));
+        let replay =
+            preserve_init || snapshot.tile_edits == HotReloadTileEditPolicy::PreserveActive;
+        let discarded = replay && validate_saved_tile_copies(&snapshot.save, map).is_err();
+        if !replay || discarded {
+            snapshot.save.map_tile_copies.clear();
+        }
         if let Err(err) = self.restore_save(&snapshot.save) {
             return self.reset_after_reload(format!("could not restore live save ({err})"));
+        }
+        if preserve_init && !discarded {
+            self.map_tile_copy_provenance = TileCopyProvenance::InitOnly;
         }
         let blocked = !self.can_stand(self.player_x_subpx, self.player_y_subpx);
         if blocked {

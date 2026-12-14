@@ -424,6 +424,10 @@ pub const TILE_COPY_MASK_ALL: u8 =
     TILE_COPY_MASK_BG1 | TILE_COPY_MASK_BG2 | TILE_COPY_MASK_BG3 | TILE_COPY_MASK_COLLISION;
 /// Maximum backing-canvas tile count (`512 * 512`) allowed for runtime `copy_tiles`.
 pub const MAX_TILE_COPY_CANVAS_TILES: usize = 262_144;
+/// Maximum stored tile count across all layers and collision in every patch.
+/// One complete backing canvas may be supplied for each copyable plane.
+pub const MAX_TILE_COPY_PATCH_TILES: usize =
+    MAX_TILE_COPY_CANVAS_TILES * TILE_COPY_MASK_ALL.count_ones() as usize;
 /// Maximum number of sparse off-screen patches allowed in one [`TileCopyConfig`].
 pub const MAX_TILE_COPY_PATCHES: usize = 1024;
 

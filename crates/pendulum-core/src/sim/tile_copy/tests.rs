@@ -659,6 +659,6 @@ fn rejects_invalid_tile_copy_configs_ops_overflows_and_excessive_logs() {
     assert_eq!(sim.map_tile_revision(), before_rev);
 }
 
+mod conditional_reload;
 mod persistence;
-
 mod replay;
