@@ -105,13 +105,13 @@ fn main() -> Result<()> {
     };
     let mut client =
         Offscreen::with_display_options(&args.packs, &args.out.join("session"), display)?;
-    let adapter = client.adapter();
+    let adapter = client.adapter_receipt();
     let producer = Producer {
         binary_sha256,
         pack_sha256,
         adapter: adapter.name.clone(),
-        backend: format!("{:?}", adapter.backend),
-        device_type: format!("{:?}", adapter.device_type),
+        backend: adapter.backend.as_str().to_owned(),
+        device_type: adapter.device_type.as_str().to_owned(),
         driver: adapter.driver.clone(),
         driver_info: adapter.driver_info.clone(),
         status_banner: display.show_status_banner,
@@ -122,12 +122,12 @@ fn main() -> Result<()> {
     for (frame, update) in schedule.points() {
         for _ in current..update {
             let keys = input.keys(pads.next().ok_or("input ended before sample")?);
-            client.step(&keys);
+            client.step(&keys)?;
         }
         let state = client.sim().to_save_data();
         let tick = state.tick;
         let pixels = client.rgb24()?;
-        if client.rgb24()? != pixels || client.sim().to_save_data() != state {
+        if client.rerender_rgb24()? != pixels || client.sim().to_save_data() != state {
             return Err(format!("unstable readback at frame {frame}").into());
         }
         writer.sample(frame, &state, &pixels)?;

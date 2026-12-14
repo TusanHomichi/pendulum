@@ -1,40 +1,23 @@
 //! Windowless host for the ordinary client. The display and UI cameras draw
 //! into the same sRGB image. A read observes that image after submission.
 //! The caller owns the input clock and any files it writes.
-use std::collections::BTreeSet;
 use std::fs;
+use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
-use std::time::{Duration, Instant};
 
 use bevy::asset::{AssetPath, LoadState, embedded_path};
 use bevy::audio::AudioPlugin;
-use bevy::gilrs::GilrsPlugin;
-use bevy::input::ButtonState;
-use bevy::input::keyboard::{Key, KeyboardInput, NativeKey};
-use bevy::log::LogPlugin;
 use bevy::prelude::*;
-use bevy::render::pipelined_rendering::PipelinedRenderingPlugin;
-use bevy::render::render_asset::RenderAssets;
-use bevy::render::render_resource::{
-    Buffer, BufferDescriptor, BufferUsages, CachedPipelineState, CommandEncoderDescriptor, MapMode,
-    PipelineCache, PollType, TexelCopyBufferInfo, TexelCopyBufferLayout, TextureFormat,
+use kit_bevy_host::{
+    AdapterReceipt, HeadlessConfig, OffscreenDriver, configure_headless_app_with, gpu_image_ready,
 };
-use bevy::render::renderer::{RenderAdapterInfo, RenderDevice, RenderQueue};
-use bevy::render::settings::{Backends, WgpuSettings};
-use bevy::render::texture::GpuImage;
-use bevy::render::{RenderApp, RenderPlugin};
-use bevy::shader::ShaderCacheError;
-use bevy::time::TimeUpdateStrategy;
-use bevy::window::{ExitCondition, WindowPlugin};
-use bevy::winit::WinitPlugin;
 use pendulum_core::viewport::{SNES_LOGICAL_HEIGHT as HEIGHT, SNES_LOGICAL_WIDTH as WIDTH};
 use pendulum_core::{ContentStack, WorldSim};
 use pendulum_schema::{
     AspectMode, FontStyle, FramePacing, PlayerSettings, ScalingFilter, ShaderPreset,
 };
 
-use crate::crt_overlay::{DisplayOutputTarget, SceneRenderTarget};
+use crate::crt_overlay::SceneRenderTarget;
 use crate::hot_reload::DevHotReloadState;
 use crate::launcher::LauncherState;
 use crate::menu_state::FieldMenuState;
@@ -42,9 +25,6 @@ use crate::mod_manager::{ModManagerState, PackDirs};
 use crate::settings_store::SettingsState;
 use crate::world::SimResource;
 use crate::{Client, ClientDisplayOptions};
-
-// Bound failed host operations independently of the emulated clock.
-const TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The launcher's pack discovery and fallback policy are desktop concerns.
 /// Mount exactly what the caller supplied, with a new directory for any
@@ -95,15 +75,30 @@ fn isolated_client(
     })
 }
 
+fn read_tick(world: &World) -> u64 {
+    world.resource::<SimResource>().sim.tick_count()
+}
+
+fn readiness_gate(app: &App, shaders: &[Handle<Shader>; 4]) -> Result<bool, String> {
+    let main = app.world();
+    let assets = main.resource::<AssetServer>();
+    for shader in shaders {
+        match assets.load_state(shader.id()) {
+            LoadState::Loaded => {}
+            LoadState::Failed(e) => return Err(format!("embedded shader failed: {e}")),
+            _ => return Ok(false),
+        }
+    }
+    let scene = &main.resource::<SceneRenderTarget>().image;
+    Ok(gpu_image_ready(app, scene))
+}
+
 /// A single client with a manually stepped input clock. Render preparation
 /// runs zero fixed steps. An input step may pause the world through the UI.
 pub struct Offscreen {
     app: App,
     shaders: [Handle<Shader>; 4],
-    held: BTreeSet<KeyCode>,
-    buffer: Buffer,
-    pitch: usize,
-    ready: bool,
+    driver: OffscreenDriver,
 }
 
 impl Offscreen {
@@ -120,33 +115,12 @@ impl Offscreen {
         display_options: ClientDisplayOptions,
     ) -> Result<Self, String> {
         let client = isolated_client(packs, scratch, display_options)?;
+        let width = NonZeroU32::new(WIDTH).ok_or("invalid display width")?;
+        let height = NonZeroU32::new(HEIGHT).ok_or("invalid display height")?;
+        let config = HeadlessConfig::software_vulkan(width, height);
         let mut app = App::new();
-        app.add_plugins(
-            DefaultPlugins
-                .build()
-                .disable::<LogPlugin>()
-                .disable::<WinitPlugin>()
-                .disable::<PipelinedRenderingPlugin>()
-                .disable::<AudioPlugin>()
-                .disable::<GilrsPlugin>()
-                .set(WindowPlugin {
-                    primary_window: None,
-                    exit_condition: ExitCondition::DontExit,
-                    ..default()
-                })
-                .set(RenderPlugin {
-                    render_creation: WgpuSettings {
-                        backends: Some(Backends::VULKAN),
-                        force_fallback_adapter: true,
-                        ..default()
-                    }
-                    .into(),
-                    synchronous_pipeline_compilation: true,
-                    ..default()
-                }),
-        );
-        app.init_resource::<DisplayOutputTarget>();
-        app.insert_resource(TimeUpdateStrategy::FixedTimesteps(0));
+        configure_headless_app_with(&mut app, config, |plugins| plugins.disable::<AudioPlugin>())
+            .map_err(|e| e.to_string())?;
         client.install(&mut app);
         let assets = app.world().resource::<AssetServer>();
         let shaders = [
@@ -156,30 +130,20 @@ impl Offscreen {
             embedded_path!("mode7_plane.wgsl"),
         ]
         .map(|path| assets.load(AssetPath::from_path_buf(path).with_source("embedded")));
-        app.finish();
-        app.cleanup();
-        let device = app.sub_app(RenderApp).world().resource::<RenderDevice>();
-        let pitch = RenderDevice::align_copy_bytes_per_row(WIDTH as usize * 4);
-        let buffer = device.create_buffer(&BufferDescriptor {
-            label: Some("display readback"),
-            size: pitch as u64 * u64::from(HEIGHT),
-            usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
-        let mut host = Self {
+        let mut driver = OffscreenDriver::finish_app(&mut app).map_err(|e| e.to_string())?;
+        driver
+            .prepare(&mut app, |app| readiness_gate(app, &shaders), read_tick)
+            .map_err(|e| e.to_string())?;
+        Ok(Self {
             app,
             shaders,
-            held: BTreeSet::new(),
-            buffer,
-            pitch,
-            ready: false,
-        };
-        host.prepare()?;
-        Ok(host)
+            driver,
+        })
     }
 
-    pub fn adapter(&self) -> &RenderAdapterInfo {
-        self.app.sub_app(RenderApp).world().resource()
+    /// Returns verified GPU adapter provenance captured on boot.
+    pub fn adapter_receipt(&self) -> &AdapterReceipt {
+        self.driver.adapter_receipt()
     }
 
     pub fn sim(&self) -> &WorldSim {
@@ -197,171 +161,35 @@ impl Offscreen {
     /// Drive the same keyboard systems and fixed step as the desktop.
     /// Direction is sampled in FixedUpdate. Discrete input is latched
     /// afterwards by Update for the next step, just as on the desktop.
-    pub fn step(&mut self, held: &[KeyCode]) {
-        let desired: BTreeSet<_> = held.iter().copied().collect();
-        for &key_code in self.held.symmetric_difference(&desired) {
-            let state = if desired.contains(&key_code) {
-                ButtonState::Pressed
-            } else {
-                ButtonState::Released
-            };
-            self.app.world_mut().write_message(KeyboardInput {
-                key_code,
-                logical_key: Key::Unidentified(NativeKey::Unidentified),
-                state,
-                text: None,
-                repeat: false,
-                window: Entity::PLACEHOLDER,
-            });
-        }
-        self.held = desired;
-        self.app
-            .insert_resource(TimeUpdateStrategy::FixedTimesteps(1));
-        self.app.update();
-        self.ready = false;
-    }
-
-    /// The render queue runs before pipeline creation. A newly ready
-    /// pipeline must survive another queue pass before it can have drawn.
-    fn ready_pipelines(&self) -> Result<Option<usize>, String> {
-        let main = self.app.world();
-        let assets = main.resource::<AssetServer>();
-        for shader in &self.shaders {
-            match assets.load_state(shader.id()) {
-                LoadState::Loaded => {}
-                LoadState::Failed(e) => return Err(format!("embedded shader failed: {e}")),
-                _ => return Ok(None),
-            }
-        }
-        let world = self.app.sub_app(RenderApp).world();
-        let images = world.resource::<RenderAssets<GpuImage>>();
-        let scene = &main.resource::<SceneRenderTarget>().image;
-        let output = &main.resource::<DisplayOutputTarget>().0;
-        if images.get(scene).is_none() || images.get(output).is_none() {
-            return Ok(None);
-        }
-        let cache = world.resource::<PipelineCache>();
-        let mut ready = 0;
-        let mut waiting = cache.waiting_pipelines().next().is_some();
-        for entry in cache.pipelines() {
-            match &entry.state {
-                CachedPipelineState::Ok(_) => ready += 1,
-                CachedPipelineState::Queued
-                | CachedPipelineState::Creating(_)
-                | CachedPipelineState::Err(
-                    ShaderCacheError::ShaderNotLoaded(_)
-                    | ShaderCacheError::ShaderImportNotYetAvailable,
-                ) => waiting = true,
-                CachedPipelineState::Err(e) => return Err(format!("render pipeline failed: {e}")),
-            }
-        }
-        Ok((!waiting && ready != 0).then_some(ready))
-    }
-
-    fn prepare(&mut self) -> Result<(), String> {
-        if self.ready {
-            return Ok(());
-        }
-        let start = Instant::now();
-        let tick = self.sim().tick_count();
-        self.app
-            .insert_resource(TimeUpdateStrategy::FixedTimesteps(0));
-        let mut last = None;
-        while start.elapsed() < TIMEOUT {
-            self.app.update();
-            if self.sim().tick_count() != tick {
-                return Err("render preparation advanced the simulation".into());
-            }
-            let ready = self.ready_pipelines()?;
-            if ready.is_some() && ready == last {
-                self.ready = true;
-                return Ok(());
-            }
-            last = ready;
-        }
-        Err("the display and UI did not finish preparing".into())
+    pub fn step(&mut self, held: &[KeyCode]) -> Result<(), String> {
+        self.driver
+            .step(&mut self.app, held)
+            .map_err(|e| e.to_string())
     }
 
     /// Read the final display after the UI pass. Without pipelined rendering,
     /// App::update has already submitted this frame's commands on return.
     pub fn rgb24(&mut self) -> Result<Vec<u8>, String> {
-        self.prepare()?;
-        let world = self.app.sub_app(RenderApp).world();
-        let device = world.resource::<RenderDevice>();
-        let queue = world.resource::<RenderQueue>();
-        let output = &self.app.world().resource::<DisplayOutputTarget>().0;
-        let image = world
-            .resource::<RenderAssets<GpuImage>>()
-            .get(output)
-            .ok_or("display texture missing")?;
-        let desc = &image.texture_descriptor;
-        if desc.format != TextureFormat::Rgba8UnormSrgb
-            || desc.size.width != WIDTH
-            || desc.size.height != HEIGHT
-            || desc.size.depth_or_array_layers != 1
-        {
-            return Err("unexpected display texture shape or format".into());
-        }
-        let mut encoder = device.create_command_encoder(&CommandEncoderDescriptor {
-            label: Some("copy display"),
-        });
-        encoder.copy_texture_to_buffer(
-            image.texture.as_image_copy(),
-            TexelCopyBufferInfo {
-                buffer: &self.buffer,
-                layout: TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(self.pitch as u32),
-                    rows_per_image: Some(HEIGHT),
-                },
-            },
-            desc.size,
-        );
-        let submission = queue.submit([encoder.finish()]);
-        let slice = self.buffer.slice(..);
-        let (send, receive) = mpsc::sync_channel(1);
-        slice.map_async(MapMode::Read, move |status| {
-            let _ = send.send(status);
-        });
-        device
-            .poll(PollType::Wait {
-                submission_index: Some(submission),
-                timeout: Some(TIMEOUT),
-            })
-            .map_err(|e| format!("display readback failed: {e:?}"))?;
-        receive
-            .try_recv()
-            .map_err(|_| "readback callback missing")?
-            .map_err(|e| format!("cannot map display: {e}"))?;
-        let result = slice
-            .get_mapped_range()
-            .map_err(|e| format!("cannot read display: {e}"))
-            .and_then(|rgba| copy_rgb(&rgba, WIDTH as usize, HEIGHT as usize, self.pitch));
-        self.buffer.unmap();
-        result
+        let shaders = &self.shaders;
+        self.driver
+            .read_rgb24(&mut self.app, |app| readiness_gate(app, shaders), read_tick)
+            .map_err(|e| e.to_string())
     }
-}
 
-fn copy_rgb(rgba: &[u8], width: usize, height: usize, pitch: usize) -> Result<Vec<u8>, String> {
-    if width == 0
-        || height == 0
-        || width > pitch / 4
-        || pitch.checked_mul(height) != Some(rgba.len())
-    {
-        return Err("display readback has an invalid row pitch or length".into());
+    /// Force a fresh zero-fixed-step render pass and read back the display.
+    pub fn rerender_rgb24(&mut self) -> Result<Vec<u8>, String> {
+        let shaders = &self.shaders;
+        self.driver
+            .rerender_and_read_rgb24(&mut self.app, |app| readiness_gate(app, shaders), read_tick)
+            .map_err(|e| e.to_string())
     }
-    let mut out = Vec::with_capacity(width * height * 3);
-    for row in rgba.chunks_exact(pitch) {
-        for pixel in row[..width * 4].as_chunks::<4>().0 {
-            out.extend_from_slice(&pixel[..3]);
-        }
-    }
-    Ok(out)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kit_bevy_host::copy_rgb;
+
     #[test]
     fn capture_requires_an_explicit_pack_and_isolates_writes_on_each_boot() {
         let session = std::env::temp_dir().join(format!(
@@ -434,6 +262,40 @@ mod tests {
         assert_eq!(
             copy_rgb(&bytes, 2, 2, 12).unwrap(),
             [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+        );
+    }
+
+    #[test]
+    fn headless_configuration_disables_audio_and_sets_60hz_snes_target() {
+        use bevy::render::RenderPlugin;
+        use bevy::render::settings::WgpuSettings;
+        use kit_bevy_host::DisplayOutputTarget;
+
+        let config = HeadlessConfig::software_vulkan(
+            NonZeroU32::new(WIDTH).unwrap(),
+            NonZeroU32::new(HEIGHT).unwrap(),
+        );
+        let mut app = App::new();
+        configure_headless_app_with(&mut app, config, |plugins| {
+            plugins.disable::<AudioPlugin>().set(RenderPlugin {
+                render_creation: WgpuSettings {
+                    backends: None,
+                    ..default()
+                }
+                .into(),
+                synchronous_pipeline_compilation: true,
+                ..default()
+            })
+        })
+        .expect("configure pendulum headless app");
+        assert!(!app.is_plugin_added::<AudioPlugin>());
+        assert_eq!(
+            app.world().resource::<DisplayOutputTarget>().size(),
+            (WIDTH, HEIGHT)
+        );
+        assert_eq!(
+            app.world().resource::<Time<Fixed>>().timestep(),
+            Time::<Fixed>::from_hz(60.0).timestep()
         );
     }
 }

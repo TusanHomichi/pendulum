@@ -1,13 +1,12 @@
 use bevy::asset::{AssetPath, embedded_asset, embedded_path};
 use bevy::camera::visibility::RenderLayers;
-use bevy::camera::{ClearColorConfig, RenderTarget, ScalingMode, Viewport};
+use bevy::camera::{ClearColorConfig, ScalingMode, Viewport};
 use bevy::image::ImageSampler;
 use bevy::prelude::*;
-use bevy::render::render_resource::{
-    AsBindGroup, Extent3d, ShaderType, TextureFormat, TextureUsages,
-};
+use bevy::render::render_resource::{AsBindGroup, Extent3d, ShaderType, TextureFormat};
 use bevy::shader::ShaderRef;
 use bevy::sprite_render::{AlphaMode2d, Material2d, Material2dPlugin};
+use kit_bevy_host::DisplayOutputTarget;
 use pendulum_core::viewport::{
     SNES_LOGICAL_HEIGHT, SNES_LOGICAL_WIDTH, ViewportMetrics, ViewportRect,
 };
@@ -27,24 +26,6 @@ pub struct SceneRenderTarget {
     pub image: Handle<Image>,
     pub width: u32,
     pub height: u32,
-}
-
-/// When present, both the display pass and the UI draw onto this image.
-#[derive(Resource, Clone)]
-pub(crate) struct DisplayOutputTarget(pub Handle<Image>);
-
-impl FromWorld for DisplayOutputTarget {
-    fn from_world(world: &mut World) -> Self {
-        let mut image = Image::new_target_texture(
-            SNES_LOGICAL_WIDTH,
-            SNES_LOGICAL_HEIGHT,
-            TextureFormat::Rgba8UnormSrgb,
-            None,
-        );
-        image.texture_descriptor.usage |= TextureUsages::COPY_SRC;
-        image.sampler = ImageSampler::nearest();
-        Self(world.resource_mut::<Assets<Image>>().add(image))
-    }
 }
 
 impl FromWorld for SceneRenderTarget {
@@ -216,7 +197,7 @@ fn setup_post_process_stage(
         }),
     ));
     if let Some(target) = output_target.as_deref() {
-        display_cam.insert(RenderTarget::Image(target.0.clone().into()));
+        display_cam.insert(target.render_target());
     }
 
     commands.spawn((
@@ -239,7 +220,7 @@ fn setup_post_process_stage(
         RenderLayers::layer(UI_ONLY_LAYER),
     ));
     if let Some(target) = output_target.as_deref() {
-        ui_cam.insert(RenderTarget::Image(target.0.clone().into()));
+        ui_cam.insert(target.render_target());
     }
 }
 
@@ -288,6 +269,11 @@ fn sync_post_process_stage(
 
 #[cfg(test)]
 mod tests {
+    use std::num::NonZeroU32;
+
+    use bevy::camera::RenderTarget;
+    use bevy::render::render_resource::TextureUsages;
+
     use super::*;
 
     #[test]
@@ -303,7 +289,12 @@ mod tests {
                 .insert_resource(SettingsState::in_memory(default(), "unused.json"))
                 .add_systems(Startup, setup_post_process_stage);
             if offscreen {
-                app.init_resource::<DisplayOutputTarget>();
+                DisplayOutputTarget::insert_into(
+                    app.world_mut(),
+                    NonZeroU32::new(SNES_LOGICAL_WIDTH).unwrap(),
+                    NonZeroU32::new(SNES_LOGICAL_HEIGHT).unwrap(),
+                )
+                .unwrap();
             }
             app.update();
             let world = app.world_mut();
@@ -315,7 +306,7 @@ mod tests {
             assert!(display.order < ui.order);
             assert!(matches!(ui.clear_color, ClearColorConfig::None));
             if offscreen {
-                let output = &world.resource::<DisplayOutputTarget>().0;
+                let output = world.resource::<DisplayOutputTarget>().image();
                 assert_ne!(output, &world.resource::<SceneRenderTarget>().image);
                 assert_eq!(canvas.as_image(), Some(output));
                 assert_eq!(overlay.as_image(), Some(output));
