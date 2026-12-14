@@ -159,6 +159,7 @@ fn entry_spawns(script: &[u8]) -> Option<Vec<u16>> {
     let mut visited = std::collections::BTreeSet::new();
     while visited.insert(entry.pc) {
         match entry.next()? {
+            Op::Wait(0) => return None,
             Op::End | Op::Wait(_) => return Some(targets),
             Op::Spawn(addr) => {
                 if !targets.contains(&addr) {

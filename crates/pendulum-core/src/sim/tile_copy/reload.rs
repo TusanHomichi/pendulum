@@ -111,7 +111,8 @@ impl WorldSim {
     /// ([`HotReloadTileEditPolicy::PreserveActive`]).
     #[must_use]
     pub fn hot_reload_snapshot(&self) -> HotReloadSnapshot {
-        let save = self.portable_save_data();
+        let mut save = self.portable_save_data();
+        save.map_tick = self.map_tick;
         let tile_edits = match self.map_tile_copy_provenance {
             TileCopyProvenance::InitOnly => HotReloadTileEditPolicy::ReevaluateInit,
             TileCopyProvenance::IncludesNonInit => HotReloadTileEditPolicy::PreserveActive,

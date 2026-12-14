@@ -1,13 +1,13 @@
 use std::collections::BTreeMap;
 
 use pendulum_core::{
-    GameDatabase, InputFrame, SaveData, TileSheet, TileSheetData, WorldSim, eval_cycled_palette,
-    palette_cycle_signature, rasterize_map_planes_for_gpu_with_clocks,
-    rasterize_map_planes_with_clocks,
+    GameDatabase, InputFrame, SaveData, TileSheet, TileSheetData, WorldSim,
+    composite_mode7_ground_rgba_with_clocks, eval_cycled_palette, palette_cycle_signature,
+    rasterize_map_planes_for_gpu_with_clocks, rasterize_map_planes_with_clocks,
 };
 use pendulum_schema::{
-    BlendMode, MapDef, MapKind, MapLayer, MapSpawn, PaletteDef, PaletteKeyframeAnim, Rgba8,
-    ShopDef, SpawnAnchor, TileAnimationDef, TileAnimationFrame, TileCell,
+    ActorSpawn, BlendMode, MapDef, MapKind, MapLayer, MapSpawn, PaletteDef, PaletteKeyframeAnim,
+    Rgba8, ShopDef, SpawnAnchor, SpriteAnimDef, TileAnimationDef, TileAnimationFrame, TileCell,
 };
 
 fn rgba(r: u8, g: u8, b: u8) -> Rgba8 {
@@ -452,4 +452,98 @@ fn separate_clocks_drive_tile_animations_and_map_palette_independently() {
         rasterize_map_planes_for_gpu_with_clocks(&map, Some(&pal), pal_tick, pal_tick, &tilesets);
     assert_ne!(&all_sim[0].pixels[0..4], &expected);
     assert_ne!(&all_pal[0].pixels[0..4], &expected);
+
+    // Direct Mode 7 ground check with diverging clocks + negative controls.
+    let (_, _, m7_ground) =
+        composite_mode7_ground_rgba_with_clocks(&map, Some(&pal), pal_tick, sim_tick, &tilesets);
+    assert_eq!(&m7_ground[0..4], &expected);
+    let (_, _, m7_all_sim) =
+        composite_mode7_ground_rgba_with_clocks(&map, Some(&pal), sim_tick, sim_tick, &tilesets);
+    let (_, _, m7_all_pal) =
+        composite_mode7_ground_rgba_with_clocks(&map, Some(&pal), pal_tick, pal_tick, &tilesets);
+    assert_ne!(&m7_all_sim[0..4], &expected);
+    assert_ne!(&m7_all_pal[0..4], &expected);
+}
+
+#[test]
+fn hot_reload_from_non_opt_in_map_preserves_map_tick_when_mod_enables_reset_on_map_enter() {
+    let db = synth_db();
+    let mut sim = WorldSim::new(db.clone()).expect("boot synthetic sim");
+    for _ in 0..37 {
+        sim.tick(InputFrame::default());
+    }
+    assert_eq!(sim.map_tick_count(), 37);
+    // Portable disk save omits `map_tick` when neither the map nor sprites use the map clock.
+    assert_eq!(sim.portable_save_data().map_tick, 0);
+
+    // Hot-reload from non-opt-in `room` into a mod enabling `reset_on_map_enter` on `pal_indoor`
+    // must keep `map_tick = 37`.
+    let snapshot = sim.hot_reload_snapshot();
+    assert_eq!(snapshot.save.map_tick, 37);
+
+    let mut modded_db = db;
+    modded_db
+        .palettes
+        .get_mut("pal_indoor")
+        .expect("pal_indoor")
+        .reset_on_map_enter = true;
+    let (reloaded, outcome) = WorldSim::new(modded_db)
+        .expect("boot modded db")
+        .restore_hot_reload_snapshot(snapshot)
+        .expect("restore hot reload");
+    assert!(outcome.state_preserved);
+    assert_eq!(reloaded.map_tick_count(), 37);
+}
+
+#[test]
+fn portable_save_data_preserves_map_tick_when_live_sprite_uses_map_clock() {
+    let mut db = synth_db();
+    db.sprite_anims.insert(
+        "npc_clock".to_owned(),
+        SpriteAnimDef {
+            id: "npc_clock".to_owned(),
+            sheet: "sprites/npc_clock.png".to_owned(),
+            palette: Some("pal_ow".to_owned()),
+            hitbox: None,
+            clips: BTreeMap::new(),
+        },
+    );
+    db.maps
+        .get_mut("room")
+        .expect("room")
+        .actors
+        .push(ActorSpawn {
+            id: "clock_watcher".to_owned(),
+            name: "Watcher".to_owned(),
+            sprite: "npc_clock".to_owned(),
+            tile_x: 1,
+            tile_y: 1,
+            solid: false,
+            tint: [255, 255, 255, 255],
+        });
+
+    let mut sim = WorldSim::new(db).expect("boot sim with opt-in sprite");
+    for _ in 0..29 {
+        sim.tick(InputFrame::default());
+    }
+    let save = sim.portable_save_data();
+    assert_eq!(save.map_tick, 29);
+
+    // Turning `reset_on_map_enter` off omits `map_tick` from portable disk saves again.
+    let mut plain_db = synth_db();
+    plain_db.sprite_anims.insert(
+        "npc_plain".to_owned(),
+        SpriteAnimDef {
+            id: "npc_plain".to_owned(),
+            sheet: "sprites/npc_plain.png".to_owned(),
+            palette: Some("pal_indoor".to_owned()),
+            hitbox: None,
+            clips: BTreeMap::new(),
+        },
+    );
+    let mut plain_sim = WorldSim::new(plain_db).expect("boot plain sim");
+    for _ in 0..29 {
+        plain_sim.tick(InputFrame::default());
+    }
+    assert_eq!(plain_sim.portable_save_data().map_tick, 0);
 }

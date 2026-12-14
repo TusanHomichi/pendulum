@@ -8,7 +8,7 @@ use pendulum_audio::{
 use pendulum_core::{
     BattleMode, BattleState, BattleTickOutcome, ContentStack, EquipmentLoadout, InputFrame,
     Mode7Camera, PartyVitals, TileSheet, WorldSim, composite_mode7_ground_rgba_with_clocks,
-    rasterize_map_planes, rasterize_mode7_frame, validate_and_mount,
+    rasterize_map_planes_with_clocks, rasterize_mode7_frame, validate_and_mount,
 };
 use pendulum_schema::{AudioSettings, MapDef, MapKind};
 
@@ -128,7 +128,13 @@ pub fn run_pack_smoke(packs: &[PathBuf], strict: bool) -> Result<SmokeSummary, S
         .palette
         .as_deref()
         .and_then(|id| sim.db().palettes.get(id));
-    let planes = rasterize_map_planes(&entry_map, entry_palette, entry_map_ticks, &entry_tilesets);
+    let planes = rasterize_map_planes_with_clocks(
+        &entry_map,
+        entry_palette,
+        sim.palette_tick_for(entry_palette),
+        entry_map_ticks,
+        &entry_tilesets,
+    );
     let ppu_planes = planes.len();
     let ppu_opaque_pixels: usize = planes
         .iter()

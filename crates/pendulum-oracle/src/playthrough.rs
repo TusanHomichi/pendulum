@@ -9,9 +9,9 @@ use pendulum_core::script::{ScriptCondition, ScriptOp};
 use pendulum_core::{
     BattleMenuFocus, BattleMode, BattlePhase, BattleState, BattleTickOutcome, ContentStack,
     Direction, EquipmentLoadout, GameDatabase, InputFrame, Mode7Camera, PartyVitals,
-    PendingPartyAction, TileSheet, WorldSim, composite_mode7_ground_rgba,
-    effective_character_stats, learned_single_techs, rasterize_map_planes, rasterize_mode7_frame,
-    unlocked_combo_techs, validate_and_mount,
+    PendingPartyAction, TileSheet, WorldSim, composite_mode7_ground_rgba_with_clocks,
+    effective_character_stats, learned_single_techs, rasterize_map_planes_with_clocks,
+    rasterize_mode7_frame, unlocked_combo_techs, validate_and_mount,
 };
 use pendulum_schema::AudioSettings;
 
@@ -193,8 +193,13 @@ pub fn verify_campaign_playthrough(
                 .palette
                 .as_deref()
                 .and_then(|id| sim.db().palettes.get(id));
-            let (gw, gh, ground_rgba) =
-                composite_mode7_ground_rgba(&ow_map, palette, sim.tick_count(), &needed);
+            let (gw, gh, ground_rgba) = composite_mode7_ground_rgba_with_clocks(
+                &ow_map,
+                palette,
+                sim.palette_tick_for(palette),
+                sim.tick_count(),
+                &needed,
+            );
             let cam = Mode7Camera::from_craft(gw as f32 * 0.5, gh as f32 * 0.5, 0.0, 44.0, cfg);
             let frame = rasterize_mode7_frame(
                 &ground_rgba,
@@ -262,7 +267,13 @@ pub fn verify_campaign_playthrough(
             .palette
             .as_deref()
             .and_then(|id| sim.db().palettes.get(id));
-        let planes = rasterize_map_planes(&map, palette, sim.tick_count(), &needed);
+        let planes = rasterize_map_planes_with_clocks(
+            &map,
+            palette,
+            sim.palette_tick_for(palette),
+            sim.tick_count(),
+            &needed,
+        );
         let opaque: usize = planes
             .iter()
             .map(|p| {

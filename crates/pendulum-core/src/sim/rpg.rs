@@ -709,15 +709,7 @@ impl WorldSim {
     /// re-evaluate init-only edits.
     pub fn portable_save_data(&self) -> SaveData {
         let mut save = self.to_save_data();
-        // A pack using only the global clock has no extra state to persist.
-        // Keep the map clock in hot-reload snapshots in case the mod changes.
-        if !self
-            .current_map()
-            .palette
-            .as_ref()
-            .and_then(|id| self.db.palettes.get(id))
-            .is_some_and(|palette| palette.reset_on_map_enter)
-        {
+        if !self.current_map_uses_map_clock() {
             save.map_tick = 0;
         }
         save.party_vitals.retain(|id, vitals| {

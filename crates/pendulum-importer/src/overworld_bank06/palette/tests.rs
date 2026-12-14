@@ -320,6 +320,7 @@ fn rejects_partial_unknown_and_cyclic_entries_before_using_any_spawn() {
     };
     assert_eq!(with(&[0x52]), Some(vec![target]));
     assert_eq!(with(&[0x38, 2, 0x09, 1, 2, 0x7f]), Some(vec![target]));
+    assert_eq!(with(&[0x38, 0, 0x52]), None);
     assert_eq!(with(&[0x13, 0x52]), None);
     assert_eq!(with(&[0x53, 0x52]), None);
     assert_eq!(with(&encode_jmp(SCRIPT_BASE)), None);

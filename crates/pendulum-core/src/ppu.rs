@@ -440,8 +440,7 @@ pub fn blend_pixel(dst: Rgba8, src: Rgba8, mode: BlendMode, opacity: f32) -> Rgb
     }
 }
 
-/// Rasterizes all map background layers into priority-split, color-math-composited RGBA planes.
-/// Rasterizes map background layers into split low/high PPU planes for a shared `tick`.
+/// Rasterizes map background layers into priority-split, color-math-composited RGBA planes for a shared `tick`.
 pub fn rasterize_map_planes(
     map: &MapDef,
     palette: Option<&PaletteDef>,
