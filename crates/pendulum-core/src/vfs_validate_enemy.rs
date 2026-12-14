@@ -14,14 +14,15 @@ fn push_ai_error(errors: &mut Vec<ContentError>, ai_id: &str, reason: impl Into<
     });
 }
 
-pub(crate) fn collect_enemy_ai_errors(
+pub(crate) fn collect_enemy_ai_rules_errors(
     ai_id: &str,
-    ai_def: &EnemyAiDef,
+    rules: &[pendulum_schema::EnemyAiRule],
     known_enemies: Option<&BTreeSet<&str>>,
     known_techs: Option<&BTreeSet<&str>>,
-) -> Vec<ContentError> {
-    let mut errors = Vec::new();
-    for rule in ai_def.turn_rules.iter().chain(ai_def.counter_rules.iter()) {
+) -> Vec<(usize, ContentError)> {
+    let mut out = Vec::new();
+    for (rule_idx, rule) in rules.iter().enumerate() {
+        let mut errors = Vec::new();
         collect_ai_condition_errors(
             ai_id,
             &rule.condition,
@@ -31,7 +32,27 @@ pub(crate) fn collect_enemy_ai_errors(
             &mut errors,
         );
         collect_ai_action_errors(ai_id, &rule.action, 0, &mut errors);
+        out.extend(errors.into_iter().map(|err| (rule_idx, err)));
     }
+    out
+}
+
+pub(crate) fn collect_enemy_ai_errors(
+    ai_id: &str,
+    ai_def: &EnemyAiDef,
+    known_enemies: Option<&BTreeSet<&str>>,
+    known_techs: Option<&BTreeSet<&str>>,
+) -> Vec<ContentError> {
+    let mut errors =
+        collect_enemy_ai_rules_errors(ai_id, &ai_def.turn_rules, known_enemies, known_techs)
+            .into_iter()
+            .map(|(_, err)| err)
+            .collect::<Vec<_>>();
+    errors.extend(
+        collect_enemy_ai_rules_errors(ai_id, &ai_def.counter_rules, known_enemies, known_techs)
+            .into_iter()
+            .map(|(_, err)| err),
+    );
     errors
 }
 
@@ -265,17 +286,18 @@ pub(crate) fn validate_single_enemy_phase_transitions(
     Ok(())
 }
 
-pub(crate) fn collect_enemy_phase_cycle_errors(
-    enemies: &BTreeMap<String, EnemyDef>,
+pub(crate) fn collect_enemy_phase_cycle_errors_by<'a>(
+    enemy_ids: impl IntoIterator<Item = &'a str>,
+    lookup: impl Fn(&str) -> Option<&'a EnemyDef>,
 ) -> Vec<(String, ContentError)> {
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum Visit {
         Visiting,
         Visited,
     }
-    fn dfs_cycle(
+    fn dfs_cycle<'a>(
         id: &str,
-        enemies: &BTreeMap<String, EnemyDef>,
+        lookup: &impl Fn(&str) -> Option<&'a EnemyDef>,
         state: &mut BTreeMap<String, Visit>,
         reported: &mut BTreeSet<String>,
         errors: &mut Vec<(String, ContentError)>,
@@ -299,9 +321,9 @@ pub(crate) fn collect_enemy_phase_cycle_errors(
             None => {}
         }
         state.insert(id.to_string(), Visit::Visiting);
-        if let Some(enemy) = enemies.get(id) {
+        if let Some(enemy) = lookup(id) {
             for tr in &enemy.phase_transitions {
-                dfs_cycle(&tr.next_enemy_id, enemies, state, reported, errors);
+                dfs_cycle(&tr.next_enemy_id, lookup, state, reported, errors);
             }
         }
         state.insert(id.to_string(), Visit::Visited);
@@ -310,16 +332,22 @@ pub(crate) fn collect_enemy_phase_cycle_errors(
     let mut visit_state = BTreeMap::new();
     let mut reported = BTreeSet::new();
     let mut errors = Vec::new();
-    for enemy_id in enemies.keys() {
+    for enemy_id in enemy_ids {
         dfs_cycle(
             enemy_id,
-            enemies,
+            &lookup,
             &mut visit_state,
             &mut reported,
             &mut errors,
         );
     }
     errors
+}
+
+pub(crate) fn collect_enemy_phase_cycle_errors(
+    enemies: &BTreeMap<String, EnemyDef>,
+) -> Vec<(String, ContentError)> {
+    collect_enemy_phase_cycle_errors_by(enemies.keys().map(String::as_str), |id| enemies.get(id))
 }
 
 pub(crate) fn validate_enemy_phase_cycles(

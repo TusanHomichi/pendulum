@@ -15,9 +15,9 @@ use std::sync::Arc;
 
 use kit_diag::SourceMap;
 use kit_pack::discovery::{DiscoveryEntry, OpenPack, ScanPath, discover, open_pack};
-use kit_pack::loader::{LoadOptions, check, load};
+use kit_pack::loader::{LoadOptions, load, load_checked};
 use kit_pack::manifest::{PackId, PackKind};
-use kit_pack::report::{KitPackError, KitPackErrorKind, Report};
+use kit_pack::report::{KitPackError, KitPackErrorKind};
 use kit_pack::resolver::{
     Adjustment, Candidate, InvalidPack, MissingProblem, ModEntry, ModInfo, PlanError, PlanStatus,
     ResolveInput, ResolvedPlan, Strategy, resolve,
@@ -27,6 +27,11 @@ use pendulum_schema::PendulumExt;
 use pendulum_schema::spec::{DIALOGUE, FAMILIES, content_spec};
 
 use super::{ContentError, ContentStack, MountedPack};
+
+enum MountMode {
+    Play,
+    Check,
+}
 
 /// One opened pack folder.
 #[derive(Debug)]
@@ -240,52 +245,50 @@ impl PackSet {
 
     /// Loads a ready plan through the kit.
     pub fn mount(self, plan: &ResolvedPlan) -> Result<ContentStack, ContentError> {
-        let Self { found, sources, .. } = self;
-        let order = ordered(&found, plan)?;
-        reject_nested_documents(&order)?;
-        let packs: Vec<&OpenPack<PendulumExt>> = order.iter().map(|f| &f.pack).collect();
-        let mut sources = sources;
-        let content = load(
-            &content_spec(),
-            &packs,
-            &LoadOptions::default(),
-            &mut sources,
-        )
-        .map_err(|report| ContentError::pack(report, &sources))?;
-        Ok(ContentStack {
-            packs: mounted(&order),
-            content,
-            sources,
-        })
+        self.mount_with(plan, MountMode::Play)
     }
 
     /// Validates a ready plan as the kit's offline checker does (every
     /// document composed, every error collected); on success the plan is
     /// also mounted for the game's own rules.
     pub fn check(self, plan: &ResolvedPlan) -> Result<ContentStack, ContentError> {
+        self.mount_with(plan, MountMode::Check)
+    }
+
+    fn mount_with(
+        self,
+        plan: &ResolvedPlan,
+        mode: MountMode,
+    ) -> Result<ContentStack, ContentError> {
+        let read = match mode {
+            MountMode::Play => load,
+            MountMode::Check => load_checked,
+        };
         let Self { found, sources, .. } = self;
         let order = ordered(&found, plan)?;
         reject_nested_documents(&order)?;
         let packs: Vec<&OpenPack<PendulumExt>> = order.iter().map(|f| &f.pack).collect();
         let mut sources = sources;
-        let report: Report = check(
-            &content_spec(),
-            &packs,
-            &LoadOptions::default(),
-            &mut sources,
-        );
-        if !report.is_ok() {
-            return Err(ContentError::pack(report, &sources));
-        }
-        let content = load(
+        let content = read(
             &content_spec(),
             &packs,
             &LoadOptions::default(),
             &mut sources,
         )
         .map_err(|report| ContentError::pack(report, &sources))?;
+        let (packs, manifest_files) = order
+            .into_iter()
+            .map(|f| {
+                let pack = MountedPack {
+                    root: f.dir.clone(),
+                    manifest: f.pack.manifest.clone(),
+                };
+                (pack, f.pack.manifest_file)
+            })
+            .unzip();
         Ok(ContentStack {
-            packs: mounted(&order),
+            packs,
+            manifest_files,
             content,
             sources,
         })
@@ -366,16 +369,6 @@ fn ordered<'a>(
                 .expect("a ready plan names opened packs only")
         })
         .collect())
-}
-
-fn mounted(order: &[&FoundPack]) -> Vec<MountedPack> {
-    order
-        .iter()
-        .map(|f| MountedPack {
-            root: f.dir.clone(),
-            manifest: f.pack.manifest.clone(),
-        })
-        .collect()
 }
 
 /// A plan's problems in one message, with the one-click order when there is

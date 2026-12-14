@@ -11,7 +11,7 @@ use pendulum_core::{
     Direction, EquipmentLoadout, GameDatabase, InputFrame, Mode7Camera, PartyVitals,
     PendingPartyAction, TileSheet, WorldSim, composite_mode7_ground_rgba,
     effective_character_stats, learned_single_techs, rasterize_map_planes, rasterize_mode7_frame,
-    unlocked_combo_techs, validate_packs,
+    unlocked_combo_techs, validate_and_mount,
 };
 use pendulum_schema::AudioSettings;
 
@@ -138,7 +138,7 @@ pub fn verify_campaign_playthrough(
     packs: &[PathBuf],
     strict: bool,
 ) -> Result<CampaignPlaythroughReport, String> {
-    let validation = validate_packs(packs);
+    let (validation, stack) = validate_and_mount(packs);
     let validation_errors = validation.error_count();
     let validation_warnings = validation.warning_count();
     let mut issues = Vec::new();
@@ -148,7 +148,7 @@ pub fn verify_campaign_playthrough(
         ));
     }
 
-    let stack = ContentStack::mount(packs).map_err(|err| err.to_string())?;
+    let stack = stack.ok_or_else(|| validation.format_human())?;
     let db = stack.load_database().map_err(|err| err.to_string())?;
     let pack_count = stack.packs().len();
     let total_maps = db.maps.len();

@@ -25,15 +25,15 @@ pub(super) struct ScriptFileAst<'a> {
 }
 
 pub(super) struct ValidationDb<'a> {
-    pub(super) dialogue: &'a LoadedTable<DialogueEntry>,
-    pub(super) items: &'a LoadedTable<ItemDef>,
-    pub(super) characters: &'a LoadedTable<CharacterDef>,
-    pub(super) enemies: &'a LoadedTable<EnemyDef>,
-    pub(super) shops: &'a LoadedTable<ShopDef>,
-    pub(super) eras: &'a LoadedTable<EraDef>,
-    pub(super) minigames: &'a LoadedTable<MinigameDef>,
-    pub(super) endings: &'a LoadedTable<EndingDef>,
-    pub(super) maps: &'a LoadedTable<MapDef>,
+    pub(super) dialogue: &'a LoadedTable<'a, DialogueEntry>,
+    pub(super) items: &'a LoadedTable<'a, ItemDef>,
+    pub(super) characters: &'a LoadedTable<'a, CharacterDef>,
+    pub(super) enemies: &'a LoadedTable<'a, EnemyDef>,
+    pub(super) shops: &'a LoadedTable<'a, ShopDef>,
+    pub(super) eras: &'a LoadedTable<'a, EraDef>,
+    pub(super) minigames: &'a LoadedTable<'a, MinigameDef>,
+    pub(super) endings: &'a LoadedTable<'a, EndingDef>,
+    pub(super) maps: &'a LoadedTable<'a, MapDef>,
     pub(super) known_flags: &'a BTreeSet<String>,
 }
 
@@ -666,7 +666,7 @@ fn check_bound_copy_tiles(
 }
 
 pub(super) fn build_bound_script_context(
-    maps: &LoadedTable<MapDef>,
+    maps: &LoadedTable<'_, MapDef>,
 ) -> BTreeMap<String, BoundScriptContext> {
     let mut by_script: BTreeMap<String, BoundScriptContext> = BTreeMap::new();
     for map in maps.entries.values() {

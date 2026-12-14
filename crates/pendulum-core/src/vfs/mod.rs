@@ -260,6 +260,7 @@ pub struct MountedPack {
 #[derive(Debug)]
 pub struct ContentStack {
     packs: Vec<MountedPack>,
+    manifest_files: Vec<kit_diag::FileId>,
     content: Content,
     sources: SourceMap,
 }
@@ -338,6 +339,18 @@ impl ContentStack {
     /// Packs in load order, root first.
     pub fn packs(&self) -> &[MountedPack] {
         &self.packs
+    }
+
+    /// Manifest file ids belong to this mount even if a mod is edited on disk.
+    pub(crate) fn manifest_files(&self) -> impl Iterator<Item = (&MountedPack, kit_diag::FileId)> {
+        self.packs.iter().zip(self.manifest_files.iter().copied())
+    }
+
+    /// Source label of mounted layer `layer` (`0` = root, `1+` = overlays) in
+    /// [`Self::sources`].
+    pub(crate) fn layer_source_label(&self, layer: usize) -> Option<&str> {
+        let id = *self.manifest_files.get(layer)?;
+        Some(self.sources.file(id)?.source_label.as_str())
     }
 
     /// The kit's composed content (documents, assets, provenance).

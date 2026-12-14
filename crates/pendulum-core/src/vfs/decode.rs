@@ -2,7 +2,6 @@
 
 use std::collections::BTreeMap;
 
-use kit_pack::compose::DocWire;
 use kit_pack::loader::Content;
 use pendulum_schema::spec::FAMILIES;
 use serde::de::DeserializeOwned;
@@ -46,7 +45,7 @@ pub(crate) fn family_docs<T: DeserializeOwned>(
 ) -> Result<Vec<(String, T)>, ContentError> {
     let dir = family_dir(family);
     let mut out = Vec::new();
-    for (name, _) in content.doc_names() {
+    for (name, composed) in content.doc_names() {
         let Some(rest) = name.strip_prefix(dir).and_then(|r| r.strip_prefix('/')) else {
             continue;
         };
@@ -60,10 +59,12 @@ pub(crate) fn family_docs<T: DeserializeOwned>(
             doc: name.to_owned(),
             message,
         };
-        let Some(DocWire::File(value)) = content.value(name) else {
+        if !composed {
             return Err(decode_error("not composed".to_owned()));
-        };
-        let decoded = serde_json::from_value(value).map_err(|e| decode_error(e.to_string()))?;
+        }
+        let decoded = content
+            .decode_as(name)
+            .map_err(|e| decode_error(e.to_string()))?;
         out.push((name.to_owned(), decoded));
     }
     Ok(out)
