@@ -125,6 +125,8 @@ fn the_same_display_and_live_state_survive_another_boot_and_extra_readbacks() {
     let pack = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packs/sandbox");
     let read = |name: &str, file: &str| fs::read(dir.0.join(name).join(file)).unwrap();
     let receipt = |name: &str| serde_json::from_slice::<Value>(&read(name, "client.json")).unwrap();
+    let executable = fs::File::open(env!("CARGO_BIN_EXE_pendulum-readback")).unwrap();
+    let binary_sha256 = kit_oracle::sha256_reader(executable).unwrap();
     for (name, pad, banner) in [
         ("first", 4, true),
         ("again", 4, true),
@@ -150,6 +152,7 @@ fn the_same_display_and_live_state_survive_another_boot_and_extra_readbacks() {
             String::from_utf8_lossy(&result.stderr)
         );
         let manifest = receipt(name);
+        assert_eq!(manifest["producer"]["binary_sha256"], binary_sha256);
         assert_eq!(manifest["producer"]["backend"], "Vulkan");
         assert_eq!(manifest["producer"]["device_type"], "Cpu");
         assert_eq!(manifest["producer"]["status_banner"], json!(banner));

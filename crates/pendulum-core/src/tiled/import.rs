@@ -1,6 +1,7 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
+use kit_tiled::{TileLayerDataError, TileLayerRef};
 use pendulum_schema::{
     BlendMode, HdmaEffectConfig, MapDef, MapKind, MapLayer, Mode7Config, TileAnimationDef,
     TileAnimationFrame, TileCell, WindHazardConfig,
@@ -15,9 +16,8 @@ use super::props::{
     get_bool_prop, get_i16_prop, get_non_empty_string_prop, get_string_prop, get_u32_prop,
 };
 use super::{
-    TILED_FLIP_ALL, TILED_FLIP_D, TILED_FLIP_H, TILED_FLIP_V, TiledError, TiledLayer,
-    TiledLayerData, TiledMap, TiledTileset, parse_blend, parse_map_kind, parse_tiled_color,
-    validate_map_id,
+    TILED_FLIP_ALL, TILED_FLIP_D, TILED_FLIP_H, TILED_FLIP_V, TiledError, TiledLayer, TiledMap,
+    TiledTileset, parse_blend, parse_map_kind, parse_tiled_color, validate_map_id,
 };
 
 pub(super) const MAX_MAP_CELLS: usize = 4 * 1024 * 1024;
@@ -228,104 +228,56 @@ pub(super) fn check_tilelayer_data(
     map_w: u32,
     map_h: u32,
 ) -> Result<Cow<'_, [u32]>, TiledError> {
-    if let Some(enc) = layer.encoding.as_deref()
-        && enc != "csv"
-    {
-        return Err(TiledError::UnsupportedEncoding {
+    kit_tiled::decode_tilelayer_data(TileLayerRef {
+        map_width: map_w,
+        map_height: map_h,
+        layer_width: layer.width,
+        layer_height: layer.height,
+        encoding: layer.encoding.as_deref(),
+        compression: layer.compression.as_deref(),
+        data: layer.data.as_ref(),
+    })
+    .map_err(|err| match err {
+        TileLayerDataError::UnsupportedEncoding(enc) => TiledError::UnsupportedEncoding {
             layer: layer.name.clone(),
             detail: format!("encoding '{enc}' is not supported; use array or 'csv' data"),
-        });
-    }
-    if let Some(comp) = layer.compression.as_deref()
-        && !comp.is_empty()
-    {
-        return Err(TiledError::UnsupportedEncoding {
+        },
+        TileLayerDataError::UnsupportedCompression(comp) => TiledError::UnsupportedEncoding {
             layer: layer.name.clone(),
             detail: format!("compression '{comp}' is not supported; disable tile compression"),
-        });
-    }
-    if let Some(w) = layer.width
-        && w != map_w
-    {
-        return Err(TiledError::DimensionMismatch {
-            layer: layer.name.clone(),
-            expected: map_w as usize,
-            actual: w as usize,
-        });
-    }
-    if let Some(h) = layer.height
-        && h != map_h
-    {
-        return Err(TiledError::DimensionMismatch {
-            layer: layer.name.clone(),
-            expected: map_h as usize,
-            actual: h as usize,
-        });
-    }
-    let w_usize = usize::try_from(map_w).map_err(|_| {
-        TiledError::InvalidMapHeader("map width exceeds platform address space".to_string())
-    })?;
-    let h_usize = usize::try_from(map_h).map_err(|_| {
-        TiledError::InvalidMapHeader("map height exceeds platform address space".to_string())
-    })?;
-    let expected = w_usize.checked_mul(h_usize).ok_or_else(|| {
-        TiledError::InvalidMapHeader(format!("map dimensions {map_w}x{map_h} overflow usize"))
-    })?;
-    let payload = layer
-        .data
-        .as_ref()
-        .ok_or_else(|| TiledError::DimensionMismatch {
+        },
+        TileLayerDataError::LayerWidthMismatch { expected, actual }
+        | TileLayerDataError::LayerHeightMismatch { expected, actual } => {
+            TiledError::DimensionMismatch {
+                layer: layer.name.clone(),
+                expected: expected as usize,
+                actual: actual as usize,
+            }
+        }
+        TileLayerDataError::DimensionOverflow { width, height } => {
+            TiledError::InvalidMapHeader(format!("map dimensions {width}x{height} overflow usize"))
+        }
+        TileLayerDataError::MissingData { expected } => TiledError::DimensionMismatch {
             layer: layer.name.clone(),
             expected,
             actual: 0,
-        })?;
-    let gids = match payload {
-        TiledLayerData::Array(arr) => Cow::Borrowed(arr.as_slice()),
-        TiledLayerData::Encoded(raw) => {
-            if layer.encoding.as_deref().is_some_and(|e| e != "csv") {
-                return Err(TiledError::UnsupportedEncoding {
-                    layer: layer.name.clone(),
-                    detail: "encoded tile data must use 'csv' encoding".to_string(),
-                });
+        },
+        TileLayerDataError::DataLengthMismatch { expected, actual } => {
+            TiledError::DimensionMismatch {
+                layer: layer.name.clone(),
+                expected,
+                actual,
             }
-            let trimmed = raw.trim();
-            let token_count = if trimmed.is_empty() {
-                0
-            } else {
-                trimmed.bytes().filter(|&b| b == b',').count() + 1
-            };
-            if token_count != expected {
-                return Err(TiledError::DimensionMismatch {
-                    layer: layer.name.clone(),
-                    expected,
-                    actual: token_count,
-                });
-            }
-            let mut parsed = Vec::with_capacity(token_count);
-            if !trimmed.is_empty() {
-                for token in trimmed.split(',') {
-                    let g: u32 =
-                        token
-                            .trim()
-                            .parse()
-                            .map_err(|_| TiledError::UnsupportedEncoding {
-                                layer: layer.name.clone(),
-                                detail: format!("invalid CSV tile GID '{}'", token.trim()),
-                            })?;
-                    parsed.push(g);
-                }
-            }
-            Cow::Owned(parsed)
         }
-    };
-    if gids.len() != expected {
-        return Err(TiledError::DimensionMismatch {
+        TileLayerDataError::InvalidCsvGid { token } => TiledError::UnsupportedEncoding {
             layer: layer.name.clone(),
-            expected,
-            actual: gids.len(),
-        });
-    }
-    Ok(gids)
+            detail: format!("invalid CSV tile GID '{token}'"),
+        },
+        other => TiledError::UnsupportedEncoding {
+            layer: layer.name.clone(),
+            detail: other.to_string(),
+        },
+    })
 }
 
 fn default_z_order(name: &str, visual_idx: usize) -> i16 {
