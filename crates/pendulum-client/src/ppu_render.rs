@@ -1,23 +1,24 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use bevy::asset::embedded_asset;
 use bevy::camera::ScalingMode;
 use bevy::prelude::*;
 use bevy::sprite_render::Material2dPlugin;
 use pendulum_core::{
-    CombatantSide, Direction, PpuPlaneFormat, TileSheet, TileSheetData, palette_cycle_signature,
-    rasterize_map_planes_for_gpu_with_clocks, rasterize_sprite_sheet_rgba,
+    CombatantSide, Direction, OverlayPriorityLane, PpuPlaneFormat, TileSheet, TileSheetData,
+    map_tileset_bpps, palette_cycle_signature, rasterize_map_planes_for_gpu_with_clocks,
+    rasterize_overlay_planes_for_gpu_with_clocks, rasterize_sprite_sheet_rgba,
     render_portal_distortion_rgba, resolve_sprite_frame, tile_animation_signature,
 };
-use pendulum_schema::{BlendMode, PaletteDef, SpriteAnimDef, SpriteFrame};
+use pendulum_schema::{BlendMode, LayerOverlaySpec, PaletteDef, SpriteAnimDef, SpriteFrame};
 
 use crate::hdma_render::{
     PpuPlaneHdmaUniform, build_plane_hdma_uniform, camera_logical_size, pack_hdma_scanline_scrolls,
 };
 pub use crate::ppu_material::rgba_to_bevy_image;
 use crate::ppu_material::{
-    PpuColorMathMaterial, build_palette_lut_rgba, palette_lut_to_bevy_image,
-    plane_buffer_to_bevy_image,
+    PpuColorMathMaterial, build_palette_lut_rgba, overlay_plane_to_bevy_image,
+    palette_lut_to_bevy_image, plane_buffer_to_bevy_image,
 };
 pub use crate::ppu_png::decode_tile_sheet_png;
 use crate::world::{
@@ -64,6 +65,17 @@ struct CachedSpriteTexture {
     last_palette_sig: u64,
 }
 
+pub(crate) struct SpawnedOverlayTexture {
+    pub(crate) image: Handle<Image>,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) format: PpuPlaneFormat,
+    pub(crate) lane: OverlayPriorityLane,
+    pub(crate) blend: BlendMode,
+    pub(crate) opacity: f32,
+    pub(crate) spec: LayerOverlaySpec,
+}
+
 #[derive(Resource, Default)]
 pub(crate) struct PpuRenderState {
     rendered_pack_generation: u64,
@@ -74,7 +86,9 @@ pub(crate) struct PpuRenderState {
     pub(crate) tilesets: BTreeMap<String, TileSheet>,
     sprite_handles: BTreeMap<String, CachedSpriteTexture>,
     planes: Vec<SpawnedPpuPlane>,
-    palette_lut_image: Option<Handle<Image>>,
+    pub(crate) overlay_planes: Vec<SpawnedOverlayTexture>,
+    pub(crate) overlay_revision: u64,
+    pub(crate) palette_lut_image: Option<Handle<Image>>,
     portal_image: Option<Handle<Image>>,
 }
 
@@ -177,9 +191,13 @@ fn sync_map_ppu_planes(
         && !map_changed
         && !tiles_changed
         && !anim_changed
-        && !state.planes.is_empty()
+        && (!state.planes.is_empty() || !state.overlay_planes.is_empty())
         && state
             .planes
+            .iter()
+            .all(|p| p.format == PpuPlaneFormat::IndexedPalette8)
+        && state
+            .overlay_planes
             .iter()
             .all(|p| p.format == PpuPlaneFormat::IndexedPalette8)
     {
@@ -194,16 +212,7 @@ fn sync_map_ppu_planes(
     }
 
     if pack_changed || map_changed {
-        let mut needed_tilesets: BTreeSet<String> = BTreeSet::new();
-        if let Some(id) = &map.tileset {
-            needed_tilesets.insert(id.clone());
-        }
-        for layer in &map.layers {
-            if let Some(id) = &layer.tileset {
-                needed_tilesets.insert(id.clone());
-            }
-        }
-        for ts_id in needed_tilesets {
+        for (ts_id, bpp) in map_tileset_bpps(map) {
             if state.tilesets.contains_key(&ts_id) {
                 continue;
             }
@@ -212,7 +221,6 @@ fn sync_map_ppu_planes(
                 .resolve_file(format!("tilesets/{ts_id}.png"))
                 .or_else(|| sim_res.stack.resolve_file(&ts_id));
             if let Some(path) = path {
-                let bpp = if ts_id.contains("_l3_") { 2 } else { 4 };
                 match decode_tile_sheet_png(&path, bpp) {
                     Ok(sheet) => {
                         state.tilesets.insert(ts_id, sheet);
@@ -230,6 +238,13 @@ fn sync_map_ppu_planes(
 
     let planes =
         rasterize_map_planes_for_gpu_with_clocks(map, palette, pal_tick, sim_tick, &state.tilesets);
+    let overlay_planes = rasterize_overlay_planes_for_gpu_with_clocks(
+        map,
+        palette,
+        pal_tick,
+        sim_tick,
+        &state.tilesets,
+    );
     let tile_px = f32::from(map.tile_size);
     let base_x = f32::from(map.width) * tile_px * 0.5;
     let base_y = f32::from(map.height) * tile_px * 0.5;
@@ -301,6 +316,47 @@ fn sync_map_ppu_planes(
                 blend: plane.blend,
             });
         }
+    }
+
+    let overlay_layout_matches = !pack_changed
+        && !map_changed
+        && state.overlay_planes.len() == overlay_planes.len()
+        && state
+            .overlay_planes
+            .iter()
+            .zip(&overlay_planes)
+            .all(|(old, new)| {
+                old.width == new.width
+                    && old.height == new.height
+                    && old.format == new.format
+                    && old.lane == new.lane
+                    && old.blend == new.blend
+                    && (old.opacity - new.opacity).abs() < f32::EPSILON
+                    && old.spec == new.spec
+            });
+
+    if overlay_layout_matches {
+        for (spawned, plane) in state.overlay_planes.iter().zip(overlay_planes) {
+            if let Some(mut img) = images.get_mut(&spawned.image) {
+                img.data = Some(plane.pixels);
+            }
+        }
+    } else {
+        state.overlay_planes.clear();
+        for plane in overlay_planes {
+            let handle = images.add(overlay_plane_to_bevy_image(&plane));
+            state.overlay_planes.push(SpawnedOverlayTexture {
+                image: handle,
+                width: plane.width,
+                height: plane.height,
+                format: plane.format,
+                lane: plane.lane,
+                blend: plane.blend,
+                opacity: plane.opacity,
+                spec: plane.spec,
+            });
+        }
+        state.overlay_revision = state.overlay_revision.wrapping_add(1);
     }
 
     state.rendered_pack_generation = sim_res.pack_generation;

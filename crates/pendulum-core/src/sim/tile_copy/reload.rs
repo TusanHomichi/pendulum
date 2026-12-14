@@ -113,6 +113,7 @@ impl WorldSim {
     pub fn hot_reload_snapshot(&self) -> HotReloadSnapshot {
         let mut save = self.portable_save_data();
         save.map_tick = self.map_tick;
+        save.overlay_cam_delta_px = self.overlay_cam_delta_px;
         let tile_edits = match self.map_tile_copy_provenance {
             TileCopyProvenance::InitOnly => HotReloadTileEditPolicy::ReevaluateInit,
             TileCopyProvenance::IncludesNonInit => HotReloadTileEditPolicy::PreserveActive,
@@ -176,6 +177,7 @@ impl WorldSim {
             self.set_restored_position(x, y);
             self.rebuild_followers_snapped();
             self.init_wind_hazard_for_current_map();
+            self.overlay_last_cam_px = self.logical_camera_top_left_px();
         }
         let note = match (discarded, blocked) {
             (false, false) => None,

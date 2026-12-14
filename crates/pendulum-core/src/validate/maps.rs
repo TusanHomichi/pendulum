@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use pendulum_schema::{EraDef, MapDef, PaletteDef};
 
 use crate::diagnostics::Diagnostic;
+use crate::ppu_overlay::{collect_map_layer_config_errors, expected_layer_tile_count};
 use crate::sim::collect_map_tile_copy_errors;
 use crate::vfs_validate::{
     collect_map_bottom_blank_rows_errors, collect_map_hdma_errors, collect_map_mode7_errors,
@@ -128,7 +129,8 @@ pub(super) fn validate_maps(
             ));
         }
         for (layer_idx, layer) in map.layers.iter().enumerate() {
-            if layer.tiles.len() != expected_cells {
+            let layer_expected = expected_layer_tile_count(map, layer);
+            if layer.overlay.is_none() && layer.tiles.len() != layer_expected {
                 let steps = [
                     JsonStep::Field("layers"),
                     JsonStep::Index(layer_idx),
@@ -143,7 +145,7 @@ pub(super) fn validate_maps(
                     doc,
                     "vfs.invalid_map",
                     format!(
-                        "map '{map_id}' layer '{}' length {} does not match {}x{} ({expected_cells})",
+                        "map '{map_id}' layer '{}' length {} does not match {}x{} ({layer_expected})",
                         layer.name,
                         layer.tiles.len(),
                         map.width,
@@ -377,6 +379,7 @@ pub(super) fn validate_maps(
                 false,
                 collect_map_tile_animation_errors(map),
             ),
+            ("layers", false, collect_map_layer_config_errors(map)),
             ("tile_copy", true, collect_map_tile_copy_errors(map)),
         ] {
             let fields = [field];

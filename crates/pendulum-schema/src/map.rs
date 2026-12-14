@@ -33,6 +33,63 @@ pub struct TileCell {
     pub high_priority: bool,
 }
 
+/// How a wrapping layer's initial scroll offset is anchored on map entry.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LayerScrollOrigin {
+    /// World-anchored: layer (0, 0) aligns with map (0, 0) (existing default for BG1/BG2/indoor BG3).
+    #[default]
+    World,
+    /// Map-entry camera-anchored: layer scroll starts at (0, 0) on map entry regardless of spawn
+    /// coordinates and integrates camera movement deltas `(dx, dy)` thereafter (SNES overworld BG3).
+    MapEntryCamera,
+}
+
+/// Deterministic per-active-tick scroll drift clock for a wrapping overlay layer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum LayerDriftClock {
+    /// Counter-mask integer stepping (`v += 1`; axis steps by `step_px` whenever `v % period == 0`).
+    /// Exact match for Bank `$C2:75C3` (`x: -1/4, y: +1/8`) and `$C2:75FD` (`x: -1/4, y: +1/4`).
+    IntervalStep {
+        step_x_px: i8,
+        /// `0` disables X drift.
+        period_x_ticks: u16,
+        step_y_px: i8,
+        /// `0` disables Y drift.
+        period_y_ticks: u16,
+    },
+    /// Signed 16.16 fixed-point velocity added every active tick (`frac` starts at `0`).
+    /// Exact match for Bank `$C2:7702` and `$C2:77F2` via `$C2:0F38`.
+    #[serde(rename = "fixed_point_16_16")]
+    FixedPoint16_16 { vel_x_subpx: i32, vel_y_subpx: i32 },
+}
+
+/// Optional independent-grid wrapping, scroll-origin, priority, and drift spec on [`MapLayer`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LayerOverlaySpec {
+    /// Independent tile grid width in tiles (e.g. `64`).
+    /// `layer.tiles.len()` must equal `width_tiles * height_tiles` (row-major).
+    pub width_tiles: u16,
+    /// Independent tile grid height in tiles (e.g. `32`).
+    pub height_tiles: u16,
+    /// Wrap horizontally/vertically as a torus (`rem_euclid` in pixels).
+    #[serde(default = "default_true")]
+    pub wrap: bool,
+    /// Anchor mode on map entry (`World` vs `MapEntryCamera`).
+    #[serde(default)]
+    pub scroll_origin: LayerScrollOrigin,
+    /// Uses `map_tick` (reset on map enter, paused while menu open) when `true`, else `sim_tick`.
+    #[serde(default = "default_true")]
+    pub reset_on_map_enter: bool,
+    /// SNES Mode 1 `BGMODE` bit 3: high-priority cells composite above all OBJ sprites and high-priority BG.
+    #[serde(default)]
+    pub high_priority_over_obj: bool,
+    /// Optional deterministic per-tick drift clock.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drift: Option<LayerDriftClock>,
+}
+
 /// One SNES-semantic background layer (`bg1`, `bg2`, `bg3`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct MapLayer {
@@ -41,6 +98,10 @@ pub struct MapLayer {
     /// Optional layer-specific tileset override (e.g. a 2bpp `bg3` tileset).
     #[serde(default)]
     pub tileset: Option<String>,
+    /// Explicit bits-per-pixel for this layer's indexed tileset (`Some(2)` for 2bpp SNES BG3,
+    /// `Some(4)` or `None` for 4bpp). Replaces filename sniffing on `tileset`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tileset_bpp: Option<u8>,
     #[serde(default)]
     pub blend: BlendMode,
     #[serde(default = "default_opacity")]
@@ -49,8 +110,11 @@ pub struct MapLayer {
     pub parallax_x: f32,
     #[serde(default = "default_parallax")]
     pub parallax_y: f32,
-    /// Row-major `width * height` cells (one value to the pack engine: a
-    /// patch replaces the whole layer grid).
+    /// Optional independent-grid wrapping/scroll/drift overlay specification.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overlay: Option<LayerOverlaySpec>,
+    /// Row-major `width * height` cells (or `overlay.width_tiles * overlay.height_tiles`
+    /// when `overlay` is present; one value to the pack engine: a patch replaces the whole layer grid).
     #[schemars(extend("x-pendulum-opaque" = true))]
     pub tiles: Vec<TileCell>,
 }

@@ -207,10 +207,13 @@ pub fn map_def_to_tiled(map: &MapDef) -> Result<TiledMap, TiledError> {
 
     let mut tileset_specs: Vec<(Option<String>, u16)> = vec![(map.tileset.clone(), 1)];
     for (_, layer) in &ordered_layers {
-        if layer.tiles.len() != expected_len {
+        let layer_expected = layer.overlay.as_ref().map_or(expected_len, |o| {
+            usize::from(o.width_tiles).saturating_mul(usize::from(o.height_tiles))
+        });
+        if layer.tiles.len() != layer_expected {
             return Err(TiledError::DimensionMismatch {
                 layer: layer.name.clone(),
-                expected: expected_len,
+                expected: layer_expected,
                 actual: layer.tiles.len(),
             });
         }
@@ -361,14 +364,18 @@ pub fn map_def_to_tiled(map: &MapDef) -> Result<TiledMap, TiledError> {
     let mut next_layer_id = 1u32;
 
     for (_, layer) in &ordered_layers {
+        let (layer_w, layer_h) = layer.overlay.as_ref().map_or((width, height), |o| {
+            (u32::from(o.width_tiles), u32::from(o.height_tiles))
+        });
+        let layer_len = (layer_w as usize).saturating_mul(layer_h as usize);
         let ts_idx = find_tileset_spec_index(
             &tileset_specs,
             map.tileset.as_deref(),
             layer.tileset.as_deref(),
         );
         let firstgid = tilesets[ts_idx].firstgid;
-        let mut base_data = Vec::with_capacity(expected_len);
-        let mut prio_data = vec![0u32; expected_len];
+        let mut base_data = Vec::with_capacity(layer_len);
+        let mut prio_data = vec![0u32; layer_len];
         let mut has_prio = false;
         let mut palette_pairs = Vec::new();
 
@@ -393,6 +400,12 @@ pub fn map_def_to_tiled(map: &MapDef) -> Result<TiledMap, TiledError> {
         if let Some(ts) = &layer.tileset {
             layer_props.push(prop_str("tileset", ts));
         }
+        if let Some(bpp) = layer.tileset_bpp {
+            layer_props.push(prop_int("tileset_bpp", i64::from(bpp)));
+        }
+        if let Some(overlay) = &layer.overlay {
+            push_json_prop(&mut layer_props, "overlay_json", overlay)?;
+        }
         if !palette_pairs.is_empty() {
             layer_props.push(prop_str("palettes", palette_pairs.join(",")));
         }
@@ -409,8 +422,8 @@ pub fn map_def_to_tiled(map: &MapDef) -> Result<TiledMap, TiledError> {
             y: 0,
             offsetx: 0.0,
             offsety: 0.0,
-            width: Some(width),
-            height: Some(height),
+            width: Some(layer_w),
+            height: Some(layer_h),
             parallaxx: Some(layer.parallax_x),
             parallaxy: Some(layer.parallax_y),
             encoding: None,
@@ -434,8 +447,8 @@ pub fn map_def_to_tiled(map: &MapDef) -> Result<TiledMap, TiledError> {
                 y: 0,
                 offsetx: 0.0,
                 offsety: 0.0,
-                width: Some(width),
-                height: Some(height),
+                width: Some(layer_w),
+                height: Some(layer_h),
                 parallaxx: Some(layer.parallax_x),
                 parallaxy: Some(layer.parallax_y),
                 encoding: None,

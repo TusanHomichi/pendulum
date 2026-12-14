@@ -58,6 +58,9 @@ pub struct WorldSim {
     pub(super) db: GameDatabase,
     pub(super) tick: u64,
     pub(super) map_tick: u64,
+    pub(super) map_entry_generation: u64,
+    pub(super) overlay_cam_delta_px: (i32, i32),
+    pub(super) overlay_last_cam_px: (i32, i32),
     pub(super) map_id: String,
     pub(super) active_map: Option<Box<MapDef>>,
     active_tile_canvas: Option<tile_copy::RuntimeTileCanvas>,
@@ -153,7 +156,13 @@ impl WorldSim {
                 .get(sprite_id)
                 .is_some_and(|anim| palette_uses_map_clock(anim.palette.as_deref()))
         };
-        if palette_uses_map_clock(self.current_map().palette.as_deref()) {
+        if palette_uses_map_clock(self.current_map().palette.as_deref())
+            || self
+                .current_map()
+                .layers
+                .iter()
+                .any(|l| l.overlay.as_ref().is_some_and(|o| o.reset_on_map_enter))
+        {
             return true;
         }
         let leader_sprite = self
@@ -414,6 +423,14 @@ impl WorldSim {
             return;
         }
 
+        let entry_gen = self.map_entry_generation;
+        self.step_active_map_tick(input, prev_y);
+        if self.map_entry_generation == entry_gen {
+            self.accumulate_overlay_camera_delta();
+        }
+    }
+
+    fn step_active_map_tick(&mut self, input: InputFrame, prev_y: i8) {
         self.map_tick = self.map_tick.saturating_add(1);
 
         if self.tick_active_choice(input, prev_y) {
@@ -553,6 +570,8 @@ impl WorldSim {
         self.suppressed_exit_ids.clear();
         self.reset_active_map_tiles();
         self.map_tick = 0;
+        self.map_entry_generation = self.map_entry_generation.wrapping_add(1);
+        self.overlay_cam_delta_px = (0, 0);
         self.in_init_drain = false;
 
         self.map_id = map.id.clone();
@@ -601,6 +620,7 @@ impl WorldSim {
                 vars: self.vars.clone(),
             });
         }
+        self.overlay_last_cam_px = self.logical_camera_top_left_px();
         Ok(())
     }
 

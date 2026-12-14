@@ -4,6 +4,7 @@ pub mod hdma;
 pub mod mode7;
 pub mod ppu;
 mod ppu_gpu;
+mod ppu_overlay;
 pub mod save_store;
 pub mod scaffold;
 pub mod script;
@@ -31,11 +32,16 @@ pub use mode7::{
 };
 pub use ppu::{
     PpuPlaneBuffer, PpuPlaneFormat, TileSheet, TileSheetData, blend_pixel, eval_cycled_palette,
-    palette_cycle_signature, rasterize_map_planes, rasterize_map_planes_with_clocks,
+    half_add_rgb5, palette_cycle_signature, rasterize_map_planes, rasterize_map_planes_with_clocks,
     rasterize_sprite_sheet_rgba, render_portal_distortion_rgba, resolve_animated_tile,
-    resolve_sprite_frame, tile_animation_signature,
+    resolve_sprite_frame, tile_animation_signature, u8_to_rgb5,
 };
 pub use ppu_gpu::{rasterize_map_planes_for_gpu, rasterize_map_planes_for_gpu_with_clocks};
+pub use ppu_overlay::{
+    OverlayPriorityLane, PpuOverlayPlane, composite_overlay_plane_rgba, eval_layer_drift_px,
+    eval_overlay_scroll_px, map_tileset_bpps, rasterize_overlay_planes_for_gpu_with_clocks,
+    rasterize_overlay_planes_with_clocks,
+};
 pub use save_store::{SAVE_SLOT_COUNT, SaveSlotSummary, SaveStore, SaveStoreError};
 pub use scaffold::{
     ScaffoldError, ScaffoldOptions, ScaffoldOutcome, scaffold_pack, vscode_settings_json,

@@ -1,16 +1,84 @@
-use pendulum_schema::Mode7Config;
+use pendulum_schema::{LayerOverlaySpec, LayerScrollOrigin, Mode7Config};
 
 use crate::mode7::{
     FLIGHT_CRUISE_SPEED_SUBPX, FLIGHT_REVERSE_SPEED_SUBPX, FLIGHT_TRANSITION_TICKS,
     FLIGHT_TURN_STEP_ANGLE, FlightPhase, Mode7Camera, OverworldFlightState, direction_to_yaw_angle,
     yaw_angle_to_direction,
 };
+use crate::ppu_overlay::eval_overlay_scroll_px;
 use crate::vfs::GameDatabase;
+use crate::viewport::{SNES_LOGICAL_HEIGHT, SNES_LOGICAL_WIDTH, clamp_camera};
 
 use super::WorldSim;
 use super::types::{InputFrame, SUBPIXELS_PER_PIXEL, SaveData, SimError, tile_center_subpx};
 
 impl WorldSim {
+    /// Accumulated integer camera movement deltas `(dx, dy)` since entering the current map.
+    /// Resets on map entry, freezes while paused, and persists across saves and hot reloads.
+    #[must_use]
+    pub fn overlay_cam_delta_px(&self) -> (i32, i32) {
+        self.overlay_cam_delta_px
+    }
+
+    /// Snapped integer logical top-left camera origin `(BGHOFS, BGVOFS)` for the current map
+    /// under the standard `256x224` SNES viewport clamped to map bounds.
+    #[must_use]
+    pub fn logical_camera_top_left_px(&self) -> (i32, i32) {
+        let map = self.current_map();
+        let tile_px = f32::from(map.tile_size);
+        let map_w_px = f32::from(map.width) * tile_px;
+        let map_h_px = f32::from(map.height) * tile_px;
+        if map_w_px <= 0.0 || map_h_px <= 0.0 {
+            return (0, 0);
+        }
+        let view_w = (SNES_LOGICAL_WIDTH as f32).min(map_w_px);
+        let view_h = (SNES_LOGICAL_HEIGHT as f32).min(map_h_px);
+        let (focus_x, focus_y) = self
+            .camera_override
+            .map(|c| (c.x_px, c.y_px))
+            .unwrap_or_else(|| self.player_pos_px());
+        let (cam_cx, cam_cy) = clamp_camera(focus_x, focus_y, map_w_px, map_h_px, view_w, view_h);
+        (
+            (cam_cx - view_w * 0.5).round() as i32,
+            (cam_cy - view_h * 0.5).round() as i32,
+        )
+    }
+
+    /// Evaluates the pixel scroll offset for an overlay layer on the current map.
+    #[must_use]
+    pub fn overlay_scroll_px(&self, spec: &LayerOverlaySpec) -> (i32, i32) {
+        eval_overlay_scroll_px(
+            spec,
+            self.current_map().tile_size,
+            self.logical_camera_top_left_px(),
+            self.overlay_cam_delta_px,
+            self.map_tick,
+            self.tick,
+        )
+    }
+
+    pub(super) fn current_map_uses_overlay_cam_delta(&self) -> bool {
+        self.current_map().layers.iter().any(|layer| {
+            layer
+                .overlay
+                .as_ref()
+                .is_some_and(|spec| spec.scroll_origin == LayerScrollOrigin::MapEntryCamera)
+        })
+    }
+
+    pub(super) fn accumulate_overlay_camera_delta(&mut self) {
+        let cam_tl = self.logical_camera_top_left_px();
+        if !self.is_mode7_active() {
+            let dx = cam_tl.0.wrapping_sub(self.overlay_last_cam_px.0);
+            let dy = cam_tl.1.wrapping_sub(self.overlay_last_cam_px.1);
+            self.overlay_cam_delta_px = (
+                self.overlay_cam_delta_px.0.wrapping_add(dx),
+                self.overlay_cam_delta_px.1.wrapping_add(dy),
+            );
+        }
+        self.overlay_last_cam_px = cam_tl;
+    }
+
     pub fn overworld_flight(&self) -> Option<&OverworldFlightState> {
         self.overworld_flight.as_ref()
     }

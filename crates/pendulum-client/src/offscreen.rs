@@ -22,6 +22,7 @@ use crate::hot_reload::DevHotReloadState;
 use crate::launcher::LauncherState;
 use crate::menu_state::FieldMenuState;
 use crate::mod_manager::{ModManagerState, PackDirs};
+use crate::overlay_render::OverlayPostState;
 use crate::settings_store::SettingsState;
 use crate::world::SimResource;
 use crate::{Client, ClientDisplayOptions};
@@ -79,7 +80,7 @@ fn read_tick(world: &World) -> u64 {
     world.resource::<SimResource>().sim.tick_count()
 }
 
-fn readiness_gate(app: &App, shaders: &[Handle<Shader>; 4]) -> Result<bool, String> {
+fn readiness_gate(app: &App, shaders: &[Handle<Shader>; 6]) -> Result<bool, String> {
     let main = app.world();
     let assets = main.resource::<AssetServer>();
     for shader in shaders {
@@ -90,14 +91,24 @@ fn readiness_gate(app: &App, shaders: &[Handle<Shader>; 4]) -> Result<bool, Stri
         }
     }
     let scene = &main.resource::<SceneRenderTarget>().image;
-    Ok(gpu_image_ready(app, scene))
+    if !gpu_image_ready(app, scene) {
+        return Ok(false);
+    }
+    if let Some(overlay_target) = main
+        .get_resource::<OverlayPostState>()
+        .and_then(OverlayPostState::primary_target_image)
+        && !gpu_image_ready(app, overlay_target)
+    {
+        return Ok(false);
+    }
+    Ok(true)
 }
 
 /// A single client with a manually stepped input clock. Render preparation
 /// runs zero fixed steps. An input step may pause the world through the UI.
 pub struct Offscreen {
     app: App,
-    shaders: [Handle<Shader>; 4],
+    shaders: [Handle<Shader>; 6],
     driver: OffscreenDriver,
 }
 
@@ -126,6 +137,8 @@ impl Offscreen {
         let shaders = [
             embedded_path!("crt_post.wgsl"),
             embedded_path!("ppu_color_math.wgsl"),
+            embedded_path!("ppu_overlay_world.wgsl"),
+            embedded_path!("ppu_overlay_post.wgsl"),
             embedded_path!("hdma_scanline.wgsl"),
             embedded_path!("mode7_plane.wgsl"),
         ]

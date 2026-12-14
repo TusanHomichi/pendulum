@@ -39,7 +39,12 @@ pub fn rasterize_map_planes_for_gpu_with_clocks(
     let cycled_palette = eval_cycled_palette(pal, palette_tick);
     let pal_all_opaque = palette_non_zero_indices_always_opaque(pal);
 
-    let mut ordered_layers: Vec<(usize, &MapLayer)> = map.layers.iter().enumerate().collect();
+    let mut ordered_layers: Vec<(usize, &MapLayer)> = map
+        .layers
+        .iter()
+        .enumerate()
+        .filter(|(_, layer)| layer.overlay.is_none())
+        .collect();
     ordered_layers.sort_by_key(|(idx, layer)| (layer.z_order, *idx));
 
     let mut low_lane = GpuLaneBuilder::new(width, height, false);
@@ -451,7 +456,7 @@ fn try_rasterize_indexed_layer(
                 Some(ts) => {
                     for ly in 0..map.tile_size {
                         for lx in 0..map.tile_size {
-                            let pal_idx = match ts.sample_indexed_tile_pixel(
+                            let pal_idx = match ts.sample_indexed_tile_pixel_with_bpp(
                                 tile_id,
                                 map.tile_size,
                                 lx,
@@ -460,6 +465,7 @@ fn try_rasterize_indexed_layer(
                                 cell.flip_y,
                                 cell.palette,
                                 pal_limit,
+                                layer.tileset_bpp,
                             ) {
                                 IndexedPixelSample::Transparent => continue,
                                 IndexedPixelSample::Index(idx) => idx,

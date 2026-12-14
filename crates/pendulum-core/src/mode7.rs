@@ -560,10 +560,12 @@ mod tests {
                 name: "base".to_string(),
                 z_order: 0,
                 tileset: None,
+                tileset_bpp: None,
                 blend: BlendMode::Normal,
                 opacity: 1.0,
                 parallax_x: 1.0,
                 parallax_y: 1.0,
+                overlay: None,
                 tiles: vec![
                     TileCell::default(),
                     TileCell {

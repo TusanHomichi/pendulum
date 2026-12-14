@@ -7,6 +7,7 @@ use pendulum_schema::{
     TileAnimationFrame, TileCell, TileCopyConfig, WindHazardConfig,
 };
 
+use crate::ppu_overlay::validate_map_layer_configs;
 use crate::sim::validate_map_tile_copy;
 use crate::vfs_validate::{
     validate_map_bottom_blank_rows, validate_map_hdma, validate_map_mode7,
@@ -501,7 +502,26 @@ pub fn tiled_to_map_def_with_defaults(
                     offset_y: flat.offset_y,
                 });
             }
-            let data = check_tilelayer_data(layer, tiled.width, tiled.height)?;
+            let overlay = if !is_collision && !is_priority {
+                get_json_prop::<pendulum_schema::LayerOverlaySpec>(
+                    &layer.properties,
+                    "overlay_json",
+                    &layer_ctx,
+                )?
+            } else {
+                None
+            };
+            let (layer_w, layer_h) = if let Some(spec) = &overlay {
+                (u32::from(spec.width_tiles), u32::from(spec.height_tiles))
+            } else if is_priority {
+                (
+                    layer.width.unwrap_or(tiled.width),
+                    layer.height.unwrap_or(tiled.height),
+                )
+            } else {
+                (tiled.width, tiled.height)
+            };
+            let data = check_tilelayer_data(layer, layer_w, layer_h)?;
             if is_collision {
                 let grid = collision.get_or_insert_with(|| vec![false; expected_cells]);
                 for (dst, &raw) in grid.iter_mut().zip(data.iter()) {
@@ -540,7 +560,7 @@ pub fn tiled_to_map_def_with_defaults(
                 None => BlendMode::Normal,
             };
 
-            let mut cells = Vec::with_capacity(expected_cells);
+            let mut cells = Vec::with_capacity(data.len());
             let mut layer_ts: Option<usize> = None;
             for &raw_gid in data.iter() {
                 let (cell, ts_idx) =
@@ -561,6 +581,14 @@ pub fn tiled_to_map_def_with_defaults(
 
             let explicit_tileset =
                 get_non_empty_string_prop(&layer.properties, "tileset", &layer_ctx)?;
+            let tileset_bpp = match get_u32_prop(&layer.properties, "tileset_bpp", &layer_ctx)? {
+                Some(v) => Some(u8::try_from(v).map_err(|_| TiledError::InvalidProperty {
+                    context: layer_ctx.clone(),
+                    property: "tileset_bpp".to_string(),
+                    reason: format!("value {v} exceeds u8"),
+                })?),
+                None => None,
+            };
             let has_explicit_tileset = explicit_tileset.is_some();
             let palettes_raw = get_string_prop(&layer.properties, "palettes", &layer_ctx)?;
             let visual_idx = visual_layers.len();
@@ -579,10 +607,12 @@ pub fn tiled_to_map_def_with_defaults(
                     name: layer.name.clone(),
                     z_order,
                     tileset: explicit_tileset,
+                    tileset_bpp,
                     blend,
                     opacity: flat.opacity,
                     parallax_x: flat.parallax_x,
                     parallax_y: flat.parallax_y,
+                    overlay,
                     tiles: cells,
                 },
                 palettes_raw,
@@ -629,6 +659,13 @@ pub fn tiled_to_map_def_with_defaults(
             )?
         };
         let target = &mut visual_layers[target_idx];
+        if pending.data.len() != target.layer.tiles.len() {
+            return Err(TiledError::DimensionMismatch {
+                layer: pending.layer.name.clone(),
+                expected: target.layer.tiles.len(),
+                actual: pending.data.len(),
+            });
+        }
         for (i, &raw_gid) in pending.data.iter().enumerate() {
             let (cell, ts_idx) = decode_gid(raw_gid, &pending.layer.name, &tilesets, true)?;
             if cell.tile > 0 {
@@ -658,7 +695,8 @@ pub fn tiled_to_map_def_with_defaults(
             parsed.layer.tileset = Some(ts.name.clone());
         }
         if let Some(raw_pal) = &parsed.palettes_raw {
-            for (idx, pal) in parse_palette_overrides(raw_pal, expected_cells, &parsed.layer.name)?
+            for (idx, pal) in
+                parse_palette_overrides(raw_pal, parsed.layer.tiles.len(), &parsed.layer.name)?
             {
                 parsed.layer.tiles[idx].palette = pal;
             }
@@ -805,6 +843,7 @@ pub fn tiled_to_map_def_with_defaults(
         actors: parsed_objects.actors,
     };
 
+    validate_map_layer_configs(&map)?;
     validate_map_bottom_blank_rows(&map)?;
     validate_map_mode7(&map)?;
     validate_map_wind_hazard(&map)?;

@@ -8,7 +8,7 @@ use pendulum_audio::{
 use pendulum_core::{
     BattleMode, BattleState, BattleTickOutcome, ContentStack, EquipmentLoadout, InputFrame,
     Mode7Camera, PartyVitals, TileSheet, WorldSim, composite_mode7_ground_rgba_with_clocks,
-    rasterize_map_planes_with_clocks, rasterize_mode7_frame, validate_and_mount,
+    map_tileset_bpps, rasterize_map_planes_with_clocks, rasterize_mode7_frame, validate_and_mount,
 };
 use pendulum_schema::{AudioSettings, MapDef, MapKind};
 
@@ -185,25 +185,14 @@ fn load_map_tilesets(
     stack: &ContentStack,
     map: &MapDef,
 ) -> Result<BTreeMap<String, TileSheet>, String> {
-    let mut needed = BTreeSet::new();
-    if let Some(id) = &map.tileset {
-        needed.insert(id.clone());
-    }
-    for layer in &map.layers {
-        if let Some(id) = &layer.tileset {
-            needed.insert(id.clone());
-        }
-    }
-
     let mut tilesets = BTreeMap::new();
-    for ts_id in needed {
+    for (ts_id, bpp) in map_tileset_bpps(map) {
         let Some(path) = stack
             .resolve_file(format!("tilesets/{ts_id}.png"))
             .or_else(|| stack.resolve_file(&ts_id))
         else {
             continue;
         };
-        let bpp = if ts_id.contains("_l3_") { 2 } else { 4 };
         let sheet = decode_tile_sheet_png(&path, bpp)?;
         tilesets.insert(ts_id, sheet);
     }

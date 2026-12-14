@@ -32,6 +32,7 @@ use pendulum_schema::{
 };
 use thiserror::Error;
 
+use crate::ppu_overlay::validate_map_layer_configs;
 use crate::script::{ScriptError, ScriptProgram};
 use crate::sim::validate_map_tile_copy;
 use crate::vfs_validate::{
@@ -181,6 +182,12 @@ pub enum ContentError {
     InvalidTileAnimation { map: String, reason: String },
     #[error("map '{map}' has invalid bottom_blank_rows {rows} (must be <= {max})")]
     InvalidBottomBlankRows { map: String, rows: u8, max: u8 },
+    #[error("map '{map}' layer '{layer}' has invalid overlay/tileset config: {reason}")]
+    InvalidLayerOverlay {
+        map: String,
+        layer: String,
+        reason: String,
+    },
     #[error("map '{map}' has invalid tile copy configuration: {reason}")]
     InvalidTileCopy { map: String, reason: String },
     #[error("script '{script}' has invalid copy_tiles for map '{map}': {reason}")]
@@ -366,6 +373,7 @@ fn validate_maps_against_tables(
         validate_map_wind_hazard(map)?;
         validate_map_hdma(map)?;
         validate_map_tile_animations(map)?;
+        validate_map_layer_configs(map)?;
         validate_map_tile_copy(map)?;
     }
     validate_eras_and_maps(&tables.eras, maps)?;

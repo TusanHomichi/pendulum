@@ -192,6 +192,147 @@
       ],
       "type": "object"
     },
+    "LayerDriftClock": {
+      "description": "Deterministic per-active-tick scroll drift clock for a wrapping overlay layer.",
+      "oneOf": [
+        {
+          "description": "Counter-mask integer stepping (`v += 1`; axis steps by `step_px` whenever `v % period == 0`).\nExact match for Bank `$C2:75C3` (`x: -1/4, y: +1/8`) and `$C2:75FD` (`x: -1/4, y: +1/4`).",
+          "properties": {
+            "kind": {
+              "const": "interval_step",
+              "type": "string"
+            },
+            "period_x_ticks": {
+              "description": "`0` disables X drift.",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "period_y_ticks": {
+              "description": "`0` disables Y drift.",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "step_x_px": {
+              "format": "int8",
+              "maximum": 127,
+              "minimum": -128,
+              "type": "integer"
+            },
+            "step_y_px": {
+              "format": "int8",
+              "maximum": 127,
+              "minimum": -128,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "step_x_px",
+            "period_x_ticks",
+            "step_y_px",
+            "period_y_ticks"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Signed 16.16 fixed-point velocity added every active tick (`frac` starts at `0`).\nExact match for Bank `$C2:7702` and `$C2:77F2` via `$C2:0F38`.",
+          "properties": {
+            "kind": {
+              "const": "fixed_point_16_16",
+              "type": "string"
+            },
+            "vel_x_subpx": {
+              "format": "int32",
+              "type": "integer"
+            },
+            "vel_y_subpx": {
+              "format": "int32",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "vel_x_subpx",
+            "vel_y_subpx"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "LayerOverlaySpec": {
+      "description": "Optional independent-grid wrapping, scroll-origin, priority, and drift spec on [`MapLayer`].",
+      "properties": {
+        "drift": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LayerDriftClock"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Optional deterministic per-tick drift clock."
+        },
+        "height_tiles": {
+          "description": "Independent tile grid height in tiles (e.g. `32`).",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "high_priority_over_obj": {
+          "default": false,
+          "description": "SNES Mode 1 `BGMODE` bit 3: high-priority cells composite above all OBJ sprites and high-priority BG.",
+          "type": "boolean"
+        },
+        "reset_on_map_enter": {
+          "default": true,
+          "description": "Uses `map_tick` (reset on map enter, paused while menu open) when `true`, else `sim_tick`.",
+          "type": "boolean"
+        },
+        "scroll_origin": {
+          "$ref": "#/$defs/LayerScrollOrigin",
+          "default": "world",
+          "description": "Anchor mode on map entry (`World` vs `MapEntryCamera`)."
+        },
+        "width_tiles": {
+          "description": "Independent tile grid width in tiles (e.g. `64`).\n`layer.tiles.len()` must equal `width_tiles * height_tiles` (row-major).",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "wrap": {
+          "default": true,
+          "description": "Wrap horizontally/vertically as a torus (`rem_euclid` in pixels).",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "width_tiles",
+        "height_tiles"
+      ],
+      "type": "object"
+    },
+    "LayerScrollOrigin": {
+      "description": "How a wrapping layer's initial scroll offset is anchored on map entry.",
+      "oneOf": [
+        {
+          "const": "world",
+          "description": "World-anchored: layer (0, 0) aligns with map (0, 0) (existing default for BG1/BG2/indoor BG3).",
+          "type": "string"
+        },
+        {
+          "const": "map_entry_camera",
+          "description": "Map-entry camera-anchored: layer scroll starts at (0, 0) on map entry regardless of spawn\ncoordinates and integrates camera movement deltas `(dx, dy)` thereafter (SNES overworld BG3).",
+          "type": "string"
+        }
+      ]
+    },
     "MapExit": {
       "description": "Rectangular exit trigger warping the party to another map and spawn point.",
       "properties": {
@@ -263,6 +404,17 @@
           "format": "float",
           "type": "number"
         },
+        "overlay": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LayerOverlaySpec"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Optional independent-grid wrapping/scroll/drift overlay specification."
+        },
         "parallax_x": {
           "default": 1.0,
           "format": "float",
@@ -274,7 +426,7 @@
           "type": "number"
         },
         "tiles": {
-          "description": "Row-major `width * height` cells (one value to the pack engine: a\npatch replaces the whole layer grid).",
+          "description": "Row-major `width * height` cells (or `overlay.width_tiles * overlay.height_tiles`\nwhen `overlay` is present; one value to the pack engine: a patch replaces the whole layer grid).",
           "items": {
             "$ref": "#/$defs/TileCell"
           },
@@ -286,6 +438,16 @@
           "description": "Optional layer-specific tileset override (e.g. a 2bpp `bg3` tileset).",
           "type": [
             "string",
+            "null"
+          ]
+        },
+        "tileset_bpp": {
+          "description": "Explicit bits-per-pixel for this layer's indexed tileset (`Some(2)` for 2bpp SNES BG3,\n`Some(4)` or `None` for 4bpp). Replaces filename sniffing on `tileset`.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": [
+            "integer",
             "null"
           ]
         },

@@ -23,10 +23,12 @@ fn make_layer(name: &str, z_order: i16, tiles: Vec<TileCell>) -> MapLayer {
         name: name.to_string(),
         z_order,
         tileset: None,
+        tileset_bpp: None,
         blend: BlendMode::Normal,
         opacity: 1.0,
         parallax_x: 1.0,
         parallax_y: 1.0,
+        overlay: None,
         tiles,
     }
 }
