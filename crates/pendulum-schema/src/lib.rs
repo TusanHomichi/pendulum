@@ -215,4 +215,42 @@ mod tests {
             serde_json::from_str(&encoded).expect("round-trip map with tile_copy");
         assert_eq!(decoded, with_copy);
     }
+
+    #[test]
+    fn blend_mode_additive_5bit_round_trips_and_preserves_existing_variants() {
+        for (mode, expected) in [
+            (BlendMode::Normal, "\"normal\""),
+            (BlendMode::Additive, "\"additive\""),
+            (BlendMode::Additive5Bit, "\"additive_5bit\""),
+            (BlendMode::Subtractive, "\"subtractive\""),
+            (BlendMode::AlphaHalf, "\"alpha_half\""),
+        ] {
+            let encoded = serde_json::to_string(&mode).expect("serialize blend mode");
+            assert_eq!(encoded, expected);
+            let decoded: BlendMode =
+                serde_json::from_str(&encoded).expect("deserialize blend mode");
+            assert_eq!(decoded, mode);
+        }
+
+        let spec = spec::pack_spec();
+        let kit_pack::ty::Ty::Struct(map) = &spec.docs["maps"].root else {
+            panic!("maps root is a struct");
+        };
+        let kit_pack::ty::Ty::List { item, .. } = &map.fields["layers"].ty else {
+            panic!("layers is a list");
+        };
+        let kit_pack::ty::Ty::Struct(layer) = item.as_ref() else {
+            panic!("layer is a struct");
+        };
+        assert_eq!(
+            layer.fields["blend"].ty,
+            kit_pack::ty::Ty::Enum(vec![
+                "additive".to_owned(),
+                "additive_5bit".to_owned(),
+                "alpha_half".to_owned(),
+                "normal".to_owned(),
+                "subtractive".to_owned(),
+            ])
+        );
+    }
 }

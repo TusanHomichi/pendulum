@@ -27,7 +27,7 @@ pub const MAP_COUNT: usize = 201;
 pub const LOCATION_EXITS_OFFSET: usize = 0x25_0000;
 pub(crate) const EXITS_TABLE_END_SENTINEL: u16 = 0x0402;
 
-/// Decompressed binary map payload containing metatile indices, `p0` bank bits, and per-tile solidity.
+/// Decompressed binary map payload containing metatile indices, `p0` bank bits, BG3 blend mode, and per-tile solidity.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RawMap {
     pub l1_w: usize,
@@ -37,6 +37,8 @@ pub struct RawMap {
     pub l3_w: usize,
     pub l3_h: usize,
     pub has_l3: bool,
+    /// BG3 layer blend decoded from raw map header bytes `4..=5` (`Normal` when `!has_l3`).
+    pub bg3_blend: BlendMode,
     pub l1: Vec<u8>,
     pub l2: Vec<u8>,
     pub l3: Vec<u8>,
@@ -97,6 +99,36 @@ impl RawMap {
     }
 }
 
+const SCREEN_BG1: u8 = 0x01;
+const SCREEN_BG2: u8 = 0x02;
+const SCREEN_BG3: u8 = 0x04;
+const SCREEN_OBJ: u8 = 0x10;
+const CGADSUB_HALF: u8 = 0x40;
+const CGADSUB_SUBTRACT: u8 = 0x80;
+
+/// Decodes the BG3 blend mode from raw map header bytes `4..=5` (`$7EB504` packed
+/// main/sub screen masks -> `$212C`/`$212D` and `$7EB505` -> `$2131` `CGADSUB`,
+/// loaded at `$C0:A40B..$C0:A458`).
+pub(crate) const fn decode_bg3_blend(screen_masks: u8, cgadsub: u8) -> BlendMode {
+    let tm = (screen_masks & 0x07) | ((screen_masks & 0x08) << 1);
+    let ts = ((screen_masks & 0x70) >> 4) | ((screen_masks & 0x80) >> 3);
+    let subscreen_bg3_math =
+        (ts & SCREEN_BG3) != 0 && (tm & cgadsub & (SCREEN_BG1 | SCREEN_BG2)) != 0;
+    let mainscreen_bg3_math = (tm & SCREEN_BG3) != 0
+        && (cgadsub & SCREEN_BG3) != 0
+        && (ts & (SCREEN_BG1 | SCREEN_BG2 | SCREEN_OBJ)) != 0;
+    if !(subscreen_bg3_math || mainscreen_bg3_math) {
+        return BlendMode::Normal;
+    }
+    if (cgadsub & CGADSUB_SUBTRACT) != 0 {
+        BlendMode::Subtractive
+    } else if (cgadsub & CGADSUB_HALF) != 0 {
+        BlendMode::AlphaHalf
+    } else {
+        BlendMode::Additive5Bit
+    }
+}
+
 /// Decodes a decompressed SNES map payload into BG1/BG2/BG3 metatile grids, `p0` bank bits, and collision flags.
 pub fn decode_raw_map(bytes: &[u8]) -> Option<RawMap> {
     decode_with_terrain(bytes).map(|(raw, _)| raw)
@@ -116,6 +148,11 @@ pub(crate) fn decode_with_terrain(bytes: &[u8]) -> Option<(RawMap, Vec<bool>)> {
     let has_l3 = (b1 & 0x80) != 0;
     let l3_w = (usize::from(b1 & 3) + 1) * 16;
     let l3_h = (usize::from((b1 >> 2) & 3) + 1) * 16;
+    let bg3_blend = if has_l3 {
+        decode_bg3_blend(bytes[4], bytes[5])
+    } else {
+        BlendMode::Normal
+    };
 
     let l1_len = l1_w * l1_h;
     let l2_len = l2_w * l2_h;
@@ -176,6 +213,7 @@ pub(crate) fn decode_with_terrain(bytes: &[u8]) -> Option<(RawMap, Vec<bool>)> {
             l3_w,
             l3_h,
             has_l3,
+            bg3_blend,
             l1,
             l2,
             l3,
@@ -403,7 +441,7 @@ pub(crate) fn extract_maps_for_route(
                 name: "bg3".to_string(),
                 z_order: 10,
                 tileset: (usize::from(ts3) < L3_TILESET_COUNT).then(|| format!("ts_l3_{ts3:02}")),
-                blend: BlendMode::AlphaHalf,
+                blend: raw.bg3_blend,
                 opacity: 1.0,
                 parallax_x: 1.0,
                 parallax_y: 1.0,
@@ -736,6 +774,8 @@ mod tests {
         let mut raw_map = vec![0u8; 6 + 256 * 3];
         raw_map[0] = 0x00;
         raw_map[1] = 0x80; // has_l3
+        raw_map[4] = 0x4B; // TM=$13, TS=$04 (BG3 on subscreen)
+        raw_map[5] = 0x43; // CGADSUB=$43 (half-blend BG1/BG2 with subscreen)
         raw_map[6 + 16 + 1] = 1;
         raw_map.extend_from_slice(&[0x04, 0x00, 0x81]); // tile (0,0) solid
         raw_map.extend_from_slice(&[0x01, 0x00, 0x81]); // only open under the terrain projection
@@ -871,6 +911,51 @@ mod tests {
         assert_eq!((m1.exits[0].width, m1.exits[0].height), (2, 2));
         assert!(m1.exits[0].tile_x + m1.exits[0].width <= m1.width);
         assert!(m1.exits[0].tile_y + m1.exits[0].height <= m1.height);
+    }
+
+    #[test]
+    fn decodes_bg3_blend_from_raw_map_header_screen_masks_and_cgadsub() {
+        let cases = [
+            // Subscreen BG3 color math (TM=$13, TS=$04).
+            (0x4B, 0x03, BlendMode::Additive5Bit),
+            (0x4B, 0x43, BlendMode::AlphaHalf),
+            (0x4B, 0x83, BlendMode::Subtractive),
+            (0x4B, 0xC3, BlendMode::Subtractive),
+            // Main-screen BG3 color math (TM=$07, TS=$13).
+            (0xB7, 0x04, BlendMode::Additive5Bit),
+            (0xB7, 0x44, BlendMode::AlphaHalf),
+            (0xB7, 0x84, BlendMode::Subtractive),
+            // Color math disabled or targeting unrelated channels -> Normal.
+            (0x07, 0x00, BlendMode::Normal),
+            (0x00, 0x00, BlendMode::Normal),
+            (0x4B, 0x10, BlendMode::Normal),
+            // Enabling math for a layer absent from TM has no effect.
+            (0x40, 0x03, BlendMode::Normal),
+            (0x42, 0x01, BlendMode::Normal),
+            (0x42, 0x02, BlendMode::Additive5Bit),
+            (0x07, 0x04, BlendMode::Normal),
+        ];
+
+        for (b4, b5, expected) in cases {
+            let mut with_l3 = vec![0u8; 6 + 256 * 3];
+            with_l3[1] = 0x80;
+            with_l3[4] = b4;
+            with_l3[5] = b5;
+            let raw = decode_raw_map(&with_l3).expect("raw map with l3");
+            assert_eq!(
+                raw.bg3_blend, expected,
+                "header bytes[4..6] = ({b4:#04x}, {b5:#04x}) should decode to {expected:?}"
+            );
+        }
+
+        // Maps without L3 always report Normal even if bytes[4..6] carry math bits.
+        let mut without_l3 = vec![0u8; 6 + 256 * 2];
+        without_l3[1] = 0x00;
+        without_l3[4] = 0x4B;
+        without_l3[5] = 0x03;
+        let raw_no_l3 = decode_raw_map(&without_l3).expect("raw map without l3");
+        assert!(!raw_no_l3.has_l3);
+        assert_eq!(raw_no_l3.bg3_blend, BlendMode::Normal);
     }
 }
 

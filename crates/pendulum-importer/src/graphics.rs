@@ -49,17 +49,12 @@ pub enum GraphicsError {
     },
 }
 
-/// Scale the low five bits to the nearest 8-bit channel value.
-const fn snes_channel_to_u8(c5: u16) -> u8 {
-    (((c5 & 0x001F) * 255 + 15) / 31) as u8
-}
-
 /// Converts a 15-bit SNES BGR555 color (`0bbbbbgggggrrrrr`) to 8-bit RGBA.
 pub const fn bgr555_to_rgba8(color: u16, alpha: u8) -> Rgba8 {
     Rgba8 {
-        r: snes_channel_to_u8(color),
-        g: snes_channel_to_u8(color >> 5),
-        b: snes_channel_to_u8(color >> 10),
+        r: Rgba8::expand_channel_5bit(color),
+        g: Rgba8::expand_channel_5bit(color >> 5),
+        b: Rgba8::expand_channel_5bit(color >> 10),
         a: alpha,
     }
 }

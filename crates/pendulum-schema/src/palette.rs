@@ -11,6 +11,13 @@ pub struct Rgba8 {
     pub a: u8,
 }
 
+impl Rgba8 {
+    /// Scale the low five bits to the nearest 8-bit channel value.
+    pub const fn expand_channel_5bit(c5: u16) -> u8 {
+        (((c5 & 0x001F) * 255 + 15) / 31) as u8
+    }
+}
+
 const fn default_alpha() -> u8 {
     255
 }

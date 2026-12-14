@@ -348,6 +348,17 @@ pub fn tile_animation_signature(map: &MapDef, tick: u64) -> u64 {
     if active_count == 0 { 0 } else { hash.max(1) }
 }
 
+/// Quantize an 8-bit color channel (`0..=255`) to the nearest 5-bit level (`0..=31`).
+const fn u8_to_rgb5(c8: u8) -> u16 {
+    (c8 as u16 * 31 + 127) / 255
+}
+
+/// Clamped 5-bit per-channel addition mapped back to the nearest 8-bit display level.
+const fn add_clamped_rgb5(dc: u8, sc: u8) -> u8 {
+    let sum = u8_to_rgb5(dc) + u8_to_rgb5(sc);
+    Rgba8::expand_channel_5bit(if sum > 31 { 31 } else { sum })
+}
+
 /// Composites one source pixel onto `dst` using SNES-semantic [`BlendMode`] math.
 pub fn blend_pixel(dst: Rgba8, src: Rgba8, mode: BlendMode, opacity: f32) -> Rgba8 {
     let alpha = ((f32::from(src.a) / 255.0) * opacity.clamp(0.0, 1.0)).clamp(0.0, 1.0);
@@ -357,7 +368,7 @@ pub fn blend_pixel(dst: Rgba8, src: Rgba8, mode: BlendMode, opacity: f32) -> Rgb
 
     if dst.a == 0 {
         return match mode {
-            BlendMode::Normal | BlendMode::Additive => Rgba8 {
+            BlendMode::Normal | BlendMode::Additive | BlendMode::Additive5Bit => Rgba8 {
                 r: src.r,
                 g: src.g,
                 b: src.b,
@@ -378,12 +389,19 @@ pub fn blend_pixel(dst: Rgba8, src: Rgba8, mode: BlendMode, opacity: f32) -> Rgb
         };
     }
 
+    let exact_opaque_5bit =
+        mode == BlendMode::Additive5Bit && dst.a == 255 && src.a == 255 && opacity >= 1.0;
+
     let blend_channel = |dc: u8, sc: u8| -> u8 {
         match mode {
             BlendMode::Normal => (f32::from(dc) * (1.0 - alpha) + f32::from(sc) * alpha)
                 .round()
                 .clamp(0.0, 255.0) as u8,
             BlendMode::Additive => (f32::from(dc) + f32::from(sc) * alpha)
+                .round()
+                .clamp(0.0, 255.0) as u8,
+            BlendMode::Additive5Bit if exact_opaque_5bit => add_clamped_rgb5(dc, sc),
+            BlendMode::Additive5Bit => (f32::from(dc) + f32::from(sc) * alpha)
                 .round()
                 .clamp(0.0, 255.0) as u8,
             BlendMode::Subtractive => (f32::from(dc) - f32::from(sc) * alpha)
@@ -401,7 +419,7 @@ pub fn blend_pixel(dst: Rgba8, src: Rgba8, mode: BlendMode, opacity: f32) -> Rgb
     let dst_a = f32::from(dst.a) / 255.0;
     let out_a = match mode {
         BlendMode::Normal => alpha + dst_a * (1.0 - alpha),
-        BlendMode::Additive | BlendMode::Subtractive => dst_a.max(alpha),
+        BlendMode::Additive | BlendMode::Additive5Bit | BlendMode::Subtractive => dst_a.max(alpha),
         BlendMode::AlphaHalf => dst_a.max(alpha * 0.5),
     };
 
@@ -447,7 +465,10 @@ pub fn rasterize_map_planes(
     for (_orig_idx, layer) in ordered_layers {
         let is_parallax = (layer.parallax_x - 1.0).abs() > f32::EPSILON
             || (layer.parallax_y - 1.0).abs() > f32::EPSILON;
-        let gpu_color_math = matches!(layer.blend, BlendMode::Additive | BlendMode::Subtractive);
+        let gpu_color_math = matches!(
+            layer.blend,
+            BlendMode::Additive | BlendMode::Additive5Bit | BlendMode::Subtractive
+        );
 
         if is_parallax {
             if let Some(low) = pending_base_low.take()
@@ -1685,4 +1706,6 @@ mod tests {
         assert_eq!(merged.len(), 1);
         assert_eq!(&merged[0].pixels[0..4], &[2, 0, 0, 255]);
     }
+
+    mod color_math;
 }

@@ -25,7 +25,7 @@ enum GpuColorMathOp {
 impl From<BlendMode> for GpuColorMathOp {
     fn from(mode: BlendMode) -> Self {
         match mode {
-            BlendMode::Additive => Self::Additive,
+            BlendMode::Additive | BlendMode::Additive5Bit => Self::Additive,
             BlendMode::Subtractive => Self::Subtractive,
             BlendMode::Normal | BlendMode::AlphaHalf => Self::Blend,
         }
@@ -91,7 +91,7 @@ impl Material2d for PpuColorMathMaterial {
 
 pub(crate) fn blend_state_for_mode(mode: BlendMode) -> BlendState {
     match mode {
-        BlendMode::Additive => BlendState {
+        BlendMode::Additive | BlendMode::Additive5Bit => BlendState {
             color: BlendComponent {
                 src_factor: BlendFactor::SrcAlpha,
                 dst_factor: BlendFactor::One,
@@ -183,10 +183,13 @@ mod tests {
 
     #[test]
     fn blend_state_for_mode_uses_gpu_add_and_reverse_subtract() {
-        let add = blend_state_for_mode(BlendMode::Additive);
-        assert_eq!(add.color.operation, BlendOperation::Add);
-        assert_eq!(add.color.src_factor, BlendFactor::SrcAlpha);
-        assert_eq!(add.color.dst_factor, BlendFactor::One);
+        for mode in [BlendMode::Additive, BlendMode::Additive5Bit] {
+            let add = blend_state_for_mode(mode);
+            assert_eq!(add.color.operation, BlendOperation::Add);
+            assert_eq!(add.color.src_factor, BlendFactor::SrcAlpha);
+            assert_eq!(add.color.dst_factor, BlendFactor::One);
+            assert_eq!(GpuColorMathOp::from(mode), GpuColorMathOp::Additive);
+        }
 
         let sub = blend_state_for_mode(BlendMode::Subtractive);
         assert_eq!(sub.color.operation, BlendOperation::ReverseSubtract);
