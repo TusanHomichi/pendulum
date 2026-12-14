@@ -728,11 +728,11 @@ fn offscreen_256x224_scanline_shift_sprite_lock_window_edges_and_ui_controls() {
 
     // Negative control 2: real Field Menu overlay (KeyC) renders on UiCamera, keeps world outside
     // menu box bit-for-bit identical, and pauses world simulation.
-    clean.step(&[KeyCode::KeyC]);
+    clean.step(&[KeyCode::KeyC]).expect("open Field Menu");
     assert!(clean.menu_open(), "Field Menu must open on KeyC");
     let menu_frame = clean.rgb24().expect("read menu frame");
     let save_on_open = clean.sim().to_save_data();
-    clean.step(&[]);
+    clean.step(&[]).expect("step while Field Menu open");
     assert_eq!(
         clean.sim().to_save_data(),
         save_on_open,
@@ -757,11 +757,11 @@ fn offscreen_256x224_scanline_shift_sprite_lock_window_edges_and_ui_controls() {
         hidden,
     )
     .expect("boot settings offscreen");
-    settings_host.step(&[KeyCode::F1]);
+    settings_host.step(&[KeyCode::F1]).expect("open Settings");
     assert!(settings_host.settings_open(), "Settings must open on F1");
     let settings_frame = settings_host.rgb24().expect("read settings frame");
     let settings_save = settings_host.sim().to_save_data();
-    settings_host.step(&[]);
+    settings_host.step(&[]).expect("step while Settings open");
     assert_eq!(
         settings_host.sim().to_save_data(),
         settings_save,
@@ -904,8 +904,8 @@ fn offscreen_sandbox_rgba_mod_policy_and_mode7_negative_control() {
         hidden,
     )
     .expect("boot mode7");
-    mode7.step(&[]);
-    mode7.step(&[]);
+    mode7.step(&[]).expect("mode7 step 1");
+    mode7.step(&[]).expect("mode7 step 2");
     assert!(mode7.sim().is_mode7_active(), "expected active Mode 7 view");
     let m7_rgb = mode7.rgb24().expect("read mode7 frame");
     // Probe x = 4 (strictly left of Mode7FlightHudPanel's left: 12px and centered craft).

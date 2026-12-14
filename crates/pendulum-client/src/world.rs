@@ -4,15 +4,14 @@ use bevy::camera::visibility::RenderLayers;
 use bevy::camera::{RenderTarget, ScalingMode, Viewport};
 use bevy::prelude::*;
 use bevy::window::{MonitorSelection, PresentMode, PrimaryWindow, WindowMode};
+use kit_bevy_host::DisplayOutputTarget;
 use pendulum_core::{
     BattleCombatant, BattleMenuFocus, BattleMode, CombatantSide, ContentStack, InputFrame,
     WorldSim, clamp_camera, compute_viewport,
 };
 use pendulum_schema::FramePacing;
 
-use crate::crt_overlay::{
-    ActiveViewportMetrics, DisplayOutputTarget, SceneRenderTarget, WORLD_RENDER_LAYER,
-};
+use crate::crt_overlay::{ActiveViewportMetrics, SceneRenderTarget, WORLD_RENDER_LAYER};
 use crate::input_map::{GamepadInputState, cancel_just_pressed, confirm_just_pressed};
 use crate::launcher::{LauncherInputSet, LauncherState};
 use crate::menu_state::FieldMenuState;
@@ -755,12 +754,7 @@ fn sync_entities_and_camera(
 
     let Some((phys_w, phys_h)) = output_target
         .as_deref()
-        .map(|_| {
-            (
-                pendulum_core::viewport::SNES_LOGICAL_WIDTH,
-                pendulum_core::viewport::SNES_LOGICAL_HEIGHT,
-            )
-        })
+        .map(|target| target.size())
         .or(window_phys)
     else {
         return;
@@ -937,7 +931,6 @@ mod tests {
         app.insert_resource(Time::<Fixed>::from_hz(60.0))
             .insert_resource(SettingsState::in_memory(defaults, "unused.json"))
             .init_resource::<Assets<Image>>()
-            .init_resource::<DisplayOutputTarget>()
             .init_resource::<ActiveViewportMetrics>()
             .insert_resource(SimResource {
                 sim,
@@ -948,6 +941,12 @@ mod tests {
                 queued_cancel: false,
             })
             .add_systems(Update, sync_entities_and_camera);
+        DisplayOutputTarget::insert_into(
+            app.world_mut(),
+            std::num::NonZeroU32::new(pendulum_core::viewport::SNES_LOGICAL_WIDTH).unwrap(),
+            std::num::NonZeroU32::new(pendulum_core::viewport::SNES_LOGICAL_HEIGHT).unwrap(),
+        )
+        .unwrap();
 
         let cam_entity = app
             .world_mut()
