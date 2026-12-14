@@ -1,12 +1,41 @@
 use pendulum_schema::{MapDef, TileCell, TileZone};
 
+use crate::sim::validate_map_tile_copy;
+
 use super::{
     TILED_FLIP_H, TILED_FLIP_V, TiledError, TiledLayer, TiledLayerData, TiledMap, TiledObject,
-    TiledTileAnimationFrame, TiledTileMeta, TiledTileset, blend_name, default_compressionlevel,
-    default_map_type, default_orientation, default_renderorder, default_tiledversion,
-    default_version, map_kind_name, prop_bool, prop_color, prop_int, prop_str, spawn_anchor_name,
-    validate_map_id,
+    TiledProperty, TiledTileAnimationFrame, TiledTileMeta, TiledTileset, blend_name,
+    default_compressionlevel, default_map_type, default_orientation, default_renderorder,
+    default_tiledversion, default_version, map_kind_name, prop_bool, prop_color, prop_int,
+    prop_str, spawn_anchor_name, validate_map_id,
 };
+
+fn push_json_prop<T: serde::Serialize>(
+    properties: &mut Vec<TiledProperty>,
+    name: &str,
+    value: &T,
+) -> Result<(), TiledError> {
+    let json =
+        serde_json::to_string(value).map_err(|err| TiledError::InvalidMapDef(err.to_string()))?;
+    properties.push(prop_str(name, json));
+    Ok(())
+}
+
+fn find_tileset_spec_index(
+    tileset_specs: &[(Option<String>, u16)],
+    map_tileset: Option<&str>,
+    layer_tileset: Option<&str>,
+) -> usize {
+    match layer_tileset {
+        Some(ts_id) if map_tileset != Some(ts_id) => tileset_specs
+            .iter()
+            .enumerate()
+            .skip(1)
+            .find_map(|(i, (id, _))| (id.as_deref() == Some(ts_id)).then_some(i))
+            .unwrap_or(0),
+        _ => 0,
+    }
+}
 
 fn encode_cell_gid(cell: TileCell, firstgid: u32) -> u32 {
     if cell.tile == 0 {
@@ -148,22 +177,20 @@ pub fn map_def_to_tiled(map: &MapDef) -> Result<TiledMap, TiledError> {
     if let Some(m7) = &map.mode7 {
         let mut stripped = m7.clone();
         stripped.landing_zones.clear();
-        let json = serde_json::to_string(&stripped)
-            .map_err(|err| TiledError::InvalidMapDef(err.to_string()))?;
-        properties.push(prop_str("mode7_json", &json));
+        push_json_prop(&mut properties, "mode7_json", &stripped)?;
     }
     if let Some(wh) = &map.wind_hazard {
         let mut stripped = wh.clone();
         stripped.shelter_zones.clear();
         stripped.slip_zones.clear();
-        let json = serde_json::to_string(&stripped)
-            .map_err(|err| TiledError::InvalidMapDef(err.to_string()))?;
-        properties.push(prop_str("wind_hazard_json", &json));
+        push_json_prop(&mut properties, "wind_hazard_json", &stripped)?;
     }
     if let Some(hdma) = &map.hdma {
-        let json = serde_json::to_string(hdma)
-            .map_err(|err| TiledError::InvalidMapDef(err.to_string()))?;
-        properties.push(prop_str("hdma_json", &json));
+        push_json_prop(&mut properties, "hdma_json", hdma)?;
+    }
+    if let Some(tile_copy) = &map.tile_copy {
+        validate_map_tile_copy(map)?;
+        push_json_prop(&mut properties, "tile_copy_json", tile_copy)?;
     }
 
     let mut ordered_layers: Vec<(usize, &pendulum_schema::MapLayer)> =
@@ -197,6 +224,25 @@ pub fn map_def_to_tiled(map: &MapDef) -> Result<TiledMap, TiledError> {
             _ => 0,
         };
         tileset_specs[ts_idx].1 = tileset_specs[ts_idx].1.max(layer_max);
+    }
+
+    if let Some(tile_copy) = &map.tile_copy {
+        for patch in &tile_copy.patches {
+            for patch_layer in &patch.layers {
+                let patch_max = patch_layer.tiles.iter().map(|c| c.tile).max().unwrap_or(0);
+                if patch_max == 0 {
+                    continue;
+                }
+                let layer_ts = map
+                    .layers
+                    .iter()
+                    .find(|l| l.name == patch_layer.name)
+                    .and_then(|l| l.tileset.as_deref());
+                let ts_idx =
+                    find_tileset_spec_index(&tileset_specs, map.tileset.as_deref(), layer_ts);
+                tileset_specs[ts_idx].1 = tileset_specs[ts_idx].1.max(patch_max);
+            }
+        }
     }
 
     let mut tileset_anims: Vec<Vec<TiledTileMeta>> = vec![Vec::new(); tileset_specs.len()];
@@ -307,15 +353,11 @@ pub fn map_def_to_tiled(map: &MapDef) -> Result<TiledMap, TiledError> {
     let mut next_layer_id = 1u32;
 
     for (_, layer) in &ordered_layers {
-        let ts_idx = match &layer.tileset {
-            Some(ts_id) if map.tileset.as_deref() != Some(ts_id.as_str()) => tileset_specs
-                .iter()
-                .enumerate()
-                .skip(1)
-                .find_map(|(i, (id, _))| (id.as_deref() == Some(ts_id.as_str())).then_some(i))
-                .unwrap_or(0),
-            _ => 0,
-        };
+        let ts_idx = find_tileset_spec_index(
+            &tileset_specs,
+            map.tileset.as_deref(),
+            layer.tileset.as_deref(),
+        );
         let firstgid = tilesets[ts_idx].firstgid;
         let mut base_data = Vec::with_capacity(expected_len);
         let mut prio_data = vec![0u32; expected_len];

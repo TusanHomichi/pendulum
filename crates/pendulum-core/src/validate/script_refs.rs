@@ -10,6 +10,7 @@ use crate::script::{
     ScriptCondition, ScriptHandlerKind, ScriptOp, ScriptSpan, SpannedHandlerTarget, SpannedOpKind,
     SpannedScriptOp,
 };
+use crate::sim::{AppliedTileCopy, validate_tile_copy_op_for_map};
 use crate::vfs::ContentError;
 use crate::vfs_validate::battle_reference_errors;
 
@@ -20,7 +21,7 @@ pub(super) struct ScriptFileAst<'a> {
     pub(super) path: &'a Path,
     pub(super) raw_lines: Vec<&'a str>,
     pub(super) handler_targets: &'a [SpannedHandlerTarget],
-    pub(super) ops: Vec<&'a SpannedScriptOp>,
+    pub(super) handlers: &'a BTreeMap<(ScriptHandlerKind, String), Vec<SpannedScriptOp>>,
 }
 
 pub(super) struct ValidationDb<'a> {
@@ -158,8 +159,10 @@ pub(super) fn validate_script_ast(
             }
         }
     }
-    for op in &script.ops {
-        check_op(&ctx, op, diags);
+    for (handler, ops) in script.handlers {
+        for op in ops {
+            check_op(&ctx, handler, op, diags);
+        }
     }
 }
 
@@ -215,7 +218,12 @@ impl<'a> CheckCtx<'a> {
     }
 }
 
-fn check_op(ctx: &CheckCtx<'_>, op: &SpannedScriptOp, diags: &mut Vec<Diagnostic>) {
+fn check_op(
+    ctx: &CheckCtx<'_>,
+    handler: &(ScriptHandlerKind, String),
+    op: &SpannedScriptOp,
+    diags: &mut Vec<Diagnostic>,
+) {
     let span_for = |arg_idx: usize| op.arg_spans.get(arg_idx).copied().unwrap_or(op.span);
     match &op.kind {
         SpannedOpKind::Leaf(leaf) => match leaf {
@@ -265,6 +273,9 @@ fn check_op(ctx: &CheckCtx<'_>, op: &SpannedScriptOp, diags: &mut Vec<Diagnostic
             }
             ScriptOp::FaceActor { actor_id, .. } | ScriptOp::SetActorVisible { actor_id, .. } => {
                 check_bound_actor(ctx, span_for(0), actor_id, diags);
+            }
+            ScriptOp::CopyTiles(copy) => {
+                check_bound_copy_tiles(ctx, handler, op.span, &op.arg_spans, *copy, diags);
             }
             ScriptOp::SetEra { era_id } => {
                 check_era(ctx, span_for(0), era_id, diags);
@@ -377,7 +388,7 @@ fn check_op(ctx: &CheckCtx<'_>, op: &SpannedScriptOp, diags: &mut Vec<Diagnostic
             check_dialogue(ctx, span_for(0), dialogue_id, diags);
             for (_, branch) in options {
                 for sub in branch {
-                    check_op(ctx, sub, diags);
+                    check_op(ctx, handler, sub, diags);
                 }
             }
         }
@@ -416,10 +427,10 @@ fn check_op(ctx: &CheckCtx<'_>, op: &SpannedScriptOp, diags: &mut Vec<Diagnostic
                 | ScriptCondition::HasGold(_) => {}
             }
             for sub in then_ops {
-                check_op(ctx, sub, diags);
+                check_op(ctx, handler, sub, diags);
             }
             for sub in else_ops {
-                check_op(ctx, sub, diags);
+                check_op(ctx, handler, sub, diags);
             }
         }
     }
@@ -604,6 +615,48 @@ fn check_bound_map_tile(
                 format!(
                     "script '{}' calls `{label}` targeting ({tile_x}, {tile_y}) outside bound map '{map_id}' bounds ({}x{})",
                     ctx.script_id, map.width, map.height
+                ),
+                "",
+                std::iter::empty(),
+            ));
+        }
+    }
+}
+
+fn check_bound_copy_tiles(
+    ctx: &CheckCtx<'_>,
+    handler: &(ScriptHandlerKind, String),
+    op_span: ScriptSpan,
+    arg_spans: &[ScriptSpan],
+    op: AppliedTileCopy,
+    diags: &mut Vec<Diagnostic>,
+) {
+    if !ctx.db.maps.ok {
+        return;
+    }
+    let Some(bound) = ctx.bound else {
+        return;
+    };
+    for map_id in &bound.maps {
+        let Some(rec) = ctx.db.maps.entries.get(map_id) else {
+            continue;
+        };
+        let map = &rec.value;
+        if !handler.0.applies_to(&handler.1, map) {
+            continue;
+        }
+        if let Err(reason) = validate_tile_copy_op_for_map(map, &op) {
+            let err_span = reason
+                .argument
+                .and_then(|idx| arg_spans.get(idx))
+                .copied()
+                .unwrap_or(op_span);
+            diags.push(ctx.error(
+                err_span,
+                "script.out_of_bounds",
+                format!(
+                    "script '{}' calls `copy_tiles` on bound map '{map_id}': {reason}",
+                    ctx.script_id
                 ),
                 "",
                 std::iter::empty(),

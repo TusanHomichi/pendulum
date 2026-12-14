@@ -289,6 +289,7 @@ impl WorldSim {
             current_era: entry_map.era.clone(),
             clear_count: cleared.clear_count,
             unlocked_endings,
+            map_tile_copies: Vec::new(),
         })
     }
 

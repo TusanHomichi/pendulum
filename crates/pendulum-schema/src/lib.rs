@@ -18,9 +18,11 @@ pub use data::{
     TechLearnEntry, TimedReflexConfig,
 };
 pub use map::{
-    ActorSpawn, BlendMode, HdmaEffectConfig, HdmaPreset, LandingZone, MapDef, MapExit, MapKind,
-    MapLayer, MapSpawn, Mode7Config, SpawnAnchor, TileAnimationDef, TileAnimationFrame, TileCell,
-    TileZone, WindHazardConfig,
+    ActorSpawn, BlendMode, HdmaEffectConfig, HdmaPreset, LandingZone, MAX_TILE_COPY_CANVAS_TILES,
+    MAX_TILE_COPY_PATCH_TILES, MAX_TILE_COPY_PATCHES, MapDef, MapExit, MapKind, MapLayer, MapSpawn,
+    Mode7Config, SpawnAnchor, TILE_COPY_MASK_ALL, TILE_COPY_MASK_BG1, TILE_COPY_MASK_BG2,
+    TILE_COPY_MASK_BG3, TILE_COPY_MASK_COLLISION, TileAnimationDef, TileAnimationFrame, TileCell,
+    TileCopyConfig, TileCopyLayerPatch, TileCopyPatch, TileZone, WindHazardConfig,
 };
 pub use pack::{ModFile, PackManifest, PendulumExt};
 pub use palette::{PaletteCycle, PaletteDef, PaletteKeyframeAnim, Rgba8};
@@ -163,5 +165,54 @@ mod tests {
         let round_tripped: MapSpawn =
             serde_json::from_str(&origin_json).expect("round-trip origin spawn");
         assert_eq!(round_tripped, origin);
+    }
+
+    #[test]
+    fn map_tile_copy_is_optional_and_round_trips() {
+        let legacy_json = r#"{
+            "id": "room",
+            "name": "Room",
+            "width": 2,
+            "height": 2,
+            "layers": [],
+            "collision": [false, false, false, false]
+        }"#;
+        let legacy: MapDef = serde_json::from_str(legacy_json).expect("parse legacy map");
+        assert!(legacy.tile_copy.is_none());
+        let val = serde_json::to_value(&legacy).expect("serialize legacy map");
+        assert!(
+            val.get("tile_copy").is_none(),
+            "tile_copy=None should be omitted for old-pack compatibility"
+        );
+
+        let mut with_copy = legacy;
+        with_copy.tile_copy = Some(TileCopyConfig {
+            cell_tiles: 2,
+            canvas_width: 4,
+            canvas_height: 4,
+            crop_origin_x: 1,
+            crop_origin_y: 1,
+            patches: vec![TileCopyPatch {
+                x: 0,
+                y: 0,
+                width: 1,
+                height: 1,
+                layers: vec![TileCopyLayerPatch {
+                    name: "bg1".to_string(),
+                    tiles: vec![
+                        TileCell {
+                            tile: 7,
+                            ..TileCell::default()
+                        };
+                        4
+                    ],
+                }],
+                collision: vec![true, false, false, true],
+            }],
+        });
+        let encoded = serde_json::to_string(&with_copy).expect("serialize map with tile_copy");
+        let decoded: MapDef =
+            serde_json::from_str(&encoded).expect("round-trip map with tile_copy");
+        assert_eq!(decoded, with_copy);
     }
 }

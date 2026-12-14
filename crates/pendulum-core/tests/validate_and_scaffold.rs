@@ -1204,3 +1204,6 @@ fn validates_composite_all_of_chance_pct_and_random_choice_enemy_ai_rules() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[path = "validate_and_scaffold/tile_copy.rs"]
+mod tile_copy;

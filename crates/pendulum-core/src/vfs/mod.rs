@@ -33,6 +33,7 @@ use pendulum_schema::{
 use thiserror::Error;
 
 use crate::script::{ScriptError, ScriptProgram};
+use crate::sim::validate_map_tile_copy;
 use crate::vfs_validate::{
     validate_database_tables, validate_endings, validate_eras_and_maps, validate_map_exits,
     validate_map_hdma, validate_map_mode7, validate_map_tile_animations, validate_map_wind_hazard,
@@ -175,6 +176,14 @@ pub enum ContentError {
     MissingEnding { script: String, ending: String },
     #[error("map '{map}' has invalid tile animation: {reason}")]
     InvalidTileAnimation { map: String, reason: String },
+    #[error("map '{map}' has invalid tile copy configuration: {reason}")]
+    InvalidTileCopy { map: String, reason: String },
+    #[error("script '{script}' has invalid copy_tiles for map '{map}': {reason}")]
+    InvalidScriptTileCopy {
+        script: String,
+        map: String,
+        reason: String,
+    },
 }
 
 impl ContentError {
@@ -441,6 +450,7 @@ impl ContentStack {
             validate_map_wind_hazard(map)?;
             validate_map_hdma(map)?;
             validate_map_tile_animations(map)?;
+            validate_map_tile_copy(map)?;
         }
         validate_eras_and_maps(&eras, &maps)?;
         validate_map_exits(&maps)?;
@@ -457,11 +467,17 @@ impl ContentStack {
                 .map_err(|source| ContentError::Script { path, source })?;
             scripts.insert(stem, program);
         }
+        let tables = crate::vfs_validate::ScriptTables {
+            enemies: &enemies,
+            shops: &shops,
+            eras: &eras,
+            minigames: &minigames,
+            maps: &maps,
+            endings: &endings,
+        };
         for (script_id, program) in &scripts {
-            for ops in program.handlers().values() {
-                validate_script_references(
-                    script_id, ops, &enemies, &shops, &eras, &minigames, &maps, &endings,
-                )?;
+            for (handler, ops) in program.handlers() {
+                validate_script_references(script_id, handler, ops, &tables)?;
             }
         }
 

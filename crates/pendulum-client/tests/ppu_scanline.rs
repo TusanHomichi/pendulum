@@ -302,6 +302,7 @@ fn base_map(
         music: None,
         script: None,
         tile_animations: Vec::new(),
+        tile_copy: None,
         layers,
         collision: vec![false; size.0 * size.1],
         spawns: vec![MapSpawn {

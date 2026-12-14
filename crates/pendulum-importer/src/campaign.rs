@@ -168,6 +168,7 @@ pub fn extract_overworld_and_eras(
             music: None,
             script: None,
             tile_animations: Vec::new(),
+            tile_copy: None,
             layers,
             collision: ow_col.solid,
             spawns: vec![MapSpawn {
@@ -891,6 +892,7 @@ pub(crate) mod tests {
             music: None,
             script: None,
             tile_animations: Vec::new(),
+            tile_copy: None,
             layers: Vec::new(),
             collision: vec![false; 64],
             spawns: vec![MapSpawn {
@@ -1139,6 +1141,7 @@ pub(crate) mod tests {
             music: None,
             script: None,
             tile_animations: Vec::new(),
+            tile_copy: None,
             layers: Vec::new(),
             collision: vec![false; 64],
             spawns: vec![MapSpawn {

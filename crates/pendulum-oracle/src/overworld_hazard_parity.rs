@@ -367,6 +367,7 @@ fn eval_core_overworld_hazard(
                 music: None,
                 script: None,
                 tile_animations: Vec::new(),
+                tile_copy: None,
                 layers: Vec::new(),
                 collision: vec![false; 64],
                 spawns,
@@ -428,6 +429,7 @@ fn eval_core_overworld_hazard(
                 music: None,
                 script: None,
                 tile_animations: Vec::new(),
+                tile_copy: None,
                 layers: Vec::new(),
                 collision: vec![false; 256],
                 spawns: vec![MapSpawn {

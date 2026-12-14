@@ -5,9 +5,7 @@ use bevy::prelude::*;
 use kit_watch::WatchFilter;
 use notify::event::ModifyKind;
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher, recommended_watcher};
-use pendulum_core::sim::SUBPIXELS_PER_PIXEL;
 use pendulum_core::validate_packs;
-use pendulum_schema::MapDef;
 
 use crate::launcher::{LauncherInputSet, LauncherState};
 use crate::menu_state::FieldMenuState;
@@ -193,53 +191,6 @@ impl DevHotReloadState {
     }
 }
 
-fn is_tile_collision_free(map: &MapDef, tx: u16, ty: u16) -> bool {
-    if tx >= map.width || ty >= map.height {
-        return false;
-    }
-    let idx = usize::from(ty)
-        .saturating_mul(usize::from(map.width))
-        .saturating_add(usize::from(tx));
-    !map.collision.get(idx).copied().unwrap_or(false)
-}
-
-fn has_solid_actor_at(map: &MapDef, tx: u16, ty: u16) -> bool {
-    map.actors
-        .iter()
-        .any(|actor| actor.solid && actor.tile_x == tx && actor.tile_y == ty)
-}
-
-fn find_safe_recovery_tile(map: &MapDef) -> Option<(u16, u16)> {
-    if let Some(spawn) = map.spawns.iter().find(|s| {
-        is_tile_collision_free(map, s.tile_x, s.tile_y)
-            && !has_solid_actor_at(map, s.tile_x, s.tile_y)
-    }) {
-        return Some((spawn.tile_x, spawn.tile_y));
-    }
-    if let Some(spawn) = map
-        .spawns
-        .iter()
-        .find(|s| is_tile_collision_free(map, s.tile_x, s.tile_y))
-    {
-        return Some((spawn.tile_x, spawn.tile_y));
-    }
-    for ty in 0..map.height {
-        for tx in 0..map.width {
-            if is_tile_collision_free(map, tx, ty) && !has_solid_actor_at(map, tx, ty) {
-                return Some((tx, ty));
-            }
-        }
-    }
-    for ty in 0..map.height {
-        for tx in 0..map.width {
-            if is_tile_collision_free(map, tx, ty) {
-                return Some((tx, ty));
-            }
-        }
-    }
-    None
-}
-
 /// Validates and remounts `pack_dirs`, restoring player position/flags onto `sim_res` safely.
 pub fn reload_sim_preserving_state(
     pack_dirs: &[PathBuf],
@@ -251,77 +202,17 @@ pub fn reload_sim_preserving_state(
         return Err(summarize_report_failure(&report));
     }
 
-    let (stack, mut new_sim) = mount_sim(pack_dirs)?;
-    let mut snapshot = sim_res.sim.portable_save_data();
-    let mut note: Option<String> = None;
-
-    let state_preserved = if let Some(map) = new_sim.db().maps.get(&snapshot.map_id).cloned() {
-        let tile_px = i64::from(map.tile_size.max(1));
-        let tile_subpx = tile_px * i64::from(SUBPIXELS_PER_PIXEL);
-        let map_w_subpx = i64::from(map.width) * tile_subpx;
-        let map_h_subpx = i64::from(map.height) * tile_subpx;
-        let px = i64::from(snapshot.player_x_subpx);
-        let py = i64::from(snapshot.player_y_subpx);
-
-        let in_bounds = px >= 0 && px < map_w_subpx && py >= 0 && py < map_h_subpx;
-        let on_blocked_tile = if in_bounds && tile_subpx > 0 {
-            match (
-                u16::try_from(px / tile_subpx),
-                u16::try_from(py / tile_subpx),
-            ) {
-                (Ok(tx), Ok(ty)) => {
-                    !is_tile_collision_free(&map, tx, ty) || has_solid_actor_at(&map, tx, ty)
-                }
-                _ => true,
-            }
-        } else {
-            false
-        };
-
-        let can_restore = if !in_bounds || on_blocked_tile {
-            if let Some((safe_x, safe_y)) = find_safe_recovery_tile(&map) {
-                let center_x_px = i64::from(safe_x) * tile_px + tile_px / 2;
-                let center_y_px = i64::from(safe_y) * tile_px + tile_px / 2;
-                snapshot.player_x_subpx = (center_x_px * i64::from(SUBPIXELS_PER_PIXEL))
-                    .clamp(i64::from(i32::MIN), i64::from(i32::MAX))
-                    as i32;
-                snapshot.player_y_subpx = (center_y_px * i64::from(SUBPIXELS_PER_PIXEL))
-                    .clamp(i64::from(i32::MIN), i64::from(i32::MAX))
-                    as i32;
-                note = Some("player repositioned to walkable tile".to_string());
-                true
-            } else {
-                note = Some(format!(
-                    "no walkable tile on map '{}'; reset to entry map",
-                    snapshot.map_id
-                ));
-                false
-            }
-        } else {
-            true
-        };
-
-        if can_restore {
-            match new_sim.restore_save(&snapshot) {
-                Ok(()) => true,
-                Err(err) => {
-                    note = Some(format!("could not restore live save ({err})"));
-                    false
-                }
-            }
-        } else {
-            false
-        }
-    } else {
-        note = Some(format!("map '{}' removed in reload", snapshot.map_id));
-        false
-    };
+    let (stack, new_sim) = mount_sim(pack_dirs)?;
+    let snapshot = sim_res.sim.hot_reload_snapshot();
+    let (new_sim, restored) = new_sim
+        .restore_hot_reload_snapshot(snapshot)
+        .map_err(|err| err.to_string())?;
 
     sim_res.apply_pack_swap(stack, new_sim, menu);
     Ok(ReloadOutcome {
         warnings: report.warning_count(),
-        state_preserved,
-        note,
+        state_preserved: restored.state_preserved,
+        note: restored.note,
     })
 }
 
@@ -445,6 +336,7 @@ mod tests {
 
     use kit_pack::manifest::{MANIFEST_FILE, PackKind};
     use notify::event::{AccessKind, AccessMode, CreateKind, DataChange, MetadataKind};
+    use pendulum_core::sim::SUBPIXELS_PER_PIXEL;
     use pendulum_schema::{
         DialogueEntry, MapDef, MapKind, MapSpawn, ModFile, PendulumExt, SpawnAnchor,
     };
@@ -491,6 +383,7 @@ mod tests {
             music: None,
             script: None,
             tile_animations: Vec::new(),
+            tile_copy: None,
             layers: Vec::new(),
             collision: vec![false; usize::from(width) * usize::from(height)],
             spawns: vec![MapSpawn {
@@ -665,6 +558,7 @@ mod tests {
             music: None,
             script: None,
             tile_animations: Vec::new(),
+            tile_copy: None,
             layers: Vec::new(),
             collision: vec![false; 4],
             spawns: vec![MapSpawn {
@@ -846,6 +740,7 @@ mod tests {
                 music: None,
                 script: None,
                 tile_animations: Vec::new(),
+                tile_copy: None,
                 layers: Vec::new(),
                 collision,
                 spawns,
@@ -937,6 +832,7 @@ mod tests {
             music: None,
             script: None,
             tile_animations: Vec::new(),
+            tile_copy: None,
             layers: Vec::new(),
             collision: vec![false; 4],
             spawns: vec![MapSpawn {

@@ -1226,6 +1226,292 @@
             }
           ]
         },
+        "tile_copy": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "anyOf": [
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "canvas_height": {
+                          "maximum": 65535,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "canvas_width": {
+                          "maximum": 65535,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "cell_tiles": {
+                          "anyOf": [
+                            {
+                              "maximum": 65535,
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "$unset": {
+                                  "const": true
+                                }
+                              },
+                              "required": [
+                                "$unset"
+                              ],
+                              "type": "object"
+                            }
+                          ]
+                        },
+                        "crop_origin_x": {
+                          "anyOf": [
+                            {
+                              "maximum": 65535,
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "$unset": {
+                                  "const": true
+                                }
+                              },
+                              "required": [
+                                "$unset"
+                              ],
+                              "type": "object"
+                            }
+                          ]
+                        },
+                        "crop_origin_y": {
+                          "anyOf": [
+                            {
+                              "maximum": 65535,
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "$unset": {
+                                  "const": true
+                                }
+                              },
+                              "required": [
+                                "$unset"
+                              ],
+                              "type": "object"
+                            }
+                          ]
+                        },
+                        "patches": {
+                          "anyOf": [
+                            {
+                              "items": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "collision": {
+                                    "$ref": "#/$defs/any"
+                                  },
+                                  "height": {
+                                    "maximum": 65535,
+                                    "minimum": 0,
+                                    "type": "integer"
+                                  },
+                                  "layers": {
+                                    "items": {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "name": {
+                                          "maxLength": 4294967295,
+                                          "type": "string"
+                                        },
+                                        "tiles": {
+                                          "$ref": "#/$defs/any"
+                                        }
+                                      },
+                                      "required": [
+                                        "name",
+                                        "tiles"
+                                      ],
+                                      "type": "object"
+                                    },
+                                    "maxItems": 4294967295,
+                                    "type": "array"
+                                  },
+                                  "width": {
+                                    "maximum": 65535,
+                                    "minimum": 0,
+                                    "type": "integer"
+                                  },
+                                  "x": {
+                                    "maximum": 65535,
+                                    "minimum": 0,
+                                    "type": "integer"
+                                  },
+                                  "y": {
+                                    "maximum": 65535,
+                                    "minimum": 0,
+                                    "type": "integer"
+                                  }
+                                },
+                                "required": [
+                                  "height",
+                                  "width",
+                                  "x",
+                                  "y"
+                                ],
+                                "type": "object"
+                              },
+                              "maxItems": 4294967295,
+                              "type": "array"
+                            },
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "$unset": {
+                                  "const": true
+                                }
+                              },
+                              "required": [
+                                "$unset"
+                              ],
+                              "type": "object"
+                            }
+                          ]
+                        }
+                      },
+                      "type": "object"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "$replace": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "canvas_height": {
+                              "maximum": 65535,
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "canvas_width": {
+                              "maximum": 65535,
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "cell_tiles": {
+                              "maximum": 65535,
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "crop_origin_x": {
+                              "maximum": 65535,
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "crop_origin_y": {
+                              "maximum": 65535,
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "patches": {
+                              "items": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "collision": {
+                                    "$ref": "#/$defs/any"
+                                  },
+                                  "height": {
+                                    "maximum": 65535,
+                                    "minimum": 0,
+                                    "type": "integer"
+                                  },
+                                  "layers": {
+                                    "items": {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "name": {
+                                          "maxLength": 4294967295,
+                                          "type": "string"
+                                        },
+                                        "tiles": {
+                                          "$ref": "#/$defs/any"
+                                        }
+                                      },
+                                      "required": [
+                                        "name",
+                                        "tiles"
+                                      ],
+                                      "type": "object"
+                                    },
+                                    "maxItems": 4294967295,
+                                    "type": "array"
+                                  },
+                                  "width": {
+                                    "maximum": 65535,
+                                    "minimum": 0,
+                                    "type": "integer"
+                                  },
+                                  "x": {
+                                    "maximum": 65535,
+                                    "minimum": 0,
+                                    "type": "integer"
+                                  },
+                                  "y": {
+                                    "maximum": 65535,
+                                    "minimum": 0,
+                                    "type": "integer"
+                                  }
+                                },
+                                "required": [
+                                  "height",
+                                  "width",
+                                  "x",
+                                  "y"
+                                ],
+                                "type": "object"
+                              },
+                              "maxItems": 4294967295,
+                              "type": "array"
+                            }
+                          },
+                          "required": [
+                            "canvas_height",
+                            "canvas_width"
+                          ],
+                          "type": "object"
+                        }
+                      },
+                      "required": [
+                        "$replace"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "$unset": {
+                  "const": true
+                }
+              },
+              "required": [
+                "$unset"
+              ],
+              "type": "object"
+            }
+          ]
+        },
         "tile_size": {
           "anyOf": [
             {
@@ -2276,6 +2562,108 @@
               },
               "maxItems": 4294967295,
               "type": "array"
+            },
+            "tile_copy": {
+              "anyOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "canvas_height": {
+                      "maximum": 65535,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "canvas_width": {
+                      "maximum": 65535,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "cell_tiles": {
+                      "maximum": 65535,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "crop_origin_x": {
+                      "maximum": 65535,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "crop_origin_y": {
+                      "maximum": 65535,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "patches": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "collision": {
+                            "$ref": "#/$defs/any"
+                          },
+                          "height": {
+                            "maximum": 65535,
+                            "minimum": 0,
+                            "type": "integer"
+                          },
+                          "layers": {
+                            "items": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "name": {
+                                  "maxLength": 4294967295,
+                                  "type": "string"
+                                },
+                                "tiles": {
+                                  "$ref": "#/$defs/any"
+                                }
+                              },
+                              "required": [
+                                "name",
+                                "tiles"
+                              ],
+                              "type": "object"
+                            },
+                            "maxItems": 4294967295,
+                            "type": "array"
+                          },
+                          "width": {
+                            "maximum": 65535,
+                            "minimum": 0,
+                            "type": "integer"
+                          },
+                          "x": {
+                            "maximum": 65535,
+                            "minimum": 0,
+                            "type": "integer"
+                          },
+                          "y": {
+                            "maximum": 65535,
+                            "minimum": 0,
+                            "type": "integer"
+                          }
+                        },
+                        "required": [
+                          "height",
+                          "width",
+                          "x",
+                          "y"
+                        ],
+                        "type": "object"
+                      },
+                      "maxItems": 4294967295,
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "canvas_height",
+                    "canvas_width"
+                  ],
+                  "type": "object"
+                }
+              ]
             },
             "tile_size": {
               "maximum": 65535,

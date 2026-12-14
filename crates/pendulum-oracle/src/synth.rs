@@ -645,6 +645,7 @@ pub fn build_parity_world_sim() -> (WorldSim, OracleMemoryMap) {
             music: None,
             script: Some("parity_room".to_string()),
             tile_animations: Vec::new(),
+            tile_copy: None,
             layers: Vec::new(),
             collision: vec![false; 8 * 6],
             spawns: vec![MapSpawn {

@@ -534,6 +534,7 @@ fn scaffold_total_conversion(
         music: None,
         script: Some("opening_clearing".to_string()),
         tile_animations: Vec::new(),
+        tile_copy: None,
         layers: vec![
             MapLayer {
                 name: "bg2".to_string(),

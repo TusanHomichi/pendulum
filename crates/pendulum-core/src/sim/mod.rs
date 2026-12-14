@@ -4,6 +4,8 @@ mod minigames;
 mod overworld;
 mod rpg;
 mod script_exec;
+mod start;
+mod tile_copy;
 pub mod types;
 mod vars;
 
@@ -25,10 +27,17 @@ pub use minigames::{
 };
 pub(crate) use rpg::can_character_equip;
 pub use rpg::validate_save_for_db;
+use start::initial_party;
+pub use tile_copy::{
+    COPYABLE_LAYER_NAMES, HotReloadRestore, HotReloadSnapshot, HotReloadTileEditPolicy,
+    MAX_SAVED_TILE_COPIES, TileCopyError, validate_tile_copy_op_for_map,
+};
+pub(crate) use tile_copy::{collect_map_tile_copy_errors, validate_map_tile_copy};
 pub use types::{
-    ActiveChoice, ActiveDialogue, ActiveShop, ActorState, CameraOverride, CharacterStatusView,
-    Direction, EquipmentLoadout, EquipmentSlot, InputFrame, PartyFollower, PartyVitals,
-    RpgActionError, SUBPIXELS_PER_PIXEL, SaveData, ScreenEffectState, SimError, WALK_SPEED_SUBPX,
+    ActiveChoice, ActiveDialogue, ActiveShop, ActorState, AppliedTileCopy, CameraOverride,
+    CharacterStatusView, Direction, EquipmentLoadout, EquipmentSlot, InputFrame, PartyFollower,
+    PartyVitals, RpgActionError, SUBPIXELS_PER_PIXEL, SaveData, ScreenEffectState, SimError,
+    WALK_SPEED_SUBPX,
 };
 use types::{
     ActiveMove, CameraPanState, FadeTween, interpolate_subpx, resolve_map_spawn, subpx_to_px,
@@ -49,6 +58,12 @@ pub struct WorldSim {
     pub(super) db: GameDatabase,
     pub(super) tick: u64,
     pub(super) map_id: String,
+    pub(super) active_map: Option<Box<MapDef>>,
+    active_tile_canvas: Option<tile_copy::RuntimeTileCanvas>,
+    pub(super) map_tile_revision: u64,
+    pub(super) map_tile_copies: Vec<AppliedTileCopy>,
+    map_tile_copy_provenance: tile_copy::TileCopyProvenance,
+    pub(super) in_init_drain: bool,
     pub(super) current_era: Option<String>,
     pub(super) player_x_subpx: i32,
     pub(super) player_y_subpx: i32,
@@ -99,91 +114,6 @@ pub struct WorldSim {
 }
 
 impl WorldSim {
-    pub fn new(db: GameDatabase) -> Result<Self, SimError> {
-        // Validate once, before a scripted warp or a hazard can select a vertex
-        // that leaves the player permanently blocked against a map edge.
-        for map in db.maps.values() {
-            if let Some(spawn) = map
-                .spawns
-                .iter()
-                .find(|s| !s.anchor.is_center() && !s.fits(map.width, map.height))
-            {
-                return Err(SimError::InvalidSpawn {
-                    map: map.id.clone(),
-                    spawn: spawn.id.clone(),
-                });
-            }
-        }
-        let mut flags = BTreeMap::new();
-        for (id, def) in &db.flags {
-            flags.insert(id.clone(), def.default_value);
-        }
-
-        let party = initial_party(&db);
-        let roster = party.clone();
-        let entry_map = db.entry_map.clone();
-        let entry_spawn = db.entry_spawn.clone();
-        let mut sim = Self {
-            db,
-            tick: 0,
-            map_id: String::new(),
-            current_era: None,
-            player_x_subpx: 0,
-            player_y_subpx: 0,
-            prev_player_x_subpx: 0,
-            prev_player_y_subpx: 0,
-            facing: Direction::Down,
-            actors: Vec::new(),
-            party,
-            roster,
-            followers: Vec::new(),
-            trail: VecDeque::new(),
-            flags,
-            vars: BTreeMap::new(),
-            opening_story: None,
-            inventory: BTreeMap::new(),
-            gold: 0,
-            party_vitals: BTreeMap::new(),
-            equipment: BTreeMap::new(),
-            active_music: None,
-            pre_battle_music: None,
-            active_dialogue: None,
-            active_choice: None,
-            active_choice_branches: Vec::new(),
-            active_shop: None,
-            active_battle: None,
-            battle_mode: BattleMode::Active,
-            pending_ops: VecDeque::new(),
-            wait_ticks: 0,
-            active_move: None,
-            camera_override: None,
-            camera_pan: None,
-            screen_effect: ScreenEffectState::default(),
-            fade_tween: None,
-            queued_sfx: Vec::new(),
-            last_touched_actor: None,
-            suppressed_exit_ids: BTreeSet::new(),
-            prev_move_x: 0,
-            prev_move_y: 0,
-            parked_vehicles: BTreeMap::new(),
-            overworld_flight: None,
-            wind_hazard: None,
-            active_minigame: None,
-            pre_minigame_music: None,
-            clear_count: 0,
-            unlocked_endings: Vec::new(),
-            active_ending: None,
-            pre_ending_music: None,
-        };
-        sim.seed_missing_vitals();
-        sim.reconcile_rom_flags_and_vars();
-        for id in &sim.roster.clone() {
-            sim.ensure_character_equipment(id);
-        }
-        sim.enter_map_inner(&entry_map, entry_spawn.as_deref(), None, true)?;
-        Ok(sim)
-    }
-
     pub fn db(&self) -> &GameDatabase {
         &self.db
     }
@@ -193,10 +123,12 @@ impl WorldSim {
     }
 
     pub fn current_map(&self) -> &MapDef {
-        self.db
-            .maps
-            .get(&self.map_id)
-            .expect("active map is always valid")
+        self.active_map.as_deref().unwrap_or_else(|| {
+            self.db
+                .maps
+                .get(&self.map_id)
+                .expect("active map is always valid")
+        })
     }
 
     pub fn actors(&self) -> &[ActorState] {
@@ -559,6 +491,8 @@ impl WorldSim {
         self.screen_effect = ScreenEffectState::default();
         self.last_touched_actor = None;
         self.suppressed_exit_ids.clear();
+        self.reset_active_map_tiles();
+        self.in_init_drain = false;
 
         self.map_id = map.id.clone();
         if let Some(era_id) = era_override.or_else(|| map.era.clone()) {
@@ -597,17 +531,7 @@ impl WorldSim {
         self.sync_overworld_flight_for_current_map();
         self.init_wind_hazard_for_current_map();
 
-        let mut seed_story = false;
-        if let Some(program) = map.script.as_ref().and_then(|id| self.db.scripts.get(id)) {
-            if new_game && let Some(ops) = program.handler(&ScriptHandlerKind::NewGame, &map.id) {
-                self.pending_ops.extend(ops.iter().cloned());
-                seed_story = true;
-            }
-            if let Some(ops) = program.handler(&ScriptHandlerKind::Init, &map.id) {
-                self.pending_ops.extend(ops.iter().cloned());
-            }
-        }
-        self.drain_script_queue();
+        let seed_story = self.drain_map_entry_handlers(map.script.as_deref(), &map.id, new_game);
         // New Game+ takes only the flags and variables from fresh startup.
         // The cleared save supplies the wallet, inventory and progression.
         if seed_story {
@@ -684,12 +608,11 @@ impl WorldSim {
         let tile_subpx = i32::from(map.tile_size) * SUBPIXELS_PER_PIXEL;
         let half_box = tile_subpx / 3;
 
-        let corners = [
-            (x_subpx - half_box, y_subpx - half_box),
-            (x_subpx + half_box, y_subpx - half_box),
-            (x_subpx - half_box, y_subpx + half_box),
-            (x_subpx + half_box, y_subpx + half_box),
-        ];
+        let left = x_subpx.saturating_sub(half_box);
+        let right = x_subpx.saturating_add(half_box);
+        let top = y_subpx.saturating_sub(half_box);
+        let bottom = y_subpx.saturating_add(half_box);
+        let corners = [(left, top), (right, top), (left, bottom), (right, bottom)];
 
         for (cx, cy) in corners {
             if cx < 0 || cy < 0 {
@@ -717,8 +640,8 @@ impl WorldSim {
             .find(|actor| {
                 actor.visible
                     && actor.solid
-                    && (actor.x_subpx - x_subpx).abs() < actor_radius
-                    && (actor.y_subpx - y_subpx).abs() < actor_radius
+                    && actor.x_subpx.abs_diff(x_subpx) < actor_radius as u32
+                    && actor.y_subpx.abs_diff(y_subpx) < actor_radius as u32
             })
             .map(|actor| actor.id.clone())
     }
@@ -967,18 +890,6 @@ impl WorldSim {
             let computed = compute_party_vitals(def, existing.as_ref());
             self.party_vitals.insert(character_id.to_string(), computed);
         }
-    }
-}
-
-pub(super) fn initial_party(db: &GameDatabase) -> Vec<String> {
-    if db.characters.contains_key("pc_0") {
-        vec!["pc_0".to_string()]
-    } else if db.characters.contains_key("hero.traveler") {
-        vec!["hero.traveler".to_string()]
-    } else if let Some(first) = db.characters.keys().next() {
-        vec![first.clone()]
-    } else {
-        Vec::new()
     }
 }
 
@@ -1282,6 +1193,7 @@ mod tests {
             music: None,
             script: Some("arena".to_string()),
             tile_animations: Vec::new(),
+            tile_copy: None,
             layers: Vec::new(),
             collision: vec![false; 8 * 6],
             spawns: vec![MapSpawn {
@@ -2235,6 +2147,7 @@ mod tests {
             music: Some("stage_bgm".to_string()),
             script: Some("stage".to_string()),
             tile_animations: Vec::new(),
+            tile_copy: None,
             layers: Vec::new(),
             collision: vec![false; 8 * 6],
             spawns: vec![MapSpawn {
@@ -2432,6 +2345,7 @@ mod tests {
             music: None,
             script: None,
             tile_animations: Vec::new(),
+            tile_copy: None,
             layers: Vec::new(),
             collision: vec![false; 64],
             spawns: vec![MapSpawn {
@@ -2468,6 +2382,7 @@ mod tests {
             music: None,
             script: None,
             tile_animations: Vec::new(),
+            tile_copy: None,
             layers: Vec::new(),
             collision: vec![false; 64],
             spawns: vec![MapSpawn {
@@ -2577,6 +2492,7 @@ mod tests {
             music: None,
             script: None,
             tile_animations: Vec::new(),
+            tile_copy: None,
             layers: Vec::new(),
             collision: vec![false; usize::from(ow_w) * usize::from(ow_h)],
             spawns: vec![
@@ -2630,6 +2546,7 @@ mod tests {
             music: None,
             script: None,
             tile_animations: Vec::new(),
+            tile_copy: None,
             layers: Vec::new(),
             collision: vec![false; 16 * 16],
             spawns: vec![MapSpawn {
@@ -2659,6 +2576,7 @@ mod tests {
             music: None,
             script: None,
             tile_animations: Vec::new(),
+            tile_copy: None,
             layers: Vec::new(),
             collision: vec![false; 16 * 16],
             spawns: vec![MapSpawn {

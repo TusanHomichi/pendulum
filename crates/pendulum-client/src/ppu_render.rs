@@ -68,6 +68,7 @@ struct CachedSpriteTexture {
 pub(crate) struct PpuRenderState {
     rendered_pack_generation: u64,
     rendered_map_id: String,
+    rendered_map_tile_revision: u64,
     last_palette_sig: u64,
     last_tile_anim_sig: u64,
     pub(crate) tilesets: BTreeMap<String, TileSheet>,
@@ -146,6 +147,7 @@ fn sync_map_ppu_planes(
     mut state: ResMut<PpuRenderState>,
 ) {
     let map = sim_res.sim.current_map();
+    let map_tile_revision = sim_res.sim.map_tile_revision();
     let palette = map
         .palette
         .as_deref()
@@ -157,10 +159,11 @@ fn sync_map_ppu_planes(
     let pack_changed = state.rendered_pack_generation != sim_res.pack_generation
         || state.rendered_map_id.is_empty();
     let map_changed = state.rendered_map_id != map.id;
+    let tiles_changed = state.rendered_map_tile_revision != map_tile_revision;
     let palette_changed = state.last_palette_sig != pal_sig;
     let anim_changed = state.last_tile_anim_sig != anim_sig;
 
-    if !pack_changed && !map_changed && !palette_changed && !anim_changed {
+    if !pack_changed && !map_changed && !tiles_changed && !palette_changed && !anim_changed {
         return;
     }
 
@@ -170,6 +173,7 @@ fn sync_map_ppu_planes(
 
     if !pack_changed
         && !map_changed
+        && !tiles_changed
         && !anim_changed
         && !state.planes.is_empty()
         && state
@@ -298,6 +302,7 @@ fn sync_map_ppu_planes(
 
     state.rendered_pack_generation = sim_res.pack_generation;
     state.rendered_map_id = map.id.clone();
+    state.rendered_map_tile_revision = map_tile_revision;
     state.last_palette_sig = pal_sig;
     state.last_tile_anim_sig = anim_sig;
 }

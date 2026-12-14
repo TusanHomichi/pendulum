@@ -42,6 +42,23 @@ pub(super) fn get_non_empty_string_prop(
     Ok(get_string_prop(props, name, context)?.filter(|s| !s.trim().is_empty()))
 }
 
+pub(super) fn get_json_prop<T: serde::de::DeserializeOwned>(
+    props: &[TiledProperty],
+    name: &str,
+    context: &str,
+) -> Result<Option<T>, TiledError> {
+    let Some(raw) = get_non_empty_string_prop(props, name, context)? else {
+        return Ok(None);
+    };
+    serde_json::from_str(&raw)
+        .map(Some)
+        .map_err(|err| TiledError::InvalidProperty {
+            context: context.to_string(),
+            property: name.to_string(),
+            reason: err.to_string(),
+        })
+}
+
 pub(super) fn get_bool_prop(
     props: &[TiledProperty],
     name: &str,

@@ -695,12 +695,17 @@ impl WorldSim {
             current_era: self.current_era.clone(),
             clear_count: self.clear_count,
             unlocked_endings: self.unlocked_endings.clone(),
+            map_tile_copies: self.map_tile_copies.clone(),
         }
     }
 
-    /// Slots and hot reload can cross pack revisions. A future recruit whose
-    /// record still matches the pack defaults should follow the new definition
-    /// (which may have been removed). Keep all progress and roster references.
+    /// Durable save payload for disk slots that can cross pack revisions.
+    ///
+    /// Strips only unmodified default `party_vitals` for unrecruited future
+    /// characters so they follow updated pack definitions. Preserves exact active
+    /// `map_tile_copies` (including `new_game`, one-shot `init`, and interactive
+    /// edits); use [`WorldSim::hot_reload_snapshot`] when pack hot reload should
+    /// re-evaluate init-only edits.
     pub fn portable_save_data(&self) -> SaveData {
         let mut save = self.to_save_data();
         save.party_vitals.retain(|id, vitals| {
@@ -715,23 +720,9 @@ impl WorldSim {
         save
     }
 
-    pub fn restore_save(&mut self, save: &SaveData) -> Result<(), SimError> {
-        validate_save_for_db(save, &self.db)?;
-        self.flags = save.flags.clone();
-        self.vars = save.vars.clone();
-        self.reconcile_rom_flags_and_vars();
-        self.parked_vehicles = save.parked_vehicles.clone();
-        self.current_era = None;
-        self.enter_map_with_era(&save.map_id, None, save.current_era.clone())?;
-        self.parked_vehicles = save.parked_vehicles.clone();
-        self.sync_overworld_flight_for_current_map();
-        self.tick = save.tick;
-        self.player_x_subpx = save.player_x_subpx;
-        self.player_y_subpx = save.player_y_subpx;
-        self.prev_player_x_subpx = save.player_x_subpx;
-        self.prev_player_y_subpx = save.player_y_subpx;
-        self.capture_suppressed_exits_at_player();
-        self.facing = save.facing;
+    /// Restores the saved progression fields read by `ScriptCondition` (`flags`,
+    /// `vars`, `party`, `roster`, `inventory`, and `gold`).
+    fn apply_saved_script_state(&mut self, save: &SaveData) {
         self.flags = save.flags.clone();
         self.vars = save.vars.clone();
         self.reconcile_rom_flags_and_vars();
@@ -759,6 +750,50 @@ impl WorldSim {
             .map(|(id, &count)| (id.clone(), count))
             .collect();
         self.gold = save.gold;
+    }
+
+    pub(super) fn set_restored_position(&mut self, x: i32, y: i32) {
+        self.player_x_subpx = x;
+        self.player_y_subpx = y;
+        self.prev_player_x_subpx = x;
+        self.prev_player_y_subpx = y;
+        self.capture_suppressed_exits_at_player();
+    }
+
+    pub fn restore_save(&mut self, save: &SaveData) -> Result<(), SimError> {
+        validate_save_for_db(save, &self.db)?;
+        self.apply_saved_script_state(save);
+        self.parked_vehicles = save.parked_vehicles.clone();
+        self.current_era = None;
+        self.enter_map_with_era(&save.map_id, None, save.current_era.clone())?;
+        let saved_edits = save
+            .map_tile_copies
+            .iter()
+            .copied()
+            .filter(|op| !op.is_noop());
+        if saved_edits.clone().next().is_some()
+            && self.map_tile_copies.iter().copied().ne(saved_edits.clone())
+        {
+            let init_copies = std::mem::take(&mut self.map_tile_copies);
+            self.reset_active_map_tiles();
+            for op in saved_edits {
+                if !self.apply_tile_copy(op) {
+                    return Err(SimError::InvalidTileCopy {
+                        map: save.map_id.clone(),
+                        reason: "could not apply validated map edit".to_owned(),
+                    });
+                }
+            }
+            if self.map_tile_copies == init_copies {
+                self.map_tile_copy_provenance = super::tile_copy::TileCopyProvenance::InitOnly;
+            }
+        }
+        self.parked_vehicles = save.parked_vehicles.clone();
+        self.sync_overworld_flight_for_current_map();
+        self.tick = save.tick;
+        self.set_restored_position(save.player_x_subpx, save.player_y_subpx);
+        self.facing = save.facing;
+        self.apply_saved_script_state(save);
         self.clear_count = save.clear_count;
         self.unlocked_endings = save.unlocked_endings.clone();
         self.active_ending = None;
@@ -901,9 +936,10 @@ pub fn validate_save_for_db(save: &SaveData, db: &GameDatabase) -> Result<(), Si
             loaded: db.pack_ids.clone(),
         });
     }
-    if !db.maps.contains_key(&save.map_id) {
+    let Some(map) = db.maps.get(&save.map_id) else {
         return Err(SimError::UnknownMap(save.map_id.clone()));
-    }
+    };
+    super::tile_copy::validate_saved_tile_copies(save, map)?;
     if let Some(era_id) = &save.current_era
         && !db.eras.contains_key(era_id)
     {
@@ -1164,6 +1200,7 @@ mod tests {
                 music: None,
                 script: Some("town".to_string()),
                 tile_animations: Vec::new(),
+                tile_copy: None,
                 layers: Vec::new(),
                 collision: vec![false; 64],
                 spawns: vec![MapSpawn {

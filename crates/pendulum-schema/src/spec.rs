@@ -558,4 +558,37 @@ mod tests {
             Ty::Enum(vec!["center".to_owned(), "origin".to_owned()])
         );
     }
+
+    #[test]
+    fn map_tile_copy_is_optional_with_opaque_bulk_patch_grids() {
+        let spec = pack_spec();
+        let Ty::Struct(map) = &spec.docs["maps"].root else {
+            panic!("a map is a struct");
+        };
+        let tile_copy = &map.fields["tile_copy"];
+        assert!(
+            !tile_copy.required,
+            "tile_copy must stay optional for old packs"
+        );
+        let Ty::Nullable(inner) = &tile_copy.ty else {
+            panic!("tile_copy should be nullable");
+        };
+        let Ty::Struct(cfg) = inner.as_ref() else {
+            panic!("tile_copy inner should be a struct");
+        };
+        let Ty::List { item: patch_ty, .. } = &cfg.fields["patches"].ty else {
+            panic!("patches should be a list");
+        };
+        let Ty::Struct(patch) = patch_ty.as_ref() else {
+            panic!("patch should be a struct");
+        };
+        assert_eq!(patch.fields["collision"].ty, Ty::Any);
+        let Ty::List { item: layer_ty, .. } = &patch.fields["layers"].ty else {
+            panic!("patch layers should be a list");
+        };
+        let Ty::Struct(layer) = layer_ty.as_ref() else {
+            panic!("patch layer should be a struct");
+        };
+        assert_eq!(layer.fields["tiles"].ty, Ty::Any);
+    }
 }

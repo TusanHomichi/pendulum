@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use pendulum_schema::{EraDef, MapDef, PaletteDef};
 
 use crate::diagnostics::Diagnostic;
+use crate::sim::collect_map_tile_copy_errors;
 use crate::vfs_validate::{
     collect_map_hdma_errors, collect_map_mode7_errors, collect_map_tile_animation_errors,
     collect_map_wind_hazard_errors, missing_exit_target_error, missing_exit_targets,
@@ -301,6 +302,7 @@ pub(super) fn validate_maps(
             ),
             ("hdma", collect_map_hdma_errors(map)),
             ("tile_animations", collect_map_tile_animation_errors(map)),
+            ("tile_copy", collect_map_tile_copy_errors(map)),
         ] {
             for err in errs {
                 diags.push(diag_at_json_key(
