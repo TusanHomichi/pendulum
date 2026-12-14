@@ -196,6 +196,10 @@ zero fixed updates. Two reads of each sample must agree. Audio, physical
 devices, launcher ROM discovery and live reload are disabled. The host mounts the
 specified packs in order and isolates settings and saves in the output.
 
+The Linux `rust-test` check uses Mesa's software Vulkan driver for the
+client and readback display tests. These run on synthetic packs in the
+Nix sandbox. Comparing a cartridge recording still requires local inputs.
+
 On x86_64 Linux run the following in the repository's Nix development
 shell. Use the same Nix pin for the Vulkan loader and Mesa as for the
 client. Set `work` to the private directory printed by the recorder,
