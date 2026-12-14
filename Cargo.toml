@@ -27,12 +27,13 @@ pendulum-importer = { path = "crates/pendulum-importer" }
 pendulum-audio = { path = "crates/pendulum-audio" }
 # reborn-kit is pinned by commit: Renovate moves `rev` (and Cargo.lock) for all
 # crates together, and crane vendors it offline from the lockfile.
-kit-diag = { git = "https://github.com/TusanHomichi/reborn-kit.git", rev = "b63aa9e0c88950d80de044696e6a12e47997ae0c" }
-kit-oracle = { git = "https://github.com/TusanHomichi/reborn-kit.git", rev = "b63aa9e0c88950d80de044696e6a12e47997ae0c" }
-kit-pack = { git = "https://github.com/TusanHomichi/reborn-kit.git", rev = "b63aa9e0c88950d80de044696e6a12e47997ae0c" }
-kit-settings = { git = "https://github.com/TusanHomichi/reborn-kit.git", rev = "b63aa9e0c88950d80de044696e6a12e47997ae0c" }
-kit-viewport = { git = "https://github.com/TusanHomichi/reborn-kit.git", rev = "b63aa9e0c88950d80de044696e6a12e47997ae0c" }
-kit-watch = { git = "https://github.com/TusanHomichi/reborn-kit.git", rev = "b63aa9e0c88950d80de044696e6a12e47997ae0c" }
+kit-diag = { git = "https://github.com/TusanHomichi/reborn-kit.git", rev = "15036db60888ca1d8f7567d176d71b3ef45a8ea1" }
+kit-oracle = { git = "https://github.com/TusanHomichi/reborn-kit.git", rev = "15036db60888ca1d8f7567d176d71b3ef45a8ea1" }
+kit-pack = { git = "https://github.com/TusanHomichi/reborn-kit.git", rev = "15036db60888ca1d8f7567d176d71b3ef45a8ea1" }
+kit-settings = { git = "https://github.com/TusanHomichi/reborn-kit.git", rev = "15036db60888ca1d8f7567d176d71b3ef45a8ea1" }
+kit-tiled = { git = "https://github.com/TusanHomichi/reborn-kit.git", rev = "15036db60888ca1d8f7567d176d71b3ef45a8ea1" }
+kit-viewport = { git = "https://github.com/TusanHomichi/reborn-kit.git", rev = "15036db60888ca1d8f7567d176d71b3ef45a8ea1" }
+kit-watch = { git = "https://github.com/TusanHomichi/reborn-kit.git", rev = "15036db60888ca1d8f7567d176d71b3ef45a8ea1" }
 
 # Pinned to one Bevy release; renovate.json holds major/minor bumps until chosen.
 bevy = { version = "0.20.1", default-features = false, features = ["2d", "ui", "vorbis", "flac", "wav"] }

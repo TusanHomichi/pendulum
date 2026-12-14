@@ -19,14 +19,11 @@ use crate::vfs_validate::{
 
 pub use export::map_def_to_tiled;
 pub use import::{tiled_to_map_def, tiled_to_map_def_with_defaults};
-
-/// Standard Tiled GID horizontal flip bit (`1 << 31`).
-pub const TILED_FLIP_H: u32 = 0x8000_0000;
-/// Standard Tiled GID vertical flip bit (`1 << 30`).
-pub const TILED_FLIP_V: u32 = 0x4000_0000;
-/// Standard Tiled GID anti-diagonal flip bit (`1 << 29`, rejected on import).
-pub const TILED_FLIP_D: u32 = 0x2000_0000;
-pub(super) const TILED_FLIP_ALL: u32 = 0xF000_0000;
+pub(super) use kit_tiled::{
+    TILED_FLIP_ALL, default_compressionlevel, default_map_type, default_orientation,
+    default_renderorder, default_tiledversion, default_version, prop_bool, prop_int, prop_str,
+};
+pub use kit_tiled::{TILED_FLIP_D, TILED_FLIP_H, TILED_FLIP_V, TiledLayerData, TiledProperty};
 
 #[derive(Debug, Error)]
 pub enum TiledError {
@@ -226,14 +223,6 @@ pub struct TiledTileset {
     pub properties: Vec<TiledProperty>,
 }
 
-/// Tile layer GID payload as either a JSON integer array or an encoded string (such as CSV).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum TiledLayerData {
-    Array(Vec<u32>),
-    Encoded(String),
-}
-
 /// Layer entry (`tilelayer`, `objectgroup`, or nested `group`) in a Tiled `.tmj` document.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TiledLayer {
@@ -317,39 +306,6 @@ pub struct TiledObject {
     pub properties: Vec<TiledProperty>,
 }
 
-/// Custom property attached to a map, layer, or object in Tiled.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct TiledProperty {
-    pub name: String,
-    #[serde(rename = "type", default = "default_string_prop_type")]
-    pub property_type: String,
-    pub value: serde_json::Value,
-}
-
-pub(super) fn default_map_type() -> String {
-    "map".to_string()
-}
-
-pub(super) fn default_version() -> String {
-    "1.10".to_string()
-}
-
-pub(super) fn default_tiledversion() -> String {
-    "1.10.2".to_string()
-}
-
-pub(super) fn default_orientation() -> String {
-    "orthogonal".to_string()
-}
-
-pub(super) fn default_renderorder() -> String {
-    "right-down".to_string()
-}
-
-pub(super) const fn default_compressionlevel() -> i32 {
-    -1
-}
-
 const fn default_next_id() -> u32 {
     1
 }
@@ -372,34 +328,6 @@ fn is_false(value: &bool) -> bool {
 
 fn is_zero_u32(value: &u32) -> bool {
     *value == 0
-}
-
-fn default_string_prop_type() -> String {
-    "string".to_string()
-}
-
-pub(super) fn prop_str(name: &str, value: &str) -> TiledProperty {
-    TiledProperty {
-        name: name.to_string(),
-        property_type: "string".to_string(),
-        value: serde_json::Value::String(value.to_string()),
-    }
-}
-
-pub(super) fn prop_int(name: &str, value: i64) -> TiledProperty {
-    TiledProperty {
-        name: name.to_string(),
-        property_type: "int".to_string(),
-        value: serde_json::json!(value),
-    }
-}
-
-pub(super) fn prop_bool(name: &str, value: bool) -> TiledProperty {
-    TiledProperty {
-        name: name.to_string(),
-        property_type: "bool".to_string(),
-        value: serde_json::Value::Bool(value),
-    }
 }
 
 pub(super) fn prop_color(name: &str, rgba: [u8; 4]) -> TiledProperty {
@@ -3939,5 +3867,121 @@ mod tests {
             matches!(err, TiledError::InvalidProperty { ref property, .. } if property == "anchor"),
             "{err:?}"
         );
+    }
+
+    #[test]
+    fn layer_and_property_errors_preserve_the_map_context() {
+        let make_layer =
+            |width, height, encoding: Option<&str>, compression: Option<&str>, data| TiledLayer {
+                id: 1,
+                name: "bg1".to_string(),
+                layer_type: "tilelayer".to_string(),
+                visible: true,
+                opacity: 1.0,
+                tintcolor: None,
+                x: 0,
+                y: 0,
+                offsetx: 0.0,
+                offsety: 0.0,
+                width,
+                height,
+                parallaxx: None,
+                parallaxy: None,
+                encoding: encoding.map(str::to_string),
+                compression: compression.map(str::to_string),
+                data,
+                objects: Vec::new(),
+                layers: Vec::new(),
+                properties: Vec::new(),
+            };
+
+        let empty_enc = make_layer(
+            Some(1),
+            Some(1),
+            Some(""),
+            None,
+            Some(TiledLayerData::Array(vec![1])),
+        );
+        assert!(matches!(
+            import::check_tilelayer_data(&empty_enc, 1, 1),
+            Err(TiledError::UnsupportedEncoding { ref layer, .. }) if layer == "bg1"
+        ));
+
+        let bad_comp = make_layer(
+            Some(1),
+            Some(1),
+            Some("csv"),
+            Some("zlib"),
+            Some(TiledLayerData::Encoded("1".to_string())),
+        );
+        assert!(matches!(
+            import::check_tilelayer_data(&bad_comp, 1, 1),
+            Err(TiledError::UnsupportedEncoding { ref detail, .. }) if detail.contains("zlib")
+        ));
+
+        let bad_w = make_layer(
+            Some(3),
+            Some(2),
+            None,
+            None,
+            Some(TiledLayerData::Array(vec![0; 4])),
+        );
+        assert!(matches!(
+            import::check_tilelayer_data(&bad_w, 2, 2),
+            Err(TiledError::DimensionMismatch {
+                expected: 2,
+                actual: 3,
+                ..
+            })
+        ));
+
+        let bad_h = make_layer(
+            Some(2),
+            Some(5),
+            None,
+            None,
+            Some(TiledLayerData::Array(vec![0; 4])),
+        );
+        assert!(matches!(
+            import::check_tilelayer_data(&bad_h, 2, 2),
+            Err(TiledError::DimensionMismatch {
+                expected: 2,
+                actual: 5,
+                ..
+            })
+        ));
+
+        let missing = make_layer(Some(2), Some(2), None, None, None);
+        assert!(matches!(
+            import::check_tilelayer_data(&missing, 2, 2),
+            Err(TiledError::DimensionMismatch {
+                expected: 4,
+                actual: 0,
+                ..
+            })
+        ));
+
+        let bad_csv = make_layer(
+            Some(2),
+            Some(1),
+            Some("csv"),
+            None,
+            Some(TiledLayerData::Encoded("1,bad".to_string())),
+        );
+        assert!(matches!(
+            import::check_tilelayer_data(&bad_csv, 2, 1),
+            Err(TiledError::UnsupportedEncoding { ref detail, .. }) if detail.contains("'bad'")
+        ));
+
+        let dup = vec![prop_str("facing", "up"), prop_str("facing", "down")];
+        assert!(matches!(
+            props::get_string_prop(&dup, "facing", "spawn"),
+            Err(TiledError::InvalidProperty { ref reason, .. }) if reason == "duplicate property"
+        ));
+        let wrong = vec![prop_int("solid", 1)];
+        assert!(matches!(
+            props::get_bool_prop(&wrong, "solid", "actor"),
+            Err(TiledError::InvalidProperty { ref reason, .. }) if reason == "expected boolean value"
+        ));
     }
 }

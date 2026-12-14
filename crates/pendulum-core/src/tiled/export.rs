@@ -344,7 +344,7 @@ pub fn map_def_to_tiled(map: &MapDef) -> Result<TiledMap, TiledError> {
             layer_props.push(prop_str("tileset", ts));
         }
         if !palette_pairs.is_empty() {
-            layer_props.push(prop_str("palettes", &palette_pairs.join(",")));
+            layer_props.push(prop_str("palettes", palette_pairs.join(",")));
         }
 
         let base_layer_id = next_layer_id;

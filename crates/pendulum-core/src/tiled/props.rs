@@ -1,22 +1,27 @@
+use kit_tiled::PropertyError;
+
 use super::{TiledError, TiledProperty};
+
+fn map_prop_err(err: PropertyError, name: &str, context: &str) -> TiledError {
+    let reason = match err {
+        PropertyError::Duplicate => "duplicate property".to_string(),
+        PropertyError::ExpectedString => "expected string value".to_string(),
+        PropertyError::ExpectedBool => "expected boolean value".to_string(),
+        other => other.to_string(),
+    };
+    TiledError::InvalidProperty {
+        context: context.to_string(),
+        property: name.to_string(),
+        reason,
+    }
+}
 
 fn find_prop<'a>(
     props: &'a [TiledProperty],
     name: &str,
     context: &str,
 ) -> Result<Option<&'a TiledProperty>, TiledError> {
-    let mut matches = props.iter().filter(|p| p.name == name);
-    let Some(first) = matches.next() else {
-        return Ok(None);
-    };
-    if matches.next().is_some() {
-        return Err(TiledError::InvalidProperty {
-            context: context.to_string(),
-            property: name.to_string(),
-            reason: "duplicate property".to_string(),
-        });
-    }
-    Ok(Some(first))
+    kit_tiled::find_prop(props, name).map_err(|err| map_prop_err(err, name, context))
 }
 
 pub(super) fn get_string_prop(
@@ -24,17 +29,9 @@ pub(super) fn get_string_prop(
     name: &str,
     context: &str,
 ) -> Result<Option<String>, TiledError> {
-    let Some(prop) = find_prop(props, name, context)? else {
-        return Ok(None);
-    };
-    prop.value
-        .as_str()
-        .map(|s| Some(s.to_string()))
-        .ok_or_else(|| TiledError::InvalidProperty {
-            context: context.to_string(),
-            property: name.to_string(),
-            reason: "expected string value".to_string(),
-        })
+    kit_tiled::get_str_prop(props, name)
+        .map(|opt| opt.map(str::to_string))
+        .map_err(|err| map_prop_err(err, name, context))
 }
 
 pub(super) fn get_non_empty_string_prop(
@@ -50,17 +47,7 @@ pub(super) fn get_bool_prop(
     name: &str,
     context: &str,
 ) -> Result<Option<bool>, TiledError> {
-    let Some(prop) = find_prop(props, name, context)? else {
-        return Ok(None);
-    };
-    prop.value
-        .as_bool()
-        .map(Some)
-        .ok_or_else(|| TiledError::InvalidProperty {
-            context: context.to_string(),
-            property: name.to_string(),
-            reason: "expected boolean value".to_string(),
-        })
+    kit_tiled::get_bool_prop(props, name).map_err(|err| map_prop_err(err, name, context))
 }
 
 pub(super) fn get_i16_prop(
