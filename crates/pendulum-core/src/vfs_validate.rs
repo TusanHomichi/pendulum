@@ -10,7 +10,7 @@ use crate::sim::{can_character_equip, validate_tile_copy_op_for_map};
 use crate::vfs::ContentError;
 
 pub(crate) use crate::vfs_validate_enemy::{
-    collect_enemy_ai_errors, collect_enemy_phase_cycle_errors, validate_enemy_phases,
+    collect_enemy_ai_rules_errors, collect_enemy_phase_cycle_errors_by, validate_enemy_phases,
     validate_phase_trigger, validate_single_enemy_ai,
 };
 
@@ -591,9 +591,9 @@ pub(crate) fn validate_map_wind_hazard(map: &MapDef) -> Result<(), ContentError>
     first_error(collect_map_wind_hazard_errors(map))
 }
 
-pub(crate) fn validate_single_map_wind_hazard_target(
-    map: &MapDef,
-    maps: &BTreeMap<String, MapDef>,
+pub(crate) fn validate_single_map_wind_hazard_target<'a>(
+    map: &'a MapDef,
+    find_map: impl Fn(&str) -> Option<&'a MapDef>,
 ) -> Result<(), ContentError> {
     let Some(cfg) = &map.wind_hazard else {
         return Ok(());
@@ -603,7 +603,7 @@ pub(crate) fn validate_single_map_wind_hazard_target(
         reason,
     };
     let target_map = match &cfg.slip_reset_map {
-        Some(target_id) => maps.get(target_id).ok_or_else(|| {
+        Some(target_id) => find_map(target_id).ok_or_else(|| {
             err(format!(
                 "slip_reset_map '{target_id}' does not exist in loaded maps"
             ))
@@ -627,11 +627,11 @@ pub(crate) fn validate_single_map_wind_hazard_target(
 /// refuse the same exits.
 pub(crate) fn missing_exit_targets<'a>(
     map: &'a MapDef,
-    maps: &'a BTreeMap<String, MapDef>,
+    find_map: impl Fn(&str) -> Option<&'a MapDef>,
 ) -> Vec<(&'a MapExit, Option<&'a MapDef>)> {
     map.exits
         .iter()
-        .filter_map(|exit| match maps.get(&exit.target_map) {
+        .filter_map(|exit| match find_map(&exit.target_map) {
             None => Some((exit, None)),
             Some(target) if !target.spawns.iter().any(|sp| sp.id == exit.target_spawn) => {
                 Some((exit, Some(target)))
@@ -665,7 +665,10 @@ pub(crate) fn missing_exit_target_error(
 /// Refuses the first map exit whose target map or spawn is missing.
 pub(crate) fn validate_map_exits(maps: &BTreeMap<String, MapDef>) -> Result<(), ContentError> {
     for map in maps.values() {
-        if let Some((exit, target)) = missing_exit_targets(map, maps).into_iter().next() {
+        if let Some((exit, target)) = missing_exit_targets(map, |id| maps.get(id))
+            .into_iter()
+            .next()
+        {
             return Err(missing_exit_target_error(map, exit, target));
         }
     }
@@ -676,9 +679,144 @@ pub(crate) fn validate_map_wind_hazard_targets(
     maps: &BTreeMap<String, MapDef>,
 ) -> Result<(), ContentError> {
     for map in maps.values() {
-        validate_single_map_wind_hazard_target(map, maps)?;
+        validate_single_map_wind_hazard_target(map, |id| maps.get(id))?;
     }
     Ok(())
+}
+
+pub(crate) fn collect_minigame_rule_errors_with_fields(
+    id: &str,
+    mg: &MinigameDef,
+    track: Option<&MapDef>,
+) -> Vec<(&'static [&'static str], bool, ContentError)> {
+    let err = |reason: String| ContentError::InvalidMinigame {
+        minigame: id.to_string(),
+        reason,
+    };
+    let mut errors = Vec::new();
+    if mg.reward_item.is_some() && mg.reward_item_count == 0 {
+        errors.push((
+            &["reward_item_count", "reward_item"][..],
+            false,
+            err("reward_item_count must be >= 1".to_string()),
+        ));
+    }
+    if mg.first_win_only_item && mg.win_flag.is_none() {
+        errors.push((
+            &["first_win_only_item", "win_flag"][..],
+            false,
+            err("first_win_only_item requires win_flag to be set".to_string()),
+        ));
+    }
+
+    let push_kind = |errors: &mut Vec<(&'static [&'static str], bool, ContentError)>, e| {
+        errors.push((&["kind"][..], true, e));
+    };
+    match &mg.kind {
+        MinigameKind::Mode7Race(cfg) => {
+            if let Some(track) = track {
+                if track.mode7.is_none() {
+                    push_kind(
+                        &mut errors,
+                        err(format!(
+                            "track_map '{}' must define mode7 settings",
+                            cfg.track_map
+                        )),
+                    );
+                }
+                if cfg.start_tile_x >= track.width || cfg.start_tile_y >= track.height {
+                    push_kind(
+                        &mut errors,
+                        err(format!(
+                            "start_tile ({}, {}) exceeds track_map '{}' bounds {}x{}",
+                            cfg.start_tile_x,
+                            cfg.start_tile_y,
+                            cfg.track_map,
+                            track.width,
+                            track.height
+                        )),
+                    );
+                }
+            }
+            if cfg.road_half_width_px < 16 {
+                push_kind(
+                    &mut errors,
+                    err("road_half_width_px must be >= 16".to_string()),
+                );
+            }
+            if cfg.course_length_px < 64 {
+                push_kind(
+                    &mut errors,
+                    err("course_length_px must be >= 64".to_string()),
+                );
+            }
+            if cfg.base_speed_subpx == 0
+                || cfg.boost_speed_subpx < cfg.base_speed_subpx
+                || cfg.steer_speed_subpx == 0
+                || cfg.rival_speed_subpx == 0
+            {
+                push_kind(
+                    &mut errors,
+                    err(
+                        "race speeds and steer_speed_subpx must be positive (and boost >= base)"
+                            .to_string(),
+                    ),
+                );
+            }
+            if cfg.time_limit_ticks < 60 {
+                push_kind(
+                    &mut errors,
+                    err("time_limit_ticks must be >= 60".to_string()),
+                );
+            }
+            if cfg.boost_charges > 0 && cfg.boost_duration_ticks == 0 {
+                push_kind(
+                    &mut errors,
+                    err("boost_duration_ticks must be >= 1 when boost_charges > 0".to_string()),
+                );
+            }
+        }
+        MinigameKind::TimedReflex(cfg) => {
+            if cfg.rounds == 0 {
+                push_kind(&mut errors, err("rounds must be >= 1".to_string()));
+            }
+            if cfg.cursor_speed == 0 || cfg.cursor_speed > 500 {
+                push_kind(
+                    &mut errors,
+                    err("cursor_speed must be in 1..=500".to_string()),
+                );
+            }
+            if cfg.perfect_half_width > cfg.good_half_width || cfg.good_half_width > 500 {
+                push_kind(
+                    &mut errors,
+                    err("sweet spot widths must satisfy perfect <= good <= 500".to_string()),
+                );
+            }
+            if cfg.round_time_ticks < 30 {
+                push_kind(
+                    &mut errors,
+                    err("round_time_ticks must be >= 30".to_string()),
+                );
+            }
+            if cfg.good_points == 0 || cfg.perfect_points < cfg.good_points {
+                push_kind(
+                    &mut errors,
+                    err("good_points must be > 0 and perfect_points >= good_points".to_string()),
+                );
+            }
+            let max_score = u32::from(cfg.rounds).saturating_mul(cfg.perfect_points);
+            if cfg.target_score == 0 || cfg.target_score > max_score {
+                push_kind(
+                    &mut errors,
+                    err(format!(
+                        "target_score {} must be in 1..={max_score}",
+                        cfg.target_score
+                    )),
+                );
+            }
+        }
+    }
+    errors
 }
 
 pub(crate) fn collect_minigame_rule_errors(
@@ -686,95 +824,10 @@ pub(crate) fn collect_minigame_rule_errors(
     mg: &MinigameDef,
     track: Option<&MapDef>,
 ) -> Vec<ContentError> {
-    let err = |reason: String| ContentError::InvalidMinigame {
-        minigame: id.to_string(),
-        reason,
-    };
-    let mut errors = Vec::new();
-    if mg.reward_item.is_some() && mg.reward_item_count == 0 {
-        errors.push(err("reward_item_count must be >= 1".to_string()));
-    }
-    if mg.first_win_only_item && mg.win_flag.is_none() {
-        errors.push(err(
-            "first_win_only_item requires win_flag to be set".to_string()
-        ));
-    }
-
-    match &mg.kind {
-        MinigameKind::Mode7Race(cfg) => {
-            if let Some(track) = track {
-                if track.mode7.is_none() {
-                    errors.push(err(format!(
-                        "track_map '{}' must define mode7 settings",
-                        cfg.track_map
-                    )));
-                }
-                if cfg.start_tile_x >= track.width || cfg.start_tile_y >= track.height {
-                    errors.push(err(format!(
-                        "start_tile ({}, {}) exceeds track_map '{}' bounds {}x{}",
-                        cfg.start_tile_x,
-                        cfg.start_tile_y,
-                        cfg.track_map,
-                        track.width,
-                        track.height
-                    )));
-                }
-            }
-            if cfg.road_half_width_px < 16 {
-                errors.push(err("road_half_width_px must be >= 16".to_string()));
-            }
-            if cfg.course_length_px < 64 {
-                errors.push(err("course_length_px must be >= 64".to_string()));
-            }
-            if cfg.base_speed_subpx == 0
-                || cfg.boost_speed_subpx < cfg.base_speed_subpx
-                || cfg.steer_speed_subpx == 0
-                || cfg.rival_speed_subpx == 0
-            {
-                errors.push(err(
-                    "race speeds and steer_speed_subpx must be positive (and boost >= base)"
-                        .to_string(),
-                ));
-            }
-            if cfg.time_limit_ticks < 60 {
-                errors.push(err("time_limit_ticks must be >= 60".to_string()));
-            }
-            if cfg.boost_charges > 0 && cfg.boost_duration_ticks == 0 {
-                errors.push(err(
-                    "boost_duration_ticks must be >= 1 when boost_charges > 0".to_string(),
-                ));
-            }
-        }
-        MinigameKind::TimedReflex(cfg) => {
-            if cfg.rounds == 0 {
-                errors.push(err("rounds must be >= 1".to_string()));
-            }
-            if cfg.cursor_speed == 0 || cfg.cursor_speed > 500 {
-                errors.push(err("cursor_speed must be in 1..=500".to_string()));
-            }
-            if cfg.perfect_half_width > cfg.good_half_width || cfg.good_half_width > 500 {
-                errors.push(err(
-                    "sweet spot widths must satisfy perfect <= good <= 500".to_string()
-                ));
-            }
-            if cfg.round_time_ticks < 30 {
-                errors.push(err("round_time_ticks must be >= 30".to_string()));
-            }
-            if cfg.good_points == 0 || cfg.perfect_points < cfg.good_points {
-                errors.push(err(
-                    "good_points must be > 0 and perfect_points >= good_points".to_string(),
-                ));
-            }
-            let max_score = u32::from(cfg.rounds).saturating_mul(cfg.perfect_points);
-            if cfg.target_score == 0 || cfg.target_score > max_score {
-                errors.push(err(format!(
-                    "target_score {} must be in 1..={max_score}",
-                    cfg.target_score
-                )));
-            }
-        }
-    }
-    errors
+    collect_minigame_rule_errors_with_fields(id, mg, track)
+        .into_iter()
+        .map(|(_, _, err)| err)
+        .collect()
 }
 
 pub(crate) fn validate_minigame_rules(
@@ -821,28 +874,45 @@ pub(crate) fn validate_minigames(
     Ok(())
 }
 
-pub(crate) fn collect_ending_rule_errors(id: &str, ending: &EndingDef) -> Vec<ContentError> {
+pub(crate) fn collect_ending_rule_errors_with_fields(
+    id: &str,
+    ending: &EndingDef,
+) -> Vec<(&'static [&'static str], ContentError)> {
     let err = |reason: String| ContentError::InvalidEnding {
         ending: id.to_string(),
         reason,
     };
     let mut errors = Vec::new();
     if ending.title.trim().is_empty() {
-        errors.push(err("ending title must not be empty".to_string()));
+        errors.push((
+            &["title"][..],
+            err("ending title must not be empty".to_string()),
+        ));
     }
     if ending.epilogue_lines.is_empty() {
-        errors.push(err(
-            "ending epilogue_lines must contain at least one line".to_string()
+        errors.push((
+            &["epilogue_lines"][..],
+            err("ending epilogue_lines must contain at least one line".to_string()),
         ));
     }
     for flag in &ending.required_flags {
         if ending.forbidden_flags.contains(flag) {
-            errors.push(err(format!(
-                "flag '{flag}' appears in both required_flags and forbidden_flags"
-            )));
+            errors.push((
+                &["required_flags", "forbidden_flags"][..],
+                err(format!(
+                    "flag '{flag}' appears in both required_flags and forbidden_flags"
+                )),
+            ));
         }
     }
     errors
+}
+
+pub(crate) fn collect_ending_rule_errors(id: &str, ending: &EndingDef) -> Vec<ContentError> {
+    collect_ending_rule_errors_with_fields(id, ending)
+        .into_iter()
+        .map(|(_, err)| err)
+        .collect()
 }
 
 pub(crate) fn validate_ending_rules(id: &str, ending: &EndingDef) -> Result<(), ContentError> {

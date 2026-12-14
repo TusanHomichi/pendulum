@@ -2,7 +2,6 @@
 
 use std::collections::BTreeMap;
 
-use kit_pack::compose::DocWire;
 use kit_pack::loader::Content;
 use pendulum_schema::spec::FAMILIES;
 use serde::de::DeserializeOwned;
@@ -18,6 +17,8 @@ pub(crate) fn table<T: DeserializeOwned>(
     if content.get(doc).is_none() {
         return Ok(BTreeMap::new());
     }
+    #[cfg(test)]
+    decode_counts::record(doc);
     let rows = content
         .rows::<T>(doc)
         .map_err(|error| ContentError::Decode {
@@ -46,7 +47,7 @@ pub(crate) fn family_docs<T: DeserializeOwned>(
 ) -> Result<Vec<(String, T)>, ContentError> {
     let dir = family_dir(family);
     let mut out = Vec::new();
-    for (name, _) in content.doc_names() {
+    for (name, composed) in content.doc_names() {
         let Some(rest) = name.strip_prefix(dir).and_then(|r| r.strip_prefix('/')) else {
             continue;
         };
@@ -60,10 +61,14 @@ pub(crate) fn family_docs<T: DeserializeOwned>(
             doc: name.to_owned(),
             message,
         };
-        let Some(DocWire::File(value)) = content.value(name) else {
+        if !composed {
             return Err(decode_error("not composed".to_owned()));
-        };
-        let decoded = serde_json::from_value(value).map_err(|e| decode_error(e.to_string()))?;
+        }
+        #[cfg(test)]
+        decode_counts::record(name);
+        let decoded = content
+            .decode_as(name)
+            .map_err(|e| decode_error(e.to_string()))?;
         out.push((name.to_owned(), decoded));
     }
     Ok(out)
@@ -88,4 +93,28 @@ pub(crate) fn family_values<T: DeserializeOwned>(
         out.insert(key, value);
     }
     Ok(out)
+}
+
+#[cfg(test)]
+pub(crate) mod decode_counts {
+    use std::cell::RefCell;
+    use std::collections::BTreeMap;
+
+    thread_local! {
+        static COUNTS: RefCell<BTreeMap<String, usize>> = const { RefCell::new(BTreeMap::new()) };
+    }
+
+    pub(super) fn record(doc: &str) {
+        COUNTS.with(|counts| {
+            *counts.borrow_mut().entry(doc.to_owned()).or_default() += 1;
+        });
+    }
+
+    pub(crate) fn reset() {
+        COUNTS.with(|counts| counts.borrow_mut().clear());
+    }
+
+    pub(crate) fn snapshot() -> BTreeMap<String, usize> {
+        COUNTS.with(|counts| counts.borrow().clone())
+    }
 }

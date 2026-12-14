@@ -377,13 +377,22 @@ impl ScriptProgram {
     /// Parses a `.script` source string, returning the first syntax error if invalid.
     pub fn parse(source: &str) -> Result<Self, ScriptError> {
         let (program, diagnostics) = parse_with_diagnostics(source, None);
+        Self::from_diagnostics(program, &diagnostics)
+    }
+
+    /// Convert one parse to the boot result without consuming the diagnostics
+    /// that the multi-error validator also needs.
+    pub(crate) fn from_diagnostics(
+        program: Option<Self>,
+        diagnostics: &[Diagnostic],
+    ) -> Result<Self, ScriptError> {
         if let Some(first_err) = diagnostics
-            .into_iter()
+            .iter()
             .find(|d| d.severity == crate::diagnostics::DiagnosticSeverity::Error)
         {
             return Err(ScriptError::Syntax {
                 line: first_err.line.unwrap_or(1),
-                message: first_err.message,
+                message: first_err.message.clone(),
             });
         }
         Ok(program.unwrap_or_default())

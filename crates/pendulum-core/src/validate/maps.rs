@@ -10,11 +10,13 @@ use crate::vfs_validate::{
     validate_single_map_wind_hazard_target,
 };
 
-use super::{LoadedTable, PackInput, ParsedScriptFile, diag_at_json_key, suggest_help};
+use super::locate::{AttrCandidate, JsonStep, SourceLocator, SpanTarget};
+use super::{LoadedTable, PackInput, ParsedScriptFile, suggest_help};
 
 pub(super) fn validate_entry_points(
-    packs: &[PackInput],
-    maps: &LoadedTable<MapDef>,
+    locator: &SourceLocator<'_>,
+    packs: &[PackInput<'_>],
+    maps: &LoadedTable<'_, MapDef>,
     diags: &mut Vec<Diagnostic>,
 ) {
     if !maps.ok {
@@ -40,11 +42,10 @@ pub(super) fn validate_entry_points(
     let Some(map) = maps.entries.get(&map_id) else {
         if let Some((pack, _)) = explicit_map {
             let help = suggest_help(&map_id, maps.entries.keys().map(String::as_str));
-            diags.push(diag_at_json_key(
+            diags.push(locator.diag_entry(
+                pack.manifest_file,
                 "vfs.missing_entry_map",
                 format!("entry_map '{map_id}' was not found in any mounted pack"),
-                &pack.manifest_path,
-                &pack.manifest_text,
                 "entry_map",
                 help,
             ));
@@ -59,11 +60,10 @@ pub(super) fn validate_entry_points(
         && !map.value.spawns.iter().any(|sp| sp.id == *spawn_id)
     {
         let help = suggest_help(spawn_id, map.value.spawns.iter().map(|sp| sp.id.as_str()));
-        diags.push(diag_at_json_key(
+        diags.push(locator.diag_entry(
+            pack.manifest_file,
             "vfs.missing_entry_spawn",
             format!("entry_spawn '{spawn_id}' not found on entry_map '{map_id}'"),
-            &pack.manifest_path,
-            &pack.manifest_text,
             "entry_spawn",
             help,
         ));
@@ -71,35 +71,51 @@ pub(super) fn validate_entry_points(
 }
 
 pub(super) fn validate_maps(
-    maps: &LoadedTable<MapDef>,
-    eras: &LoadedTable<EraDef>,
-    palettes: &LoadedTable<PaletteDef>,
+    locator: &SourceLocator<'_>,
+    maps: &LoadedTable<'_, MapDef>,
+    eras: &LoadedTable<'_, EraDef>,
+    palettes: &LoadedTable<'_, PaletteDef>,
     scripts: &BTreeMap<String, ParsedScriptFile>,
     diags: &mut Vec<Diagnostic>,
 ) {
-    let plain_maps: BTreeMap<String, MapDef> = maps
-        .entries
-        .iter()
-        .map(|(k, r)| (k.clone(), r.value.clone()))
-        .collect();
+    let find_map = |id: &str| maps.entries.get(id).map(|rec| &rec.value);
+    let width_cand = AttrCandidate::field_key(&["width"], &[JsonStep::Field("width")]);
+    let height_cand = AttrCandidate::field_key(&["height"], &[JsonStep::Field("height")]);
+
     for (map_id, rec) in &maps.entries {
+        let doc = rec.doc.as_ref();
         let map = &rec.value;
         if map.width == 0 || map.height == 0 || map.tile_size == 0 {
-            diags.push(diag_at_json_key(
+            let field = if map.width == 0 {
+                "width"
+            } else if map.height == 0 {
+                "height"
+            } else {
+                "tile_size"
+            };
+            let fields = [field];
+            let steps = [JsonStep::Field(field)];
+            let cands = [AttrCandidate::field_key(&fields, &steps)];
+            diags.push(locator.diag_document(
+                doc,
                 "vfs.invalid_map",
                 format!(
                     "map '{map_id}' dimensions ({}x{} @ {}px) must all be >= 1",
                     map.width, map.height, map.tile_size
                 ),
-                &rec.file,
-                &rec.text,
-                "width",
+                &cands,
                 None,
             ));
         }
         let expected_cells = usize::from(map.width).saturating_mul(usize::from(map.height));
         if map.collision.len() != expected_cells {
-            diags.push(diag_at_json_key(
+            let cands = [
+                AttrCandidate::field_key(&["collision"], &[JsonStep::Field("collision")]),
+                width_cand,
+                height_cand,
+            ];
+            diags.push(locator.diag_document(
+                doc,
                 "vfs.invalid_map",
                 format!(
                     "map '{map_id}' collision grid length {} does not match {}x{} ({expected_cells})",
@@ -107,15 +123,24 @@ pub(super) fn validate_maps(
                     map.width,
                     map.height
                 ),
-                &rec.file,
-                &rec.text,
-                "collision",
+                &cands,
                 None,
             ));
         }
-        for layer in &map.layers {
+        for (layer_idx, layer) in map.layers.iter().enumerate() {
             if layer.tiles.len() != expected_cells {
-                diags.push(diag_at_json_key(
+                let steps = [
+                    JsonStep::Field("layers"),
+                    JsonStep::Index(layer_idx),
+                    JsonStep::Field("name"),
+                ];
+                let cands = [
+                    AttrCandidate::field_value(&["layers"], &steps),
+                    width_cand,
+                    height_cand,
+                ];
+                diags.push(locator.diag_document(
+                    doc,
                     "vfs.invalid_map",
                     format!(
                         "map '{map_id}' layer '{}' length {} does not match {}x{} ({expected_cells})",
@@ -124,55 +149,67 @@ pub(super) fn validate_maps(
                         map.width,
                         map.height
                     ),
-                    &rec.file,
-                    &rec.text,
-                    &layer.name,
+                    &cands,
                     None,
                 ));
             }
         }
         if map.width > 0 && map.height > 0 {
             let mut seen_spawns: BTreeSet<&str> = BTreeSet::new();
-            for spawn in &map.spawns {
+            for (spawn_idx, spawn) in map.spawns.iter().enumerate() {
+                let id_steps = [
+                    JsonStep::Field("spawns"),
+                    JsonStep::Index(spawn_idx),
+                    JsonStep::Field("id"),
+                ];
                 if !seen_spawns.insert(spawn.id.as_str()) {
-                    diags.push(diag_at_json_key(
+                    let cands = [AttrCandidate::field_value(&["spawns"], &id_steps)];
+                    diags.push(locator.diag_document(
+                        doc,
                         "vfs.duplicate_id",
                         format!("map '{map_id}' defines duplicate spawn '{}'", spawn.id),
-                        &rec.file,
-                        &rec.text,
-                        &spawn.id,
+                        &cands,
                         None,
                     ));
                 }
                 if !spawn.fits(map.width, map.height) {
-                    diags.push(diag_at_json_key(
+                    let cands = [
+                        AttrCandidate::field_value(&["spawns"], &id_steps),
+                        width_cand,
+                        height_cand,
+                    ];
+                    diags.push(locator.diag_document(
+                        doc,
                         "vfs.invalid_spawn",
                         format!(
                             "map '{map_id}' spawn '{}' at ({}, {}) extends outside map bounds ({}x{})",
                             spawn.id, spawn.tile_x, spawn.tile_y, map.width, map.height
                         ),
-                        &rec.file,
-                        &rec.text,
-                        &spawn.id,
+                        &cands,
                         None,
                     ));
                 }
                 if !matches!(spawn.facing.as_str(), "up" | "down" | "left" | "right") {
                     let help = suggest_help(&spawn.facing, ["up", "down", "left", "right"]);
-                    diags.push(diag_at_json_key(
+                    let facing_steps = [
+                        JsonStep::Field("spawns"),
+                        JsonStep::Index(spawn_idx),
+                        JsonStep::Field("facing"),
+                    ];
+                    let cands = [AttrCandidate::field_value(&["spawns"], &facing_steps)];
+                    diags.push(locator.diag_document(
+                        doc,
                         "vfs.invalid_spawn",
                         format!(
                             "map '{map_id}' spawn '{}' has invalid facing '{}'",
                             spawn.id, spawn.facing
                         ),
-                        &rec.file,
-                        &rec.text,
-                        &spawn.facing,
+                        &cands,
                         help,
                     ));
                 }
             }
-            for exit in &map.exits {
+            for (exit_idx, exit) in map.exits.iter().enumerate() {
                 if exit.width == 0
                     || exit.height == 0
                     || usize::from(exit.tile_x).saturating_add(usize::from(exit.width))
@@ -180,7 +217,18 @@ pub(super) fn validate_maps(
                     || usize::from(exit.tile_y).saturating_add(usize::from(exit.height))
                         > usize::from(map.height)
                 {
-                    diags.push(diag_at_json_key(
+                    let id_steps = [
+                        JsonStep::Field("exits"),
+                        JsonStep::Index(exit_idx),
+                        JsonStep::Field("id"),
+                    ];
+                    let cands = [
+                        AttrCandidate::field_value(&["exits"], &id_steps),
+                        width_cand,
+                        height_cand,
+                    ];
+                    diags.push(locator.diag_document(
+                        doc,
                         "vfs.invalid_exit",
                         format!(
                             "map '{map_id}' exit '{}' ({}x{} at {}, {}) is outside map bounds ({}x{})",
@@ -192,35 +240,42 @@ pub(super) fn validate_maps(
                             map.width,
                             map.height
                         ),
-                        &rec.file,
-                        &rec.text,
-                        &exit.id,
+                        &cands,
                         None,
                     ));
                 }
             }
             let mut seen_actors: BTreeSet<&str> = BTreeSet::new();
-            for actor in &map.actors {
+            for (actor_idx, actor) in map.actors.iter().enumerate() {
+                let id_steps = [
+                    JsonStep::Field("actors"),
+                    JsonStep::Index(actor_idx),
+                    JsonStep::Field("id"),
+                ];
                 if !seen_actors.insert(actor.id.as_str()) {
-                    diags.push(diag_at_json_key(
+                    let cands = [AttrCandidate::field_value(&["actors"], &id_steps)];
+                    diags.push(locator.diag_document(
+                        doc,
                         "vfs.duplicate_id",
                         format!("map '{map_id}' defines duplicate actor '{}'", actor.id),
-                        &rec.file,
-                        &rec.text,
-                        &actor.id,
+                        &cands,
                         None,
                     ));
                 }
                 if actor.tile_x >= map.width || actor.tile_y >= map.height {
-                    diags.push(diag_at_json_key(
+                    let cands = [
+                        AttrCandidate::field_value(&["actors"], &id_steps),
+                        width_cand,
+                        height_cand,
+                    ];
+                    diags.push(locator.diag_document(
+                        doc,
                         "vfs.invalid_actor",
                         format!(
                             "map '{map_id}' actor '{}' at ({}, {}) is outside map bounds ({}x{})",
                             actor.id, actor.tile_x, actor.tile_y, map.width, map.height
                         ),
-                        &rec.file,
-                        &rec.text,
-                        &actor.id,
+                        &cands,
                         None,
                     ));
                 }
@@ -231,12 +286,15 @@ pub(super) fn validate_maps(
             && !eras.entries.contains_key(era_id)
         {
             let help = suggest_help(era_id, eras.entries.keys().map(String::as_str));
-            diags.push(diag_at_json_key(
+            let cands = [AttrCandidate::field_key(
+                &["era"],
+                &[JsonStep::Field("era")],
+            )];
+            diags.push(locator.diag_document(
+                doc,
                 "vfs.missing_era",
                 format!("map '{map_id}' references unknown era '{era_id}'"),
-                &rec.file,
-                &rec.text,
-                "era",
+                &cands,
                 help,
             ));
         }
@@ -245,12 +303,15 @@ pub(super) fn validate_maps(
             && !palettes.entries.contains_key(pal_id)
         {
             let help = suggest_help(pal_id, palettes.entries.keys().map(String::as_str));
-            diags.push(diag_at_json_key(
+            let cands = [AttrCandidate::field_key(
+                &["palette"],
+                &[JsonStep::Field("palette")],
+            )];
+            diags.push(locator.diag_document(
+                doc,
                 "vfs.missing_palette",
                 format!("map '{map_id}' references missing palette '{pal_id}'"),
-                &rec.file,
-                &rec.text,
-                "palette",
+                &cands,
                 help,
             ));
         }
@@ -258,62 +319,101 @@ pub(super) fn validate_maps(
             && !scripts.contains_key(script_id)
         {
             let help = suggest_help(script_id, scripts.keys().map(String::as_str));
-            diags.push(diag_at_json_key(
+            let cands = [AttrCandidate::field_key(
+                &["script"],
+                &[JsonStep::Field("script")],
+            )];
+            diags.push(locator.diag_document(
+                doc,
                 "vfs.missing_script",
                 format!("map '{map_id}' references missing script '{script_id}'"),
-                &rec.file,
-                &rec.text,
-                "script",
+                &cands,
                 help,
             ));
         }
         if maps.ok {
-            for (exit, target) in missing_exit_targets(map, &plain_maps) {
+            for (exit, target) in missing_exit_targets(map, find_map) {
+                let exit_idx = map
+                    .exits
+                    .iter()
+                    .position(|e| std::ptr::eq(e, exit))
+                    .unwrap_or(0);
                 let message = missing_exit_target_error(map, exit, target).to_string();
-                let (code, key, help) = match target {
+                let (code, field, help) = match target {
                     None => (
                         "vfs.missing_map",
-                        &exit.target_map,
-                        suggest_help(&exit.target_map, plain_maps.keys().map(String::as_str)),
+                        "target_map",
+                        suggest_help(&exit.target_map, maps.entries.keys().map(String::as_str)),
                     ),
                     Some(target) => (
                         "vfs.missing_spawn",
-                        &exit.target_spawn,
+                        "target_spawn",
                         suggest_help(
                             &exit.target_spawn,
                             target.spawns.iter().map(|sp| sp.id.as_str()),
                         ),
                     ),
                 };
-                diags.push(diag_at_json_key(
-                    code, message, &rec.file, &rec.text, key, help,
-                ));
+                let steps = [
+                    JsonStep::Field("exits"),
+                    JsonStep::Index(exit_idx),
+                    JsonStep::Field(field),
+                ];
+                let cands = [AttrCandidate::field_value(&["exits"], &steps)];
+                diags.push(locator.diag_document(doc, code, message, &cands, help));
             }
         }
-        for (key, errs) in [
-            ("mode7", collect_map_mode7_errors(map)),
-            ("wind_hazard", collect_map_wind_hazard_errors(map)),
+        for (field, subtree, errs) in [
+            ("mode7", true, collect_map_mode7_errors(map)),
+            ("wind_hazard", true, collect_map_wind_hazard_errors(map)),
+            ("hdma", true, collect_map_hdma_errors(map)),
             (
-                "wind_hazard",
-                validate_single_map_wind_hazard_target(map, &plain_maps)
-                    .err()
-                    .into_iter()
-                    .collect(),
+                "tile_animations",
+                false,
+                collect_map_tile_animation_errors(map),
             ),
-            ("hdma", collect_map_hdma_errors(map)),
-            ("tile_animations", collect_map_tile_animation_errors(map)),
-            ("tile_copy", collect_map_tile_copy_errors(map)),
+            ("tile_copy", true, collect_map_tile_copy_errors(map)),
         ] {
+            let fields = [field];
+            let steps = [JsonStep::Field(field)];
+            let cand = if subtree {
+                AttrCandidate::subtree_key(&fields, &steps)
+            } else {
+                AttrCandidate::field_key(&fields, &steps)
+            };
             for err in errs {
-                diags.push(diag_at_json_key(
+                diags.push(locator.diag_document(
+                    doc,
                     "vfs.invalid_map_config",
                     err.to_string(),
-                    &rec.file,
-                    &rec.text,
-                    key,
+                    &[cand],
                     None,
                 ));
             }
+        }
+        if let Err(err) = validate_single_map_wind_hazard_target(map, find_map) {
+            let wh_steps = [JsonStep::Field("wind_hazard")];
+            let cands = [
+                AttrCandidate {
+                    ledger_fields: &["wind_hazard", "slip_reset_map"],
+                    include_descendants: false,
+                    json_steps: &wh_steps,
+                    span_target: SpanTarget::Key,
+                },
+                AttrCandidate {
+                    ledger_fields: &["wind_hazard", "slip_reset_spawn"],
+                    include_descendants: false,
+                    json_steps: &wh_steps,
+                    span_target: SpanTarget::Key,
+                },
+            ];
+            diags.push(locator.diag_document(
+                doc,
+                "vfs.invalid_map_config",
+                err.to_string(),
+                &cands,
+                None,
+            ));
         }
     }
 }

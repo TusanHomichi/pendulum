@@ -937,3 +937,45 @@ fn pack_set_scan_is_incomplete_while_a_pack_cannot_be_reached() {
         ))
     );
 }
+
+#[test]
+fn diagnostics_use_the_checked_manifest_and_map_after_disk_changes() {
+    let pack = TempPack::sandbox_as_base();
+    let manifest = pack.0.join("mod.json");
+    let map = pack.0.join("maps/clockwork_square.json");
+    for (path, pointer, missing) in [
+        (&manifest, "/game/pendulum/entry_spawn", "absent_spawn"),
+        (&map, "/exits/0/target_map", "absent_map"),
+    ] {
+        let mut value: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        *value.pointer_mut(pointer).unwrap() = json!(missing);
+        write(path, &serde_json::to_string_pretty(&value).unwrap());
+    }
+    let packs = PackSet::open_dirs([&pack.0]).unwrap();
+    let plan = packs.plan_in_order();
+    let stack = packs.check(&plan).unwrap();
+    let findings = || {
+        let mut diags = Vec::new();
+        assert!(crate::validate::validate_rules(&stack, &mut diags, false).is_none());
+        diags
+    };
+    let original = findings();
+    for (file, code, missing) in [
+        (&manifest, "vfs.missing_entry_spawn", "absent_spawn"),
+        (&map, "vfs.missing_map", "absent_map"),
+    ] {
+        let issue = original.iter().find(|diag| diag.code == code).unwrap();
+        assert_eq!(issue.file.as_ref(), Some(file));
+        assert!(issue.line.is_some_and(|line| line > 1));
+        assert!(issue.column.is_some());
+        assert!(
+            issue
+                .source_line
+                .as_ref()
+                .is_some_and(|s| s.contains(missing))
+        );
+    }
+    write(&manifest, "{}");
+    fs::remove_file(map).unwrap();
+    assert_eq!(findings(), original);
+}

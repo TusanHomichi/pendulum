@@ -5,14 +5,14 @@ use bevy::prelude::*;
 use kit_watch::WatchFilter;
 use notify::event::ModifyKind;
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher, recommended_watcher};
-use pendulum_core::validate_packs;
+use pendulum_core::{WorldSim, validate_and_mount};
 
 use crate::launcher::{LauncherInputSet, LauncherState};
 use crate::menu_state::FieldMenuState;
 use crate::mod_manager::{ModManagerState, summarize_report_failure};
 use crate::mod_manager_ui::ModManagerInputSet;
 use crate::settings_store::SettingsState;
-use crate::world::{SimResource, mount_sim};
+use crate::world::SimResource;
 
 /// Outcome of a validated live pack reload.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -197,12 +197,16 @@ pub fn reload_sim_preserving_state(
     sim_res: &mut SimResource,
     menu: &mut FieldMenuState,
 ) -> Result<ReloadOutcome, String> {
-    let report = validate_packs(pack_dirs);
+    let (report, mounted) = validate_and_mount(pack_dirs);
     if !report.is_ok() {
         return Err(summarize_report_failure(&report));
     }
 
-    let (stack, new_sim) = mount_sim(pack_dirs)?;
+    let (stack, db) = mounted
+        .ok_or_else(|| "packs did not mount".to_string())?
+        .into_parts()
+        .map_err(|err| err.to_string())?;
+    let new_sim = WorldSim::new(db).map_err(|err| err.to_string())?;
     let snapshot = sim_res.sim.hot_reload_snapshot();
     let (new_sim, restored) = new_sim
         .restore_hot_reload_snapshot(snapshot)
@@ -340,6 +344,8 @@ mod tests {
     use pendulum_schema::{
         DialogueEntry, MapDef, MapKind, MapSpawn, ModFile, PendulumExt, SpawnAnchor,
     };
+
+    use crate::world::mount_sim;
 
     use super::*;
 

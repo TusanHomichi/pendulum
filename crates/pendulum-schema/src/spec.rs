@@ -476,6 +476,9 @@ pub fn content_spec() -> ContentSpec {
     for (doc, dir) in FAMILIES {
         builder = builder.each_file(doc, dir, "json").open_family(doc);
     }
+    // Keep maps eager (strict mount-time diagnostics) without retaining full
+    // base/composed `Node` trees for every map in memory.
+    builder = builder.compact("maps");
     builder.build().expect("Pendulum's content spec is valid")
 }
 
@@ -487,6 +490,11 @@ mod tests {
     fn content_spec_builds() {
         let spec = content_spec();
         assert_eq!(spec.docs().len(), TABLES.len() + 1 + FAMILIES.len());
+        assert_eq!(spec.docs()["maps"].load, kit_pack::content::Load::Eager);
+        assert!(spec.is_compact("maps"));
+        assert!(!spec.is_compact("items"));
+        assert!(!spec.is_compact("palettes"));
+        assert!(!spec.is_compact("sprite_anims"));
     }
 
     fn row(doc: &str) -> StructTy {

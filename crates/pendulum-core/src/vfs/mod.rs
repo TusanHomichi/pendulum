@@ -45,6 +45,8 @@ pub use packs::{
     has_unreadable_packs,
 };
 
+#[cfg(test)]
+pub(crate) use decode::decode_counts;
 pub(crate) use decode::{family_docs, table};
 
 #[derive(Debug, Error)]
@@ -260,6 +262,7 @@ pub struct MountedPack {
 #[derive(Debug)]
 pub struct ContentStack {
     packs: Vec<MountedPack>,
+    manifest_files: Vec<kit_diag::FileId>,
     content: Content,
     sources: SourceMap,
 }
@@ -320,6 +323,74 @@ pub const PRESENTATION: PresentationPolicy = PresentationPolicy {
     ],
 };
 
+/// Decoded record tables shared between [`ContentStack::load_database`] and
+/// multi-error validation so callers do not decode the same tables twice.
+pub(crate) struct DecodedTables {
+    pub(crate) characters: BTreeMap<String, CharacterDef>,
+    pub(crate) enemies: BTreeMap<String, EnemyDef>,
+    pub(crate) enemy_ai: BTreeMap<String, EnemyAiDef>,
+    pub(crate) techs: BTreeMap<String, TechDef>,
+    pub(crate) items: BTreeMap<String, ItemDef>,
+    pub(crate) shops: BTreeMap<String, ShopDef>,
+    pub(crate) eras: BTreeMap<String, EraDef>,
+    pub(crate) minigames: BTreeMap<String, MinigameDef>,
+    pub(crate) endings: BTreeMap<String, EndingDef>,
+    pub(crate) flags: BTreeMap<String, FlagDef>,
+    pub(crate) dialogue: BTreeMap<String, DialogueEntry>,
+}
+
+impl DecodedTables {
+    fn validate(&self) -> Result<(), ContentError> {
+        validate_database_tables(
+            &self.characters,
+            &self.enemies,
+            &self.enemy_ai,
+            &self.techs,
+            &self.items,
+            &self.shops,
+        )?;
+        validate_endings(&self.endings, &self.characters, &self.flags)
+    }
+}
+
+fn validate_maps_against_tables(
+    maps: &BTreeMap<String, MapDef>,
+    tables: &DecodedTables,
+) -> Result<(), ContentError> {
+    for map in maps.values() {
+        validate_map_mode7(map)?;
+        validate_map_wind_hazard(map)?;
+        validate_map_hdma(map)?;
+        validate_map_tile_animations(map)?;
+        validate_map_tile_copy(map)?;
+    }
+    validate_eras_and_maps(&tables.eras, maps)?;
+    validate_map_exits(maps)?;
+    validate_map_wind_hazard_targets(maps)?;
+    validate_minigames(&tables.minigames, &tables.items, maps)
+}
+
+fn validate_scripts_against_tables(
+    scripts: &BTreeMap<String, ScriptProgram>,
+    maps: &BTreeMap<String, MapDef>,
+    tables: &DecodedTables,
+) -> Result<(), ContentError> {
+    let script_tables = crate::vfs_validate::ScriptTables {
+        enemies: &tables.enemies,
+        shops: &tables.shops,
+        eras: &tables.eras,
+        minigames: &tables.minigames,
+        maps,
+        endings: &tables.endings,
+    };
+    for (script_id, program) in scripts {
+        for (handler, ops) in program.handlers() {
+            validate_script_references(script_id, handler, ops, &script_tables)?;
+        }
+    }
+    Ok(())
+}
+
 impl ContentStack {
     /// Mounts pack folders in the player's order: a base or sandbox folder is
     /// the root, a total conversion replaces it, and overlays load in the
@@ -338,6 +409,18 @@ impl ContentStack {
     /// Packs in load order, root first.
     pub fn packs(&self) -> &[MountedPack] {
         &self.packs
+    }
+
+    /// Manifest file ids belong to this mount even if a mod is edited on disk.
+    pub(crate) fn manifest_files(&self) -> impl Iterator<Item = (&MountedPack, kit_diag::FileId)> {
+        self.packs.iter().zip(self.manifest_files.iter().copied())
+    }
+
+    /// Source label of mounted layer `layer` (`0` = root, `1+` = overlays) in
+    /// [`Self::sources`].
+    pub(crate) fn layer_source_label(&self, layer: usize) -> Option<&str> {
+        let id = *self.manifest_files.get(layer)?;
+        Some(self.sources.file(id)?.source_label.as_str())
     }
 
     /// The kit's composed content (documents, assets, provenance).
@@ -428,35 +511,29 @@ impl ContentStack {
     /// Decodes every composed document and runs Pendulum's rules on them.
     pub fn load_database(&self) -> Result<GameDatabase, ContentError> {
         let c = &self.content;
-        let characters: BTreeMap<String, CharacterDef> = decode::table(c, "characters")?;
-        let enemies: BTreeMap<String, EnemyDef> = decode::table(c, "enemies")?;
-        let enemy_ai: BTreeMap<String, EnemyAiDef> = decode::table(c, "enemy_ai")?;
-        let techs: BTreeMap<String, TechDef> = decode::table(c, "techs")?;
-        let items: BTreeMap<String, ItemDef> = decode::table(c, "items")?;
-        let shops: BTreeMap<String, ShopDef> = decode::table(c, "shops")?;
-        let eras: BTreeMap<String, EraDef> = decode::table(c, "eras")?;
-        let minigames: BTreeMap<String, MinigameDef> = decode::table(c, "minigames")?;
-        let endings: BTreeMap<String, EndingDef> = decode::table(c, "endings")?;
-        let flags: BTreeMap<String, FlagDef> = decode::table(c, "flags")?;
-        let dialogue: BTreeMap<String, DialogueEntry> = decode::table(c, "dialogue")?;
+        let tables = DecodedTables {
+            characters: decode::table(c, "characters")?,
+            enemies: decode::table(c, "enemies")?,
+            enemy_ai: decode::table(c, "enemy_ai")?,
+            techs: decode::table(c, "techs")?,
+            items: decode::table(c, "items")?,
+            shops: decode::table(c, "shops")?,
+            eras: decode::table(c, "eras")?,
+            minigames: decode::table(c, "minigames")?,
+            endings: decode::table(c, "endings")?,
+            flags: decode::table(c, "flags")?,
+            dialogue: decode::table(c, "dialogue")?,
+        };
+        self.assemble_database(
+            tables,
+            || decode::family_values(c, "maps", |m: &MapDef| m.id.clone()),
+            || self.load_script_programs(),
+            || decode::family_values(c, "palettes", |p: &PaletteDef| p.id.clone()),
+            || decode::family_values(c, "sprite_anims", |a: &SpriteAnimDef| a.id.clone()),
+        )
+    }
 
-        validate_database_tables(&characters, &enemies, &enemy_ai, &techs, &items, &shops)?;
-        validate_endings(&endings, &characters, &flags)?;
-
-        let maps: BTreeMap<String, MapDef> =
-            decode::family_values(c, "maps", |m: &MapDef| m.id.clone())?;
-        for map in maps.values() {
-            validate_map_mode7(map)?;
-            validate_map_wind_hazard(map)?;
-            validate_map_hdma(map)?;
-            validate_map_tile_animations(map)?;
-            validate_map_tile_copy(map)?;
-        }
-        validate_eras_and_maps(&eras, &maps)?;
-        validate_map_exits(&maps)?;
-        validate_map_wind_hazard_targets(&maps)?;
-        validate_minigames(&minigames, &items, &maps)?;
-
+    fn load_script_programs(&self) -> Result<BTreeMap<String, ScriptProgram>, ContentError> {
         let mut scripts = BTreeMap::new();
         for (stem, path) in self.asset_files(SCRIPTS_DIR, "script") {
             let src = std::fs::read_to_string(&path).map_err(|source| ContentError::Io {
@@ -467,23 +544,26 @@ impl ContentStack {
                 .map_err(|source| ContentError::Script { path, source })?;
             scripts.insert(stem, program);
         }
-        let tables = crate::vfs_validate::ScriptTables {
-            enemies: &enemies,
-            shops: &shops,
-            eras: &eras,
-            minigames: &minigames,
-            maps: &maps,
-            endings: &endings,
-        };
-        for (script_id, program) in &scripts {
-            for (handler, ops) in program.handlers() {
-                validate_script_references(script_id, handler, ops, &tables)?;
-            }
-        }
+        Ok(scripts)
+    }
 
-        let palettes = decode::family_values(c, "palettes", |p: &PaletteDef| p.id.clone())?;
-        let sprite_anims =
-            decode::family_values(c, "sprite_anims", |a: &SpriteAnimDef| a.id.clone())?;
+    /// Keep a single boot path and error order. A direct load decodes each
+    /// family on demand. The validator supplies its already decoded values.
+    pub(crate) fn assemble_database(
+        &self,
+        tables: DecodedTables,
+        maps: impl FnOnce() -> Result<BTreeMap<String, MapDef>, ContentError>,
+        scripts: impl FnOnce() -> Result<BTreeMap<String, ScriptProgram>, ContentError>,
+        palettes: impl FnOnce() -> Result<BTreeMap<String, PaletteDef>, ContentError>,
+        sprite_anims: impl FnOnce() -> Result<BTreeMap<String, SpriteAnimDef>, ContentError>,
+    ) -> Result<GameDatabase, ContentError> {
+        tables.validate()?;
+        let maps = maps()?;
+        validate_maps_against_tables(&maps, &tables)?;
+        let scripts = scripts()?;
+        validate_scripts_against_tables(&scripts, &maps, &tables)?;
+        let palettes = palettes()?;
+        let sprite_anims = sprite_anims()?;
 
         let entry_map = self
             .packs
@@ -509,17 +589,17 @@ impl ContentStack {
                 .collect(),
             entry_map,
             entry_spawn,
-            characters,
-            enemies,
-            enemy_ai,
-            techs,
-            items,
-            shops,
-            eras,
-            minigames,
-            endings,
-            flags,
-            dialogue,
+            characters: tables.characters,
+            enemies: tables.enemies,
+            enemy_ai: tables.enemy_ai,
+            techs: tables.techs,
+            items: tables.items,
+            shops: tables.shops,
+            eras: tables.eras,
+            minigames: tables.minigames,
+            endings: tables.endings,
+            flags: tables.flags,
+            dialogue: tables.dialogue,
             maps,
             scripts,
             palettes,

@@ -8,7 +8,7 @@ use pendulum_audio::{
 use pendulum_core::{
     BattleMode, BattleState, BattleTickOutcome, ContentStack, EquipmentLoadout, InputFrame,
     Mode7Camera, PartyVitals, TileSheet, WorldSim, composite_mode7_ground_rgba,
-    rasterize_map_planes, rasterize_mode7_frame, validate_packs,
+    rasterize_map_planes, rasterize_mode7_frame, validate_and_mount,
 };
 use pendulum_schema::{AudioSettings, MapDef, MapKind};
 
@@ -95,13 +95,15 @@ impl SmokeSummary {
 
 /// Validates and headlessly exercises core simulation, PPU, Mode 7, battle AI, and SPC700 audio.
 pub fn run_pack_smoke(packs: &[PathBuf], strict: bool) -> Result<SmokeSummary, String> {
-    let report = validate_packs(packs);
+    let (report, mounted) = validate_and_mount(packs);
     if report.error_count() > 0 || (strict && report.warning_count() > 0) {
         return Err(report.format_human_strict(strict));
     }
 
-    let stack = ContentStack::mount(packs).map_err(|err| err.to_string())?;
-    let db = stack.load_database().map_err(|err| err.to_string())?;
+    let (stack, db) = mounted
+        .ok_or_else(|| report.format_human_strict(strict))?
+        .into_parts()
+        .map_err(|err| err.to_string())?;
 
     let pack_count = stack.packs().len();
     let maps = db.maps.len();
