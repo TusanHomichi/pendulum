@@ -9,8 +9,10 @@
       "enabled": false
     },
     {
-      "description": "reborn-kit's crates come from one repository at one commit (Cargo.toml's `rev`): they move together in one pull request, never split across commits.",
-      "matchDepNames": ["kit-diag", "kit-oracle", "kit-pack", "kit-settings"],
+      "description": "Keep all reborn-kit crates on one Git revision, including renamed dependencies and new crates.",
+      "matchManagers": ["cargo"],
+      "matchDatasources": ["git-refs"],
+      "matchPackageNames": ["https://github.com/TusanHomichi/reborn-kit", "https://github.com/TusanHomichi/reborn-kit.git"],
       "groupName": "reborn-kit"
     }
   ]
