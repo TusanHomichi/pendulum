@@ -274,6 +274,7 @@ impl WorldSim {
             pack_ids: self.db.pack_ids.clone(),
             tick: 0,
             map_tick: 0,
+            overlay_cam_delta_px: (0, 0),
             map_id: entry_map_id,
             player_x_subpx,
             player_y_subpx,

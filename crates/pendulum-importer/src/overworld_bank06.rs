@@ -1,6 +1,11 @@
+mod entry;
+mod overlay;
 mod palette;
 
-pub(crate) use palette::extract_overworld_palette_keyframes;
+pub(crate) use entry::load_overworld_script;
+pub(crate) use overlay::extract_overworld_bg3;
+pub use overlay::{OVERWORLD_BG3_MAPS_OFFSET, decode_snes_64x32_screenblocks};
+pub(crate) use palette::extract_overworld_palette_keyframes_with_script;
 
 use pendulum_schema::{Rgba8, TileCell};
 
@@ -145,11 +150,13 @@ const DEFAULT_OVERWORLD_PALETTE: [Rgba8; 16] = [
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct OverworldEraHeader {
     pub gfx_chunks: [u8; 8],
+    pub bg3_gfx_idx: Option<usize>,
     pub palette_idx: usize,
     pub keyframe_palette_idx: Option<usize>,
     pub metatile_idx: usize,
     pub map_idx: usize,
     pub collision_idx: usize,
+    pub bg3_map_idx: Option<usize>,
     pub exit_idx: usize,
     pub script_idx: Option<usize>,
 }
@@ -183,12 +190,14 @@ pub(crate) fn read_overworld_era_header(
             gfx_chunks.copy_from_slice(&hdr[..8]);
             return Ok(OverworldEraHeader {
                 gfx_chunks,
+                bg3_gfx_idx: ((hdr[8] & CHUNK_SKIP_FLAG) == 0).then_some(usize::from(hdr[8])),
                 palette_idx: usize::from(hdr[10]),
                 keyframe_palette_idx: ((hdr[11] & CHUNK_SKIP_FLAG) == 0)
                     .then_some(usize::from(hdr[11])),
                 metatile_idx: usize::from(hdr[16]),
                 map_idx: usize::from(hdr[17]),
                 collision_idx: usize::from(hdr[18]),
+                bg3_map_idx: ((hdr[20] & CHUNK_SKIP_FLAG) == 0).then_some(usize::from(hdr[20])),
                 exit_idx: usize::from(hdr[21]),
                 script_idx: ((hdr[22] & CHUNK_SKIP_FLAG) == 0).then_some(usize::from(hdr[22])),
             });
@@ -197,11 +206,13 @@ pub(crate) fn read_overworld_era_header(
 
     Ok(OverworldEraHeader {
         gfx_chunks: [CHUNK_SKIP_FLAG; 8],
+        bg3_gfx_idx: None,
         palette_idx: idx,
         keyframe_palette_idx: None,
         metatile_idx: idx,
         map_idx: idx,
         collision_idx: idx,
+        bg3_map_idx: None,
         exit_idx: idx,
         script_idx: None,
     })

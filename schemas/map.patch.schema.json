@@ -577,6 +577,119 @@
                 "minimum": -3.4028234663852886e+38,
                 "type": "number"
               },
+              "overlay": {
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "drift": {
+                        "anyOf": [
+                          {
+                            "type": "null"
+                          },
+                          {
+                            "anyOf": [
+                              {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "kind": {
+                                    "const": "fixed_point_16_16"
+                                  },
+                                  "vel_x_subpx": {
+                                    "maximum": 2147483647,
+                                    "minimum": -2147483648,
+                                    "type": "integer"
+                                  },
+                                  "vel_y_subpx": {
+                                    "maximum": 2147483647,
+                                    "minimum": -2147483648,
+                                    "type": "integer"
+                                  }
+                                },
+                                "required": [
+                                  "kind",
+                                  "vel_x_subpx",
+                                  "vel_y_subpx"
+                                ],
+                                "type": "object"
+                              },
+                              {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "kind": {
+                                    "const": "interval_step"
+                                  },
+                                  "period_x_ticks": {
+                                    "maximum": 65535,
+                                    "minimum": 0,
+                                    "type": "integer"
+                                  },
+                                  "period_y_ticks": {
+                                    "maximum": 65535,
+                                    "minimum": 0,
+                                    "type": "integer"
+                                  },
+                                  "step_x_px": {
+                                    "maximum": 127,
+                                    "minimum": -128,
+                                    "type": "integer"
+                                  },
+                                  "step_y_px": {
+                                    "maximum": 127,
+                                    "minimum": -128,
+                                    "type": "integer"
+                                  }
+                                },
+                                "required": [
+                                  "kind",
+                                  "period_x_ticks",
+                                  "period_y_ticks",
+                                  "step_x_px",
+                                  "step_y_px"
+                                ],
+                                "type": "object"
+                              }
+                            ]
+                          }
+                        ]
+                      },
+                      "height_tiles": {
+                        "maximum": 65535,
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "high_priority_over_obj": {
+                        "type": "boolean"
+                      },
+                      "reset_on_map_enter": {
+                        "type": "boolean"
+                      },
+                      "scroll_origin": {
+                        "enum": [
+                          "map_entry_camera",
+                          "world"
+                        ]
+                      },
+                      "width_tiles": {
+                        "maximum": 65535,
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "wrap": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "height_tiles",
+                      "width_tiles"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              },
               "parallax_x": {
                 "maximum": 3.4028234663852886e+38,
                 "minimum": -3.4028234663852886e+38,
@@ -598,6 +711,18 @@
                   {
                     "maxLength": 4294967295,
                     "type": "string"
+                  }
+                ]
+              },
+              "tileset_bpp": {
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "maximum": 255,
+                    "minimum": 0,
+                    "type": "integer"
                   }
                 ]
               },
@@ -2302,6 +2427,119 @@
                     "minimum": -3.4028234663852886e+38,
                     "type": "number"
                   },
+                  "overlay": {
+                    "anyOf": [
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "additionalProperties": false,
+                        "properties": {
+                          "drift": {
+                            "anyOf": [
+                              {
+                                "type": "null"
+                              },
+                              {
+                                "anyOf": [
+                                  {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "kind": {
+                                        "const": "fixed_point_16_16"
+                                      },
+                                      "vel_x_subpx": {
+                                        "maximum": 2147483647,
+                                        "minimum": -2147483648,
+                                        "type": "integer"
+                                      },
+                                      "vel_y_subpx": {
+                                        "maximum": 2147483647,
+                                        "minimum": -2147483648,
+                                        "type": "integer"
+                                      }
+                                    },
+                                    "required": [
+                                      "kind",
+                                      "vel_x_subpx",
+                                      "vel_y_subpx"
+                                    ],
+                                    "type": "object"
+                                  },
+                                  {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "kind": {
+                                        "const": "interval_step"
+                                      },
+                                      "period_x_ticks": {
+                                        "maximum": 65535,
+                                        "minimum": 0,
+                                        "type": "integer"
+                                      },
+                                      "period_y_ticks": {
+                                        "maximum": 65535,
+                                        "minimum": 0,
+                                        "type": "integer"
+                                      },
+                                      "step_x_px": {
+                                        "maximum": 127,
+                                        "minimum": -128,
+                                        "type": "integer"
+                                      },
+                                      "step_y_px": {
+                                        "maximum": 127,
+                                        "minimum": -128,
+                                        "type": "integer"
+                                      }
+                                    },
+                                    "required": [
+                                      "kind",
+                                      "period_x_ticks",
+                                      "period_y_ticks",
+                                      "step_x_px",
+                                      "step_y_px"
+                                    ],
+                                    "type": "object"
+                                  }
+                                ]
+                              }
+                            ]
+                          },
+                          "height_tiles": {
+                            "maximum": 65535,
+                            "minimum": 0,
+                            "type": "integer"
+                          },
+                          "high_priority_over_obj": {
+                            "type": "boolean"
+                          },
+                          "reset_on_map_enter": {
+                            "type": "boolean"
+                          },
+                          "scroll_origin": {
+                            "enum": [
+                              "map_entry_camera",
+                              "world"
+                            ]
+                          },
+                          "width_tiles": {
+                            "maximum": 65535,
+                            "minimum": 0,
+                            "type": "integer"
+                          },
+                          "wrap": {
+                            "type": "boolean"
+                          }
+                        },
+                        "required": [
+                          "height_tiles",
+                          "width_tiles"
+                        ],
+                        "type": "object"
+                      }
+                    ]
+                  },
                   "parallax_x": {
                     "maximum": 3.4028234663852886e+38,
                     "minimum": -3.4028234663852886e+38,
@@ -2323,6 +2561,18 @@
                       {
                         "maxLength": 4294967295,
                         "type": "string"
+                      }
+                    ]
+                  },
+                  "tileset_bpp": {
+                    "anyOf": [
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "maximum": 255,
+                        "minimum": 0,
+                        "type": "integer"
                       }
                     ]
                   },

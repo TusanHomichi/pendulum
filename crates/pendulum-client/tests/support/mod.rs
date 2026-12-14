@@ -131,7 +131,7 @@ impl TilesetBuilder {
     }
 }
 
-fn write_indexed_png(path: &Path, width: u32, height: u32, indices: &[u8], pal: &PaletteDef) {
+pub fn write_indexed_png(path: &Path, width: u32, height: u32, indices: &[u8], pal: &PaletteDef) {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).expect("create png parent dir");
     }
@@ -214,10 +214,12 @@ pub fn bg_layer(name: &str, z_order: i16, parallax_y: f32, tiles: Vec<TileCell>)
         name: name.to_string(),
         z_order,
         tileset: None,
+        tileset_bpp: None,
         blend: BlendMode::Normal,
         opacity: 1.0,
         parallax_x: 1.0,
         parallax_y,
+        overlay: None,
         tiles,
     }
 }

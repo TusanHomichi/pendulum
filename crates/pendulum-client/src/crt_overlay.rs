@@ -23,10 +23,16 @@ use crate::settings_store::SettingsState;
 use crate::ui::SettingsInputSet;
 use crate::world::{SimResource, WorldSyncSet};
 
+/// Ordering set for post-process render target sizing and uniform updates.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct PostProcessSyncSet;
+
 /// Render layer holding the offscreen SNES scene (world planes, sprites, battle, Mode 7, HDMA).
 pub const WORLD_RENDER_LAYER: usize = 0;
 const POST_PROCESS_LAYER: usize = 1;
 const UI_ONLY_LAYER: usize = 2;
+const DISPLAY_CAMERA_ORDER: isize = 10;
+const UI_CAMERA_ORDER: isize = 11;
 
 /// Offscreen texture receiving the logical world camera output before final upscaling & CRT pass.
 #[derive(Resource, Clone)]
@@ -90,10 +96,10 @@ pub struct CrtPostUniform {
 }
 
 #[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
-struct CrtPostMaterial {
+pub(crate) struct CrtPostMaterial {
     #[texture(0)]
     #[sampler(1)]
-    scene_texture: Handle<Image>,
+    pub(crate) scene_texture: Handle<Image>,
     #[uniform(2)]
     params: CrtPostUniform,
 }
@@ -120,8 +126,8 @@ struct PostProcessQuad;
 struct UiCamera;
 
 #[derive(Resource, Default)]
-struct PostProcessState {
-    material: Option<Handle<CrtPostMaterial>>,
+pub(crate) struct PostProcessState {
+    pub(crate) material: Option<Handle<CrtPostMaterial>>,
 }
 
 type PostProcessInputs<'w> = (
@@ -208,6 +214,7 @@ pub fn plugin(app: &mut App) {
         .add_systems(
             Update,
             sync_post_process_stage
+                .in_set(PostProcessSyncSet)
                 .after(WorldSyncSet)
                 .after(ModManagerInputSet)
                 .after(EndingInputSet)
@@ -236,7 +243,7 @@ fn setup_post_process_stage(
         DisplayCamera,
         Camera2d,
         Camera {
-            order: 1,
+            order: DISPLAY_CAMERA_ORDER,
             ..default()
         },
         RenderLayers::layer(POST_PROCESS_LAYER),
@@ -264,7 +271,7 @@ fn setup_post_process_stage(
         UiCamera,
         Camera2d,
         Camera {
-            order: 2,
+            order: UI_CAMERA_ORDER,
             clear_color: ClearColorConfig::None,
             ..default()
         },

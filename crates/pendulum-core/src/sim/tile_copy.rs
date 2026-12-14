@@ -104,6 +104,9 @@ fn checked_canvas_geometry(map: &MapDef) -> Result<CanvasGeometry, String> {
     }
     let mut layer_indices = [None; 3];
     for (index, layer) in map.layers.iter().enumerate() {
+        if layer.overlay.is_some() {
+            continue;
+        }
         let Some(slot) = layer_slot(&layer.name) else {
             continue;
         };
@@ -217,7 +220,12 @@ pub(crate) fn collect_map_tile_copy_errors(map: &MapDef) -> Vec<ContentError> {
 
     let cw = u32::from(geom.canvas_cells_w);
     let ch = u32::from(geom.canvas_cells_h);
-    let map_layer_names: BTreeSet<&str> = map.layers.iter().map(|l| l.name.as_str()).collect();
+    let map_layer_names: BTreeSet<&str> = map
+        .layers
+        .iter()
+        .filter(|l| l.overlay.is_none())
+        .map(|l| l.name.as_str())
+        .collect();
 
     // Bound the combined work even when many sparse patches overlap.
     let mut remaining = MAX_TILE_COPY_PATCH_TILES;

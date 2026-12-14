@@ -16,6 +16,7 @@ mod mod_manager;
 mod mod_manager_ui;
 mod mode7_render;
 pub mod offscreen;
+mod overlay_render;
 mod pixel_font_ttf;
 mod ppu_material;
 mod ppu_png;
@@ -207,6 +208,7 @@ impl Client {
             hdma_render::plugin,
             minigame_ui::plugin,
             crt_overlay::plugin,
+            overlay_render::plugin,
             ui::plugin,
             menu_ui::plugin,
             ending_ui::plugin,

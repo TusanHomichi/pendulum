@@ -1,9 +1,9 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::Cursor;
 use std::path::Path;
 
-use pendulum_core::{ContentStack, TileSheet, TileSheetData};
+use pendulum_core::{ContentStack, TileSheet, TileSheetData, map_tileset_bpps};
 use pendulum_schema::{MapDef, Rgba8};
 
 /// Loads all tileset PNGs referenced by `map` into `cache`, returning the map's subset.
@@ -13,17 +13,8 @@ pub(crate) fn load_tilesets_cached(
     cache: &mut BTreeMap<String, TileSheet>,
     issues: &mut Vec<String>,
 ) -> BTreeMap<String, TileSheet> {
-    let mut ids = BTreeSet::new();
-    if let Some(id) = &map.tileset {
-        ids.insert(id.clone());
-    }
-    for layer in &map.layers {
-        if let Some(id) = &layer.tileset {
-            ids.insert(id.clone());
-        }
-    }
     let mut out = BTreeMap::new();
-    for id in ids {
+    for (id, bpp) in map_tileset_bpps(map) {
         if !cache.contains_key(&id) {
             let Some(path) = stack
                 .resolve_file(format!("tilesets/{id}.png"))
@@ -31,7 +22,6 @@ pub(crate) fn load_tilesets_cached(
             else {
                 continue;
             };
-            let bpp = if id.contains("_l3_") { 2 } else { 4 };
             match decode_png_tilesheet(&path, bpp) {
                 Ok(sheet) => {
                     cache.insert(id.clone(), sheet);

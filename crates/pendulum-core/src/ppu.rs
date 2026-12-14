@@ -35,6 +35,32 @@ impl TileSheet {
         sub_palette: u8,
         cycled_palette: Option<&[Rgba8]>,
     ) -> Option<Rgba8> {
+        self.sample_tile_pixel_with_bpp(
+            tile_id_1based,
+            tile_size,
+            local_x,
+            local_y,
+            flip_x,
+            flip_y,
+            sub_palette,
+            cycled_palette,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn sample_tile_pixel_with_bpp(
+        &self,
+        tile_id_1based: u16,
+        tile_size: u16,
+        local_x: u16,
+        local_y: u16,
+        flip_x: bool,
+        flip_y: bool,
+        sub_palette: u8,
+        cycled_palette: Option<&[Rgba8]>,
+        bpp_override: Option<u8>,
+    ) -> Option<Rgba8> {
         if tile_id_1based == 0
             || tile_size == 0
             || self.width == 0
@@ -81,7 +107,8 @@ impl TileSheet {
                 if color_idx == 0 {
                     return None;
                 }
-                let stride = if *bpp == 2 { 4usize } else { 16usize };
+                let effective_bpp = bpp_override.unwrap_or(*bpp);
+                let stride = if effective_bpp == 2 { 4usize } else { 16usize };
                 let pal_idx = usize::from(sub_palette) * stride + usize::from(color_idx);
                 cycled_palette
                     .and_then(|c| c.get(pal_idx))
@@ -94,7 +121,7 @@ impl TileSheet {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn sample_indexed_tile_pixel(
+    pub(crate) fn sample_indexed_tile_pixel_with_bpp(
         &self,
         tile_id_1based: u16,
         tile_size: u16,
@@ -104,6 +131,7 @@ impl TileSheet {
         flip_y: bool,
         sub_palette: u8,
         palette_len: usize,
+        bpp_override: Option<u8>,
     ) -> IndexedPixelSample {
         if tile_id_1based == 0
             || tile_size == 0
@@ -144,7 +172,8 @@ impl TileSheet {
                 if color_idx == 0 {
                     return IndexedPixelSample::Transparent;
                 }
-                let stride = if *bpp == 2 { 4usize } else { 16usize };
+                let effective_bpp = bpp_override.unwrap_or(*bpp);
+                let stride = if effective_bpp == 2 { 4usize } else { 16usize };
                 let pal_idx = usize::from(sub_palette) * stride + usize::from(color_idx);
                 if pal_idx < palette_len.min(256) {
                     IndexedPixelSample::Index(pal_idx as u8)
@@ -358,7 +387,7 @@ pub fn tile_animation_signature(map: &MapDef, tick: u64) -> u64 {
 }
 
 /// Quantize an 8-bit color channel (`0..=255`) to the nearest 5-bit level (`0..=31`).
-const fn u8_to_rgb5(c8: u8) -> u16 {
+pub const fn u8_to_rgb5(c8: u8) -> u16 {
     (c8 as u16 * 31 + 127) / 255
 }
 
@@ -366,6 +395,12 @@ const fn u8_to_rgb5(c8: u8) -> u16 {
 const fn add_clamped_rgb5(dc: u8, sc: u8) -> u8 {
     let sum = u8_to_rgb5(dc) + u8_to_rgb5(sc);
     Rgba8::expand_channel_5bit(if sum > 31 { 31 } else { sum })
+}
+
+/// Exact 5-bit per-channel half-addition (`(d5 + s5) >> 1`) mapped back to 8-bit display level.
+pub const fn half_add_rgb5(dc: u8, sc: u8) -> u8 {
+    let avg = (u8_to_rgb5(dc) + u8_to_rgb5(sc)) >> 1;
+    Rgba8::expand_channel_5bit(avg)
 }
 
 /// Composites one source pixel onto `dst` using SNES-semantic [`BlendMode`] math.
@@ -398,8 +433,10 @@ pub fn blend_pixel(dst: Rgba8, src: Rgba8, mode: BlendMode, opacity: f32) -> Rgb
         };
     }
 
-    let exact_opaque_5bit =
-        mode == BlendMode::Additive5Bit && dst.a == 255 && src.a == 255 && opacity >= 1.0;
+    let exact_opaque_5bit = matches!(mode, BlendMode::Additive5Bit | BlendMode::AlphaHalf)
+        && dst.a == 255
+        && src.a == 255
+        && opacity >= 1.0;
 
     let blend_channel = |dc: u8, sc: u8| -> u8 {
         match mode {
@@ -416,6 +453,7 @@ pub fn blend_pixel(dst: Rgba8, src: Rgba8, mode: BlendMode, opacity: f32) -> Rgb
             BlendMode::Subtractive => (f32::from(dc) - f32::from(sc) * alpha)
                 .round()
                 .clamp(0.0, 255.0) as u8,
+            BlendMode::AlphaHalf if exact_opaque_5bit => half_add_rgb5(dc, sc),
             BlendMode::AlphaHalf => {
                 let half_alpha = alpha * 0.5;
                 (f32::from(dc) * (1.0 - half_alpha) + f32::from(sc) * half_alpha)
@@ -474,7 +512,12 @@ pub fn rasterize_map_planes_with_clocks(
         a: 0,
     };
 
-    let mut ordered_layers: Vec<(usize, &MapLayer)> = map.layers.iter().enumerate().collect();
+    let mut ordered_layers: Vec<(usize, &MapLayer)> = map
+        .layers
+        .iter()
+        .enumerate()
+        .filter(|(_, layer)| layer.overlay.is_none())
+        .collect();
     ordered_layers.sort_by_key(|(idx, layer)| (layer.z_order, *idx));
 
     let mut pending_base_low: Option<Vec<Rgba8>> = None;
@@ -715,7 +758,7 @@ pub(crate) fn rasterize_layer_into(
                 Some(ts) => {
                     for ly in 0..map.tile_size {
                         for lx in 0..map.tile_size {
-                            let Some(src) = ts.sample_tile_pixel(
+                            let Some(src) = ts.sample_tile_pixel_with_bpp(
                                 tile_id,
                                 map.tile_size,
                                 lx,
@@ -724,6 +767,7 @@ pub(crate) fn rasterize_layer_into(
                                 cell.flip_y,
                                 cell.palette,
                                 cycled_palette,
+                                Some(layer.tileset_bpp.unwrap_or(4)),
                             ) else {
                                 continue;
                             };
@@ -1107,7 +1151,9 @@ mod tests {
         assert_eq!(sub, rgba(20, 0, 40, 255));
 
         let half = blend_pixel(dst, src, BlendMode::AlphaHalf, 1.0);
-        assert_eq!(half, rgba(90, 160, 120, 255));
+        // Exact 5-bit SNES color math: RGB5(12, 15, 17) + RGB5(10, 24, 12) >> 1 = RGB5(11, 19, 14)
+        // -> (90, 156, 115).
+        assert_eq!(half, rgba(90, 156, 115, 255));
     }
 
     #[test]
@@ -1181,10 +1227,12 @@ mod tests {
                     name: "bg1".to_string(),
                     z_order: 0,
                     tileset: None,
+                    tileset_bpp: None,
                     blend: BlendMode::Normal,
                     opacity: 1.0,
                     parallax_x: 1.0,
                     parallax_y: 1.0,
+                    overlay: None,
                     tiles: vec![
                         // Tile 1 flipped X+Y moves (0,0) -> (7,7), low priority.
                         TileCell {
@@ -1208,10 +1256,12 @@ mod tests {
                     name: "bg3_fog".to_string(),
                     z_order: 10,
                     tileset: Some("ts_2bpp".to_string()),
+                    tileset_bpp: Some(2),
                     blend: BlendMode::Additive,
                     opacity: 1.0,
                     parallax_x: 0.5,
                     parallax_y: 1.0,
+                    overlay: None,
                     tiles: vec![
                         TileCell {
                             tile: 1,
@@ -1424,30 +1474,36 @@ mod tests {
                     name: "bg_sky".to_string(),
                     z_order: 0,
                     tileset: None,
+                    tileset_bpp: None,
                     blend: BlendMode::Normal,
                     opacity: 1.0,
                     parallax_x: 0.5,
                     parallax_y: 1.0,
+                    overlay: None,
                     tiles: vec![make_cell(1, false), make_cell(1, true)],
                 },
                 MapLayer {
                     name: "bg_ground".to_string(),
                     z_order: 10,
                     tileset: None,
+                    tileset_bpp: None,
                     blend: BlendMode::Normal,
                     opacity: 1.0,
                     parallax_x: 1.0,
                     parallax_y: 1.0,
+                    overlay: None,
                     tiles: vec![make_cell(2, false), make_cell(2, true)],
                 },
                 MapLayer {
                     name: "fg_clouds".to_string(),
                     z_order: 20,
                     tileset: None,
+                    tileset_bpp: None,
                     blend: BlendMode::Normal,
                     opacity: 1.0,
                     parallax_x: 1.25,
                     parallax_y: 1.0,
+                    overlay: None,
                     tiles: vec![make_cell(3, false), TileCell::default()],
                 },
             ],
@@ -1516,10 +1572,12 @@ mod tests {
                 name: "base".to_string(),
                 z_order: 0,
                 tileset: None,
+                tileset_bpp: None,
                 blend: BlendMode::Normal,
                 opacity: 1.0,
                 parallax_x: 1.0,
                 parallax_y: 1.0,
+                overlay: None,
                 tiles: vec![
                     TileCell {
                         tile: 1,
@@ -1599,30 +1657,36 @@ mod tests {
                     name: "ground".to_string(),
                     z_order: 0,
                     tileset: None,
+                    tileset_bpp: None,
                     blend: BlendMode::Normal,
                     opacity: 1.0,
                     parallax_x: 1.0,
                     parallax_y: 1.0,
+                    overlay: None,
                     tiles: vec![tile(1)],
                 },
                 MapLayer {
                     name: "add_haze".to_string(),
                     z_order: 5,
                     tileset: None,
+                    tileset_bpp: None,
                     blend: BlendMode::Additive,
                     opacity: 0.5,
                     parallax_x: 0.5,
                     parallax_y: 1.0,
+                    overlay: None,
                     tiles: vec![tile(2)],
                 },
                 MapLayer {
                     name: "sub_shadow".to_string(),
                     z_order: 10,
                     tileset: None,
+                    tileset_bpp: None,
                     blend: BlendMode::Subtractive,
                     opacity: 0.5,
                     parallax_x: 0.75,
                     parallax_y: 1.0,
+                    overlay: None,
                     tiles: vec![tile(3)],
                 },
             ],
@@ -1692,10 +1756,12 @@ mod tests {
                 name: "water".to_string(),
                 z_order: 0,
                 tileset: None,
+                tileset_bpp: None,
                 blend: BlendMode::Normal,
                 opacity: 1.0,
                 parallax_x: 1.0,
                 parallax_y: 1.0,
+                overlay: None,
                 tiles: vec![TileCell {
                     tile: 1,
                     palette: 0,
@@ -1761,10 +1827,12 @@ mod tests {
             name: name.to_string(),
             z_order,
             tileset: None,
+            tileset_bpp: None,
             blend: BlendMode::Normal,
             opacity: 1.0,
             parallax_x: 1.0,
             parallax_y: 1.0,
+            overlay: None,
             tiles: vec![TileCell {
                 tile,
                 ..TileCell::default()

@@ -680,6 +680,7 @@ impl WorldSim {
             pack_ids: self.db.pack_ids.clone(),
             tick: self.tick,
             map_tick: self.map_tick,
+            overlay_cam_delta_px: self.overlay_cam_delta_px,
             map_id: self.map_id.clone(),
             player_x_subpx,
             player_y_subpx,
@@ -711,6 +712,9 @@ impl WorldSim {
         let mut save = self.to_save_data();
         if !self.current_map_uses_map_clock() {
             save.map_tick = 0;
+        }
+        if !self.current_map_uses_overlay_cam_delta() {
+            save.overlay_cam_delta_px = (0, 0);
         }
         save.party_vitals.retain(|id, vitals| {
             self.roster.contains(id)
@@ -796,6 +800,7 @@ impl WorldSim {
         self.sync_overworld_flight_for_current_map();
         self.tick = save.tick;
         self.map_tick = save.map_tick;
+        self.overlay_cam_delta_px = save.overlay_cam_delta_px;
         self.set_restored_position(save.player_x_subpx, save.player_y_subpx);
         self.facing = save.facing;
         self.apply_saved_script_state(save);
@@ -832,6 +837,7 @@ impl WorldSim {
         self.prev_move_x = 0;
         self.prev_move_y = 0;
         self.init_wind_hazard_for_current_map();
+        self.overlay_last_cam_px = self.logical_camera_top_left_px();
         Ok(())
     }
 

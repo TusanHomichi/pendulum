@@ -8,7 +8,7 @@ use bevy::render::render_resource::{
 };
 use bevy::shader::ShaderRef;
 use bevy::sprite_render::{AlphaMode2d, Material2d, Material2dKey, Material2dPipeline};
-use pendulum_core::{PpuPlaneBuffer, PpuPlaneFormat, eval_cycled_palette};
+use pendulum_core::{PpuOverlayPlane, PpuPlaneBuffer, PpuPlaneFormat, eval_cycled_palette};
 use pendulum_schema::{BlendMode, PaletteDef};
 
 use crate::hdma_render::PpuPlaneHdmaUniform;
@@ -16,7 +16,7 @@ use crate::hdma_render::PpuPlaneHdmaUniform;
 pub(crate) const PALETTE_LUT_WIDTH: u32 = 256;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum GpuColorMathOp {
+pub(crate) enum GpuColorMathOp {
     Blend,
     Additive,
     Subtractive,
@@ -149,6 +149,17 @@ pub(crate) fn indexed_plane_to_bevy_image(width: u32, height: u32, data: Vec<u8>
 }
 
 pub(crate) fn plane_buffer_to_bevy_image(plane: &PpuPlaneBuffer) -> Image {
+    match plane.format {
+        PpuPlaneFormat::Rgba8Srgb => {
+            rgba_to_bevy_image(plane.width, plane.height, plane.pixels.clone())
+        }
+        PpuPlaneFormat::IndexedPalette8 => {
+            indexed_plane_to_bevy_image(plane.width, plane.height, plane.pixels.clone())
+        }
+    }
+}
+
+pub(crate) fn overlay_plane_to_bevy_image(plane: &PpuOverlayPlane) -> Image {
     match plane.format {
         PpuPlaneFormat::Rgba8Srgb => {
             rgba_to_bevy_image(plane.width, plane.height, plane.pixels.clone())

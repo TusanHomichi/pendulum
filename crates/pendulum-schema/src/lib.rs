@@ -18,11 +18,12 @@ pub use data::{
     TechLearnEntry, TimedReflexConfig,
 };
 pub use map::{
-    ActorSpawn, BlendMode, HdmaEffectConfig, HdmaPreset, LandingZone, MAX_TILE_COPY_CANVAS_TILES,
-    MAX_TILE_COPY_PATCH_TILES, MAX_TILE_COPY_PATCHES, MapDef, MapExit, MapKind, MapLayer, MapSpawn,
-    Mode7Config, SpawnAnchor, TILE_COPY_MASK_ALL, TILE_COPY_MASK_BG1, TILE_COPY_MASK_BG2,
-    TILE_COPY_MASK_BG3, TILE_COPY_MASK_COLLISION, TileAnimationDef, TileAnimationFrame, TileCell,
-    TileCopyConfig, TileCopyLayerPatch, TileCopyPatch, TileZone, WindHazardConfig,
+    ActorSpawn, BlendMode, HdmaEffectConfig, HdmaPreset, LandingZone, LayerDriftClock,
+    LayerOverlaySpec, LayerScrollOrigin, MAX_TILE_COPY_CANVAS_TILES, MAX_TILE_COPY_PATCH_TILES,
+    MAX_TILE_COPY_PATCHES, MapDef, MapExit, MapKind, MapLayer, MapSpawn, Mode7Config, SpawnAnchor,
+    TILE_COPY_MASK_ALL, TILE_COPY_MASK_BG1, TILE_COPY_MASK_BG2, TILE_COPY_MASK_BG3,
+    TILE_COPY_MASK_COLLISION, TileAnimationDef, TileAnimationFrame, TileCell, TileCopyConfig,
+    TileCopyLayerPatch, TileCopyPatch, TileZone, WindHazardConfig,
 };
 pub use pack::{ModFile, PackManifest, PendulumExt};
 pub use palette::{PaletteCycle, PaletteDef, PaletteKeyframeAnim, Rgba8};
@@ -315,5 +316,70 @@ mod tests {
         let decoded: PaletteDef =
             serde_json::from_str(&encoded).expect("round-trip opt-in palette");
         assert_eq!(decoded, opt_in);
+    }
+
+    #[test]
+    fn map_layer_overlay_and_tileset_bpp_default_and_round_trip() {
+        let legacy_json = r#"{
+            "name": "bg1",
+            "z_order": 0,
+            "tiles": []
+        }"#;
+        let legacy: MapLayer = serde_json::from_str(legacy_json).expect("parse legacy layer");
+        assert!(legacy.overlay.is_none());
+        assert!(legacy.tileset_bpp.is_none());
+        let legacy_val = serde_json::to_value(&legacy).expect("serialize legacy layer");
+        assert!(legacy_val.get("overlay").is_none());
+        assert!(legacy_val.get("tileset_bpp").is_none());
+
+        let interval_overlay = LayerOverlaySpec {
+            width_tiles: 64,
+            height_tiles: 32,
+            wrap: true,
+            scroll_origin: LayerScrollOrigin::MapEntryCamera,
+            reset_on_map_enter: true,
+            high_priority_over_obj: true,
+            drift: Some(LayerDriftClock::IntervalStep {
+                step_x_px: -1,
+                period_x_ticks: 4,
+                step_y_px: 1,
+                period_y_ticks: 8,
+            }),
+        };
+        let fp_overlay = LayerOverlaySpec {
+            width_tiles: 64,
+            height_tiles: 32,
+            wrap: true,
+            scroll_origin: LayerScrollOrigin::World,
+            reset_on_map_enter: false,
+            high_priority_over_obj: false,
+            drift: Some(LayerDriftClock::FixedPoint16_16 {
+                vel_x_subpx: -227_023,
+                vel_y_subpx: 131_072,
+            }),
+        };
+
+        for spec in [interval_overlay, fp_overlay] {
+            let mut layer = legacy.clone();
+            layer.tileset = Some("custom_clouds".to_owned());
+            layer.tileset_bpp = Some(2);
+            layer.blend = BlendMode::AlphaHalf;
+            layer.overlay = Some(spec);
+
+            let encoded = serde_json::to_string(&layer).expect("serialize overlay layer");
+            let decoded: MapLayer = serde_json::from_str(&encoded).expect("round-trip overlay");
+            assert_eq!(decoded, layer);
+        }
+
+        // Minimal overlay JSON defaults wrap=true, scroll_origin=world, reset_on_map_enter=true,
+        // high_priority_over_obj=false, drift=None.
+        let minimal: LayerOverlaySpec =
+            serde_json::from_str(r#"{"width_tiles":64,"height_tiles":32}"#)
+                .expect("parse minimal overlay spec");
+        assert!(minimal.wrap);
+        assert_eq!(minimal.scroll_origin, LayerScrollOrigin::World);
+        assert!(minimal.reset_on_map_enter);
+        assert!(!minimal.high_priority_over_obj);
+        assert!(minimal.drift.is_none());
     }
 }

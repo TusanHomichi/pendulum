@@ -386,6 +386,10 @@ const fn is_zero_u64(value: &u64) -> bool {
     *value == 0
 }
 
+const fn is_zero_pair_i32(value: &(i32, i32)) -> bool {
+    value.0 == 0 && value.1 == 0
+}
+
 /// Portable save game payload keyed by string IDs and active pack list.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SaveData {
@@ -393,6 +397,8 @@ pub struct SaveData {
     pub tick: u64,
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub map_tick: u64,
+    #[serde(default, skip_serializing_if = "is_zero_pair_i32")]
+    pub overlay_cam_delta_px: (i32, i32),
     pub map_id: String,
     pub player_x_subpx: i32,
     pub player_y_subpx: i32,

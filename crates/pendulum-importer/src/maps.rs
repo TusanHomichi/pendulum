@@ -417,10 +417,12 @@ pub(crate) fn extract_maps_for_route(
                 name: "bg1".to_string(),
                 z_order: 5,
                 tileset: None,
+                tileset_bpp: None,
                 blend: BlendMode::Normal,
                 opacity: 1.0,
                 parallax_x: 1.0,
                 parallax_y: 1.0,
+                overlay: None,
                 tiles: expand_layer(x0, y0, meta_w, meta_h, l12_asm, |x, y| {
                     raw.l1_metatile(x, y)
                 }),
@@ -429,10 +431,12 @@ pub(crate) fn extract_maps_for_route(
                 name: "bg2".to_string(),
                 z_order: 0,
                 tileset: None,
+                tileset_bpp: None,
                 blend: BlendMode::Normal,
                 opacity: 1.0,
                 parallax_x: 1.0,
                 parallax_y: 1.0,
+                overlay: None,
                 tiles: expand_layer(x0, y0, meta_w, meta_h, l12_asm, |x, y| {
                     raw.l2_metatile(x, y)
                 }),
@@ -444,10 +448,12 @@ pub(crate) fn extract_maps_for_route(
                 name: "bg3".to_string(),
                 z_order: 10,
                 tileset: (usize::from(ts3) < L3_TILESET_COUNT).then(|| format!("ts_l3_{ts3:02}")),
+                tileset_bpp: (usize::from(ts3) < L3_TILESET_COUNT).then_some(2),
                 blend: raw.bg3_blend,
                 opacity: 1.0,
                 parallax_x: 1.0,
                 parallax_y: 1.0,
+                overlay: None,
                 tiles: expand_layer(x0, y0, meta_w, meta_h, l3_asm, |x, y| raw.l3_metatile(x, y)),
             });
         }

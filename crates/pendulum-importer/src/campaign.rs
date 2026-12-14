@@ -13,15 +13,17 @@ use crate::maps::{
     indoor_metatile_bounds_for_map, location_metatile_origin, read_location_exit_records,
 };
 pub use crate::overworld_bank06::{
-    OVERWORLD_COLLISION_OFFSET, OVERWORLD_ERA_HDRS_OFFSET, OVERWORLD_EXITS_OFFSET,
-    OVERWORLD_GFX_PTRS_OFFSET, OVERWORLD_METATILES_OFFSET, OVERWORLD_PALETTES_OFFSET,
-    OVERWORLD_PTRS_OFFSET, OVERWORLD_SCRIPTS_OFFSET,
+    OVERWORLD_BG3_MAPS_OFFSET, OVERWORLD_COLLISION_OFFSET, OVERWORLD_ERA_HDRS_OFFSET,
+    OVERWORLD_EXITS_OFFSET, OVERWORLD_GFX_PTRS_OFFSET, OVERWORLD_METATILES_OFFSET,
+    OVERWORLD_PALETTES_OFFSET, OVERWORLD_PTRS_OFFSET, OVERWORLD_SCRIPTS_OFFSET,
+    decode_snes_64x32_screenblocks,
 };
 use crate::overworld_bank06::{
     OVERWORLD_GRID_BYTES, OVERWORLD_LAYER_BYTES, OVERWORLD_TILE_H, OVERWORLD_TILE_W,
-    expand_overworld_fallback_layer, expand_overworld_metatile_layer, extract_overworld_collision,
-    extract_overworld_metatiles, extract_overworld_palette, extract_overworld_palette_keyframes,
-    extract_overworld_tileset, read_overworld_era_header,
+    expand_overworld_fallback_layer, expand_overworld_metatile_layer, extract_overworld_bg3,
+    extract_overworld_collision, extract_overworld_metatiles, extract_overworld_palette,
+    extract_overworld_palette_keyframes_with_script, extract_overworld_tileset,
+    load_overworld_script, read_overworld_era_header,
 };
 use crate::rom::RomImage;
 use crate::tilesets::{IndexedImage, decompress_snes_ptr};
@@ -96,7 +98,10 @@ pub fn extract_overworld_and_eras(
         if let Some(img) = tileset_img {
             tilesets.push(img);
         }
-        let keyframes = extract_overworld_palette_keyframes(rom, &hdr)?;
+        let script = load_overworld_script(rom, &hdr)?;
+        let bg3 = extract_overworld_bg3(rom, idx, &hdr, script.as_ref(), &colors)?;
+        let keyframes =
+            extract_overworld_palette_keyframes_with_script(rom, &hdr, script.as_ref())?;
         let reset_on_map_enter = !keyframes.is_empty();
         palettes.push(PaletteDef {
             id: map_id.clone(),
@@ -124,28 +129,36 @@ pub fn extract_overworld_and_eras(
 
         let exits =
             extract_overworld_exits_for_era(rom, idx, hdr.exit_idx, indoor_maps, &loc_index)?;
-        let layers = vec![
+        let mut layers = vec![
             MapLayer {
                 name: "bg1".to_string(),
                 z_order: 0,
                 tileset: None,
+                tileset_bpp: None,
                 blend: BlendMode::Normal,
                 opacity: 1.0,
                 parallax_x: 1.0,
                 parallax_y: 1.0,
+                overlay: None,
                 tiles: bg1_tiles,
             },
             MapLayer {
                 name: "bg2".to_string(),
                 z_order: 5,
                 tileset: None,
+                tileset_bpp: None,
                 blend: BlendMode::Normal,
                 opacity: 1.0,
                 parallax_x: 1.0,
                 parallax_y: 1.0,
+                overlay: None,
                 tiles: bg2_tiles,
             },
         ];
+        if let Some(bg3) = bg3 {
+            tilesets.push(bg3.tileset);
+            layers.push(bg3.layer);
+        }
 
         ow_index.insert(idx, maps.len());
         landable_masks.push(ow_col.landable);
