@@ -767,7 +767,7 @@ pub(crate) fn rasterize_layer_into(
                                 cell.flip_y,
                                 cell.palette,
                                 cycled_palette,
-                                layer.tileset_bpp,
+                                Some(layer.tileset_bpp.unwrap_or(4)),
                             ) else {
                                 continue;
                             };

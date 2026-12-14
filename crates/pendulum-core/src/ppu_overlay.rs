@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use pendulum_schema::{
     BlendMode, LayerDriftClock, LayerOverlaySpec, LayerScrollOrigin, MapDef, MapLayer, PaletteDef,
@@ -126,14 +126,18 @@ pub fn eval_overlay_scroll_px(
 #[must_use]
 pub fn map_tileset_bpps(map: &MapDef) -> BTreeMap<String, u8> {
     let mut bpps = BTreeMap::new();
+    let mut has_4bpp = BTreeSet::new();
     if let Some(id) = &map.tileset {
         bpps.insert(id.clone(), 4);
     }
     for layer in &map.layers {
         if let Some(id) = layer.tileset.as_deref().or(map.tileset.as_deref()) {
-            let entry = bpps.entry(id.to_string()).or_insert(4);
-            if let Some(bpp) = layer.tileset_bpp {
-                *entry = bpp;
+            let layer_bpp = layer.tileset_bpp.unwrap_or(4);
+            if layer_bpp == 4 {
+                has_4bpp.insert(id.to_string());
+                bpps.insert(id.to_string(), 4);
+            } else if !has_4bpp.contains(id) {
+                bpps.insert(id.to_string(), layer_bpp);
             }
         }
     }
@@ -401,7 +405,7 @@ fn try_rasterize_indexed_overlay(
                                 cell.flip_y,
                                 cell.palette,
                                 pal_limit,
-                                layer.tileset_bpp,
+                                Some(layer.tileset_bpp.unwrap_or(4)),
                             ) {
                                 IndexedPixelSample::Transparent => continue,
                                 IndexedPixelSample::Index(idx) => idx,
@@ -494,7 +498,7 @@ fn rasterize_rgba_overlay(
                                 cell.flip_y,
                                 cell.palette,
                                 cycled_palette,
-                                layer.tileset_bpp,
+                                Some(layer.tileset_bpp.unwrap_or(4)),
                             ) else {
                                 continue;
                             };

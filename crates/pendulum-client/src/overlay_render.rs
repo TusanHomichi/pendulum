@@ -226,8 +226,15 @@ pub(crate) struct OverlayPostState {
 }
 
 impl OverlayPostState {
-    pub(crate) fn primary_target_image(&self) -> Option<&Handle<Image>> {
-        self.post_stages.first().map(|stage| &stage.target_image)
+    pub(crate) fn active_target_images(&self) -> impl Iterator<Item = &Handle<Image>> {
+        let count = self
+            .active_post_stage_count
+            .max(1)
+            .min(self.post_stages.len());
+        self.post_stages
+            .iter()
+            .take(count)
+            .map(|stage| &stage.target_image)
     }
 }
 
@@ -441,9 +448,10 @@ fn sync_overlay_render(
         }
         if let Some(unit_mesh) = state.unit_quad_mesh.clone() {
             for (plane_index, plane) in ppu_state.overlay_planes.iter().enumerate() {
-                let Some(z) = world_z_for_lane(plane.lane) else {
+                let Some(base_z) = world_z_for_lane(plane.lane) else {
                     continue;
                 };
+                let z = base_z + (plane_index as f32) * 0.001;
                 let scroll_px = eval_overlay_scroll_px(
                     &plane.spec,
                     map.tile_size,

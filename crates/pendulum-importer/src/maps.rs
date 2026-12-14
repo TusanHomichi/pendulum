@@ -448,7 +448,7 @@ pub(crate) fn extract_maps_for_route(
                 name: "bg3".to_string(),
                 z_order: 10,
                 tileset: (usize::from(ts3) < L3_TILESET_COUNT).then(|| format!("ts_l3_{ts3:02}")),
-                tileset_bpp: Some(2),
+                tileset_bpp: (usize::from(ts3) < L3_TILESET_COUNT).then_some(2),
                 blend: raw.bg3_blend,
                 opacity: 1.0,
                 parallax_x: 1.0,

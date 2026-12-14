@@ -465,7 +465,7 @@ fn try_rasterize_indexed_layer(
                                 cell.flip_y,
                                 cell.palette,
                                 pal_limit,
-                                layer.tileset_bpp,
+                                Some(layer.tileset_bpp.unwrap_or(4)),
                             ) {
                                 IndexedPixelSample::Transparent => continue,
                                 IndexedPixelSample::Index(idx) => idx,

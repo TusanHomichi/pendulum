@@ -457,6 +457,8 @@ pub fn tiled_to_map_def_with_defaults(
         layer: &'a TiledLayer,
         target_id: Option<u32>,
         target_name: Option<String>,
+        width: u32,
+        height: u32,
         data: Cow<'a, [u32]>,
     }
 
@@ -546,6 +548,8 @@ pub fn tiled_to_map_def_with_defaults(
                     layer,
                     target_id,
                     target_name,
+                    width: layer_w,
+                    height: layer_h,
                     data,
                 });
                 continue;
@@ -659,6 +663,24 @@ pub fn tiled_to_map_def_with_defaults(
             )?
         };
         let target = &mut visual_layers[target_idx];
+        let (expected_w, expected_h) = match &target.layer.overlay {
+            Some(spec) => (u32::from(spec.width_tiles), u32::from(spec.height_tiles)),
+            None => (tiled.width, tiled.height),
+        };
+        if pending.width != expected_w {
+            return Err(TiledError::DimensionMismatch {
+                layer: pending.layer.name.clone(),
+                expected: expected_w as usize,
+                actual: pending.width as usize,
+            });
+        }
+        if pending.height != expected_h {
+            return Err(TiledError::DimensionMismatch {
+                layer: pending.layer.name.clone(),
+                expected: expected_h as usize,
+                actual: pending.height as usize,
+            });
+        }
         if pending.data.len() != target.layer.tiles.len() {
             return Err(TiledError::DimensionMismatch {
                 layer: pending.layer.name.clone(),

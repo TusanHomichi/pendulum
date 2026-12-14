@@ -163,7 +163,9 @@ fn test_2_tm_mask_gating_cgadsub_blend_and_drift_decode_across_eras() {
     // - Era 2: TM=$17, STZ CGWSEL ($00), CGADSUB=$3F, op $35 $7680 (ignored) + op $35 $7600 -> Normal + FixedPoint16_16
     // - Era 3: TM=$13 (BG3 OFF), CGWSEL=$02, CGADSUB=$44 -> NO bg3 emitted
     // - Era 4: TM=$17, hdr[8] = 0x80 skip bit -> NO bg3 emitted
-    let scripts: [&[u8]; 5] = [
+    // - Era 5: TM=$17, hdr[20] = 0x80 skip bit -> NO bg3 emitted
+    // - Era 6: TM=$17, BGMODE=$01 (bit 3 clear), CGWSEL=$02, CGADSUB=$44 -> high_priority_over_obj == false
+    let scripts: [&[u8]; 7] = [
         &[
             0x00, 0x13, 0x45, 0x00, 0x02, 0x13, 0x46, 0x00, 0x44, 0x35, 0x00, 0x75, 0x38, 32,
         ],
@@ -181,6 +183,12 @@ fn test_2_tm_mask_gating_cgadsub_blend_and_drift_decode_across_eras() {
         &[
             0x00, 0x13, 0x45, 0x00, 0x02, 0x13, 0x46, 0x00, 0x44, 0x38, 32,
         ],
+        &[
+            0x00, 0x13, 0x45, 0x00, 0x02, 0x13, 0x46, 0x00, 0x44, 0x38, 32,
+        ],
+        &[
+            0x00, 0x13, 0x1E, 0x00, 0x01, 0x13, 0x45, 0x00, 0x02, 0x13, 0x46, 0x00, 0x44, 0x38, 32,
+        ],
     ];
 
     let base_hdr: [u8; 23] = bytes[0x06_FD10..0x06_FD10 + 23].try_into().unwrap();
@@ -191,7 +199,7 @@ fn test_2_tm_mask_gating_cgadsub_blend_and_drift_decode_across_eras() {
 
         let mut hdr = base_hdr;
         hdr[8] = if era == 4 { 0x80 } else { 10 };
-        hdr[20] = 0;
+        hdr[20] = if era == 5 { 0x80 } else { 0 };
         hdr[22] = era as u8;
         let dst = 0x06_0000 + usize::from(hdr_ptr);
         bytes[dst..dst + 23].copy_from_slice(&hdr);
@@ -209,7 +217,7 @@ fn test_2_tm_mask_gating_cgadsub_blend_and_drift_decode_across_eras() {
 
     let rom = RomImage::from_bytes(bytes).expect("synthetic rom");
     let ow = extract_overworld_and_eras(&rom, &mut []).expect("extract overworld");
-    assert_eq!(ow.maps.len(), 5);
+    assert_eq!(ow.maps.len(), 7);
 
     // Era 0: AlphaHalf, 2bpp, 64x32 screenblock decoded, IntervalStep(-1/4, +1/8), MapEntryCamera, high_priority_over_obj.
     let bg3_0 = ow.maps[0]
@@ -286,4 +294,26 @@ fn test_2_tm_mask_gating_cgadsub_blend_and_drift_decode_across_eras() {
         "era 4 with hdr[8]=0x80 skip must not emit bg3"
     );
     assert!(!ow.tilesets.iter().any(|t| t.id == "ts_ow_04_l3"));
+
+    // Era 5: hdr[20] = 0x80 skip bit -> NO bg3 layer and NO ts_ow_05_l3 tileset!
+    assert!(
+        !ow.maps[5].layers.iter().any(|l| l.name == "bg3"),
+        "era 5 with hdr[20]=0x80 skip must not emit bg3"
+    );
+    assert!(!ow.tilesets.iter().any(|t| t.id == "ts_ow_05_l3"));
+
+    // Era 6: BGMODE=$01 (bit 3 clear) -> bg3 emitted with high_priority_over_obj == false.
+    let bg3_6 = ow.maps[6]
+        .layers
+        .iter()
+        .find(|l| l.name == "bg3")
+        .expect("era 6 emits bg3");
+    assert_eq!(bg3_6.blend, BlendMode::AlphaHalf);
+    assert!(
+        !bg3_6
+            .overlay
+            .as_ref()
+            .expect("era 6 overlay")
+            .high_priority_over_obj
+    );
 }

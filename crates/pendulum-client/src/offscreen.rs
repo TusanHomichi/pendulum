@@ -94,10 +94,10 @@ fn readiness_gate(app: &App, shaders: &[Handle<Shader>; 6]) -> Result<bool, Stri
     if !gpu_image_ready(app, scene) {
         return Ok(false);
     }
-    if let Some(overlay_target) = main
-        .get_resource::<OverlayPostState>()
-        .and_then(OverlayPostState::primary_target_image)
-        && !gpu_image_ready(app, overlay_target)
+    if let Some(overlay_state) = main.get_resource::<OverlayPostState>()
+        && overlay_state
+            .active_target_images()
+            .any(|target| !gpu_image_ready(app, target))
     {
         return Ok(false);
     }

@@ -4,9 +4,10 @@ use std::path::PathBuf;
 
 use kit_pack::manifest::{MANIFEST_FILE, PackKind};
 use pendulum_core::{
-    ContentError, ContentStack, GameDatabase, InputFrame, OverlayPriorityLane, SaveData, TileSheet,
-    TileSheetData, WorldSim, blend_pixel, composite_overlay_plane_rgba, eval_cycled_palette,
-    eval_layer_drift_px, eval_overlay_scroll_px, map_def_to_tiled, map_tileset_bpps,
+    ContentError, ContentStack, GameDatabase, InputFrame, OverlayPriorityLane, PpuPlaneFormat,
+    SaveData, TileSheet, TileSheetData, TiledError, WorldSim, blend_pixel,
+    composite_overlay_plane_rgba, eval_cycled_palette, eval_layer_drift_px, eval_overlay_scroll_px,
+    map_def_to_tiled, map_tileset_bpps, rasterize_map_planes_for_gpu_with_clocks,
     rasterize_map_planes_with_clocks, rasterize_overlay_planes_for_gpu_with_clocks,
     rasterize_overlay_planes_with_clocks, resolve_animated_tile, tiled_to_map_def,
 };
@@ -982,4 +983,209 @@ fn test_7_unified_tick_boundary_validation_and_tiled_roundtrip() {
         load_bad_map("bpp", &bad_bpp),
         ContentError::InvalidLayerOverlay { .. }
     ));
+}
+
+#[test]
+fn shared_tileset_and_cached_2bpp_sheet_preserve_4bpp_stride_for_default_layers() {
+    let transparent = Rgba8 {
+        r: 0,
+        g: 0,
+        b: 0,
+        a: 0,
+    };
+    let color_2bpp = rgba(11, 22, 33);
+    let color_4bpp = rgba(44, 55, 66);
+    let mut colors = vec![rgba(1, 1, 1); 32];
+    colors[0] = transparent;
+    colors[4 + 1] = color_2bpp;
+    colors[16 + 1] = color_4bpp;
+    let pal = PaletteDef {
+        id: "pal_shared".to_owned(),
+        colors,
+        cycles: Vec::new(),
+        keyframes: Vec::new(),
+        reset_on_map_enter: false,
+    };
+
+    let cell = TileCell {
+        tile: 1,
+        palette: 1,
+        flip_x: false,
+        flip_y: false,
+        high_priority: false,
+    };
+    let ov_spec = LayerOverlaySpec {
+        width_tiles: 1,
+        height_tiles: 1,
+        wrap: true,
+        scroll_origin: LayerScrollOrigin::World,
+        reset_on_map_enter: false,
+        high_priority_over_obj: false,
+        drift: None,
+    };
+    let map = MapDef {
+        id: "shared_bpp".to_owned(),
+        name: "Shared BPP".to_owned(),
+        width: 1,
+        height: 1,
+        tile_size: 8,
+        bottom_blank_rows: 0,
+        kind: MapKind::Interior,
+        era: None,
+        mode7: None,
+        wind_hazard: None,
+        hdma: None,
+        tileset: Some("shared_ts".to_owned()),
+        palette: Some("pal_shared".to_owned()),
+        music: None,
+        script: None,
+        tile_animations: Vec::new(),
+        tile_copy: None,
+        layers: vec![
+            MapLayer {
+                name: "bg1".to_owned(),
+                z_order: 0,
+                tileset: None,
+                tileset_bpp: None,
+                blend: BlendMode::Normal,
+                opacity: 1.0,
+                parallax_x: 1.0,
+                parallax_y: 1.0,
+                overlay: None,
+                tiles: vec![cell],
+            },
+            MapLayer {
+                name: "ov_4bpp".to_owned(),
+                z_order: 5,
+                tileset: None,
+                tileset_bpp: None,
+                blend: BlendMode::Normal,
+                opacity: 1.0,
+                parallax_x: 1.0,
+                parallax_y: 1.0,
+                overlay: Some(ov_spec.clone()),
+                tiles: vec![cell],
+            },
+            MapLayer {
+                name: "ov_2bpp".to_owned(),
+                z_order: 10,
+                tileset: None,
+                tileset_bpp: Some(2),
+                blend: BlendMode::Normal,
+                opacity: 1.0,
+                parallax_x: 1.0,
+                parallax_y: 1.0,
+                overlay: Some(ov_spec),
+                tiles: vec![cell],
+            },
+        ],
+        collision: vec![false],
+        spawns: Vec::new(),
+        exits: Vec::new(),
+        actors: Vec::new(),
+    };
+    assert_eq!(map_tileset_bpps(&map).get("shared_ts"), Some(&4));
+
+    // Also verify layer ordering independence when 2bpp layer precedes 4bpp layer without map.tileset.
+    let mut map_rev = map.clone();
+    map_rev.tileset = None;
+    map_rev.layers = vec![
+        MapLayer {
+            tileset: Some("shared_ts".to_owned()),
+            ..map.layers[2].clone()
+        },
+        MapLayer {
+            tileset: Some("shared_ts".to_owned()),
+            ..map.layers[0].clone()
+        },
+    ];
+    assert_eq!(map_tileset_bpps(&map_rev).get("shared_ts"), Some(&4));
+
+    // Cached TileSheet tagged bpp: 2 must still be sampled with stride 16 on tileset_bpp: None layers.
+    let mut tilesets = BTreeMap::new();
+    tilesets.insert(
+        "shared_ts".to_owned(),
+        TileSheet {
+            width: 8,
+            height: 8,
+            data: TileSheetData::Indexed {
+                indices: vec![1u8; 64],
+                bpp: 2,
+                fallback_palette: Vec::new(),
+            },
+        },
+    );
+
+    let cpu_planes = rasterize_map_planes_with_clocks(&map, Some(&pal), 0, 0, &tilesets);
+    assert_eq!(cpu_planes.len(), 1);
+    assert_eq!(
+        &cpu_planes[0].pixels[0..4],
+        &[color_4bpp.r, color_4bpp.g, color_4bpp.b, 255]
+    );
+
+    let gpu_planes = rasterize_map_planes_for_gpu_with_clocks(&map, Some(&pal), 0, 0, &tilesets);
+    assert_eq!(gpu_planes.len(), 1);
+    assert_eq!(gpu_planes[0].format, PpuPlaneFormat::IndexedPalette8);
+    assert_eq!(gpu_planes[0].pixels[0], 17);
+
+    let ov_gpu = rasterize_overlay_planes_for_gpu_with_clocks(&map, Some(&pal), 0, 0, &tilesets);
+    assert_eq!(ov_gpu.len(), 2);
+    assert_eq!(ov_gpu[0].layer_name, "ov_4bpp");
+    assert_eq!(ov_gpu[0].format, PpuPlaneFormat::IndexedPalette8);
+    assert_eq!(ov_gpu[0].pixels[0], 17);
+    assert_eq!(ov_gpu[1].layer_name, "ov_2bpp");
+    assert_eq!(ov_gpu[1].format, PpuPlaneFormat::IndexedPalette8);
+    assert_eq!(ov_gpu[1].pixels[0], 5);
+
+    let ov_cpu = rasterize_overlay_planes_with_clocks(&map, Some(&pal), 0, 0, &tilesets);
+    assert_eq!(ov_cpu.len(), 2);
+    assert_eq!(ov_cpu[0].layer_name, "ov_4bpp");
+    assert_eq!(
+        &ov_cpu[0].pixels[0..4],
+        &[color_4bpp.r, color_4bpp.g, color_4bpp.b, 255]
+    );
+    assert_eq!(ov_cpu[1].layer_name, "ov_2bpp");
+    assert_eq!(
+        &ov_cpu[1].pixels[0..4],
+        &[color_2bpp.r, color_2bpp.g, color_2bpp.b, 255]
+    );
+}
+
+#[test]
+fn tiled_import_rejects_transposed_overlay_priority_layer() {
+    let map = solid_overlay_map(
+        "ov_prio_dim",
+        64,
+        64,
+        LayerOverlaySpec {
+            width_tiles: 4,
+            height_tiles: 2,
+            wrap: true,
+            scroll_origin: LayerScrollOrigin::World,
+            reset_on_map_enter: false,
+            high_priority_over_obj: false,
+            drift: None,
+        },
+    );
+    let mut tiled = map_def_to_tiled(&map).expect("export map with overlay priority");
+    assert!(tiled_to_map_def(&tiled).is_ok());
+    let prio = tiled
+        .layers
+        .iter_mut()
+        .find(|layer| layer.name == "bg3:priority")
+        .expect("exported bg3:priority layer");
+    prio.width = Some(2);
+    prio.height = Some(4);
+    let err = tiled_to_map_def(&tiled).expect_err("transposed priority layer must fail");
+    assert!(
+        matches!(
+            err,
+            TiledError::DimensionMismatch {
+                ref layer,
+                expected: 4,
+                actual: 2,
+            } if layer == "bg3:priority"
+        ),
+        "unexpected error: {err:?}"
+    );
 }
