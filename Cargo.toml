@@ -53,3 +53,8 @@ unsafe_code = "forbid"
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
+
+# Offscreen replay hashes the exact producer executable on every fresh boot.
+# Keep that cost bounded for unstripped Bevy binaries in the dev test suite.
+[profile.dev.package.sha2]
+opt-level = 3

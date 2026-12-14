@@ -16,6 +16,27 @@
       inherit self;
       rust = {
         nativeBuildInputs = pkgs: [ pkgs.pkg-config ];
+        # The display tests also need a Vulkan adapter. Run them in the same
+        # sandbox after the normal suite so they reuse the binaries Cargo built.
+        # The oracle's opt-in recording check still requires private inputs.
+        testInputs = pkgs: [
+          (pkgs.makeSetupHook { name = "pendulum-software-vulkan"; } (
+            pkgs.writeText "pendulum-software-vulkan.sh" ''
+              pendulumDisplayTests() (
+                unset DISPLAY WAYLAND_DISPLAY WGPU_ADAPTER_NAME WGPU_ADAPTER_NAME_SECONDARY
+                XDG_RUNTIME_DIR=$(mktemp -d)
+                export XDG_RUNTIME_DIR
+                export XDG_CACHE_HOME="$XDG_RUNTIME_DIR/cache"
+                export VK_DRIVER_FILES="${pkgs.mesa}/share/vulkan/icd.d/lvp_icd.${pkgs.stdenv.hostPlatform.parsed.cpu.name}.json"
+                export LD_LIBRARY_PATH="${pkgs.lib.makeLibraryPath [ pkgs.vulkan-loader ]}"
+                test -r "$VK_DRIVER_FILES"
+                cargoWithProfile test --locked --offline -p pendulum-readback -p pendulum-client \
+                  --tests -- --ignored --test-threads=1
+              )
+              postCheckHooks+=(pendulumDisplayTests)
+            ''
+          ))
+        ];
         buildInputs = pkgs: [
           pkgs.alsa-lib
           pkgs.libxkbcommon
