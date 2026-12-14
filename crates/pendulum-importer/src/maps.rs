@@ -27,7 +27,7 @@ pub const MAP_COUNT: usize = 201;
 pub const LOCATION_EXITS_OFFSET: usize = 0x25_0000;
 pub(crate) const EXITS_TABLE_END_SENTINEL: u16 = 0x0402;
 
-/// Decompressed binary map payload containing metatile indices and per-tile solidity.
+/// Decompressed binary map payload containing metatile indices, `p0` bank bits, and per-tile solidity.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RawMap {
     pub l1_w: usize,
@@ -40,10 +40,64 @@ pub struct RawMap {
     pub l1: Vec<u8>,
     pub l2: Vec<u8>,
     pub l3: Vec<u8>,
+    /// One pair of bank bits per cell in the `l1_w * l1_h` property grid.
+    /// [`RawMap::L1_BANK_BIT`] adds `256` to L1 and [`RawMap::L2_BANK_BIT`] adds `256` to L2.
+    pub metatile_banks: Vec<u8>,
     pub solid: Vec<bool>,
 }
 
-/// Decodes a decompressed SNES map payload into BG1/BG2/BG3 metatile grids and collision flags.
+impl RawMap {
+    /// Bit 0 selects the upper 256 metatiles for L1.
+    pub const L1_BANK_BIT: u8 = 0x01;
+    /// Bit 1 selects the upper 256 metatiles for L2.
+    pub const L2_BANK_BIT: u8 = 0x02;
+
+    /// Resolves the 9-bit (`0..512`) L1 metatile index at `(x, y)` (wrapped to L1 bounds).
+    pub fn l1_metatile(&self, x: usize, y: usize) -> Option<usize> {
+        self.metatile_at(&self.l1, self.l1_w, self.l1_h, x, y, Self::L1_BANK_BIT)
+    }
+
+    /// Resolves the 9-bit (`0..512`) L2 metatile index at `(x, y)` (wrapped to L2 bounds).
+    pub fn l2_metatile(&self, x: usize, y: usize) -> Option<usize> {
+        self.metatile_at(&self.l2, self.l2_w, self.l2_h, x, y, Self::L2_BANK_BIT)
+    }
+
+    /// Resolves the 8-bit (`0..256`) L3 metatile index at `(x, y)` (wrapped to L3 bounds),
+    /// or `None` when the map has no third layer.
+    pub fn l3_metatile(&self, x: usize, y: usize) -> Option<usize> {
+        if !self.has_l3 {
+            return None;
+        }
+        self.metatile_at(&self.l3, self.l3_w, self.l3_h, x, y, 0)
+    }
+
+    fn metatile_at(
+        &self,
+        layer_bytes: &[u8],
+        layer_w: usize,
+        layer_h: usize,
+        x: usize,
+        y: usize,
+        bank_bit: u8,
+    ) -> Option<usize> {
+        if layer_w == 0 || layer_h == 0 {
+            return None;
+        }
+        let lx = x % layer_w;
+        let ly = y % layer_h;
+        let index = ly.checked_mul(layer_w)?.checked_add(lx)?;
+        let low = usize::from(*layer_bytes.get(index)?);
+        let bank_hi = if bank_bit != 0 && lx < self.l1_w && ly < self.l1_h {
+            let at = ly.checked_mul(self.l1_w)?.checked_add(lx)?;
+            self.metatile_banks.get(at)? & bank_bit != 0
+        } else {
+            false
+        };
+        Some(low | (usize::from(bank_hi) << 8))
+    }
+}
+
+/// Decodes a decompressed SNES map payload into BG1/BG2/BG3 metatile grids, `p0` bank bits, and collision flags.
 pub fn decode_raw_map(bytes: &[u8]) -> Option<RawMap> {
     decode_with_terrain(bytes).map(|(raw, _)| raw)
 }
@@ -80,6 +134,7 @@ fn decode_with_terrain(bytes: &[u8]) -> Option<(RawMap, Vec<bool>)> {
     };
 
     let mut solid = Vec::with_capacity(l1_len);
+    let mut metatile_banks = Vec::with_capacity(l1_len);
     let mut terrain = Vec::with_capacity(l1_len);
     let mut pos = layers_end;
     while pos + 3 <= bytes.len() && solid.len() < l1_len {
@@ -101,14 +156,16 @@ fn decode_with_terrain(bytes: &[u8]) -> Option<(RawMap, Vec<bool>)> {
         // Keep the existing pack convention outside the traced route. Other
         // rooms need player elevation and live overlays before switching.
         let is_solid = (p2 & 0x80) != 0 && p0_val != 0;
-        let remaining = l1_len - solid.len();
-        solid.extend(std::iter::repeat_n(is_solid, run.min(remaining)));
-        terrain.extend(std::iter::repeat_n(
-            solid_metatile(p0_val, p2),
-            run.min(remaining),
-        ));
+        // $C0:A5F5 expands the first property byte into $7E:30C0.
+        // BG1 ($C0:762D) and BG2 ($C0:79EA) use its bottom two bits.
+        let bank_bits = p0_val & (RawMap::L1_BANK_BIT | RawMap::L2_BANK_BIT);
+        let count = run.min(l1_len - solid.len());
+        solid.extend(std::iter::repeat_n(is_solid, count));
+        metatile_banks.extend(std::iter::repeat_n(bank_bits, count));
+        terrain.extend(std::iter::repeat_n(solid_metatile(p0_val, p2), count));
     }
     solid.resize(l1_len, false);
+    metatile_banks.resize(l1_len, 0);
 
     Some((
         RawMap {
@@ -122,6 +179,7 @@ fn decode_with_terrain(bytes: &[u8]) -> Option<(RawMap, Vec<bool>)> {
             l1,
             l2,
             l3,
+            metatile_banks,
             solid,
         },
         terrain,
@@ -252,7 +310,9 @@ pub(crate) fn clamped_indoor_exit_rect(
     (width > 0 && height > 0).then_some((tx, ty, width, height))
 }
 
-/// Extracts all valid location maps (`loc_000`..) with BG1/BG2/BG3 layers, collision, spawns, and exits.
+/// Extracts all valid indoor location maps (`loc_000`..) with SNES Mode 1 BG1/BG2/BG3
+/// priority (`bg2` behind `bg1`, `bg3` above), `p0` bank-1 metatile selection, collision,
+/// spawns, and exits.
 pub fn extract_maps(
     rom: &RomImage,
     l12_assemblies: &[Option<TileAssembly>],
@@ -309,26 +369,32 @@ pub(crate) fn extract_maps_for_route(
             .get(usize::from(ts3))
             .and_then(|opt| opt.as_ref());
 
+        // SNES Mode 1 priority: BG1 renders over BG2 in both low- and high-priority
+        // lanes (`z_order` sorts ascending in the PPU), with optional BG3 above both.
         let mut layers = vec![
             MapLayer {
                 name: "bg1".to_string(),
-                z_order: 0,
-                tileset: None,
-                blend: BlendMode::Normal,
-                opacity: 1.0,
-                parallax_x: 1.0,
-                parallax_y: 1.0,
-                tiles: expand_layer(&raw.l1, raw.l1_w, raw.l1_h, x0, y0, meta_w, meta_h, l12_asm),
-            },
-            MapLayer {
-                name: "bg2".to_string(),
                 z_order: 5,
                 tileset: None,
                 blend: BlendMode::Normal,
                 opacity: 1.0,
                 parallax_x: 1.0,
                 parallax_y: 1.0,
-                tiles: expand_layer(&raw.l2, raw.l2_w, raw.l2_h, x0, y0, meta_w, meta_h, l12_asm),
+                tiles: expand_layer(x0, y0, meta_w, meta_h, l12_asm, |x, y| {
+                    raw.l1_metatile(x, y)
+                }),
+            },
+            MapLayer {
+                name: "bg2".to_string(),
+                z_order: 0,
+                tileset: None,
+                blend: BlendMode::Normal,
+                opacity: 1.0,
+                parallax_x: 1.0,
+                parallax_y: 1.0,
+                tiles: expand_layer(x0, y0, meta_w, meta_h, l12_asm, |x, y| {
+                    raw.l2_metatile(x, y)
+                }),
             },
         ];
 
@@ -341,7 +407,7 @@ pub(crate) fn extract_maps_for_route(
                 opacity: 1.0,
                 parallax_x: 1.0,
                 parallax_y: 1.0,
-                tiles: expand_layer(&raw.l3, raw.l3_w, raw.l3_h, x0, y0, meta_w, meta_h, l3_asm),
+                tiles: expand_layer(x0, y0, meta_w, meta_h, l3_asm, |x, y| raw.l3_metatile(x, y)),
             });
         }
 
@@ -397,28 +463,23 @@ pub(crate) fn extract_maps_for_route(
     Ok(maps)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn expand_layer(
-    layer_bytes: &[u8],
-    layer_w: usize,
-    layer_h: usize,
     x0: usize,
     y0: usize,
     meta_w: usize,
     meta_h: usize,
     assembly: Option<&TileAssembly>,
+    metatile_at: impl Fn(usize, usize) -> Option<usize>,
 ) -> Vec<TileCell> {
     let width_8 = meta_w * 2;
     let height_8 = meta_h * 2;
     let mut cells = vec![TileCell::default(); width_8 * height_8];
 
     for my in 0..meta_h {
-        let ly = (y0 + my) % layer_h;
         for mx in 0..meta_w {
-            let lx = (x0 + mx) % layer_w;
-            let meta_id = usize::from(layer_bytes[ly * layer_w + lx]);
-            let words = assembly
-                .and_then(|asm| asm.metatiles.get(meta_id))
+            let words = metatile_at(x0 + mx, y0 + my)
+                .zip(assembly)
+                .and_then(|(meta_id, asm)| asm.metatiles.get(meta_id))
                 .copied()
                 .unwrap_or([0; 4]);
 
@@ -808,3 +869,6 @@ mod tests {
         assert!(m1.exits[0].tile_y + m1.exits[0].height <= m1.height);
     }
 }
+
+#[cfg(test)]
+mod bank_tests;

@@ -152,6 +152,15 @@ older base packs before comparing them. The earlier bit expansion differs by
 one level at 5-bit values 3, 7, 24 and 28. Existing RGB8 mod colours pass
 through unchanged. Comparisons still require an exact match.
 
+Reimport older packs to update location tiles and layer order. The first
+property byte selects the upper half of the 512-entry metatile table.
+The US routine at `$C0:A5F5` expands it into `$7E:30C0` for the layer
+readers at `$C0:762D` and `$C0:79EA`.
+Bit 0 adds 256 to the first layer's index and bit 1 does the same for the
+second layer. The third layer keeps its own 8-bit index. For tiles of equal
+priority, the importer now puts `bg1` in front of `bg2`. Custom maps keep
+their authored grids and `z_order` values.
+
 ### World camera sampling
 
 On 2D maps, including overlays and conversions, the [world camera](ARCHITECTURE.md)
