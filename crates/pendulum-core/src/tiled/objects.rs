@@ -1,9 +1,9 @@
 use std::collections::BTreeSet;
 
-use pendulum_schema::{ActorSpawn, LandingZone, MapExit, MapSpawn, TileZone};
+use pendulum_schema::{ActorSpawn, LandingZone, MapExit, MapSpawn, SpawnAnchor, TileZone};
 
 use super::props::{get_bool_prop, get_non_empty_string_prop};
-use super::{TiledError, TiledLayer, TiledObject, parse_tiled_color};
+use super::{TiledError, TiledLayer, TiledObject, parse_spawn_anchor, parse_tiled_color};
 
 #[derive(Default)]
 pub(super) struct ParsedObjects {
@@ -204,15 +204,28 @@ pub(super) fn import_objectgroup(
                 let id = object_id(obj, &format!("objectgroup '{}'", layer.name))?;
                 register_unique_id(&mut out.seen_spawn_ids, &id, role, &layer.name)?;
                 let (tx, ty, _, _) = object_tile_rect(obj, &layer.name, grid, false)?;
-                let facing =
-                    get_non_empty_string_prop(&obj.properties, "facing", &format!("spawn '{id}'"))?
-                        .unwrap_or_else(|| "down".to_string());
-                out.spawns.push(MapSpawn {
+                let ctx = format!("spawn '{id}'");
+                let facing = get_non_empty_string_prop(&obj.properties, "facing", &ctx)?
+                    .unwrap_or_else(|| "down".to_string());
+                let anchor = match get_non_empty_string_prop(&obj.properties, "anchor", &ctx)? {
+                    Some(raw) => parse_spawn_anchor(&raw, &ctx)?,
+                    None => SpawnAnchor::Center,
+                };
+                let spawn = MapSpawn {
                     id,
                     tile_x: tx,
                     tile_y: ty,
                     facing,
-                });
+                    anchor,
+                };
+                if !spawn.fits(grid.map_w, grid.map_h) {
+                    return Err(TiledError::InvalidProperty {
+                        context: ctx,
+                        property: "anchor".to_owned(),
+                        reason: "spawn extends outside map bounds".to_owned(),
+                    });
+                }
+                out.spawns.push(spawn);
             }
         }
         "exits" => {

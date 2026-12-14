@@ -59,6 +59,24 @@ const fn default_parallax() -> f32 {
     1.0
 }
 
+/// Placement point within a tile cell for a [`MapSpawn`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SpawnAnchor {
+    /// Center of the tile cell: `(tile * tile_size + tile_size / 2)` pixels.
+    #[default]
+    Center,
+    /// Top-left grid vertex of the tile cell: `(tile * tile_size)` pixels.
+    Origin,
+}
+
+impl SpawnAnchor {
+    #[must_use]
+    pub const fn is_center(&self) -> bool {
+        matches!(self, Self::Center)
+    }
+}
+
 /// Named entry point on a map.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct MapSpawn {
@@ -67,6 +85,19 @@ pub struct MapSpawn {
     pub tile_y: u16,
     #[serde(default = "default_facing")]
     pub facing: String,
+    #[serde(default, skip_serializing_if = "SpawnAnchor::is_center")]
+    pub anchor: SpawnAnchor,
+}
+
+impl MapSpawn {
+    /// A player centered on a vertex straddles the four adjoining tiles.
+    /// The top and left edges lack two of those tiles.
+    #[must_use]
+    pub const fn fits(&self, width: u16, height: u16) -> bool {
+        self.tile_x < width
+            && self.tile_y < height
+            && (self.anchor.is_center() || (self.tile_x > 0 && self.tile_y > 0))
+    }
 }
 
 fn default_facing() -> String {

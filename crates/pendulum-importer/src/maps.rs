@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 
-use pendulum_schema::{BlendMode, MapDef, MapExit, MapKind, MapLayer, MapSpawn, TileCell};
+use pendulum_schema::{
+    BlendMode, MapDef, MapExit, MapKind, MapLayer, MapSpawn, SpawnAnchor, TileCell,
+};
 
 use crate::export::ImportError;
 use crate::rom::RomImage;
@@ -515,6 +517,7 @@ fn find_default_spawn(
         tile_x,
         tile_y,
         facing: "down".to_string(),
+        anchor: SpawnAnchor::Center,
     }
 }
 
@@ -584,6 +587,7 @@ fn attach_location_exits(
                 tile_x: spawn_x,
                 tile_y: spawn_y,
                 facing: facing.to_string(),
+                anchor: SpawnAnchor::Center,
             });
 
             maps[src_idx].exits.push(MapExit {

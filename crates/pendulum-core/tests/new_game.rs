@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use pendulum_core::{ContentStack, GameDatabase, InputFrame, ScriptProgram, WorldSim};
-use pendulum_schema::{MapExit, MapSpawn};
+use pendulum_schema::{MapExit, MapSpawn, SpawnAnchor};
 
 fn sandbox() -> GameDatabase {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packs/sandbox");
@@ -146,6 +146,7 @@ fn same_map_row_warp_consumes_the_crossing_input() {
             tile_x: 2,
             tile_y: y,
             facing: "down".into(),
+            anchor: SpawnAnchor::Center,
         })
         .to_vec();
     db.entry_spawn = Some("start".into());

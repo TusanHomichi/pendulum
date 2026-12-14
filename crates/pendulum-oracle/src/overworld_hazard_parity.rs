@@ -3,7 +3,7 @@ use pendulum_core::sim::WindPhase;
 use pendulum_core::sim::types::SUBPIXELS_PER_PIXEL;
 use pendulum_core::{Direction, GameDatabase, InputFrame, WorldSim};
 use pendulum_schema::{
-    FlagDef, MapDef, MapKind, MapSpawn, Mode7Config, TileZone, WindHazardConfig,
+    FlagDef, MapDef, MapKind, MapSpawn, Mode7Config, SpawnAnchor, TileZone, WindHazardConfig,
 };
 
 use crate::campaign_systems_parity::{CODE_ORG, NMI_ORG, build_wai_boot, load_sandbox_db};
@@ -316,12 +316,14 @@ fn eval_core_overworld_hazard(
                 tile_x: 3,
                 tile_y: 1,
                 facing: "down".to_string(),
+                anchor: SpawnAnchor::Center,
             },
             MapSpawn {
                 id: "shelter".to_string(),
                 tile_x: 1,
                 tile_y: 1,
                 facing: "down".to_string(),
+                anchor: SpawnAnchor::Center,
             },
         ];
         db.maps.insert(
@@ -433,6 +435,7 @@ fn eval_core_overworld_hazard(
                     tile_x: case.start_tile.0,
                     tile_y: case.start_tile.1,
                     facing: facing_name(case.facing).to_string(),
+                    anchor: SpawnAnchor::Center,
                 }],
                 exits: Vec::new(),
                 actors: Vec::new(),

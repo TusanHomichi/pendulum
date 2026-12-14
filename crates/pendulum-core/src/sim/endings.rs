@@ -5,9 +5,7 @@ use pendulum_schema::{EndingDef, ItemKind};
 use crate::battle::compute_party_vitals;
 
 use super::rpg::validate_save_for_db;
-use super::types::{
-    Direction, EquipmentLoadout, InputFrame, SaveData, SimError, tile_center_subpx,
-};
+use super::types::{EquipmentLoadout, InputFrame, SaveData, SimError, resolve_map_spawn};
 use super::{WorldSim, initial_party};
 
 #[derive(Debug, Clone)]
@@ -198,21 +196,8 @@ impl WorldSim {
             .maps
             .get(&entry_map_id)
             .ok_or_else(|| SimError::UnknownMap(entry_map_id.clone()))?;
-        let tile_px = i32::from(entry_map.tile_size);
-        let spawn = self
-            .db
-            .entry_spawn
-            .as_deref()
-            .and_then(|sid| entry_map.spawns.iter().find(|s| s.id == sid))
-            .or_else(|| entry_map.spawns.first());
-        let (tile_x, tile_y, facing) = match spawn {
-            Some(sp) => (
-                i32::from(sp.tile_x),
-                i32::from(sp.tile_y),
-                Direction::from_name(&sp.facing),
-            ),
-            None => (1, 1, Direction::Down),
-        };
+        let (player_x_subpx, player_y_subpx, facing) =
+            resolve_map_spawn(entry_map, self.db.entry_spawn.as_deref());
 
         let OpeningStory { flags, vars } =
             self.opening_story.clone().unwrap_or_else(|| OpeningStory {
@@ -289,8 +274,8 @@ impl WorldSim {
             pack_ids: self.db.pack_ids.clone(),
             tick: 0,
             map_id: entry_map_id,
-            player_x_subpx: tile_center_subpx(tile_x, tile_px),
-            player_y_subpx: tile_center_subpx(tile_y, tile_px),
+            player_x_subpx,
+            player_y_subpx,
             facing,
             flags,
             vars,
@@ -323,7 +308,8 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     use crate::save_store::{SaveStore, SaveStoreError};
-    use crate::sim::PartyVitals;
+    use crate::sim::types::tile_center_subpx;
+    use crate::sim::{Direction, PartyVitals};
     use crate::vfs::{ContentStack, GameDatabase};
 
     use super::*;
@@ -866,5 +852,33 @@ mod tests {
         // Calling dismiss_ending again with no active ending must remain idempotent.
         music_sim.dismiss_ending();
         assert_eq!(music_sim.active_music(), Some("square_theme"));
+    }
+
+    #[test]
+    fn new_game_plus_save_honors_entry_spawn_origin_anchor() {
+        let mut db = sandbox_db();
+        let entry_map = db.entry_map.clone();
+        let tile_size = {
+            let map = db.maps.get_mut(&entry_map).expect("entry map");
+            let sp = map.spawns.first_mut().expect("entry spawn");
+            sp.tile_x = 6;
+            sp.tile_y = 5;
+            sp.anchor = pendulum_schema::SpawnAnchor::Origin;
+            map.tile_size
+        };
+        let sim = WorldSim::new(db).expect("boot ng+ origin sim");
+        let mut cleared = sim.to_save_data();
+        cleared.clear_count = 1;
+        let ng_plus = sim
+            .create_new_game_plus_save(&cleared)
+            .expect("create ng+ save");
+        assert_eq!(
+            ng_plus.player_x_subpx,
+            6 * i32::from(tile_size) * crate::sim::SUBPIXELS_PER_PIXEL
+        );
+        assert_eq!(
+            ng_plus.player_y_subpx,
+            5 * i32::from(tile_size) * crate::sim::SUBPIXELS_PER_PIXEL
+        );
     }
 }

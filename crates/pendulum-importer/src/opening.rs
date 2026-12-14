@@ -2,7 +2,7 @@
 //! below are into decompressed event packets, including the object-count byte.
 use std::collections::{BTreeMap, BTreeSet};
 
-use pendulum_schema::{DialogueEntry, MapDef, MapSpawn, PendulumExt};
+use pendulum_schema::{DialogueEntry, MapDef, MapSpawn, PendulumExt, SpawnAnchor};
 
 use crate::events::{ExtractedEvents, scan_string_table_in_slice};
 use crate::events_mem::{decode_memory_mutation_op, op_len, rom_set_flag_name, rom_test_flag_name};
@@ -219,6 +219,7 @@ fn first_control_spawn(
         tile_x: cell(*mx, ox, width)?,
         tile_y: cell(*my, oy, height)?,
         facing: decode_dir_byte(*facing).into(),
+        anchor: SpawnAnchor::Center,
     })
 }
 

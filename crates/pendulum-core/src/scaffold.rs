@@ -6,7 +6,7 @@ use kit_pack::manifest::{MANIFEST_FILE, PackId, PackIdError, PackKind};
 use pendulum_schema::{
     ActorSpawn, BlendMode, CharacterDef, CharacterStats, DialogueEntry, EndingDef, FlagDef,
     ItemDef, ItemKind, MapDef, MapKind, MapLayer, MapSpawn, ModFile, PaletteCycle, PaletteDef,
-    PendulumExt, Rgba8, TechDef, TechKind,
+    PendulumExt, Rgba8, SpawnAnchor, TechDef, TechKind,
 };
 use serde::Serialize;
 use thiserror::Error;
@@ -562,6 +562,7 @@ fn scaffold_total_conversion(
             tile_x: 3,
             tile_y: 7,
             facing: "right".to_string(),
+            anchor: SpawnAnchor::Center,
         }],
         exits: Vec::new(),
         actors: vec![

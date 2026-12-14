@@ -272,6 +272,12 @@ cargo run -p pendulum-client -- tmj import target/tmj --out packs/my_story/maps
 
 - Visual tilelayers preserve `z_order`, `blend`, `tileset`, `opacity`, `parallax_x`/`parallax_y`, per-cell sub-palettes (`palettes`), H/V tile flips, and `*:priority` high-priority overlays.
 - Collision uses the hidden `collision` layer; spawns, exits, actors, Mode 7 `landing_zones`, and wind `wind_shelters`/`wind_slips` map to Tiled `objectgroup` layers in pixel coordinates aligned to `tile_size`.
+- A spawn defaults to the center of its tile. Use `"anchor": "origin"` to
+  stand on the top-left corner of the tile. The player's collision box then
+  spans four tiles, so both tile coordinates must be positive. Imported
+  exits from locations to the overworld use this placement. Scripted
+  warps keep their centered placement. Tiled uses the same optional
+  `anchor` string property on spawn objects.
 
 ---
 

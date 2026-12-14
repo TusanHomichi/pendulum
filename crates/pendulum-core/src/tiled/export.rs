@@ -4,7 +4,8 @@ use super::{
     TILED_FLIP_H, TILED_FLIP_V, TiledError, TiledLayer, TiledLayerData, TiledMap, TiledObject,
     TiledTileAnimationFrame, TiledTileMeta, TiledTileset, blend_name, default_compressionlevel,
     default_map_type, default_orientation, default_renderorder, default_tiledversion,
-    default_version, map_kind_name, prop_bool, prop_color, prop_int, prop_str, validate_map_id,
+    default_version, map_kind_name, prop_bool, prop_color, prop_int, prop_str, spawn_anchor_name,
+    validate_map_id,
 };
 
 fn encode_cell_gid(cell: TileCell, firstgid: u32) -> u32 {
@@ -443,6 +444,10 @@ pub fn map_def_to_tiled(map: &MapDef) -> Result<TiledMap, TiledError> {
         .map(|sp| {
             let id = next_object_id;
             next_object_id += 1;
+            let mut properties = vec![prop_str("facing", &sp.facing)];
+            if !sp.anchor.is_center() {
+                properties.push(prop_str("anchor", spawn_anchor_name(sp.anchor)));
+            }
             TiledObject {
                 id,
                 name: sp.id.clone(),
@@ -460,7 +465,7 @@ pub fn map_def_to_tiled(map: &MapDef) -> Result<TiledMap, TiledError> {
                 text: None,
                 template: None,
                 visible: true,
-                properties: vec![prop_str("facing", &sp.facing)],
+                properties,
             }
         })
         .collect();

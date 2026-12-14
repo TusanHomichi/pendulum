@@ -445,7 +445,9 @@ mod tests {
 
     use kit_pack::manifest::{MANIFEST_FILE, PackKind};
     use notify::event::{AccessKind, AccessMode, CreateKind, DataChange, MetadataKind};
-    use pendulum_schema::{DialogueEntry, MapDef, MapKind, MapSpawn, ModFile, PendulumExt};
+    use pendulum_schema::{
+        DialogueEntry, MapDef, MapKind, MapSpawn, ModFile, PendulumExt, SpawnAnchor,
+    };
 
     use super::*;
 
@@ -496,6 +498,7 @@ mod tests {
                 tile_x: 0,
                 tile_y: 0,
                 facing: "down".to_string(),
+                anchor: SpawnAnchor::Center,
             }],
             exits: Vec::new(),
             actors: Vec::new(),
@@ -669,6 +672,7 @@ mod tests {
                 tile_x: 0,
                 tile_y: 0,
                 facing: "down".to_string(),
+                anchor: SpawnAnchor::Center,
             }],
             exits: Vec::new(),
             actors: Vec::new(),
@@ -864,12 +868,14 @@ mod tests {
                     tile_x: 0,
                     tile_y: 0,
                     facing: "down".to_string(),
+                    anchor: SpawnAnchor::Center,
                 },
                 MapSpawn {
                     id: "alt".to_string(),
                     tile_x: 0,
                     tile_y: 1,
                     facing: "down".to_string(),
+                    anchor: SpawnAnchor::Center,
                 },
             ],
             "room",
@@ -893,12 +899,14 @@ mod tests {
                     tile_x: 0,
                     tile_y: 0,
                     facing: "down".to_string(),
+                    anchor: SpawnAnchor::Center,
                 },
                 MapSpawn {
                     id: "alt".to_string(),
                     tile_x: 0,
                     tile_y: 1,
                     facing: "down".to_string(),
+                    anchor: SpawnAnchor::Center,
                 },
             ],
             "room",
@@ -936,6 +944,7 @@ mod tests {
                 tile_x: 0,
                 tile_y: 0,
                 facing: "down".to_string(),
+                anchor: SpawnAnchor::Center,
             }],
             exits: Vec::new(),
             actors: Vec::new(),
@@ -952,6 +961,7 @@ mod tests {
                 tile_x: 0,
                 tile_y: 0,
                 facing: "down".to_string(),
+                anchor: SpawnAnchor::Center,
             }],
             "hall",
         );

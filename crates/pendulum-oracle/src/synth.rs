@@ -5,7 +5,7 @@ use pendulum_core::{ContentStack, GameDatabase, InputFrame, WorldSim};
 use pendulum_importer::HIROM_4MB_SIZE;
 use pendulum_schema::{
     ActorSpawn, CharacterDef, CharacterStats, Element, ElementAffinity, FlagDef, MapDef, MapKind,
-    MapSpawn,
+    MapSpawn, SpawnAnchor,
 };
 
 use crate::cpu::CpuError;
@@ -652,6 +652,7 @@ pub fn build_parity_world_sim() -> (WorldSim, OracleMemoryMap) {
                 tile_x: 2,
                 tile_y: 2,
                 facing: "down".to_string(),
+                anchor: SpawnAnchor::Center,
             }],
             exits: Vec::new(),
             actors: vec![ActorSpawn {

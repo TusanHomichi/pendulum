@@ -31,7 +31,8 @@ pub use types::{
     RpgActionError, SUBPIXELS_PER_PIXEL, SaveData, ScreenEffectState, SimError, WALK_SPEED_SUBPX,
 };
 use types::{
-    ActiveMove, CameraPanState, FadeTween, interpolate_subpx, subpx_to_px, tile_center_subpx,
+    ActiveMove, CameraPanState, FadeTween, interpolate_subpx, resolve_map_spawn, subpx_to_px,
+    tile_center_subpx,
 };
 pub use vars::{parse_rom_flag_name, parse_rom_var_name};
 
@@ -99,6 +100,20 @@ pub struct WorldSim {
 
 impl WorldSim {
     pub fn new(db: GameDatabase) -> Result<Self, SimError> {
+        // Validate once, before a scripted warp or a hazard can select a vertex
+        // that leaves the player permanently blocked against a map edge.
+        for map in db.maps.values() {
+            if let Some(spawn) = map
+                .spawns
+                .iter()
+                .find(|s| !s.anchor.is_center() && !s.fits(map.width, map.height))
+            {
+                return Err(SimError::InvalidSpawn {
+                    map: map.id.clone(),
+                    spawn: spawn.id.clone(),
+                });
+            }
+        }
         let mut flags = BTreeMap::new();
         for (id, def) in &db.flags {
             flags.insert(id.clone(), def.default_value);
@@ -525,18 +540,7 @@ impl WorldSim {
             .clone();
 
         let tile_px = i32::from(map.tile_size);
-        let spawn = spawn_id
-            .and_then(|sid| map.spawns.iter().find(|s| s.id == sid))
-            .or_else(|| map.spawns.first());
-
-        let (tile_x, tile_y, facing) = match spawn {
-            Some(sp) => (
-                i32::from(sp.tile_x),
-                i32::from(sp.tile_y),
-                Direction::from_name(&sp.facing),
-            ),
-            None => (1, 1, Direction::Down),
-        };
+        let (player_x_subpx, player_y_subpx, facing) = resolve_map_spawn(&map, spawn_id);
 
         self.pending_ops.clear();
         self.active_dialogue = None;
@@ -560,8 +564,8 @@ impl WorldSim {
         if let Some(era_id) = era_override.or_else(|| map.era.clone()) {
             self.current_era = Some(era_id);
         }
-        self.player_x_subpx = tile_center_subpx(tile_x, tile_px);
-        self.player_y_subpx = tile_center_subpx(tile_y, tile_px);
+        self.player_x_subpx = player_x_subpx;
+        self.player_y_subpx = player_y_subpx;
         self.prev_player_x_subpx = self.player_x_subpx;
         self.prev_player_y_subpx = self.player_y_subpx;
         self.facing = facing;
@@ -1258,7 +1262,7 @@ mod tests {
 
     #[test]
     fn solid_actor_touch_handler_triggers_on_contact_and_debounces() {
-        use pendulum_schema::{ActorSpawn, DialogueEntry, MapKind, MapSpawn};
+        use pendulum_schema::{ActorSpawn, DialogueEntry, MapKind, MapSpawn, SpawnAnchor};
 
         use crate::script::ScriptProgram;
 
@@ -1285,6 +1289,7 @@ mod tests {
                 tile_x: 2,
                 tile_y: 2,
                 facing: "right".to_string(),
+                anchor: SpawnAnchor::Center,
             }],
             exits: Vec::new(),
             actors: vec![ActorSpawn {
@@ -2158,7 +2163,7 @@ mod tests {
     fn script_economy_leader_swap_stop_music_and_shake_decay_behave_deterministically() {
         use pendulum_schema::{
             ActorSpawn, CharacterDef, CharacterStats, DialogueEntry, ItemDef, ItemKind, MapKind,
-            MapSpawn,
+            MapSpawn, SpawnAnchor,
         };
 
         use crate::script::ScriptProgram;
@@ -2237,6 +2242,7 @@ mod tests {
                 tile_x: 2,
                 tile_y: 2,
                 facing: "right".to_string(),
+                anchor: SpawnAnchor::Center,
             }],
             exits: Vec::new(),
             actors: vec![ActorSpawn {
@@ -2380,7 +2386,9 @@ mod tests {
 
     #[test]
     fn spawn_on_exit_suppresses_immediate_retrigger_until_clear_or_confirm() {
-        use pendulum_schema::{CharacterDef, CharacterStats, MapDef, MapExit, MapKind, MapSpawn};
+        use pendulum_schema::{
+            CharacterDef, CharacterStats, MapDef, MapExit, MapKind, MapSpawn, SpawnAnchor,
+        };
 
         let mut characters = BTreeMap::new();
         characters.insert(
@@ -2431,6 +2439,7 @@ mod tests {
                 tile_x: 2,
                 tile_y: 2,
                 facing: "down".to_string(),
+                anchor: SpawnAnchor::Center,
             }],
             exits: vec![MapExit {
                 id: "exit_to_b".to_string(),
@@ -2466,6 +2475,7 @@ mod tests {
                 tile_x: 4,
                 tile_y: 4,
                 facing: "down".to_string(),
+                anchor: SpawnAnchor::Center,
             }],
             exits: Vec::new(),
             actors: Vec::new(),
@@ -2541,5 +2551,250 @@ mod tests {
             sim.tick(InputFrame::default());
         }
         assert_eq!(sim.current_map().id, "map_a");
+    }
+
+    #[test]
+    fn spawn_anchor_origin_and_center_preserve_bounds_exits_and_saves() {
+        use pendulum_schema::{
+            CharacterDef, CharacterStats, MapDef, MapExit, MapKind, MapSpawn, SpawnAnchor,
+        };
+
+        let ow_w = 64u16;
+        let ow_h = 48u16;
+        let ow_map = MapDef {
+            id: "ow_test".to_string(),
+            name: "Synthetic Overworld".to_string(),
+            width: ow_w,
+            height: ow_h,
+            tile_size: 8,
+            kind: MapKind::Overworld,
+            era: None,
+            mode7: None,
+            wind_hazard: None,
+            hdma: None,
+            tileset: None,
+            palette: None,
+            music: None,
+            script: None,
+            tile_animations: Vec::new(),
+            layers: Vec::new(),
+            collision: vec![false; usize::from(ow_w) * usize::from(ow_h)],
+            spawns: vec![
+                MapSpawn {
+                    id: "origin_55_35".to_string(),
+                    tile_x: 55,
+                    tile_y: 35,
+                    facing: "down".to_string(),
+                    anchor: SpawnAnchor::Origin,
+                },
+                MapSpawn {
+                    id: "center_55_35".to_string(),
+                    tile_x: 55,
+                    tile_y: 35,
+                    facing: "down".to_string(),
+                    anchor: SpawnAnchor::Center,
+                },
+                MapSpawn {
+                    id: "origin_far_corner".to_string(),
+                    tile_x: ow_w - 1,
+                    tile_y: ow_h - 1,
+                    facing: "left".to_string(),
+                    anchor: SpawnAnchor::Origin,
+                },
+            ],
+            exits: vec![MapExit {
+                id: "to_interior".to_string(),
+                tile_x: 54,
+                tile_y: 35,
+                width: 2,
+                height: 2,
+                target_map: "room".to_string(),
+                target_spawn: "from_ow".to_string(),
+            }],
+            actors: Vec::new(),
+        };
+
+        let room_map = MapDef {
+            id: "room".to_string(),
+            name: "Interior Room".to_string(),
+            width: 16,
+            height: 16,
+            tile_size: 8,
+            kind: MapKind::Interior,
+            era: None,
+            mode7: None,
+            wind_hazard: None,
+            hdma: None,
+            tileset: None,
+            palette: None,
+            music: None,
+            script: None,
+            tile_animations: Vec::new(),
+            layers: Vec::new(),
+            collision: vec![false; 16 * 16],
+            spawns: vec![MapSpawn {
+                id: "from_ow".to_string(),
+                tile_x: 6,
+                tile_y: 4,
+                facing: "up".to_string(),
+                anchor: SpawnAnchor::Center,
+            }],
+            exits: Vec::new(),
+            actors: Vec::new(),
+        };
+
+        let ow16_map = MapDef {
+            id: "mod_ow16".to_string(),
+            name: "Mod Overworld 16px".to_string(),
+            width: 16,
+            height: 16,
+            tile_size: 16,
+            kind: MapKind::Overworld,
+            era: None,
+            mode7: None,
+            wind_hazard: None,
+            hdma: None,
+            tileset: None,
+            palette: None,
+            music: None,
+            script: None,
+            tile_animations: Vec::new(),
+            layers: Vec::new(),
+            collision: vec![false; 16 * 16],
+            spawns: vec![MapSpawn {
+                id: "default".to_string(),
+                tile_x: 5,
+                tile_y: 7,
+                facing: "down".to_string(),
+                anchor: SpawnAnchor::Center,
+            }],
+            exits: Vec::new(),
+            actors: Vec::new(),
+        };
+
+        let mut maps = BTreeMap::new();
+        maps.insert("ow_test".to_string(), ow_map);
+        maps.insert("room".to_string(), room_map);
+        maps.insert("mod_ow16".to_string(), ow16_map);
+
+        let mut characters = BTreeMap::new();
+        characters.insert(
+            "hero".to_string(),
+            CharacterDef {
+                name: "Hero".to_string(),
+                sprite: "sprites/hero".to_string(),
+                level: 1,
+                base_stats: CharacterStats {
+                    hp: 80,
+                    mp: 10,
+                    power: 10,
+                    speed: 10,
+                    magic: 8,
+                    defense: 8,
+                    magic_defense: 8,
+                },
+                hit: 0,
+                evade: 0,
+                starting_techs: Vec::new(),
+                learnable_techs: Vec::new(),
+                starting_equipment: Vec::new(),
+                growth: None,
+                exp_to_next: Vec::new(),
+            },
+        );
+
+        let db = GameDatabase {
+            pack_ids: vec!["spawn_anchor_test".to_string()],
+            entry_map: "ow_test".to_string(),
+            entry_spawn: Some("origin_55_35".to_string()),
+            characters,
+            enemies: BTreeMap::new(),
+            enemy_ai: BTreeMap::new(),
+            techs: BTreeMap::new(),
+            items: BTreeMap::new(),
+            shops: BTreeMap::new(),
+            eras: BTreeMap::new(),
+            minigames: BTreeMap::new(),
+            endings: BTreeMap::new(),
+            flags: BTreeMap::new(),
+            dialogue: BTreeMap::new(),
+            maps,
+            palettes: BTreeMap::new(),
+            scripts: BTreeMap::new(),
+            sprite_anims: BTreeMap::new(),
+        };
+
+        for (x, y) in [(0, 0), (1, 0), (0, 1), (ow_w, 1), (1, ow_h)] {
+            let mut bad = db.clone();
+            let spawn = &mut bad.maps.get_mut("ow_test").unwrap().spawns[0];
+            spawn.tile_x = x;
+            spawn.tile_y = y;
+            assert!(
+                matches!(
+                    WorldSim::new(bad),
+                    Err(super::SimError::InvalidSpawn { .. })
+                ),
+                "vertex ({x}, {y})"
+            );
+        }
+        let mut sim = WorldSim::new(db).expect("boot spawn anchor test");
+        // Origin anchor on 8px overworld lands at exact grid vertex (55*8, 35*8) = (440, 280).
+        assert_eq!(sim.player_pos_px(), (440.0, 280.0));
+        assert!(!sim.is_map_blocked(sim.player_x_subpx, sim.player_y_subpx));
+
+        // Overlapping exit [54..56, 35..37] is suppressed on spawn and while stepping within it.
+        for _ in 0..4 {
+            sim.tick(InputFrame::default());
+        }
+        assert_eq!(sim.current_map().id, "ow_test");
+        sim.tick(InputFrame {
+            move_x: -1,
+            ..InputFrame::default()
+        });
+        assert_eq!(sim.current_map().id, "ow_test");
+
+        // Save/restore round-trip preserves exact Origin subpixel coordinates and exit suppression.
+        let origin_save = sim.to_save_data();
+        sim.enter_map("room", Some("from_ow")).expect("enter room");
+        assert_eq!(sim.player_pos_px(), (52.0, 36.0)); // interior Center: (6*8+4, 4*8+4)
+        sim.restore_save(&origin_save).expect("restore origin save");
+        assert_eq!(sim.current_map().id, "ow_test");
+        assert_eq!(sim.player_x_subpx, origin_save.player_x_subpx);
+        assert_eq!(sim.player_y_subpx, origin_save.player_y_subpx);
+        sim.tick(InputFrame::default());
+        assert_eq!(sim.current_map().id, "ow_test");
+
+        // Explicit confirm re-enters the suppressed exit immediately.
+        sim.tick(InputFrame {
+            confirm_pressed: true,
+            ..InputFrame::default()
+        });
+        assert_eq!(sim.current_map().id, "room");
+        assert_eq!(sim.player_pos_px(), (52.0, 36.0));
+
+        // Negative controls: Center anchor on 8px overworld lands at (444, 284);
+        // 16px custom/mod overworld defaults to Center (5*16+8, 7*16+8) = (88, 120).
+        sim.enter_map("ow_test", Some("center_55_35"))
+            .expect("enter center spawn");
+        assert_eq!(sim.player_pos_px(), (444.0, 284.0));
+        sim.enter_map("mod_ow16", Some("default"))
+            .expect("enter 16px overworld");
+        assert_eq!(sim.player_pos_px(), (88.0, 120.0));
+
+        // Legacy save with pre-fix center coordinates (444, 284) still restores cleanly.
+        let mut legacy_save = origin_save;
+        legacy_save.player_x_subpx = tile_center_subpx(55, 8);
+        legacy_save.player_y_subpx = tile_center_subpx(35, 8);
+        sim.restore_save(&legacy_save).expect("restore legacy save");
+        assert_eq!(sim.player_pos_px(), (444.0, 284.0));
+
+        // The last interior vertex is walkable.
+        sim.enter_map("ow_test", Some("origin_far_corner"))
+            .expect("enter far corner");
+        assert_eq!(
+            sim.player_pos_px(),
+            (f32::from(ow_w - 1) * 8.0, f32::from(ow_h - 1) * 8.0)
+        );
+        assert!(!sim.is_map_blocked(sim.player_x_subpx, sim.player_y_subpx));
     }
 }

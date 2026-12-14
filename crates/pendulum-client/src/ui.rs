@@ -643,7 +643,7 @@ mod tests {
         use pendulum_core::{FLIGHT_TRANSITION_TICKS, InputFrame};
         use pendulum_schema::{
             MapDef, MapKind, MapSpawn, MinigameDef, MinigameKind, Mode7Config, Mode7RaceConfig,
-            TimedReflexConfig,
+            SpawnAnchor, TimedReflexConfig,
         };
 
         use crate::input_map::assign_binding;
@@ -682,6 +682,7 @@ mod tests {
                 tile_x: 8,
                 tile_y: 28,
                 facing: "up".to_string(),
+                anchor: SpawnAnchor::Center,
             }],
             exits: Vec::new(),
             actors: Vec::new(),

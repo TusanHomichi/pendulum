@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use pendulum_schema::{
     BlendMode, EndingDef, EraDef, FlagDef, LandingZone, MapDef, MapExit, MapKind, MapLayer,
-    MapSpawn, MinigameDef, MinigameKind, Mode7Config, Mode7RaceConfig, PaletteDef,
+    MapSpawn, MinigameDef, MinigameKind, Mode7Config, Mode7RaceConfig, PaletteDef, SpawnAnchor,
     TimedReflexConfig,
 };
 
@@ -175,6 +175,7 @@ pub fn extract_overworld_and_eras(
                 tile_x: OVERWORLD_TILE_W / 2,
                 tile_y: OVERWORLD_TILE_H / 2,
                 facing: "down".to_string(),
+                anchor: SpawnAnchor::Center,
             }],
             exits,
             actors: Vec::new(),
@@ -266,6 +267,7 @@ fn extract_overworld_exits_for_era(
             tile_x: spawn_x,
             tile_y: spawn_y,
             facing: facing.to_string(),
+            anchor: SpawnAnchor::Center,
         });
         exits.push(MapExit {
             id: format!("ow_{idx:02}_exit_{r:02}"),
@@ -343,6 +345,7 @@ fn attach_indoor_to_overworld_exits(
                 tile_x: spawn_x,
                 tile_y: spawn_y,
                 facing: facing.to_string(),
+                anchor: SpawnAnchor::Origin,
             });
             indoor_maps[src_idx].exits.push(MapExit {
                 id: format!("exit_{e_idx:02}"),
@@ -363,7 +366,7 @@ fn finalize_overworld_spawns_and_zones(idx: usize, map: &mut MapDef, landable: &
     let w = usize::from(map.width);
     let h = usize::from(map.height);
 
-    // Ensure every exit trigger rectangle and non-default spawn point stays enterable on foot.
+    // Ensure every exit trigger rectangle stays enterable on foot.
     for exit in &map.exits {
         for dy in 0..usize::from(exit.height) {
             for dx in 0..usize::from(exit.width) {
@@ -375,28 +378,39 @@ fn finalize_overworld_spawns_and_zones(idx: usize, map: &mut MapDef, landable: &
             }
         }
     }
-    for spawn in map.spawns.iter().skip(1) {
-        let x = usize::from(spawn.tile_x);
-        let y = usize::from(spawn.tile_y);
-        if x < w && y < h {
-            map.collision[y * w + x] = false;
-        }
-    }
-
-    let (def_x, def_y) = map
+    let (def_x, def_y, def_anchor) = map
         .spawns
         .get(1)
-        .map(|s| (s.tile_x, s.tile_y))
-        .or_else(|| map.exits.first().map(|e| (e.tile_x, e.tile_y)))
-        .unwrap_or((OVERWORLD_TILE_W / 2, OVERWORLD_TILE_H / 2));
-
-    if usize::from(def_x) < w && usize::from(def_y) < h {
-        map.collision[usize::from(def_y) * w + usize::from(def_x)] = false;
-    }
+        .map(|s| (s.tile_x, s.tile_y, s.anchor))
+        .or_else(|| {
+            map.exits
+                .first()
+                .map(|e| (e.tile_x, e.tile_y, SpawnAnchor::Center))
+        })
+        .unwrap_or((
+            OVERWORLD_TILE_W / 2,
+            OVERWORLD_TILE_H / 2,
+            SpawnAnchor::Center,
+        ));
 
     if let Some(default_spawn) = map.spawns.first_mut() {
         default_spawn.tile_x = def_x;
         default_spawn.tile_y = def_y;
+        default_spawn.anchor = def_anchor;
+    }
+    // A vertex spawn overlaps the four cells touching its upper-left corner.
+    for spawn in &map.spawns {
+        if !spawn.fits(map.width, map.height) {
+            continue;
+        }
+        let x = usize::from(spawn.tile_x);
+        let y = usize::from(spawn.tile_y);
+        let inset = usize::from(spawn.anchor == SpawnAnchor::Origin);
+        for cy in y - inset..=y {
+            for cx in x - inset..=x {
+                map.collision[cy * w + cx] = false;
+            }
+        }
     }
 
     let is_landable = |x: u16, y: u16| -> bool {
@@ -884,6 +898,7 @@ pub(crate) mod tests {
                 tile_x: 2,
                 tile_y: 2,
                 facing: "down".to_string(),
+                anchor: SpawnAnchor::Center,
             }],
             exits: Vec::new(),
             actors: Vec::new(),
@@ -910,13 +925,17 @@ pub(crate) mod tests {
         assert!(indoor_maps[0].spawns.iter().any(|s| s.id == "from_ow_00_00"
             && s.tile_x == 2
             && s.tile_y == 2
-            && s.facing == "down"));
+            && s.facing == "down"
+            && s.anchor == SpawnAnchor::Center));
         assert_eq!(indoor_maps[0].exits.len(), 1);
         assert_eq!(indoor_maps[0].exits[0].target_map, "ow_00");
         assert!(ow.maps[0].spawns.iter().any(|s| s.id == "from_loc_000_00"
             && s.tile_x == 14
             && s.tile_y == 8
-            && s.facing == "up"));
+            && s.facing == "up"
+            && s.anchor == SpawnAnchor::Origin));
+        assert_eq!(ow.maps[0].spawns[0].id, "default");
+        assert_eq!(ow.maps[0].spawns[0].anchor, SpawnAnchor::Origin);
         let m7 = ow.maps[0].mode7.as_ref().expect("mode7");
         assert!(m7.wrap_edges);
         assert_eq!(m7.vehicle_spawn, Some([14, 8]));
@@ -942,11 +961,20 @@ pub(crate) mod tests {
             (3, 2, true)
         );
 
-        // Verify 8x8 terrain collision: grass (0,0) walkable, ocean (2,0) solid, spawn/exit walkable.
+        // Verify 8x8 terrain collision: grass (0,0) walkable, ocean (2,0) solid,
+        // and Origin spawn (14,8) unblocks its 2x2 corner cells [13..=14] x [7..=8].
+        let ow_w = usize::from(OVERWORLD_TILE_W);
         assert!(!ow.maps[0].collision[0]);
         assert!(ow.maps[0].collision[2]);
-        assert!(!ow.maps[0].collision[8 * usize::from(OVERWORLD_TILE_W) + 14]);
-        assert!(!ow.maps[0].collision[6 * usize::from(OVERWORLD_TILE_W) + 10]);
+        for cy in 7..=8 {
+            for cx in 13..=14 {
+                assert!(
+                    !ow.maps[0].collision[cy * ow_w + cx],
+                    "Origin spawn corner cell ({cx}, {cy}) must be unblocked"
+                );
+            }
+        }
+        assert!(!ow.maps[0].collision[6 * ow_w + 10]);
 
         let ow_pal = ow.maps[0]
             .palette
@@ -1053,5 +1081,201 @@ pub(crate) mod tests {
         assert!(!ow6.collision[3]); // TR nibble = 0 (walkable)
         assert!(!ow6.collision[w + 2]); // BL nibble = 0 (walkable)
         assert!(ow6.collision[w + 3]); // BR nibble = 2 (solid)
+    }
+
+    #[test]
+    fn exported_overworld_origin_spawn_transitions_cleanly_in_world_sim() {
+        use pendulum_core::{GameDatabase, InputFrame, WorldSim};
+        use pendulum_schema::{CharacterDef, CharacterStats};
+
+        let mut bytes = vec![0u8; HIROM_4MB_SIZE];
+        write_synthetic_bank06_overworld(&mut bytes);
+
+        // Overwrite ow_00 exit record to place entrance [54..56, 35..37] -> loc_000 at (2, 2).
+        // coord_word: ox = 27 -> tile_x = 54, oy = 35 -> tile_y = 35.
+        let coord_word: u16 = (35 << 7) | 27;
+        let dst_word: u16 = 1u16 << 9; // loc_000, facing down
+        let mut ow_exits = Vec::with_capacity(8);
+        ow_exits.push(1);
+        ow_exits.extend_from_slice(&coord_word.to_le_bytes());
+        ow_exits.push(0);
+        ow_exits.extend_from_slice(&dst_word.to_le_bytes());
+        ow_exits.extend_from_slice(&[1, 1]);
+        let exits_lz = wrap_lzss_literals(&ow_exits);
+        bytes[0x3E_6000..0x3E_6000 + exits_lz.len()].copy_from_slice(&exits_lz);
+
+        // loc_000 bounds (0..3 x 0..3) and indoor -> ow_00 exit at metatile (2, 1) -> tile (4, 2)
+        // targeting ow_00 grid vertex (55, 35) where surrounding ocean cell (54, 34) starts solid!
+        bytes[LOCATION_TABLE_OFFSET + 10..LOCATION_TABLE_OFFSET + 14]
+            .copy_from_slice(&[0, 0, 3, 3]);
+        bytes[LOCATION_EXITS_OFFSET..LOCATION_EXITS_OFFSET + 2]
+            .copy_from_slice(&EXITS_TABLE_END_SENTINEL.to_le_bytes());
+        for loc in 1..=crate::maps::LOCATION_COUNT {
+            bytes[LOCATION_EXITS_OFFSET + loc * 2..LOCATION_EXITS_OFFSET + loc * 2 + 2]
+                .copy_from_slice(&(EXITS_TABLE_END_SENTINEL + 7).to_le_bytes());
+        }
+        let rec_off = LOCATION_EXITS_OFFSET + usize::from(EXITS_TABLE_END_SENTINEL);
+        bytes[rec_off] = 2;
+        bytes[rec_off + 1] = 1;
+        bytes[rec_off + 2] = 0x00;
+        bytes[rec_off + 3..rec_off + 5].copy_from_slice(&(OVERWORLD_LOC_BASE as u16).to_le_bytes());
+        bytes[rec_off + 5] = 55;
+        bytes[rec_off + 6] = 35;
+
+        let rom = RomImage::from_bytes(bytes).expect("synthetic rom");
+        let mut indoor_maps = vec![MapDef {
+            id: "loc_000".to_string(),
+            name: "loc_000".to_string(),
+            width: 8,
+            height: 8,
+            tile_size: 8,
+            kind: MapKind::Interior,
+            era: None,
+            mode7: None,
+            wind_hazard: None,
+            hdma: None,
+            tileset: None,
+            palette: None,
+            music: None,
+            script: None,
+            tile_animations: Vec::new(),
+            layers: Vec::new(),
+            collision: vec![false; 64],
+            spawns: vec![MapSpawn {
+                id: "default".to_string(),
+                tile_x: 2,
+                tile_y: 2,
+                facing: "right".to_string(),
+                anchor: SpawnAnchor::Center,
+            }],
+            exits: Vec::new(),
+            actors: Vec::new(),
+        }];
+
+        let mut ow = extract_overworld_and_eras(&rom, &mut indoor_maps).expect("extract overworld");
+        let ow_map = ow.maps.remove(0);
+        // Disable mode7 vehicle so confirm_pressed exercises explicit suppressed-exit re-entry.
+        let mut ow_map_walk = ow_map.clone();
+        ow_map_walk.mode7 = None;
+
+        let exported_spawn = ow_map
+            .spawns
+            .iter()
+            .find(|s| s.id == "from_loc_000_00")
+            .expect("exported overworld spawn");
+        assert_eq!(
+            (
+                exported_spawn.tile_x,
+                exported_spawn.tile_y,
+                exported_spawn.anchor
+            ),
+            (55, 35, SpawnAnchor::Origin)
+        );
+        let ow_w = usize::from(ow_map.width);
+        assert!(
+            !ow_map.collision[34 * ow_w + 54],
+            "solid corner cell (54, 34) must be unblocked for Origin spawn (55, 35)"
+        );
+
+        // Verify JSON serialization emits explicit "anchor": "origin" on ow_00 and omits it on loc_000.
+        let ow_json = serde_json::to_value(exported_spawn).unwrap();
+        assert_eq!(ow_json["anchor"], "origin");
+        let indoor_json = serde_json::to_value(&indoor_maps[0].spawns).unwrap();
+        assert!(
+            indoor_json
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|spawn| spawn.get("anchor").is_none())
+        );
+
+        let mut maps = BTreeMap::new();
+        maps.insert("loc_000".to_string(), indoor_maps.remove(0));
+        maps.insert("ow_00".to_string(), ow_map_walk);
+        let mut characters = BTreeMap::new();
+        characters.insert(
+            "pc_0".to_string(),
+            CharacterDef {
+                name: "Hero".to_string(),
+                sprite: "sprites/pc_0".to_string(),
+                level: 1,
+                base_stats: CharacterStats {
+                    hp: 80,
+                    mp: 10,
+                    power: 10,
+                    speed: 10,
+                    magic: 8,
+                    defense: 8,
+                    magic_defense: 8,
+                },
+                hit: 0,
+                evade: 0,
+                starting_techs: Vec::new(),
+                learnable_techs: Vec::new(),
+                starting_equipment: Vec::new(),
+                growth: None,
+                exp_to_next: Vec::new(),
+            },
+        );
+        let db = GameDatabase {
+            pack_ids: vec!["synthetic_ow_transition".to_string()],
+            entry_map: "loc_000".to_string(),
+            entry_spawn: Some("default".to_string()),
+            characters,
+            enemies: BTreeMap::new(),
+            enemy_ai: BTreeMap::new(),
+            techs: BTreeMap::new(),
+            items: BTreeMap::new(),
+            shops: BTreeMap::new(),
+            eras: ow.eras,
+            minigames: BTreeMap::new(),
+            endings: BTreeMap::new(),
+            flags: BTreeMap::new(),
+            dialogue: BTreeMap::new(),
+            maps,
+            palettes: BTreeMap::new(),
+            scripts: BTreeMap::new(),
+            sprite_anims: BTreeMap::new(),
+        };
+
+        let mut sim = WorldSim::new(db).expect("boot synthetic transition sim");
+        assert_eq!(sim.current_map().id, "loc_000");
+        assert_eq!(sim.player_pos_px(), (20.0, 20.0)); // Center of (2, 2) at 8px
+
+        // Walk right from (2, 2) onto exit_00 at (4, 2) -> transitions to ow_00 at (55, 35, Origin).
+        for _ in 0..16 {
+            if sim.current_map().id == "ow_00" {
+                break;
+            }
+            sim.tick(InputFrame {
+                move_x: 1,
+                ..InputFrame::default()
+            });
+        }
+        assert_eq!(sim.current_map().id, "ow_00");
+        assert_eq!(sim.player_pos_px(), (440.0, 280.0));
+
+        // Idle ticks stay on ow_00 (overlapping exit [54..56, 35..37] is suppressed).
+        for _ in 0..4 {
+            sim.tick(InputFrame::default());
+        }
+        assert_eq!(sim.current_map().id, "ow_00");
+
+        // Stepping left into (54, 35) succeeds (corner (54, 34) was unblocked) without bouncing back.
+        let before_x = sim.player_pos_px().0;
+        sim.tick(InputFrame {
+            move_x: -1,
+            ..InputFrame::default()
+        });
+        assert_eq!(sim.current_map().id, "ow_00");
+        assert!(sim.player_pos_px().0 < before_x);
+
+        // Explicit confirm re-enters loc_000 at its Center-anchored from_ow_00_00 spawn (2, 2).
+        sim.tick(InputFrame {
+            confirm_pressed: true,
+            ..InputFrame::default()
+        });
+        assert_eq!(sim.current_map().id, "loc_000");
+        assert_eq!(sim.player_pos_px(), (20.0, 20.0));
     }
 }

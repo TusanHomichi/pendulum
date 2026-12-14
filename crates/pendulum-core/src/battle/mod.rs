@@ -897,7 +897,7 @@ fn step_alive(list: &[BattleCombatant], current: usize, delta: i8) -> Option<usi
 mod tests {
     use pendulum_schema::{
         AoeGeometry, CharacterDef, CharacterStats, Element, EnemyDef, ItemDef, ItemKind, MapKind,
-        MapSpawn, MultipartRole, TechDef, TechKind,
+        MapSpawn, MultipartRole, SpawnAnchor, TechDef, TechKind,
     };
 
     use super::*;
@@ -1092,6 +1092,7 @@ mod tests {
                 tile_x: 10,
                 tile_y: 8,
                 facing: "right".to_string(),
+                anchor: SpawnAnchor::Center,
             }],
             exits: Vec::new(),
             actors: Vec::new(),
