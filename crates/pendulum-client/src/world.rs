@@ -123,6 +123,42 @@ const FOLLOWER_POOL_COUNT: usize = 2;
 const FOLLOWER_TINTS: [Color; FOLLOWER_POOL_COUNT] =
     [Color::srgb(0.32, 0.84, 0.58), Color::srgb(0.42, 0.68, 0.96)];
 
+/// The first visible 2D row samples VOFS + 1. Shift the world camera once
+/// so all tile layers and world sprites stay together.
+pub(crate) const PPU_BG_SCANLINE_OFFSET_PX: f32 = 1.0;
+
+/// Mode 7 projects directly into screen space.
+pub(crate) const fn ppu_scanline_offset_px(in_mode7: bool) -> f32 {
+    if in_mode7 {
+        0.0
+    } else {
+        PPU_BG_SCANLINE_OFFSET_PX
+    }
+}
+
+/// Resolves Bevy Y-up `MainCamera` translation `(x, y)` from clamped top-down
+/// camera coordinates, screen shake, pacing mode, and Mode 7 state.
+fn resolve_world_camera_xy(
+    cam_top_down: (f32, f32),
+    map_h_px: f32,
+    shake_px: (f32, f32),
+    pacing: FramePacing,
+    in_mode7: bool,
+) -> (f32, f32) {
+    let scanline_offset = ppu_scanline_offset_px(in_mode7);
+    let cam_y_unshifted = map_h_px - cam_top_down.1;
+    match pacing {
+        FramePacing::Snapped60Hz => (
+            (cam_top_down.0 + shake_px.0).round(),
+            (cam_y_unshifted - shake_px.1).round() - scanline_offset,
+        ),
+        FramePacing::Interpolated => (
+            cam_top_down.0 + shake_px.0,
+            cam_y_unshifted - shake_px.1 - scanline_offset,
+        ),
+    }
+}
+
 pub fn plugin(app: &mut App) {
     app.insert_resource(Time::<Fixed>::from_hz(60.0))
         .add_systems(
@@ -775,19 +811,15 @@ fn sync_entities_and_camera(
         metrics.logical_width,
         metrics.logical_height,
     );
-    let cam_y = map_h_px - cam_y_top_down;
-    let shake_x = screen.shake_offset_x_px;
-    let shake_y = screen.shake_offset_y_px;
-    match pacing {
-        FramePacing::Snapped60Hz => {
-            cam_tf.translation.x = (cam_x + shake_x).round();
-            cam_tf.translation.y = (cam_y - shake_y).round();
-        }
-        FramePacing::Interpolated => {
-            cam_tf.translation.x = cam_x + shake_x;
-            cam_tf.translation.y = cam_y - shake_y;
-        }
-    }
+    let (resolved_x, resolved_y) = resolve_world_camera_xy(
+        (cam_x, cam_y_top_down),
+        map_h_px,
+        (screen.shake_offset_x_px, screen.shake_offset_y_px),
+        pacing,
+        in_mode7,
+    );
+    cam_tf.translation.x = resolved_x;
+    cam_tf.translation.y = resolved_y;
 }
 
 fn paced_coords(pacing: FramePacing, snapped: (f32, f32), interp: (f32, f32)) -> (f32, f32) {
@@ -802,5 +834,221 @@ const fn visibility_for(visible: bool) -> Visibility {
         Visibility::Inherited
     } else {
         Visibility::Hidden
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use pendulum_core::FLIGHT_TRANSITION_TICKS;
+    use pendulum_schema::{AspectMode, PlayerSettings, ScalingFilter};
+
+    use super::*;
+
+    #[test]
+    fn ppu_scanline_offset_applies_to_2d_world_and_skips_mode7() {
+        assert!((ppu_scanline_offset_px(false) - 1.0).abs() < f32::EPSILON);
+        assert!(ppu_scanline_offset_px(true).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn world_camera_resolution_shifts_2d_scanline_across_edges_pacing_and_skips_mode7() {
+        // 256x224 interior at VOFS (0, 0): clamp_camera stays unshifted at (128, 112),
+        // while MainCamera shifts down by 1.0 in Bevy Y-up so screen_y=0 samples map_y=1.
+        let clamped_224 = clamp_camera(0.0, 0.0, 256.0, 224.0, 256.0, 224.0);
+        assert_eq!(clamped_224, (128.0, 112.0));
+        let cam_224 = resolve_world_camera_xy(
+            clamped_224,
+            224.0,
+            (0.0, 0.0),
+            FramePacing::Snapped60Hz,
+            false,
+        );
+        assert_eq!(cam_224, (128.0, 111.0));
+
+        // 256x256 scrolling map at north edge (VOFS_y=0) and south edge (VOFS_y=32).
+        let north = clamp_camera(32.0, 32.0, 256.0, 256.0, 256.0, 224.0);
+        assert_eq!(north, (128.0, 112.0));
+        assert_eq!(
+            resolve_world_camera_xy(north, 256.0, (0.0, 0.0), FramePacing::Snapped60Hz, false),
+            (128.0, 143.0)
+        );
+        let south = clamp_camera(32.0, 240.0, 256.0, 256.0, 256.0, 224.0);
+        assert_eq!(south, (128.0, 144.0));
+        assert_eq!(
+            resolve_world_camera_xy(south, 256.0, (0.0, 0.0), FramePacing::Snapped60Hz, false),
+            (128.0, 111.0)
+        );
+
+        // Small room (256x192 < 224) keeps logical_h = 192 and shifts by exact +1 scanline.
+        let small = clamp_camera(64.0, 64.0, 256.0, 192.0, 256.0, 192.0);
+        assert_eq!(small, (128.0, 96.0));
+        assert_eq!(
+            resolve_world_camera_xy(small, 192.0, (0.0, 0.0), FramePacing::Snapped60Hz, false),
+            (128.0, 95.0)
+        );
+
+        // Interpolated pacing and shake preserve exact -1.0 Y shift and 0.0 X shift.
+        let interp = resolve_world_camera_xy(
+            (130.25, 112.75),
+            256.0,
+            (1.5, -2.25),
+            FramePacing::Interpolated,
+            false,
+        );
+        assert!((interp.0 - 131.75).abs() < 1e-6);
+        assert!((interp.1 - (256.0 - 112.75 + 2.25 - 1.0)).abs() < 1e-6);
+
+        // Snapped60Hz subtracts scanline_offset after rounding so cam_y + offset recovers
+        // the exact unshifted snapped camera Y even around half-integer boundaries.
+        let half = resolve_world_camera_xy(
+            (128.0, 0.5),
+            1.0,
+            (0.0, 0.0),
+            FramePacing::Snapped60Hz,
+            false,
+        );
+        assert_eq!(half, (128.0, 0.0));
+
+        // Mode 7 active: MainCamera stays unshifted (0.0 scanline offset).
+        let mode7 = resolve_world_camera_xy(
+            (256.0, 256.0),
+            512.0,
+            (0.0, 0.0),
+            FramePacing::Snapped60Hz,
+            true,
+        );
+        assert_eq!(mode7, (256.0, 256.0));
+    }
+
+    #[test]
+    fn sync_entities_and_camera_shifts_2d_world_and_clears_offset_in_mode7() {
+        let pack = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packs/sandbox");
+        let (stack, sim) = mount_sim(&[pack]).expect("mount sandbox");
+        let initial_save = sim.to_save_data();
+
+        let mut defaults = PlayerSettings::default();
+        defaults.graphics.aspect_mode = AspectMode::FourByThreeSquare;
+        defaults.graphics.scaling = ScalingFilter::Integer;
+        defaults.graphics.frame_pacing = FramePacing::Snapped60Hz;
+
+        let mut app = App::new();
+        app.insert_resource(Time::<Fixed>::from_hz(60.0))
+            .insert_resource(SettingsState::in_memory(defaults, "unused.json"))
+            .init_resource::<Assets<Image>>()
+            .init_resource::<DisplayOutputTarget>()
+            .init_resource::<ActiveViewportMetrics>()
+            .insert_resource(SimResource {
+                sim,
+                stack,
+                pack_generation: 0,
+                rendered_map_id: "clockwork_square".to_string(),
+                queued_confirm: false,
+                queued_cancel: false,
+            })
+            .add_systems(Update, sync_entities_and_camera);
+
+        let cam_entity = app
+            .world_mut()
+            .spawn((
+                MainCamera,
+                Camera2d,
+                Camera::default(),
+                Projection::Orthographic(OrthographicProjection {
+                    scaling_mode: ScalingMode::Fixed {
+                        width: 256.0,
+                        height: 224.0,
+                    },
+                    ..OrthographicProjection::default_2d()
+                }),
+                Transform::default(),
+            ))
+            .id();
+        let player_entity = app
+            .world_mut()
+            .spawn((PlayerSprite, Transform::default(), Visibility::Inherited))
+            .id();
+
+        // 2D interior/field mode (`clockwork_square`, 384x256): +1 scanline camera shift,
+        // world player sprite unshifted relative to BG, and simulation state untouched.
+        app.update();
+        {
+            let sim = &app.world().resource::<SimResource>().sim;
+            assert!(!sim.is_mode7_active());
+            assert_eq!(sim.to_save_data(), initial_save);
+            let map = sim.current_map();
+            let map_w_px = f32::from(map.width) * f32::from(map.tile_size);
+            let map_h_px = f32::from(map.height) * f32::from(map.tile_size);
+            let (px, py) = sim.player_pos_px();
+            let (expected_x, expected_y_td) =
+                clamp_camera(px, py, map_w_px, map_h_px, 256.0, 224.0);
+            let cam_tf = app.world().get::<Transform>(cam_entity).expect("cam tf");
+            let player_tf = app
+                .world()
+                .get::<Transform>(player_entity)
+                .expect("player tf");
+            assert_eq!(cam_tf.translation.x, expected_x.round());
+            assert_eq!(
+                cam_tf.translation.y,
+                (map_h_px - expected_y_td).round() - PPU_BG_SCANLINE_OFFSET_PX
+            );
+            assert_eq!(player_tf.translation.x, px.round());
+            assert_eq!(player_tf.translation.y, map_h_px - py.round());
+        }
+
+        // Transition to sandbox overworld on foot (2D PPU) -> still shifted by +1 scanline.
+        {
+            let mut sim_res = app.world_mut().resource_mut::<SimResource>();
+            sim_res
+                .sim
+                .enter_map("clockwork_overworld", Some("from_square"))
+                .expect("enter overworld");
+            assert!(!sim_res.sim.is_mode7_active());
+        }
+        app.update();
+        {
+            let sim = &app.world().resource::<SimResource>().sim;
+            let map = sim.current_map();
+            let map_w_px = f32::from(map.width) * f32::from(map.tile_size);
+            let map_h_px = f32::from(map.height) * f32::from(map.tile_size);
+            let (px, py) = sim.player_pos_px();
+            let (_, expected_y_td) = clamp_camera(px, py, map_w_px, map_h_px, 256.0, 224.0);
+            let cam_tf = app.world().get::<Transform>(cam_entity).expect("cam tf");
+            assert_eq!(
+                cam_tf.translation.y,
+                (map_h_px - expected_y_td).round() - PPU_BG_SCANLINE_OFFSET_PX
+            );
+        }
+
+        // Board the overworld craft into Mode 7 -> scanline offset clears to 0.0.
+        {
+            let mut sim_res = app.world_mut().resource_mut::<SimResource>();
+            for _ in 0..22 {
+                sim_res.sim.tick(InputFrame {
+                    move_x: 1,
+                    ..InputFrame::default()
+                });
+            }
+            sim_res.sim.tick(InputFrame {
+                confirm_pressed: true,
+                ..InputFrame::default()
+            });
+            for _ in 0..usize::from(FLIGHT_TRANSITION_TICKS) {
+                sim_res.sim.tick(InputFrame::default());
+            }
+            assert!(sim_res.sim.is_mode7_active());
+        }
+        app.update();
+        {
+            let sim = &app.world().resource::<SimResource>().sim;
+            let map = sim.current_map();
+            let map_w_px = f32::from(map.width) * f32::from(map.tile_size);
+            let map_h_px = f32::from(map.height) * f32::from(map.tile_size);
+            let (px, py) = sim.player_pos_px();
+            let (_, expected_y_td) = clamp_camera(px, py, map_w_px, map_h_px, 256.0, 224.0);
+            let cam_tf = app.world().get::<Transform>(cam_entity).expect("cam tf");
+            assert_eq!(cam_tf.translation.y, (map_h_px - expected_y_td).round());
+        }
     }
 }
