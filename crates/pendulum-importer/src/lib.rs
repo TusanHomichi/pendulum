@@ -17,8 +17,12 @@ pub mod sprites;
 mod sprites_oam;
 pub mod tables;
 pub mod text;
+pub mod tile_copy;
 pub mod tilesets;
 
+#[cfg(test)]
+#[path = "../tests/support/load_event.rs"]
+mod test_load_event;
 #[cfg(test)]
 #[path = "../tests/support/lzss.rs"]
 mod test_lzss;
@@ -68,6 +72,10 @@ pub use tables::{
 pub use text::{
     EVENT_PTR_TABLE_OFFSET, SubstringDictionary, decode_compressed_inline, decode_compressed_lines,
     decode_fixed_name, decode_glyph, extract_dialogue_tables,
+};
+pub use tile_copy::{
+    MapTileCopyReqs, Slot1HoistBlockReason, TileCopyImportAudit, TileCopyRect, TileCopySkipReason,
+    attach_tile_copy_patches,
 };
 pub use tilesets::{
     IndexedImage, TileAssembly, extract_font_8x8, extract_tile_assemblies, extract_tilesets,

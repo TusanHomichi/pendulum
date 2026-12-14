@@ -192,7 +192,7 @@ pub const fn is_decoded_event_opcode(opcode: u8) -> bool {
             | 0xD6
             | 0xD8..=0xD9
             | 0xDC..=0xE2
-            | 0xE6..=0xE8
+            | 0xE4..=0xE8
             | 0xEA
             | 0xEC
             | 0xF0..=0xF2
@@ -366,6 +366,26 @@ mod tests {
         let mut summary = EventAuditSummary::default();
         audit_fn_slice(&ev, 0, ev.len(), &mut summary);
         assert_eq!(summary.total_instructions, 4);
+        assert_eq!(summary.jump_targets_checked, 1);
+        assert_eq!(summary.jump_targets_aligned, 1);
+        assert_eq!(summary.jump_targets_misaligned, 0);
+    }
+
+    #[test]
+    fn counts_0xe4_and_0xe5_as_decoded_8_byte_ops_with_aligned_jumps() {
+        assert!(is_decoded_event_opcode(0xE4));
+        assert!(is_decoded_event_opcode(0xE5));
+        let ev = [
+            0x16, 0x42, 0x40, 0x86, 0x11, // 5B: jumps +17 from pos+4 -> pos+21 (0x00)
+            0xE4, 19, 2, 27, 12, 19, 18, 0x2F, // 8B sync CopyTiles
+            0xE5, 19, 18, 27, 28, 19, 2, 0x2F, // 8B VRAM CopyTiles
+            0x00, // pos=21 (aligned jump target)
+        ];
+        let mut summary = EventAuditSummary::default();
+        audit_fn_slice(&ev, 0, ev.len(), &mut summary);
+        assert_eq!(summary.total_instructions, 4);
+        assert_eq!(summary.decoded_instructions, 4);
+        assert_eq!(summary.skipped_instructions, 0);
         assert_eq!(summary.jump_targets_checked, 1);
         assert_eq!(summary.jump_targets_aligned, 1);
         assert_eq!(summary.jump_targets_misaligned, 0);

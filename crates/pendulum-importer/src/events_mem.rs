@@ -1,5 +1,7 @@
 use std::collections::BTreeSet;
 
+use crate::events::phase::{CondExpr, LeafStmt, StateKey};
+
 /// Base instruction lengths (`1..=18`) for all 256 SNES location-event opcodes.
 #[rustfmt::skip]
 const OPCODE_BASE_LENS: [u8; 256] = [
@@ -87,41 +89,6 @@ pub(crate) fn op_len(ev: &[u8], pos: usize, end: usize) -> usize {
     len.min(rem).max(1)
 }
 
-/// Emits a structured `if` / `else` block, inverting the condition if only `else` is non-empty.
-pub(crate) fn emit_conditional_block(
-    out: &mut Vec<String>,
-    indent: &str,
-    cond_expr: &str,
-    then_lines: Vec<String>,
-    else_lines: Vec<String>,
-) {
-    match (then_lines.is_empty(), else_lines.is_empty()) {
-        (false, false) => {
-            out.push(format!("{indent}if {cond_expr} {{"));
-            out.extend(then_lines);
-            out.push(format!("{indent}}} else {{"));
-            out.extend(else_lines);
-            out.push(format!("{indent}}}"));
-        }
-        (false, true) => {
-            out.push(format!("{indent}if {cond_expr} {{"));
-            out.extend(then_lines);
-            out.push(format!("{indent}}}"));
-        }
-        (true, false) => {
-            let flipped = if let Some(inner) = cond_expr.strip_prefix("not ") {
-                inner.to_string()
-            } else {
-                format!("not {cond_expr}")
-            };
-            out.push(format!("{indent}if {flipped} {{"));
-            out.extend(else_lines);
-            out.push(format!("{indent}}}"));
-        }
-        (true, true) => {}
-    }
-}
-
 /// Splits a forward conditional jump span `[then_start..target]` into `(then_end, else_range, next_pos)`.
 pub(crate) fn split_then_else_branch(
     ev: &[u8],
@@ -165,9 +132,14 @@ pub(crate) const fn decode_cmp_op(raw: u8) -> Option<&'static str> {
     }
 }
 
+/// Returns the bank `$7F` byte offset (`0x0000..=0x01FF`) for `(var_lo, high_bank)`.
+pub(crate) const fn rom_global_offset(var_lo: u8, high_bank: bool) -> u16 {
+    (if high_bank { 0x0100 } else { 0x0000 }) | (var_lo as u16)
+}
+
 /// Formats a persistent bank `$7F` byte variable (`$7F0000..$7F01FF`).
 pub(crate) fn rom_global_var_name(var_lo: u8, high_bank: bool) -> String {
-    let off = if high_bank { 0x0100 } else { 0x0000 } | usize::from(var_lo);
+    let off = rom_global_offset(var_lo, high_bank);
     format!("rom_7f{off:04x}")
 }
 
@@ -176,21 +148,22 @@ pub(crate) fn rom_local_var_name(local_idx: u8) -> String {
     format!("rom_7f02_{local_idx:02x}")
 }
 
+/// Decodes `(offset_in_7f, bit_index)` for `0x65`/`0x66` flag mutations.
+pub(crate) const fn rom_flag_offset_bit(b1: u8, b2: u8) -> (u16, u8) {
+    let off = (((b1 & 0x80) as u16) << 1) | (b2 as u16);
+    let bit = b1 & 0x07;
+    (off, bit)
+}
+
 /// Formats a single-bit flag written by `0x65`/`0x66`.
 pub(crate) fn rom_set_flag_name(b1: u8, b2: u8) -> String {
-    let off = (usize::from(b1 & 0x80) << 1) | usize::from(b2);
-    let bit = b1 & 0x07;
+    let (off, bit) = rom_flag_offset_bit(b1, b2);
     format!("rom_7f{off:04x}_b{bit}")
 }
 
 /// Formats a single-bit flag tested by `0x16` (`op == 0x06` with power-of-two mask).
 pub(crate) fn rom_test_flag_name(var_lo: u8, mask: u8, op_flags: u8) -> String {
-    let high = if (op_flags & 0x80) != 0 {
-        0x0100
-    } else {
-        0x0000
-    };
-    let off = high | usize::from(var_lo);
+    let off = rom_global_offset(var_lo, (op_flags & 0x80) != 0);
     let bit = mask.trailing_zeros();
     format!("rom_7f{off:04x}_b{bit}")
 }
@@ -199,8 +172,8 @@ pub(crate) fn rom_test_flag_name(var_lo: u8, mask: u8, op_flags: u8) -> String {
 pub(crate) struct DecodedBranch {
     pub(crate) body_start: usize,
     pub(crate) target: usize,
-    /// `Some(expr)` when modeled in `.script`; `None` when the guarded branch must be skipped cleanly.
-    pub(crate) cond_expr: Option<String>,
+    /// `Some(cond)` when modeled in `.script`; `None` when the guarded branch must be skipped cleanly.
+    pub(crate) cond: Option<CondExpr>,
 }
 
 /// Decodes memory/storyline conditional-jump opcodes (`0x12..=0x16`, `0x18`, `0x1A`).
@@ -209,7 +182,6 @@ pub(crate) fn decode_branch_opcode(
     pos: usize,
     ln: usize,
     end: usize,
-    referenced_flags: &mut BTreeSet<String>,
 ) -> Option<DecodedBranch> {
     let op = ev[pos];
     match op {
@@ -220,7 +192,12 @@ pub(crate) fn decode_branch_opcode(
                 Some(DecodedBranch {
                     body_start: pos + 3,
                     target,
-                    cond_expr: Some(format!("var(\"rom_7f0000\", \"<\", {storyline_val})")),
+                    cond: Some(CondExpr::Var {
+                        name: "rom_7f0000".to_string(),
+                        key: StateKey::RomGlobalByte(0x0000),
+                        op: "<",
+                        value: u16::from(storyline_val),
+                    }),
                 })
             } else {
                 None
@@ -232,7 +209,7 @@ pub(crate) fn decode_branch_opcode(
                 Some(DecodedBranch {
                     body_start: pos + 3,
                     target,
-                    cond_expr: None,
+                    cond: None,
                 })
             } else {
                 None
@@ -244,14 +221,16 @@ pub(crate) fn decode_branch_opcode(
             let cmp_raw = ev[pos + 3];
             let target = pos + 4 + usize::from(ev[pos + 4]);
             if target >= pos + 5 && target <= end {
-                let cond_expr = decode_cmp_op(cmp_raw).map(|sym| {
-                    let var = rom_local_var_name(local_idx);
-                    format!("var(\"{var}\", \"{sym}\", {imm8})")
+                let cond = decode_cmp_op(cmp_raw).map(|sym| CondExpr::Var {
+                    name: rom_local_var_name(local_idx),
+                    key: StateKey::RomLocal(local_idx),
+                    op: sym,
+                    value: u16::from(imm8),
                 });
                 Some(DecodedBranch {
                     body_start: pos + 5,
                     target,
-                    cond_expr,
+                    cond,
                 })
             } else {
                 None
@@ -263,14 +242,16 @@ pub(crate) fn decode_branch_opcode(
             let cmp_raw = ev[pos + 4];
             let target = pos + 5 + usize::from(ev[pos + 5]);
             if target >= pos + 6 && target <= end {
-                let cond_expr = decode_cmp_op(cmp_raw).map(|sym| {
-                    let var = rom_local_var_name(local_idx);
-                    format!("var(\"{var}\", \"{sym}\", {imm16})")
+                let cond = decode_cmp_op(cmp_raw).map(|sym| CondExpr::Var {
+                    name: rom_local_var_name(local_idx),
+                    key: StateKey::RomLocal(local_idx),
+                    op: sym,
+                    value: imm16,
                 });
                 Some(DecodedBranch {
                     body_start: pos + 6,
                     target,
-                    cond_expr,
+                    cond,
                 })
             } else {
                 None
@@ -282,15 +263,17 @@ pub(crate) fn decode_branch_opcode(
             let cmp_raw = ev[pos + 3];
             let target = pos + 4 + usize::from(ev[pos + 4]);
             if target >= pos + 5 && target <= end {
-                let cond_expr = decode_cmp_op(cmp_raw).map(|sym| {
-                    let lhs = rom_local_var_name(lhs_idx);
-                    let rhs = rom_local_var_name(rhs_idx);
-                    format!("var_cmp(\"{lhs}\", \"{sym}\", \"{rhs}\")")
+                let cond = decode_cmp_op(cmp_raw).map(|sym| CondExpr::VarCmp {
+                    lhs_name: rom_local_var_name(lhs_idx),
+                    lhs_key: StateKey::RomLocal(lhs_idx),
+                    op: sym,
+                    rhs_name: rom_local_var_name(rhs_idx),
+                    rhs_key: StateKey::RomLocal(rhs_idx),
                 });
                 Some(DecodedBranch {
                     body_start: pos + 5,
                     target,
-                    cond_expr,
+                    cond,
                 })
             } else {
                 None
@@ -302,20 +285,27 @@ pub(crate) fn decode_branch_opcode(
             let op_flags = ev[pos + 3];
             let target = pos + 4 + usize::from(ev[pos + 4]);
             if target >= pos + 5 && target <= end {
-                let cond_expr = if (op_flags & 0x7F) == 0x06 && imm8.is_power_of_two() {
+                let high_bank = (op_flags & 0x80) != 0;
+                let off = rom_global_offset(var_lo, high_bank);
+                let cond = if (op_flags & 0x7F) == 0x06 && imm8.is_power_of_two() {
                     let flag_name = rom_test_flag_name(var_lo, imm8, op_flags);
-                    referenced_flags.insert(flag_name.clone());
-                    Some(format!("flag(\"{flag_name}\")"))
+                    let bit = imm8.trailing_zeros() as u8;
+                    Some(CondExpr::Flag {
+                        name: flag_name,
+                        key: StateKey::RomGlobalBit(off, bit),
+                    })
                 } else {
-                    decode_cmp_op(op_flags).map(|sym| {
-                        let var = rom_global_var_name(var_lo, (op_flags & 0x80) != 0);
-                        format!("var(\"{var}\", \"{sym}\", {imm8})")
+                    decode_cmp_op(op_flags).map(|sym| CondExpr::Var {
+                        name: rom_global_var_name(var_lo, high_bank),
+                        key: StateKey::RomGlobalByte(off),
+                        op: sym,
+                        value: u16::from(imm8),
                     })
                 };
                 Some(DecodedBranch {
                     body_start: pos + 5,
                     target,
-                    cond_expr,
+                    cond,
                 })
             } else {
                 None
@@ -325,7 +315,237 @@ pub(crate) fn decode_branch_opcode(
     }
 }
 
-/// Decodes memory/storyline mutation opcodes into Pendulum `.script` statements.
+/// Returns whether `op` only mutates scratch local event RAM (`$7F:0200`) without touching
+/// persistent global story variables or flags.
+pub(crate) const fn is_local_memory_mutation_op(op: u8) -> bool {
+    matches!(
+        op,
+        0x48 | 0x4F
+            | 0x50
+            | 0x51
+            | 0x53
+            | 0x5B
+            | 0x5F
+            | 0x60
+            | 0x63
+            | 0x64
+            | 0x71
+            | 0x73
+            | 0x75
+            | 0x77
+    )
+}
+
+/// Decodes memory/storyline mutation opcodes into typed synchronous state statements.
+pub(crate) fn decode_memory_mutation_stmt(ev: &[u8], pos: usize, ln: usize) -> Option<LeafStmt> {
+    let op = ev[pos];
+    match op {
+        0x5A if ln >= 2 => Some(LeafStmt::sync_state(
+            format!("set_var(\"rom_7f0000\", {})", ev[pos + 1]),
+            Vec::new(),
+            vec![StateKey::RomGlobalByte(0x0000)],
+            None,
+        )),
+        0x48 if ln >= 5 && ev[pos + 3] == 0x7F && ev[pos + 2] <= 1 => {
+            let src_off = rom_global_offset(ev[pos + 1], ev[pos + 2] != 0);
+            let src = rom_global_var_name(ev[pos + 1], ev[pos + 2] != 0);
+            let dst_idx = ev[pos + 4];
+            let dst = rom_local_var_name(dst_idx);
+            Some(LeafStmt::sync_state(
+                format!("copy_var(\"{dst}\", \"{src}\")"),
+                vec![StateKey::RomGlobalByte(src_off)],
+                vec![StateKey::RomLocal(dst_idx)],
+                None,
+            ))
+        }
+        0x4A if ln >= 5 && ev[pos + 3] == 0x7F && ev[pos + 2] <= 1 => {
+            let dst_off = rom_global_offset(ev[pos + 1], ev[pos + 2] != 0);
+            let dst = rom_global_var_name(ev[pos + 1], ev[pos + 2] != 0);
+            Some(LeafStmt::sync_state(
+                format!("set_var(\"{dst}\", {})", ev[pos + 4]),
+                Vec::new(),
+                vec![StateKey::RomGlobalByte(dst_off)],
+                None,
+            ))
+        }
+        0x4C if ln >= 5 && ev[pos + 3] == 0x7F && ev[pos + 2] <= 1 => {
+            let dst_off = rom_global_offset(ev[pos + 1], ev[pos + 2] != 0);
+            let dst = rom_global_var_name(ev[pos + 1], ev[pos + 2] != 0);
+            let src_idx = ev[pos + 4];
+            let src = rom_local_var_name(src_idx);
+            Some(LeafStmt::sync_state(
+                format!("copy_var(\"{dst}\", \"{src}\")"),
+                vec![StateKey::RomLocal(src_idx)],
+                vec![StateKey::RomGlobalByte(dst_off)],
+                None,
+            ))
+        }
+        0x4F if ln >= 3 => {
+            let dst_idx = ev[pos + 2];
+            let dst = rom_local_var_name(dst_idx);
+            Some(LeafStmt::sync_state(
+                format!("set_var(\"{dst}\", {})", ev[pos + 1]),
+                Vec::new(),
+                vec![StateKey::RomLocal(dst_idx)],
+                None,
+            ))
+        }
+        0x50 if ln >= 4 => {
+            let val = u16::from_le_bytes([ev[pos + 1], ev[pos + 2]]);
+            let dst_idx = ev[pos + 3];
+            let dst = rom_local_var_name(dst_idx);
+            Some(LeafStmt::sync_state(
+                format!("set_var(\"{dst}\", {val})"),
+                Vec::new(),
+                vec![StateKey::RomLocal(dst_idx)],
+                None,
+            ))
+        }
+        0x51 if ln >= 3 => {
+            let src_idx = ev[pos + 1];
+            let dst_idx = ev[pos + 2];
+            let src = rom_local_var_name(src_idx);
+            let dst = rom_local_var_name(dst_idx);
+            Some(LeafStmt::sync_state(
+                format!("copy_var(\"{dst}\", \"{src}\")"),
+                vec![StateKey::RomLocal(src_idx)],
+                vec![StateKey::RomLocal(dst_idx)],
+                None,
+            ))
+        }
+        0x53 if ln >= 4 && ev[pos + 2] <= 1 => {
+            let src_off = rom_global_offset(ev[pos + 1], ev[pos + 2] != 0);
+            let src = rom_global_var_name(ev[pos + 1], ev[pos + 2] != 0);
+            let dst_idx = ev[pos + 3];
+            let dst = rom_local_var_name(dst_idx);
+            Some(LeafStmt::sync_state(
+                format!("copy_var(\"{dst}\", \"{src}\")"),
+                vec![StateKey::RomGlobalByte(src_off)],
+                vec![StateKey::RomLocal(dst_idx)],
+                None,
+            ))
+        }
+        0x56 if ln >= 4 && ev[pos + 3] <= 1 => {
+            let dst_off = rom_global_offset(ev[pos + 2], ev[pos + 3] != 0);
+            let dst = rom_global_var_name(ev[pos + 2], ev[pos + 3] != 0);
+            Some(LeafStmt::sync_state(
+                format!("set_var(\"{dst}\", {})", ev[pos + 1]),
+                Vec::new(),
+                vec![StateKey::RomGlobalByte(dst_off)],
+                None,
+            ))
+        }
+        0x58 if ln >= 4 && ev[pos + 3] <= 1 => {
+            let src_idx = ev[pos + 1];
+            let dst_off = rom_global_offset(ev[pos + 2], ev[pos + 3] != 0);
+            let src = rom_local_var_name(src_idx);
+            let dst = rom_global_var_name(ev[pos + 2], ev[pos + 3] != 0);
+            Some(LeafStmt::sync_state(
+                format!("copy_var(\"{dst}\", \"{src}\")"),
+                vec![StateKey::RomLocal(src_idx)],
+                vec![StateKey::RomGlobalByte(dst_off)],
+                None,
+            ))
+        }
+        0x5B if ln >= 3 => {
+            let dst_idx = ev[pos + 2];
+            let dst = rom_local_var_name(dst_idx);
+            Some(LeafStmt::sync_state(
+                format!("add_var(\"{dst}\", {})", ev[pos + 1]),
+                vec![StateKey::RomLocal(dst_idx)],
+                vec![StateKey::RomLocal(dst_idx)],
+                None,
+            ))
+        }
+        0x5F if ln >= 3 => {
+            let dst_idx = ev[pos + 2];
+            let dst = rom_local_var_name(dst_idx);
+            Some(LeafStmt::sync_state(
+                format!("sub_var(\"{dst}\", {})", ev[pos + 1]),
+                vec![StateKey::RomLocal(dst_idx)],
+                vec![StateKey::RomLocal(dst_idx)],
+                None,
+            ))
+        }
+        0x60 if ln >= 4 => {
+            let delta = u16::from_le_bytes([ev[pos + 1], ev[pos + 2]]);
+            let dst_idx = ev[pos + 3];
+            let dst = rom_local_var_name(dst_idx);
+            Some(LeafStmt::sync_state(
+                format!("sub_var(\"{dst}\", {delta})"),
+                vec![StateKey::RomLocal(dst_idx)],
+                vec![StateKey::RomLocal(dst_idx)],
+                None,
+            ))
+        }
+        0x63 | 0x64 if ln >= 3 => {
+            let mask = 1u16 << (ev[pos + 1] & 0x07);
+            let dst_idx = ev[pos + 2];
+            let dst = rom_local_var_name(dst_idx);
+            let cmd = if op == 0x63 { "set_bits" } else { "clear_bits" };
+            Some(LeafStmt::sync_state(
+                format!("{cmd}(\"{dst}\", {mask})"),
+                vec![StateKey::RomLocal(dst_idx)],
+                vec![StateKey::RomLocal(dst_idx)],
+                None,
+            ))
+        }
+        0x65 | 0x66 if ln >= 3 => {
+            let (off, bit) = rom_flag_offset_bit(ev[pos + 1], ev[pos + 2]);
+            let flag_name = rom_set_flag_name(ev[pos + 1], ev[pos + 2]);
+            let val = op == 0x65;
+            Some(LeafStmt::sync_state(
+                format!("set_flag(\"{flag_name}\", {val})"),
+                Vec::new(),
+                vec![StateKey::RomGlobalBit(off, bit)],
+                Some(flag_name),
+            ))
+        }
+        0x71 if ln >= 2 => {
+            let dst_idx = ev[pos + 1];
+            let dst = rom_local_var_name(dst_idx);
+            Some(LeafStmt::sync_state(
+                format!("add_var(\"{dst}\", 1)"),
+                vec![StateKey::RomLocal(dst_idx)],
+                vec![StateKey::RomLocal(dst_idx)],
+                None,
+            ))
+        }
+        0x73 if ln >= 2 => {
+            let dst_idx = ev[pos + 1];
+            let dst = rom_local_var_name(dst_idx);
+            Some(LeafStmt::sync_state(
+                format!("sub_var(\"{dst}\", 1)"),
+                vec![StateKey::RomLocal(dst_idx)],
+                vec![StateKey::RomLocal(dst_idx)],
+                None,
+            ))
+        }
+        0x75 if ln >= 2 => {
+            let dst_idx = ev[pos + 1];
+            let dst = rom_local_var_name(dst_idx);
+            Some(LeafStmt::sync_state(
+                format!("set_var(\"{dst}\", 1)"),
+                Vec::new(),
+                vec![StateKey::RomLocal(dst_idx)],
+                None,
+            ))
+        }
+        0x77 if ln >= 2 => {
+            let dst_idx = ev[pos + 1];
+            let dst = rom_local_var_name(dst_idx);
+            Some(LeafStmt::sync_state(
+                format!("set_var(\"{dst}\", 0)"),
+                Vec::new(),
+                vec![StateKey::RomLocal(dst_idx)],
+                None,
+            ))
+        }
+        _ => None,
+    }
+}
+
+/// Decodes memory/storyline mutation opcodes into indented Pendulum `.script` lines.
 pub(crate) fn decode_memory_mutation_op(
     ev: &[u8],
     pos: usize,
@@ -333,92 +553,9 @@ pub(crate) fn decode_memory_mutation_op(
     indent: &str,
     referenced_flags: &mut BTreeSet<String>,
 ) -> Option<String> {
-    let op = ev[pos];
-    match op {
-        0x5A if ln >= 2 => Some(format!("{indent}set_var(\"rom_7f0000\", {})", ev[pos + 1])),
-        0x48 if ln >= 5 && ev[pos + 3] == 0x7F && ev[pos + 2] <= 1 => {
-            let src = rom_global_var_name(ev[pos + 1], ev[pos + 2] != 0);
-            let dst = rom_local_var_name(ev[pos + 4]);
-            Some(format!("{indent}copy_var(\"{dst}\", \"{src}\")"))
-        }
-        0x4A if ln >= 5 && ev[pos + 3] == 0x7F && ev[pos + 2] <= 1 => {
-            let dst = rom_global_var_name(ev[pos + 1], ev[pos + 2] != 0);
-            Some(format!("{indent}set_var(\"{dst}\", {})", ev[pos + 4]))
-        }
-        0x4C if ln >= 5 && ev[pos + 3] == 0x7F && ev[pos + 2] <= 1 => {
-            let dst = rom_global_var_name(ev[pos + 1], ev[pos + 2] != 0);
-            let src = rom_local_var_name(ev[pos + 4]);
-            Some(format!("{indent}copy_var(\"{dst}\", \"{src}\")"))
-        }
-        0x4F if ln >= 3 => {
-            let dst = rom_local_var_name(ev[pos + 2]);
-            Some(format!("{indent}set_var(\"{dst}\", {})", ev[pos + 1]))
-        }
-        0x50 if ln >= 4 => {
-            let val = u16::from_le_bytes([ev[pos + 1], ev[pos + 2]]);
-            let dst = rom_local_var_name(ev[pos + 3]);
-            Some(format!("{indent}set_var(\"{dst}\", {val})"))
-        }
-        0x51 if ln >= 3 => {
-            let src = rom_local_var_name(ev[pos + 1]);
-            let dst = rom_local_var_name(ev[pos + 2]);
-            Some(format!("{indent}copy_var(\"{dst}\", \"{src}\")"))
-        }
-        0x53 if ln >= 4 && ev[pos + 2] <= 1 => {
-            let src = rom_global_var_name(ev[pos + 1], ev[pos + 2] != 0);
-            let dst = rom_local_var_name(ev[pos + 3]);
-            Some(format!("{indent}copy_var(\"{dst}\", \"{src}\")"))
-        }
-        0x56 if ln >= 4 && ev[pos + 3] <= 1 => {
-            let dst = rom_global_var_name(ev[pos + 2], ev[pos + 3] != 0);
-            Some(format!("{indent}set_var(\"{dst}\", {})", ev[pos + 1]))
-        }
-        0x58 if ln >= 4 && ev[pos + 3] <= 1 => {
-            let src = rom_local_var_name(ev[pos + 1]);
-            let dst = rom_global_var_name(ev[pos + 2], ev[pos + 3] != 0);
-            Some(format!("{indent}copy_var(\"{dst}\", \"{src}\")"))
-        }
-        0x5B if ln >= 3 => {
-            let dst = rom_local_var_name(ev[pos + 2]);
-            Some(format!("{indent}add_var(\"{dst}\", {})", ev[pos + 1]))
-        }
-        0x5F if ln >= 3 => {
-            let dst = rom_local_var_name(ev[pos + 2]);
-            Some(format!("{indent}sub_var(\"{dst}\", {})", ev[pos + 1]))
-        }
-        0x60 if ln >= 4 => {
-            let delta = u16::from_le_bytes([ev[pos + 1], ev[pos + 2]]);
-            let dst = rom_local_var_name(ev[pos + 3]);
-            Some(format!("{indent}sub_var(\"{dst}\", {delta})"))
-        }
-        0x63 | 0x64 if ln >= 3 => {
-            let mask = 1u16 << (ev[pos + 1] & 0x07);
-            let dst = rom_local_var_name(ev[pos + 2]);
-            let cmd = if op == 0x63 { "set_bits" } else { "clear_bits" };
-            Some(format!("{indent}{cmd}(\"{dst}\", {mask})"))
-        }
-        0x65 | 0x66 if ln >= 3 => {
-            let flag_name = rom_set_flag_name(ev[pos + 1], ev[pos + 2]);
-            let val = op == 0x65;
-            referenced_flags.insert(flag_name.clone());
-            Some(format!("{indent}set_flag(\"{flag_name}\", {val})"))
-        }
-        0x71 if ln >= 2 => {
-            let dst = rom_local_var_name(ev[pos + 1]);
-            Some(format!("{indent}add_var(\"{dst}\", 1)"))
-        }
-        0x73 if ln >= 2 => {
-            let dst = rom_local_var_name(ev[pos + 1]);
-            Some(format!("{indent}sub_var(\"{dst}\", 1)"))
-        }
-        0x75 if ln >= 2 => {
-            let dst = rom_local_var_name(ev[pos + 1]);
-            Some(format!("{indent}set_var(\"{dst}\", 1)"))
-        }
-        0x77 if ln >= 2 => {
-            let dst = rom_local_var_name(ev[pos + 1]);
-            Some(format!("{indent}set_var(\"{dst}\", 0)"))
-        }
-        _ => None,
+    let leaf = decode_memory_mutation_stmt(ev, pos, ln)?;
+    if let Some(flag) = &leaf.referenced_flag {
+        referenced_flags.insert(flag.clone());
     }
+    Some(format!("{indent}{}", leaf.line))
 }

@@ -1,7 +1,15 @@
+pub(crate) mod copies;
+pub(crate) mod ops_decode;
+pub(crate) mod phase;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use pendulum_schema::{ActorSpawn, DialogueEntry, MapDef, MapKind, MapSpawn};
 
+use self::copies::TileCopySink;
+use self::phase::{
+    assemble_init_handler_audited, collect_referenced_flags, contains_copy_tiles, render_stmts,
+};
 use crate::events_init::decompile_actor_init_setup;
 use crate::events_mem::op_len;
 use crate::events_ops::{
@@ -16,6 +24,7 @@ use crate::maps::{
 };
 use crate::rom::RomImage;
 use crate::text::EVENT_PTR_TABLE_OFFSET;
+use crate::tile_copy::{MapTileCopyReqs, TileCopyImportAudit};
 use crate::tilesets::decompress_snes_ptr;
 
 #[cfg(test)]
@@ -46,6 +55,8 @@ pub struct ExtractedEvents {
     pub npc_indices: Vec<usize>,
     pub actor_spawns: usize,
     pub referenced_flags: BTreeSet<String>,
+    pub tile_copy_reqs: BTreeMap<String, MapTileCopyReqs>,
+    pub tile_copy_audit: TileCopyImportAudit,
 }
 
 #[derive(Debug, Default)]
@@ -171,6 +182,8 @@ pub fn extract_location_events_with_context(
     let mut npc_indices = BTreeSet::new();
     let mut referenced_flags = BTreeSet::new();
     let mut extra_spawns: BTreeMap<String, BTreeMap<String, MapSpawn>> = BTreeMap::new();
+    let mut tile_copy_reqs: BTreeMap<String, MapTileCopyReqs> = BTreeMap::new();
+    let mut tile_copy_audit = TileCopyImportAudit::default();
     let mut scripts = Vec::new();
     let mut actor_spawns = 0usize;
 
@@ -267,9 +280,13 @@ pub fn extract_location_events_with_context(
         let mut handler_blocks: BTreeMap<(&'static str, String), Vec<String>> = BTreeMap::new();
         let mut spawned_obj_indices: Vec<(usize, String)> = Vec::new();
 
+        let has_l3 = map.layers.iter().any(|l| l.name == "bg3");
+        let mut map_tile_copy_reqs = MapTileCopyReqs::default();
+
         {
             let ctx = DecompileCtx {
                 map_id: &map.id,
+                has_l3,
                 ev,
                 bounds,
                 n_objs,
@@ -321,11 +338,14 @@ pub fn extract_location_events_with_context(
                         call_depth: 0,
                         remaining_calls: &mut remaining_calls,
                         call_stack: &mut call_stack,
-                        referenced_flags: &mut referenced_flags,
-                        extra_spawns: &mut extra_spawns,
+                        extra_spawns: Some(&mut extra_spawns),
                         current_actor_enemy: actor_enemy.as_deref(),
+                        in_map_load_slot: false,
+                        copies: TileCopySink::new(&mut map_tile_copy_reqs, &mut tile_copy_audit),
                     };
-                    act_body = decompile_slice(&ctx, a_start, a_end, &mut act_state);
+                    let act_stmts = decompile_slice(&ctx, a_start, a_end, &mut act_state);
+                    collect_referenced_flags(&act_stmts, &mut referenced_flags);
+                    render_stmts(&act_stmts, 1, &mut act_body);
                 }
 
                 let mut touch_body = Vec::new();
@@ -344,11 +364,14 @@ pub fn extract_location_events_with_context(
                         call_depth: 0,
                         remaining_calls: &mut remaining_calls,
                         call_stack: &mut call_stack,
-                        referenced_flags: &mut referenced_flags,
-                        extra_spawns: &mut extra_spawns,
+                        extra_spawns: Some(&mut extra_spawns),
                         current_actor_enemy: actor_enemy.as_deref(),
+                        in_map_load_slot: false,
+                        copies: TileCopySink::new(&mut map_tile_copy_reqs, &mut tile_copy_audit),
                     };
-                    touch_body = decompile_slice(&ctx, t_start, t_end, &mut touch_state);
+                    let touch_stmts = decompile_slice(&ctx, t_start, t_end, &mut touch_state);
+                    collect_referenced_flags(&touch_stmts, &mut referenced_flags);
+                    render_stmts(&touch_stmts, 1, &mut touch_body);
                 }
 
                 let spawn = if let Some(npc_id) = probe.npc_id {
@@ -407,6 +430,7 @@ pub fn extract_location_events_with_context(
 
         let init_ctx = DecompileCtx {
             map_id: &map.id,
+            has_l3,
             ev,
             bounds,
             n_objs,
@@ -424,45 +448,62 @@ pub fn extract_location_events_with_context(
             valid_characters: context.valid_characters,
         };
 
-        let mut init_body = Vec::new();
+        let mut actor_inits = Vec::new();
         for (obj_idx, actor_id) in &spawned_obj_indices {
             if *obj_idx == 0 {
                 continue;
             }
             let f_init = obj_slot(ev, *obj_idx, 0);
             if let Some((i_start, i_end)) = fn_range(ev, &fn_starts, f_init) {
-                init_body.extend(decompile_actor_init_setup(
+                let stmts = decompile_actor_init_setup(
                     &init_ctx,
                     *obj_idx,
                     actor_id,
                     i_start,
                     i_end,
-                    &mut referenced_flags,
-                ));
+                    TileCopySink::new(&mut map_tile_copy_reqs, &mut tile_copy_audit),
+                );
+                if !stmts.is_empty() {
+                    actor_inits.push(stmts);
+                }
             }
         }
 
-        // Map controller init handler (`obj_00`, slot `0`): full startup setup + story-gated post-init cutscene.
-        if let Some((start, end)) = fn_range(ev, &fn_starts, obj_slot(ev, 0, 0)) {
-            let mut init_calls_left = MAX_INLINED_CALLS_PER_HANDLER;
-            let mut init_call_stack = BTreeSet::from([(0, start)]);
+        // Retail map-load hook ordering:
+        // 1. Non-yielding actor slot-0 & `obj_00` slot-0 pre-return setup (`$C0:56D4`/`$C0:5CC7`),
+        // 2. `obj_00` slot `1` synchronous map-load tile copies (`$C0:595C`, before VRAM build),
+        // 3. Any deferred yielding slot-0 ops followed by `obj_00` slot `0` story-gated post-init cutscene.
+        let f_obj0_init = obj_slot(ev, 0, 0);
+        let f_obj0_slot1 = obj_slot(ev, 0, 1);
+        let mut init_calls_left = MAX_INLINED_CALLS_PER_HANDLER;
+        let mut init_call_stack = BTreeSet::new();
+        let mut init_str_table = default_str_table;
+        let mut init_scrolled = false;
+        let mut post_cutscene: Option<(usize, usize)> = None;
+        let mut obj0_pre = Vec::new();
+
+        if let Some((start, end)) = fn_range(ev, &fn_starts, f_obj0_init) {
+            init_call_stack.insert((0, start));
             let mut init_state = DecompileState {
                 root_obj_idx: None,
                 actor_target: ActorTarget::None,
-                str_table: default_str_table,
+                str_table: init_str_table,
                 indent_depth: 0,
                 branch_depth: 0,
-                scrolled: false,
+                scrolled: init_scrolled,
                 call_depth: 0,
                 remaining_calls: &mut init_calls_left,
                 call_stack: &mut init_call_stack,
-                referenced_flags: &mut referenced_flags,
-                extra_spawns: &mut extra_spawns,
+                extra_spawns: Some(&mut extra_spawns),
                 current_actor_enemy: None,
+                in_map_load_slot: false,
+                copies: TileCopySink::new(&mut map_tile_copy_reqs, &mut tile_copy_audit),
             };
-            let (pre_lines, stop_pos) =
+            let (pre_stmts, stop_pos) =
                 decompile_slice_with_stop(&init_ctx, start, end, &mut init_state);
-            init_body.extend(pre_lines);
+            init_str_table = init_state.str_table;
+            init_scrolled = init_state.scrolled;
+            obj0_pre = pre_stmts;
 
             if stop_pos < end && ev[stop_pos] == 0x00 {
                 let mut post_start = stop_pos + 1;
@@ -470,11 +511,79 @@ pub fn extract_location_events_with_context(
                     post_start += 1;
                 }
                 if post_start < end && matches!(ev[post_start], 0x18 | 0x16) {
-                    let (post_lines, _) =
-                        decompile_slice_with_stop(&init_ctx, post_start, end, &mut init_state);
-                    init_body.extend(post_lines);
+                    post_cutscene = Some((post_start, end));
                 }
             }
+        }
+
+        let mut obj0_slot1 = Vec::new();
+        if f_obj0_slot1 != f_obj0_init
+            && let Some((s1_start, s1_end)) = fn_range(ev, &fn_starts, f_obj0_slot1)
+        {
+            let mut slot1_calls_left = MAX_INLINED_CALLS_PER_HANDLER;
+            let mut slot1_call_stack = BTreeSet::from([(0, s1_start)]);
+            let mut slot1_reqs = MapTileCopyReqs::default();
+            let mut slot1_audit = TileCopyImportAudit::default();
+            let mut slot1_state = DecompileState {
+                root_obj_idx: None,
+                actor_target: ActorTarget::None,
+                str_table: None,
+                indent_depth: 0,
+                branch_depth: 0,
+                scrolled: false,
+                call_depth: 0,
+                remaining_calls: &mut slot1_calls_left,
+                call_stack: &mut slot1_call_stack,
+                extra_spawns: None,
+                current_actor_enemy: None,
+                in_map_load_slot: true,
+                copies: TileCopySink::new(&mut slot1_reqs, &mut slot1_audit),
+            };
+            let slot1_stmts = decompile_slice(&init_ctx, s1_start, s1_end, &mut slot1_state);
+            if contains_copy_tiles(&slot1_stmts) {
+                obj0_slot1 = slot1_stmts;
+                map_tile_copy_reqs.merge(slot1_reqs);
+                tile_copy_audit.merge(slot1_audit);
+            } else if slot1_audit.total_skipped() > 0 {
+                tile_copy_audit.merge_skipped_copy_ops(&slot1_audit);
+            }
+        }
+
+        let mut obj0_post = Vec::new();
+        if let Some((post_start, end)) = post_cutscene {
+            let mut post_state = DecompileState {
+                root_obj_idx: None,
+                actor_target: ActorTarget::None,
+                str_table: init_str_table,
+                indent_depth: 0,
+                branch_depth: 0,
+                scrolled: init_scrolled,
+                call_depth: 0,
+                remaining_calls: &mut init_calls_left,
+                call_stack: &mut init_call_stack,
+                extra_spawns: Some(&mut extra_spawns),
+                current_actor_enemy: None,
+                in_map_load_slot: false,
+                copies: TileCopySink::new(&mut map_tile_copy_reqs, &mut tile_copy_audit),
+            };
+            let (post_stmts, _) =
+                decompile_slice_with_stop(&init_ctx, post_start, end, &mut post_state);
+            obj0_post = post_stmts;
+        }
+
+        let init_stmts = assemble_init_handler_audited(
+            actor_inits,
+            obj0_pre,
+            obj0_slot1,
+            obj0_post,
+            &mut tile_copy_audit,
+        );
+        collect_referenced_flags(&init_stmts, &mut referenced_flags);
+        let mut init_body = Vec::new();
+        render_stmts(&init_stmts, 1, &mut init_body);
+
+        if !map_tile_copy_reqs.is_empty() {
+            tile_copy_reqs.insert(map.id.clone(), map_tile_copy_reqs);
         }
 
         if !init_body.is_empty() {
@@ -506,6 +615,8 @@ pub fn extract_location_events_with_context(
         npc_indices: npc_indices.into_iter().collect(),
         actor_spawns,
         referenced_flags,
+        tile_copy_reqs,
+        tile_copy_audit,
     })
 }
 
@@ -1841,16 +1952,11 @@ mod tests {
             let words = [0x15, 4, 6, mode, 1];
             let bank = [0x16, 4, 9, 0x80 | mode, 1];
             let condition = |ev: &[u8]| {
-                decode_branch_opcode(
-                    ev,
-                    0,
-                    op_len(ev, 0, ev.len()),
-                    ev.len(),
-                    &mut BTreeSet::new(),
-                )
-                .unwrap()
-                .cond_expr
-                .unwrap()
+                decode_branch_opcode(ev, 0, op_len(ev, 0, ev.len()), ev.len())
+                    .unwrap()
+                    .cond
+                    .unwrap()
+                    .render()
             };
             assert_eq!(
                 condition(&byte),
@@ -2364,4 +2470,702 @@ mod tests {
         assert_eq!(ow_spawn.anchor, SpawnAnchor::Center);
         assert!(ow_spawn.fits(maps[2].width, maps[2].height));
     }
+
+    #[test]
+    fn preserves_obj00_hook_order_and_blocks_unrelated_slot1_effects() {
+        let mut rom_bytes = vec![0u8; HIROM_4MB_SIZE];
+
+        // loc_000 -> ev_id=0, bounds (4, 4)..=(11, 11) (16x16 tiles).
+        let loc0 = LOCATION_TABLE_OFFSET;
+        rom_bytes[loc0 + 8..loc0 + 10].copy_from_slice(&0u16.to_le_bytes());
+        rom_bytes[loc0 + 10..loc0 + 14].copy_from_slice(&[4, 4, 11, 11]);
+
+        // loc_001 -> ev_id=1, unrelated map whose obj_00 slot 1 has NO 0xE4/0xE5.
+        let loc1 = LOCATION_TABLE_OFFSET + LOCATION_STRIDE;
+        rom_bytes[loc1 + 8..loc1 + 10].copy_from_slice(&1u16.to_le_bytes());
+        rom_bytes[loc1 + 10..loc1 + 14].copy_from_slice(&[0, 0, 7, 7]);
+
+        let set_slot = |ev_buf: &mut [u8], obj: usize, slot: usize, abs_idx: usize| {
+            let rel = (abs_idx - 1) as u16;
+            let off = 1 + obj * OBJ_SLOT_TABLE_BYTES + slot * 2;
+            ev_buf[off..off + 2].copy_from_slice(&rel.to_le_bytes());
+        };
+
+        // Event 0:
+        //   obj_00 slot 0: play_music("track_1e"), 0x00, if storyline < 5 { set_var("rom_7f0000", 5) }, 0x00
+        //   obj_00 slot 1 ($C0:595C):
+        //     local var setup 0x4F 0x01 0x04
+        //     if var("rom_7f02_04", "==", 1) { 0xE4 (2,2)..=(3,3) -> (6,6) flags=0x2B (mask=11) }
+        //     yielding/unrelated ops: 0xAD 0x10, 0xF1 0x00, 0xEA 0x05, 0x65 0x00 0x20 (all suppressed & audited)
+        //     unsupported 0xE4 split-bank (flags=0x01) + inverted rect (sx1 < sx0) (both audited, not emitted)
+        //     0x00
+        //   obj_01: NPC at (6, 6); activate runs 0xE5 (6,6)..=(7,7) -> (2,2) flags=0x2B (mask=11)
+        let mut ev0 = vec![0u8; 1 + 2 * OBJ_SLOT_TABLE_BYTES];
+        ev0[0] = 2;
+        let o0_init = ev0.len();
+        ev0.extend_from_slice(&[
+            0xEA, 0x1E, // pre_lines: play_music("track_1e")
+            0x00, // end of pre_lines
+            0x18, 0x05, 0x03, // post_lines: if storyline < 5 { set_var("rom_7f0000", 5) }
+            0x5A, 0x05, 0x00,
+        ]);
+        let o0_slot1 = ev0.len();
+        ev0.extend_from_slice(&[
+            0x4F, 0x01, 0x04, // set_var("rom_7f02_04", 1)
+            0x12, 0x04, 0x01, 0x00, 0x09, // if var("rom_7f02_04", "==", 1) (skip 8B 0xE4)
+            0xE4, 2, 2, 3, 3, 6, 6, 0x2B, // copy_tiles(2, 2, 2, 2, 6, 6, 11)
+            0xAD, 0x10, // wait -> suppressed & audited
+            0xF1, 0x00, // fade_screen -> suppressed & audited
+            0xEA, 0x05, // play_music -> suppressed & audited
+            0x65, 0x00, 0x20, // global set_flag -> suppressed & audited
+            0xE4, 0, 0, 1, 1, 2, 2, 0x01, // split-bank -> skipped & audited
+            0xE4, 5, 1, 3, 2, 0, 0, 0x2B, // inverted rect -> skipped & audited
+            0x00,
+        ]);
+        let o0_idle = ev0.len();
+        ev0.push(0x00);
+        let o1_init = ev0.len();
+        ev0.extend_from_slice(&[0x82, 0x03, 0x8B, 6, 6, 0x00]);
+        let o1_act = ev0.len();
+        ev0.extend_from_slice(&[
+            0xE5, 6, 6, 7, 7, 2, 2, 0x2B, // copy_tiles(6, 6, 2, 2, 2, 2, 11)
+            0x00,
+        ]);
+        set_slot(&mut ev0, 0, 0, o0_init);
+        set_slot(&mut ev0, 0, 1, o0_slot1);
+        for slot in 2..16 {
+            set_slot(&mut ev0, 0, slot, o0_idle);
+        }
+        for slot in 0..16 {
+            set_slot(&mut ev0, 1, slot, o1_init);
+        }
+        set_slot(&mut ev0, 1, 1, o1_act);
+
+        let lz0 = wrap_lzss_literals(&ev0);
+        rom_bytes[0x37_0000..0x37_0000 + lz0.len()].copy_from_slice(&lz0);
+        rom_bytes[EVENT_PTR_TABLE_OFFSET..EVENT_PTR_TABLE_OFFSET + 3]
+            .copy_from_slice(&[0x00, 0x00, 0xF7]);
+
+        // Event 1 (loc_001): obj_00 slot 0 is empty, obj_00 slot 1 has ONLY unrelated effects.
+        let mut ev1 = vec![0u8; 1 + OBJ_SLOT_TABLE_BYTES];
+        ev1[0] = 1;
+        let e1_init = ev1.len();
+        ev1.push(0x00);
+        let e1_slot1 = ev1.len();
+        ev1.extend_from_slice(&[
+            0x4F, 0x02, 0x04, // local var write without any copy_tiles
+            0x16, 0x30, 0x02, 0x06, 0x05, // flag test without any copy_tiles
+            0xEA, 0x07, // play_music
+            0xAD, 0x08, // wait
+            0xF1, 0xFF, 0x02, // fade_screen
+            0x65, 0x01, 0x30, // set_flag("rom_7f0030_b1", true)
+            0x00,
+        ]);
+        set_slot(&mut ev1, 0, 0, e1_init);
+        set_slot(&mut ev1, 0, 1, e1_slot1);
+        for slot in 2..16 {
+            set_slot(&mut ev1, 0, slot, e1_init);
+        }
+        let lz1 = wrap_lzss_literals(&ev1);
+        rom_bytes[0x37_2000..0x37_2000 + lz1.len()].copy_from_slice(&lz1);
+        rom_bytes[EVENT_PTR_TABLE_OFFSET + 3..EVENT_PTR_TABLE_OFFSET + 6]
+            .copy_from_slice(&[0x00, 0x20, 0xF7]);
+
+        let rom = RomImage::from_bytes(rom_bytes).expect("synthetic rom");
+        let mut maps = vec![
+            make_empty_map("loc_000", 16, 16),
+            make_empty_map("loc_001", 16, 16),
+        ];
+
+        let extracted =
+            extract_location_events(&rom, &mut maps, &BTreeMap::new()).expect("extract events");
+
+        // loc_001 must remain completely untouched (no blanket-enabled slot-1 effects or flag pollution).
+        assert_eq!(maps[1].script, None);
+        assert_eq!(extracted.scripts.len(), 1);
+        assert!(!extracted.referenced_flags.contains("rom_7f0030_b1"));
+        assert!(!extracted.referenced_flags.contains("rom_7f0020_b0"));
+        assert!(!extracted.tile_copy_reqs.contains_key("loc_001"));
+
+        // A whole-handler comparison also catches leaked waits, fades, music,
+        // flags or copies in the wrong branch of the synchronous hook.
+        use pendulum_core::{AppliedTileCopy, ScriptCondition, ScriptOp, VarCompareOp};
+        let script = ScriptProgram::parse(&extracted.scripts[0].source).unwrap();
+        let copy = |from, to| {
+            ScriptOp::CopyTiles(AppliedTileCopy {
+                src_x: from,
+                src_y: from,
+                width: 2,
+                height: 2,
+                dst_x: to,
+                dst_y: to,
+                mask: 11,
+            })
+        };
+        let set = |name: &str, value| ScriptOp::SetVar {
+            name: name.into(),
+            value,
+        };
+        let when = |name: &str, op, value, action| ScriptOp::If {
+            condition: ScriptCondition::Var {
+                name: name.into(),
+                op,
+                value,
+            },
+            negated: false,
+            then_ops: vec![action],
+            else_ops: Vec::new(),
+        };
+        let init = [
+            ScriptOp::PlayMusic {
+                track_id: "track_1e".into(),
+            },
+            set("rom_7f02_04", 1),
+            when("rom_7f02_04", VarCompareOp::Eq, 1, copy(2, 6)),
+            when("rom_7f0000", VarCompareOp::Lt, 5, set("rom_7f0000", 5)),
+        ];
+        assert_eq!(script.handlers().len(), 2);
+        assert_eq!(
+            script.handler(&ScriptHandlerKind::Init, "loc_000").unwrap(),
+            &init,
+        );
+        assert_eq!(
+            script
+                .handler(&ScriptHandlerKind::Activate, "obj_01")
+                .unwrap(),
+            &[copy(6, 2)],
+        );
+
+        // Audit records both emitted opcodes, skipped unsupported copy ops, and suppressed slot-1 ops.
+        assert_eq!(extracted.tile_copy_audit.emitted_sync_0xe4, 1);
+        assert_eq!(extracted.tile_copy_audit.emitted_vram_0xe5, 1);
+        assert_eq!(extracted.tile_copy_audit.skipped_split_bank, 1);
+        assert_eq!(extracted.tile_copy_audit.skipped_inverted_rect, 1);
+        assert_eq!(
+            extracted.tile_copy_audit.obj00_slot1_skipped_ops.get(&0xAD),
+            Some(&1)
+        );
+        assert_eq!(
+            extracted.tile_copy_audit.obj00_slot1_skipped_ops.get(&0xF1),
+            Some(&1)
+        );
+        assert_eq!(
+            extracted.tile_copy_audit.obj00_slot1_skipped_ops.get(&0xEA),
+            Some(&1)
+        );
+        assert_eq!(
+            extracted.tile_copy_audit.obj00_slot1_skipped_ops.get(&0x65),
+            Some(&1)
+        );
+        assert_eq!(extracted.tile_copy_reqs["loc_000"].source_rects.len(), 2);
+    }
+
+    #[test]
+    fn slot1_copy_tiles_runs_synchronously_before_yielding_pre_lines_and_survives_restore() {
+        use pendulum_core::{GameDatabase, HotReloadTileEditPolicy, WorldSim};
+        use pendulum_schema::{TileCell, TileCopyConfig};
+
+        let mut rom_bytes = vec![0u8; HIROM_4MB_SIZE];
+        let loc0 = LOCATION_TABLE_OFFSET;
+        rom_bytes[loc0 + 8..loc0 + 10].copy_from_slice(&0u16.to_le_bytes());
+        rom_bytes[loc0 + 10..loc0 + 14].copy_from_slice(&[4, 4, 11, 11]);
+
+        let mut ev = vec![0u8; 1 + OBJ_SLOT_TABLE_BYTES];
+        ev[0] = 1;
+        let o0_init = ev.len();
+        // obj_00 slot 0 pre_lines yields with fade_screen(0, 15) before returning.
+        ev.extend_from_slice(&[0xF1, 0x00, 0x00]);
+        let o0_slot1 = ev.len();
+        // obj_00 slot 1 ($C0:595C): copy walkable off-crop (2,2) -> solid visible (6,6).
+        ev.extend_from_slice(&[0xE4, 2, 2, 2, 2, 6, 6, 0x2B, 0x00]);
+        let o0_idle = ev.len();
+        ev.push(0x00);
+
+        let set_slot = |buf: &mut [u8], slot: usize, abs_idx: usize| {
+            let rel = (abs_idx - 1) as u16;
+            let off = 1 + slot * 2;
+            buf[off..off + 2].copy_from_slice(&rel.to_le_bytes());
+        };
+        set_slot(&mut ev, 0, o0_init);
+        set_slot(&mut ev, 1, o0_slot1);
+        for slot in 2..16 {
+            set_slot(&mut ev, slot, o0_idle);
+        }
+
+        let lz = wrap_lzss_literals(&ev);
+        rom_bytes[0x37_0000..0x37_0000 + lz.len()].copy_from_slice(&lz);
+        rom_bytes[EVENT_PTR_TABLE_OFFSET..EVENT_PTR_TABLE_OFFSET + 3]
+            .copy_from_slice(&[0x00, 0x00, 0xF7]);
+
+        let rom = RomImage::from_bytes(rom_bytes).expect("synthetic rom");
+        let mut map = make_empty_map("loc_000", 16, 16);
+        map.layers[0].tiles = vec![TileCell::default(); 256];
+        map.collision[4 * 16 + 4] = true; // metatile (6, 6) -> local tile (4, 4)
+        map.tile_copy = Some(TileCopyConfig {
+            cell_tiles: 2,
+            canvas_width: 64,
+            canvas_height: 64,
+            crop_origin_x: 4,
+            crop_origin_y: 4,
+            patches: Vec::new(),
+        });
+        let mut maps = vec![map];
+        let extracted =
+            extract_location_events(&rom, &mut maps, &BTreeMap::new()).expect("extract events");
+        let program = ScriptProgram::parse(&extracted.scripts[0].source).expect("parse script");
+
+        let db = GameDatabase {
+            pack_ids: vec!["test".to_string()],
+            entry_map: "loc_000".to_string(),
+            entry_spawn: Some("default".to_string()),
+            characters: BTreeMap::new(),
+            enemies: BTreeMap::new(),
+            enemy_ai: BTreeMap::new(),
+            techs: BTreeMap::new(),
+            items: BTreeMap::new(),
+            shops: BTreeMap::new(),
+            eras: BTreeMap::new(),
+            minigames: BTreeMap::new(),
+            endings: BTreeMap::new(),
+            flags: BTreeMap::new(),
+            dialogue: BTreeMap::new(),
+            maps: BTreeMap::from([("loc_000".to_string(), maps.remove(0))]),
+            scripts: BTreeMap::from([("loc_000".to_string(), program)]),
+            palettes: BTreeMap::new(),
+            sprite_anims: BTreeMap::new(),
+        };
+
+        let mut sim = WorldSim::new(db).expect("boot sim");
+        assert!(
+            !sim.current_map().collision[4 * 16 + 4],
+            "$C0:595C slot-1 copy_tiles must run synchronously at map load before yielding pre_lines"
+        );
+        assert_eq!(
+            sim.hot_reload_snapshot().tile_edits,
+            HotReloadTileEditPolicy::ReevaluateInit
+        );
+        let mut legacy = sim.to_save_data();
+        legacy.map_tile_copies.clear();
+        sim.restore_save(&legacy).expect("restore legacy save");
+        assert!(
+            !sim.current_map().collision[4 * 16 + 4],
+            "restore_save must not drop slot-1 copy_tiles behind yielding pre_lines"
+        );
+    }
+
+    #[test]
+    fn slot1_copy_tiles_preserves_preconditions_behind_actor_move_and_wait_and_skips_suppressed_flags()
+     {
+        use pendulum_core::{
+            Direction, GameDatabase, HotReloadTileEditPolicy, InputFrame, WorldSim,
+        };
+        use pendulum_schema::{TileCell, TileCopyConfig};
+
+        let mut rom_bytes = vec![0u8; HIROM_4MB_SIZE];
+        let loc0 = LOCATION_TABLE_OFFSET;
+        rom_bytes[loc0 + 8..loc0 + 10].copy_from_slice(&0u16.to_le_bytes());
+        rom_bytes[loc0 + 10..loc0 + 14].copy_from_slice(&[4, 4, 11, 11]);
+
+        let n_objs = 3u8;
+        let mut ev = vec![0u8; 1 + usize::from(n_objs) * OBJ_SLOT_TABLE_BYTES];
+        ev[0] = n_objs;
+
+        let set_slot = |buf: &mut [u8], obj: usize, slot: usize, abs_idx: usize| {
+            let rel = (abs_idx - 1) as u16;
+            let off = 1 + obj * OBJ_SLOT_TABLE_BYTES + slot * 2;
+            buf[off..off + 2].copy_from_slice(&rel.to_le_bytes());
+        };
+
+        // obj_00 slot 0 pre_lines: music + flag + conditional local var + wait(6) + sfx + independent local var.
+        let o0_init = ev.len();
+        ev.extend_from_slice(&[
+            0xEA, 0x1E, // play_music("track_1e")
+            0x65, 0x01, 0x20, // set_flag("rom_7f0020_b1", true)
+            0x16, 0x20, 0x02, 0x06, 0x04, // if flag("rom_7f0020_b1")
+            0x4F, 0x01, 0x04, //   set_var("rom_7f02_04", 1)
+            0xAD, 0x06, // wait(6) (yielding)
+            0xE8, 0x05, // play_sfx("sfx_05") (stays after wait)
+            0x4F, 0x02, 0x05, // set_var("rom_7f02_05", 2) (independent precondition)
+            0x00,
+        ]);
+        // obj_00 slot 1 ($C0:595C): depends on both local preconditions; also has suppressed-only flag branch.
+        let o0_slot1 = ev.len();
+        ev.extend_from_slice(&[
+            0x12, 0x04, 0x01, 0x00, 0x0E, // if var("rom_7f02_04", "==", 1)
+            0x12, 0x05, 0x02, 0x00, 0x09, //   if var("rom_7f02_05", "==", 2)
+            0xE4, 2, 2, 2, 2, 6, 6, 0x2B, //     copy_tiles(2, 2, 1, 1, 6, 6, 11)
+            0x16, 0x30, 0x04, 0x06, 0x03, // if flag("rom_7f0030_b2") (suppressed-only!)
+            0xEA, 0x09, //   play_music -> suppressed in slot 1
+            0x00,
+        ]);
+        let o0_idle = ev.len();
+        ev.push(0x00);
+
+        // obj_01: NPC 3 at (5, 5) -> tile (2, 2); conditional move_actor + face left, else hide.
+        let o1_init = ev.len();
+        ev.extend_from_slice(&[
+            0x82, 0x03, 0x8B, 5, 5, // initial spawn at tile (2, 2)
+            0x18, 0x0A, 0x07, // if var("rom_7f0000", "<", 10)
+            0x8B, 7, 5,    //   move_actor("obj_01", 6, 2, 256) (yielding!)
+            0x1B, //   face_actor("obj_01", "left") (must stay after move_actor)
+            0x10, 0x02, // else
+            0x91, //   set_actor_visible("obj_01", false)
+            0x00,
+        ]);
+
+        // obj_02: NPC 4 at (8, 5) -> tile (8, 2); synchronous face up.
+        let o2_init = ev.len();
+        ev.extend_from_slice(&[0x82, 0x04, 0x8B, 8, 5, 0x0F, 0x00]);
+
+        set_slot(&mut ev, 0, 0, o0_init);
+        set_slot(&mut ev, 0, 1, o0_slot1);
+        for slot in 2..16 {
+            set_slot(&mut ev, 0, slot, o0_idle);
+        }
+        for slot in 0..16 {
+            set_slot(&mut ev, 1, slot, o1_init);
+            set_slot(&mut ev, 2, slot, o2_init);
+        }
+
+        let lz = wrap_lzss_literals(&ev);
+        rom_bytes[0x37_0000..0x37_0000 + lz.len()].copy_from_slice(&lz);
+        rom_bytes[EVENT_PTR_TABLE_OFFSET..EVENT_PTR_TABLE_OFFSET + 3]
+            .copy_from_slice(&[0x00, 0x00, 0xF7]);
+
+        let rom = RomImage::from_bytes(rom_bytes).expect("synthetic rom");
+        let mut map = make_empty_map("loc_000", 16, 16);
+        map.layers[0].tiles = vec![TileCell::default(); 256];
+        map.collision[4 * 16 + 4] = true;
+        map.tile_copy = Some(TileCopyConfig {
+            cell_tiles: 2,
+            canvas_width: 64,
+            canvas_height: 64,
+            crop_origin_x: 4,
+            crop_origin_y: 4,
+            patches: Vec::new(),
+        });
+        let mut maps = vec![map];
+        let extracted =
+            extract_location_events(&rom, &mut maps, &BTreeMap::new()).expect("extract events");
+
+        // Suppressed-only slot-1 branch must not leak its flag into referenced_flags.
+        assert!(extracted.referenced_flags.contains("rom_7f0020_b1"));
+        assert!(!extracted.referenced_flags.contains("rom_7f0030_b2"));
+
+        let src = &extracted.scripts[0].source;
+        let program = ScriptProgram::parse(src).expect("parse script");
+
+        let db = GameDatabase {
+            pack_ids: vec!["test".to_string()],
+            entry_map: "loc_000".to_string(),
+            entry_spawn: Some("default".to_string()),
+            characters: BTreeMap::new(),
+            enemies: BTreeMap::new(),
+            enemy_ai: BTreeMap::new(),
+            techs: BTreeMap::new(),
+            items: BTreeMap::new(),
+            shops: BTreeMap::new(),
+            eras: BTreeMap::new(),
+            minigames: BTreeMap::new(),
+            endings: BTreeMap::new(),
+            flags: BTreeMap::new(),
+            dialogue: BTreeMap::new(),
+            maps: BTreeMap::from([("loc_000".to_string(), maps.remove(0))]),
+            scripts: BTreeMap::from([("loc_000".to_string(), program)]),
+            palettes: BTreeMap::new(),
+            sprite_anims: BTreeMap::new(),
+        };
+
+        let mut sim = WorldSim::new(db).expect("boot sim");
+        // Tick 0: all non-yield setup + slot-1 copy_tiles already ran synchronously.
+        assert!(!sim.current_map().collision[4 * 16 + 4], "{src}");
+        assert_eq!(sim.active_music(), Some("track_1e"));
+        assert!(sim.flag("rom_7f0020_b1"));
+        assert_eq!(sim.var("rom_7f02_04"), 1);
+        assert_eq!(sim.var("rom_7f02_05"), 2);
+        assert_eq!(
+            sim.actors()
+                .iter()
+                .find(|a| a.id == "obj_02")
+                .expect("obj_02")
+                .facing,
+            Direction::Up
+        );
+        assert_eq!(
+            sim.hot_reload_snapshot().tile_edits,
+            HotReloadTileEditPolicy::ReevaluateInit
+        );
+
+        // Restore legacy save with empty map_tile_copies: slot-1 copy_tiles must survive!
+        let mut legacy = sim.to_save_data();
+        legacy.map_tile_copies.clear();
+        let mut restored = sim.clone();
+        restored.restore_save(&legacy).expect("restore legacy save");
+        assert!(!restored.current_map().collision[4 * 16 + 4], "{src}");
+
+        // Ticking forward finishes deferred actor move (keeping final facing left) and wait + sfx.
+        for _ in 0..20 {
+            sim.tick(InputFrame::default());
+        }
+        let obj01 = sim
+            .actors()
+            .iter()
+            .find(|a| a.id == "obj_01")
+            .expect("obj_01");
+        assert_eq!(obj01.facing, Direction::Left);
+        assert!(obj01.x_subpx > 2 * 8 * 16);
+        assert!(sim.take_queued_sfx().iter().any(|s| s == "sfx_05"));
+    }
+
+    #[test]
+    fn slot1_copy_tiles_handles_nested_conditional_yields_and_self_mutating_branch() {
+        use pendulum_core::{GameDatabase, HotReloadTileEditPolicy, InputFrame, WorldSim};
+        use pendulum_schema::{TileCell, TileCopyConfig};
+
+        let mut rom_bytes = vec![0u8; HIROM_4MB_SIZE];
+        let loc0 = LOCATION_TABLE_OFFSET;
+        rom_bytes[loc0 + 8..loc0 + 10].copy_from_slice(&0u16.to_le_bytes());
+        rom_bytes[loc0 + 10..loc0 + 14].copy_from_slice(&[4, 4, 11, 11]);
+
+        let mut ev = vec![0u8; 1 + OBJ_SLOT_TABLE_BYTES];
+        ev[0] = 1;
+        let o0_init = ev.len();
+        ev.extend_from_slice(&[
+            // Outer conditional -> sync flag -> inner conditional -> sync local + nested wait + sfx.
+            0x18, 0x0A, 0x10, // if var("rom_7f0000", "<", 10) (15B body -> rel=16)
+            0x65, 0x00, 0x21, //   set_flag("rom_7f0021_b0", true)
+            0x16, 0x21, 0x01, 0x06, 0x08, //   if flag("rom_7f0021_b0") (7B body -> rel=8)
+            0x4F, 0x03, 0x06, //     set_var("rom_7f02_06", 3)
+            0xAD, 0x04, //     wait(4) (nested conditional yield!)
+            0xE8, 0x09, //     play_sfx("sfx_09")
+            // Self-mutating one-shot branch (unread by slot 1): must stay intact in deferred.
+            0x16, 0x22, 0x00, 0x00, 0x06, // if var("rom_7f0022", "==", 0) (5B body -> rel=6)
+            0x65, 0x00, 0x22, //   set_flag("rom_7f0022_b0", true)
+            0xF1, 0x00, //   fade_screen(0, 15)
+            0x00,
+        ]);
+        let o0_slot1 = ev.len();
+        ev.extend_from_slice(&[
+            0x12, 0x06, 0x03, 0x00, 0x09, // if var("rom_7f02_06", "==", 3)
+            0xE4, 2, 2, 2, 2, 6, 6, 0x2B, //   copy_tiles(2, 2, 1, 1, 6, 6, 11)
+            0x00,
+        ]);
+        let o0_idle = ev.len();
+        ev.push(0x00);
+
+        let set_slot = |buf: &mut [u8], slot: usize, abs_idx: usize| {
+            let rel = (abs_idx - 1) as u16;
+            let off = 1 + slot * 2;
+            buf[off..off + 2].copy_from_slice(&rel.to_le_bytes());
+        };
+        set_slot(&mut ev, 0, o0_init);
+        set_slot(&mut ev, 1, o0_slot1);
+        for slot in 2..16 {
+            set_slot(&mut ev, slot, o0_idle);
+        }
+
+        let lz = wrap_lzss_literals(&ev);
+        rom_bytes[0x37_0000..0x37_0000 + lz.len()].copy_from_slice(&lz);
+        rom_bytes[EVENT_PTR_TABLE_OFFSET..EVENT_PTR_TABLE_OFFSET + 3]
+            .copy_from_slice(&[0x00, 0x00, 0xF7]);
+
+        let rom = RomImage::from_bytes(rom_bytes).expect("synthetic rom");
+        let mut map = make_empty_map("loc_000", 16, 16);
+        map.layers[0].tiles = vec![TileCell::default(); 256];
+        map.collision[4 * 16 + 4] = true;
+        map.tile_copy = Some(TileCopyConfig {
+            cell_tiles: 2,
+            canvas_width: 64,
+            canvas_height: 64,
+            crop_origin_x: 4,
+            crop_origin_y: 4,
+            patches: Vec::new(),
+        });
+        let mut maps = vec![map];
+        let extracted =
+            extract_location_events(&rom, &mut maps, &BTreeMap::new()).expect("extract events");
+        let src = &extracted.scripts[0].source;
+        let program = ScriptProgram::parse(src).expect("parse script");
+
+        let db = GameDatabase {
+            pack_ids: vec!["test".to_string()],
+            entry_map: "loc_000".to_string(),
+            entry_spawn: Some("default".to_string()),
+            characters: BTreeMap::new(),
+            enemies: BTreeMap::new(),
+            enemy_ai: BTreeMap::new(),
+            techs: BTreeMap::new(),
+            items: BTreeMap::new(),
+            shops: BTreeMap::new(),
+            eras: BTreeMap::new(),
+            minigames: BTreeMap::new(),
+            endings: BTreeMap::new(),
+            flags: BTreeMap::new(),
+            dialogue: BTreeMap::new(),
+            maps: BTreeMap::from([("loc_000".to_string(), maps.remove(0))]),
+            scripts: BTreeMap::from([("loc_000".to_string(), program)]),
+            palettes: BTreeMap::new(),
+            sprite_anims: BTreeMap::new(),
+        };
+
+        let mut sim = WorldSim::new(db).expect("boot sim");
+        assert!(!sim.current_map().collision[4 * 16 + 4], "{src}");
+        assert!(sim.flag("rom_7f0021_b0"));
+        assert_eq!(sim.var("rom_7f02_06"), 3);
+        assert!(
+            !sim.flag("rom_7f0022_b0"),
+            "self-mutating deferred branch should wait behind earlier nested wait(4)"
+        );
+        assert_eq!(
+            sim.hot_reload_snapshot().tile_edits,
+            HotReloadTileEditPolicy::ReevaluateInit
+        );
+
+        let mut legacy = sim.to_save_data();
+        legacy.map_tile_copies.clear();
+        let mut restored = sim.clone();
+        restored.restore_save(&legacy).expect("restore legacy save");
+        assert!(!restored.current_map().collision[4 * 16 + 4], "{src}");
+
+        // After 4 ticks, wait(4) ends, sfx_09 fires, and the self-mutating branch flips its flag and starts fade_screen(0, 15).
+        for _ in 0..4 {
+            sim.tick(InputFrame::default());
+        }
+        assert!(sim.take_queued_sfx().iter().any(|s| s == "sfx_09"));
+        assert!(sim.flag("rom_7f0022_b0"));
+        assert!(
+            sim.is_script_busy(),
+            "self-mutating branch's fade_screen(0, 15) must still run"
+        );
+    }
+
+    #[test]
+    fn init_phase_preserves_actor_facing_and_self_mutating_branch_end_to_end() {
+        use pendulum_core::{Direction, GameDatabase, InputFrame, WorldSim};
+        use pendulum_schema::{TileCell, TileCopyConfig};
+
+        let mut rom_bytes = vec![0u8; HIROM_4MB_SIZE];
+        let loc0 = LOCATION_TABLE_OFFSET;
+        rom_bytes[loc0 + 8..loc0 + 10].copy_from_slice(&0u16.to_le_bytes());
+        rom_bytes[loc0 + 10..loc0 + 14].copy_from_slice(&[4, 4, 11, 11]);
+
+        let n_objs = 2u8;
+        let mut ev = vec![0u8; 1 + usize::from(n_objs) * OBJ_SLOT_TABLE_BYTES];
+        ev[0] = n_objs;
+        let set_slot = |buf: &mut [u8], obj: usize, slot: usize, abs_idx: usize| {
+            let rel = (abs_idx - 1) as u16;
+            let off = 1 + obj * OBJ_SLOT_TABLE_BYTES + slot * 2;
+            buf[off..off + 2].copy_from_slice(&rel.to_le_bytes());
+        };
+
+        // obj_00 slot 0: set flag b0, call obj_01 slot 1 (face up), then self-mutating branch with wait + sfx.
+        let o0_init = ev.len();
+        ev.extend_from_slice(&[
+            0x65, 0x00, 0x20, // set_flag("rom_7f0020_b0", true)
+            0x02, 0x02, 0x01, // call obj_01 slot 1 -> face_actor("obj_01", "up")
+            0x16, 0x20, 0x01, 0x06, 0x08, // if flag("rom_7f0020_b0") (7B body)
+            0x66, 0x00, 0x20, //   set_flag("rom_7f0020_b0", false)
+            0xAD, 0x04, //   wait(4)
+            0xE8, 0x07, //   play_sfx("sfx_07")
+            0x00,
+        ]);
+        // obj_00 slot 1 ($C0:595C): reads flag b0 so needed_by_slot1 is true for obj_00's branch.
+        let o0_slot1 = ev.len();
+        ev.extend_from_slice(&[
+            0x16, 0x20, 0x01, 0x06, 0x09, // if flag("rom_7f0020_b0") (8B body)
+            0xE4, 2, 2, 2, 2, 6, 6, 0x2B, //   copy_tiles(2, 2, 1, 1, 6, 6, 11)
+            0x00,
+        ]);
+        let o0_idle = ev.len();
+        ev.push(0x00);
+
+        // obj_01 slot 0: spawn at (5,5) -> tile (2,2), then conditionally move right to (7,5) -> tile (6,2).
+        let o1_init = ev.len();
+        ev.extend_from_slice(&[
+            0x82, 0x03, 0x8B, 5, 5, // spawn NPC 3 at (2, 2)
+            0x18, 0x0A, 0x04, // if var("rom_7f0000", "<", 10)
+            0x8B, 7, 5, //   move_actor("obj_01", 6, 2, 256)
+            0x00,
+        ]);
+        // obj_01 slot 1: face up (called by obj_00 slot 0 after actor init).
+        let o1_face_up = ev.len();
+        ev.extend_from_slice(&[0x0F, 0x00]);
+
+        set_slot(&mut ev, 0, 0, o0_init);
+        set_slot(&mut ev, 0, 1, o0_slot1);
+        for slot in 2..16 {
+            set_slot(&mut ev, 0, slot, o0_idle);
+        }
+        set_slot(&mut ev, 1, 0, o1_init);
+        set_slot(&mut ev, 1, 1, o1_face_up);
+        for slot in 2..16 {
+            set_slot(&mut ev, 1, slot, o1_init);
+        }
+
+        let lz = wrap_lzss_literals(&ev);
+        rom_bytes[0x37_0000..0x37_0000 + lz.len()].copy_from_slice(&lz);
+        rom_bytes[EVENT_PTR_TABLE_OFFSET..EVENT_PTR_TABLE_OFFSET + 3]
+            .copy_from_slice(&[0x00, 0x00, 0xF7]);
+
+        let rom = RomImage::from_bytes(rom_bytes).expect("synthetic rom");
+        let mut map = make_empty_map("loc_000", 16, 16);
+        map.layers[0].tiles = vec![TileCell::default(); 256];
+        map.tile_copy = Some(TileCopyConfig {
+            cell_tiles: 2,
+            canvas_width: 64,
+            canvas_height: 64,
+            crop_origin_x: 4,
+            crop_origin_y: 4,
+            patches: Vec::new(),
+        });
+        let mut maps = vec![map];
+        let extracted =
+            extract_location_events(&rom, &mut maps, &BTreeMap::new()).expect("extract events");
+        let src = &extracted.scripts[0].source;
+        let program = ScriptProgram::parse(src).expect("parse script");
+
+        let db = GameDatabase {
+            pack_ids: vec!["test".to_string()],
+            entry_map: "loc_000".to_string(),
+            entry_spawn: Some("default".to_string()),
+            characters: BTreeMap::new(),
+            enemies: BTreeMap::new(),
+            enemy_ai: BTreeMap::new(),
+            techs: BTreeMap::new(),
+            items: BTreeMap::new(),
+            shops: BTreeMap::new(),
+            eras: BTreeMap::new(),
+            minigames: BTreeMap::new(),
+            endings: BTreeMap::new(),
+            flags: BTreeMap::new(),
+            dialogue: BTreeMap::new(),
+            maps: BTreeMap::from([("loc_000".to_string(), maps.remove(0))]),
+            scripts: BTreeMap::from([("loc_000".to_string(), program)]),
+            palettes: BTreeMap::new(),
+            sprite_anims: BTreeMap::new(),
+        };
+
+        let mut sim = WorldSim::new(db).expect("boot sim");
+        let mut seen_sfx = sim.take_queued_sfx();
+        for _ in 0..20 {
+            sim.tick(InputFrame::default());
+            seen_sfx.extend(sim.take_queued_sfx());
+        }
+        let obj01 = sim
+            .actors()
+            .iter()
+            .find(|a| a.id == "obj_01")
+            .expect("obj_01");
+        assert_eq!(
+            obj01.facing,
+            Direction::Up,
+            "obj_00 face_actor must not be overwritten by earlier actor_init move_actor:\n{src}"
+        );
+        assert!(
+            seen_sfx.iter().any(|s| s == "sfx_07"),
+            "self-mutating branch deferred sfx must not be dropped:\n{src}"
+        );
+    }
+
+    mod paired;
 }

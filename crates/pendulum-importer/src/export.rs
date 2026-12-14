@@ -25,6 +25,7 @@ use crate::tables::{
     extract_characters, extract_enemies, extract_items, extract_shops, extract_techs,
 };
 use crate::text::{SubstringDictionary, extract_dialogue_tables};
+use crate::tile_copy::attach_tile_copy_patches_for_route;
 use crate::tilesets::{extract_font_8x8, extract_tile_assemblies, extract_tilesets};
 
 #[derive(Debug, Error)]
@@ -80,6 +81,7 @@ pub struct ExportSummary {
     pub sprites: usize,
     pub sprite_anims: usize,
     pub maps: usize,
+    pub tile_copy_maps: usize,
     pub exits: usize,
     pub actor_spawns: usize,
     pub scripts: usize,
@@ -91,7 +93,7 @@ impl ExportSummary {
     /// Formats a human-readable export summary for CLI output.
     pub fn format_report(&self, out_dir: &Path) -> String {
         format!(
-            "Exported base pack to {}\n  characters:         {}\n  enemies:            {}\n  enemy AI scripts:   {}\n  techs:              {}\n  items:              {}\n  shops:              {}\n  eras:               {}\n  minigames:          {}\n  endings:            {}\n  flags:              {}\n  dialogue:           {} tables ({} entries)\n  location palettes:  {}\n  overworld palettes: {}\n  sprite palettes:    {}\n  tilesets:           {}\n  fonts:              {}\n  sprites:            {}\n  sprite anims:       {}\n  maps:               {}\n  exits:              {}\n  actor spawns:       {}\n  scripts:            {}\n  music tracks:       {}\n  sfx banks:          {}",
+            "Exported base pack to {}\n  characters:         {}\n  enemies:            {}\n  enemy AI scripts:   {}\n  techs:              {}\n  items:              {}\n  shops:              {}\n  eras:               {}\n  minigames:          {}\n  endings:            {}\n  flags:              {}\n  dialogue:           {} tables ({} entries)\n  location palettes:  {}\n  overworld palettes: {}\n  sprite palettes:    {}\n  tilesets:           {}\n  fonts:              {}\n  sprites:            {}\n  sprite anims:       {}\n  maps:               {}\n  tile-copy maps:     {}\n  exits:              {}\n  actor spawns:       {}\n  scripts:            {}\n  music tracks:       {}\n  sfx banks:          {}",
             out_dir.display(),
             self.characters,
             self.enemies,
@@ -113,6 +115,7 @@ impl ExportSummary {
             self.sprites,
             self.sprite_anims,
             self.maps,
+            self.tile_copy_maps,
             self.exits,
             self.actor_spawns,
             self.scripts,
@@ -168,6 +171,14 @@ pub fn export_base_pack(
     };
     let mut events =
         extract_location_events_with_context(rom, &mut maps, &dialogue_tables, &event_ctx)?;
+    let tile_copy_maps = attach_tile_copy_patches_for_route(
+        rom,
+        &l12_assemblies,
+        &l3_assemblies,
+        route,
+        &events.tile_copy_reqs,
+        &mut maps,
+    )?;
     let entry = if let Some(route) = route {
         crate::opening::extract(rom, route, &mut maps, &mut events, &dialogue_tables)?
     } else {
@@ -371,6 +382,7 @@ pub fn export_base_pack(
         sprites: sprites.sheets.len(),
         sprite_anims: sprites.anims.len(),
         maps: maps.len(),
+        tile_copy_maps,
         exits,
         actor_spawns: events.actor_spawns,
         scripts: events.scripts.len(),
@@ -1251,6 +1263,211 @@ mod tests {
         )
         .expect("start battle with exported enemy_000");
         assert_eq!(battle.enemies[0].ai_script.as_deref(), Some("ai_enemy_000"));
+
+        let _ = fs::remove_dir_all(&out_dir);
+    }
+
+    #[test]
+    fn exports_tile_copy_map_load_off_map_scratch_p0_banks_and_runs_in_world_sim() {
+        let mut bytes = build_synthetic_export_rom().bytes().to_vec();
+
+        // L1/L2 tile assembly 0 (259 metatiles) at 0x2B0000 (SNES 0xEB0000):
+        //   metatile 1   -> tile 2 (bank 0 L1), metatile 2   -> tile 3 (bank 0 L2)
+        //   metatile 257 -> tile 6 (bank 1 L1), metatile 258 -> tile 8 (bank 1 L2)
+        let mut l12_asm = vec![0u8; 259 * 8];
+        for (idx, word) in [(1usize, 1u16), (2, 2), (257, 5), (258, 7)] {
+            for q in 0..4 {
+                let off = idx * 8 + q * 2;
+                l12_asm[off..off + 2].copy_from_slice(&word.to_le_bytes());
+            }
+        }
+        let lz_l12_asm = wrap_lzss_literals(&l12_asm);
+        bytes[0x2B_0000..0x2B_0000 + lz_l12_asm.len()].copy_from_slice(&lz_l12_asm);
+        bytes[TILE_ASSEMBLY_PTRS_OFFSET..TILE_ASSEMBLY_PTRS_OFFSET + 3]
+            .copy_from_slice(&[0x00, 0x00, 0xEB]);
+
+        // L3 tile assembly 0 (index 64) at 0x2B2000 (SNES 0xEB2000): metatile 1 -> tile 4.
+        let mut l3_asm = vec![0u8; 2 * 8];
+        for q in 0..4 {
+            let off = 8 + q * 2;
+            l3_asm[off..off + 2].copy_from_slice(&3u16.to_le_bytes());
+        }
+        let lz_l3_asm = wrap_lzss_literals(&l3_asm);
+        bytes[0x2B_2000..0x2B_2000 + lz_l3_asm.len()].copy_from_slice(&lz_l3_asm);
+        bytes[TILE_ASSEMBLY_PTRS_OFFSET + 64 * 3..TILE_ASSEMBLY_PTRS_OFFSET + 64 * 3 + 3]
+            .copy_from_slice(&[0x00, 0x20, 0xEB]);
+
+        // Raw map 1: 32x32 L1/L2/L3 (has_l3 = true).
+        let mut raw_map = vec![0u8; 6 + 1024 * 3];
+        raw_map[0] = 0x55; // L1=32x32, L2=32x32
+        raw_map[1] = 0x85; // has_l3=true, L3=32x32
+        let l1_off = 6;
+        let l2_off = l1_off + 1024;
+        let l3_off = l2_off + 1024;
+        // Visible cell (8, 8): L1=1 (bank 0 -> tile 2), L2=2 (bank 0 -> tile 3), L3=0, walkable.
+        raw_map[l1_off + 8 * 32 + 8] = 1;
+        raw_map[l2_off + 8 * 32 + 8] = 2;
+        // Off-crop cell BEFORE crop origin at (2, 2): L1=1 + bank1 (tile 6), L2=2 + bank1 (tile 8), L3=1 (tile 4), solid.
+        raw_map[l1_off + 2 * 32 + 2] = 1;
+        raw_map[l2_off + 2 * 32 + 2] = 2;
+        raw_map[l3_off + 2 * 32 + 2] = 1;
+        // Properties: 66 walkable bank-0 cells, cell (2,2)=66 with p0=0x07 (L1+L2 bank bits + shape) and p2=0x80 (solid),
+        // then remaining 957 walkable bank-0 cells (3*256 + 189).
+        raw_map.extend_from_slice(&[0x80, 0x00, 0x00, 66]);
+        raw_map.extend_from_slice(&[0x07, 0x00, 0x80]);
+        raw_map.extend_from_slice(&[0x80, 0x00, 0x00, 0x00]);
+        raw_map.extend_from_slice(&[0x80, 0x00, 0x00, 0x00]);
+        raw_map.extend_from_slice(&[0x80, 0x00, 0x00, 0x00]);
+        raw_map.extend_from_slice(&[0x80, 0x00, 0x00, 189]);
+        let lz_map = wrap_lzss_literals(&raw_map);
+        bytes[0x2A_0000..0x2A_0000 + lz_map.len()].copy_from_slice(&lz_map);
+        bytes[MAP_PTRS_OFFSET + 3..MAP_PTRS_OFFSET + 6].copy_from_slice(&[0x00, 0x00, 0xEA]);
+
+        // loc_000: map 1, cropped to (6, 6)..=(11, 11) -> 12x12 tiles, crop_origin=(6, 6), ev_id=0.
+        let loc0 = LOCATION_TABLE_OFFSET;
+        bytes[loc0] = 0x1E;
+        bytes[loc0 + 4..loc0 + 6].copy_from_slice(&1u16.to_le_bytes());
+        bytes[loc0 + 8..loc0 + 10].copy_from_slice(&0u16.to_le_bytes());
+        bytes[loc0 + 10..loc0 + 14].copy_from_slice(&[6, 6, 11, 11]);
+
+        // loc_002: shares raw map 1 with NO copy_tiles (ev_id=1 unpopulated) -> must keep tile_copy=None.
+        let loc2 = LOCATION_TABLE_OFFSET + 2 * 14;
+        bytes[loc2] = 0x1E;
+        bytes[loc2 + 4..loc2 + 6].copy_from_slice(&1u16.to_le_bytes());
+        bytes[loc2 + 8..loc2 + 10].copy_from_slice(&1u16.to_le_bytes());
+        bytes[loc2 + 10..loc2 + 14].copy_from_slice(&[6, 6, 11, 11]);
+
+        // Event 0 on loc_000:
+        //   obj_00 slot 0: B8 0xF80000, EA 0x1E, 00
+        //   obj_00 slot 1 ($C0:595C):
+        //     0xE4: save visible (8,8) -> off-map scratch (40,40) (outside 32x32 RawMap, valid in 64x64 WRAM)
+        //     0xE4: patch off-crop (2,2) (with p0 L1/L2 banks + L3 + solid) -> visible (8,8)
+        //   obj_01: NPC 0 at metatile (9, 8) -> local tile (6, 4), 2 tiles north of default spawn (6, 6);
+        //     activate runs 0xE5: restore visible (8,8) from off-map scratch (40,40).
+        let mut ev = vec![0u8; 1 + 2 * 32];
+        ev[0] = 2;
+        let o0_init = ev.len();
+        ev.extend_from_slice(&[0xB8, 0x00, 0x00, 0xF8, 0xEA, 0x1E, 0x00]);
+        let o0_slot1 = ev.len();
+        ev.extend_from_slice(&[
+            0xE4, 8, 8, 8, 8, 40, 40, 0x2F, // visible -> off-map scratch
+            0xE4, 2, 2, 2, 2, 8, 8, 0x2F, // off-crop (p0 banks + L3 + solid) -> visible
+            0x00,
+        ]);
+        let o0_idle = ev.len();
+        ev.push(0x00);
+        let o1_init = ev.len();
+        ev.extend_from_slice(&[0x82, 0x00, 0x8B, 9, 8, 0x00]);
+        let o1_act = ev.len();
+        ev.extend_from_slice(&[
+            0xE5, 40, 40, 40, 40, 8, 8, 0x2F, // restore from off-map scratch
+            0x00,
+        ]);
+        let mut set_slot = |obj: usize, slot: usize, abs_idx: usize| {
+            let rel = (abs_idx - 1) as u16;
+            let off = 1 + obj * 32 + slot * 2;
+            ev[off..off + 2].copy_from_slice(&rel.to_le_bytes());
+        };
+        set_slot(0, 0, o0_init);
+        set_slot(0, 1, o0_slot1);
+        for s in 2..16 {
+            set_slot(0, s, o0_idle);
+        }
+        set_slot(1, 0, o1_init);
+        set_slot(1, 1, o1_act);
+        for s in 2..16 {
+            set_slot(1, s, o1_init);
+        }
+        let lz_ev = wrap_lzss_literals(&ev);
+        bytes[0x37_0000..0x37_0000 + lz_ev.len()].copy_from_slice(&lz_ev);
+        bytes[0x3C_F9F0..0x3C_F9F3].copy_from_slice(&[0x00, 0x00, 0xF7]);
+
+        let rom = RomImage::from_bytes(bytes).expect("tile-copy synthetic rom");
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock after epoch")
+            .as_nanos();
+        let out_dir = std::env::temp_dir().join(format!("pendulum-import-tile-copy-{nanos}"));
+
+        let summary = export_base_pack(
+            &rom,
+            &out_dir,
+            ExportOptions {
+                allow_unverified: true,
+            },
+        )
+        .expect("export tile-copy pack");
+        assert_eq!(summary.maps, 2);
+        assert_eq!(summary.tile_copy_maps, 1);
+
+        let validation = validate_packs([&out_dir]);
+        assert_eq!(validation.error_count(), 0, "{:?}", validation.diagnostics);
+        assert_eq!(
+            validation.warning_count(),
+            0,
+            "{:?}",
+            validation.diagnostics
+        );
+
+        let db = ContentStack::mount([&out_dir])
+            .expect("mount tile-copy pack")
+            .load_database()
+            .expect("load tile-copy db");
+        assert!(db.maps["loc_002"].tile_copy.is_none());
+        let cfg = db.maps["loc_000"]
+            .tile_copy
+            .as_ref()
+            .expect("loc_000 tile_copy config");
+        assert_eq!(cfg.cell_tiles, 2);
+        assert_eq!((cfg.canvas_width, cfg.canvas_height), (64, 64));
+        assert_eq!((cfg.crop_origin_x, cfg.crop_origin_y), (6, 6));
+        assert_eq!(cfg.patches.len(), 1);
+        assert_eq!(
+            (
+                cfg.patches[0].x,
+                cfg.patches[0].y,
+                cfg.patches[0].width,
+                cfg.patches[0].height
+            ),
+            (2, 2, 1, 1)
+        );
+
+        let mut sim = WorldSim::new(db).expect("boot tile-copy sim");
+        assert_eq!(sim.current_map().id, "loc_000");
+
+        // Metatile (8, 8) maps to local tile (4, 4) on 12x12 map (index 4 * 12 + 4 = 52).
+        let cell_idx = 4 * 12 + 4;
+        let rev_after_init = sim.map_tile_revision();
+        assert!(rev_after_init > 0);
+        assert_eq!(sim.current_map().layers[0].tiles[cell_idx].tile, 6);
+        assert_eq!(sim.current_map().layers[1].tiles[cell_idx].tile, 8);
+        assert_eq!(sim.current_map().layers[2].tiles[cell_idx].tile, 4);
+        assert!(sim.current_map().collision[cell_idx]);
+
+        // Walk up toward obj_01 at (6, 4) and activate it -> 0xE5 restores from off-map scratch (40, 40)!
+        for _ in 0..8 {
+            sim.tick(InputFrame {
+                move_y: -1,
+                ..InputFrame::default()
+            });
+        }
+        sim.tick(InputFrame {
+            confirm_pressed: true,
+            ..InputFrame::default()
+        });
+        assert!(sim.map_tile_revision() > rev_after_init);
+        assert_eq!(sim.current_map().layers[0].tiles[cell_idx].tile, 2);
+        assert_eq!(sim.current_map().layers[1].tiles[cell_idx].tile, 3);
+        assert_eq!(sim.current_map().layers[2].tiles[cell_idx].tile, 0);
+        assert!(!sim.current_map().collision[cell_idx]);
+
+        // Save/restore preserves restored tile state and off-map scratch replay.
+        let save = sim.to_save_data();
+        sim.restore_save(&save).expect("restore tile-copy save");
+        assert_eq!(sim.current_map().layers[0].tiles[cell_idx].tile, 2);
+        assert_eq!(sim.current_map().layers[1].tiles[cell_idx].tile, 3);
+        assert_eq!(sim.current_map().layers[2].tiles[cell_idx].tile, 0);
+        assert!(!sim.current_map().collision[cell_idx]);
 
         let _ = fs::remove_dir_all(&out_dir);
     }
