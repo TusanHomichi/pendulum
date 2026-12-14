@@ -64,6 +64,7 @@ pub(super) fn synth_map(id: &str, name: &str, width: u16, height: u16, seed: u16
         width,
         height,
         tile_size: 16,
+        bottom_blank_rows: 0,
         kind: MapKind::Interior,
         era: None,
         mode7: None,

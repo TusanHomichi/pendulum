@@ -271,6 +271,11 @@ cargo run -p pendulum-client -- tmj import target/tmj --out packs/my_story/maps
 ```
 
 - Visual tilelayers preserve `z_order`, `blend`, `tileset`, `opacity`, `parallax_x`/`parallax_y`, per-cell sub-palettes (`palettes`), H/V tile flips, and `*:priority` high-priority overlays.
+- Use the optional integer property `bottom_blank_rows` (0–223) to mask the
+  bottom of the 224-line world image during field play and on-map battles.
+  Zero is the default and is omitted on export. Mode 7 and full-screen
+  overlays temporarily restore the full height. Imported indoor locations
+  use 13. This changes neither the camera bounds nor walkability.
 - Set `blend` to `additive_5bit` for full-strength addition on a shared background grid. At full opacity each channel adds two five-bit values, clamps at 31, then expands to RGB8. The GPU path does this below actors when the preceding planes are normal and stationary relative to the map. Independently scrolling layers, above-actor planes and earlier GPU effects keep the client's additive blending. The existing `additive` mode is unchanged.
 - Collision uses the hidden `collision` layer; spawns, exits, actors, Mode 7 `landing_zones`, and wind `wind_shelters`/`wind_slips` map to Tiled `objectgroup` layers in pixel coordinates aligned to `tile_size`.
 - Optional `tile_copy` backing-canvas settings, off-screen layer patches, and off-screen patch `collision` round-trip through the map's `tile_copy_json` string property (alongside `mode7_json`, `wind_hazard_json`, and `hdma_json`). Leaving `tile_copy_json` unset or empty omits `tile_copy`. Omitted JSON fields use `TileCopyConfig` defaults (`cell_tiles: 1`, `crop_origin_x/y: 0`, empty `patches`/patch `layers`/patch `collision`), and invalid, duplicate, or mistyped values are rejected on import.

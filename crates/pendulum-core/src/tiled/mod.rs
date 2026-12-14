@@ -15,7 +15,8 @@ use thiserror::Error;
 use crate::sim::validate_map_tile_copy;
 use crate::vfs::ContentError;
 use crate::vfs_validate::{
-    validate_map_hdma, validate_map_mode7, validate_map_tile_animations, validate_map_wind_hazard,
+    validate_map_bottom_blank_rows, validate_map_hdma, validate_map_mode7,
+    validate_map_tile_animations, validate_map_wind_hazard,
 };
 
 pub use export::map_def_to_tiled;
@@ -531,6 +532,7 @@ pub fn import_tmj_file_to_map(
         map.name = name.to_string();
     }
     validate_map_id(&map.id)?;
+    validate_map_bottom_blank_rows(&map)?;
     validate_map_mode7(&map)?;
     validate_map_wind_hazard(&map)?;
     validate_map_hdma(&map)?;
@@ -743,6 +745,7 @@ mod tests {
             width: w,
             height: h,
             tile_size: 16,
+            bottom_blank_rows: 0,
             kind: MapKind::Overworld,
             era: Some("era.clockwork_present".to_string()),
             mode7: Some(Mode7Config {
@@ -1025,6 +1028,7 @@ mod tests {
             width: 2,
             height: 2,
             tile_size: 16,
+            bottom_blank_rows: 0,
             kind: MapKind::Interior,
             era: None,
             mode7: None,
@@ -1635,6 +1639,7 @@ mod tests {
             width: 2,
             height: 2,
             tile_size: 16,
+            bottom_blank_rows: 0,
             kind: MapKind::Interior,
             era: None,
             mode7: None,
@@ -1954,6 +1959,7 @@ mod tests {
             width: 1,
             height: 1,
             tile_size: 32768,
+            bottom_blank_rows: 0,
             kind: MapKind::Interior,
             era: None,
             mode7: None,
@@ -2005,6 +2011,7 @@ mod tests {
             width: 2,
             height: 2,
             tile_size: 16,
+            bottom_blank_rows: 0,
             kind: MapKind::Interior,
             era: None,
             mode7: None,
@@ -2203,6 +2210,7 @@ mod tests {
             width: 2,
             height: 2,
             tile_size: 16,
+            bottom_blank_rows: 0,
             kind: MapKind::Interior,
             era: None,
             mode7: None,
@@ -2919,6 +2927,7 @@ mod tests {
             width: 2,
             height: 2,
             tile_size: 16,
+            bottom_blank_rows: 0,
             kind: MapKind::Interior,
             era: None,
             mode7: None,
@@ -3019,6 +3028,7 @@ mod tests {
             width: 2,
             height: 2,
             tile_size: 16,
+            bottom_blank_rows: 0,
             kind: MapKind::Interior,
             era: None,
             mode7: None,
@@ -3629,6 +3639,7 @@ mod tests {
             width: 2,
             height: 2,
             tile_size: 16,
+            bottom_blank_rows: 0,
             kind: MapKind::Interior,
             era: None,
             mode7: None,
@@ -3689,6 +3700,7 @@ mod tests {
             width: 2,
             height: 1,
             tile_size: 16,
+            bottom_blank_rows: 0,
             kind: MapKind::Interior,
             era: None,
             mode7: None,
@@ -3793,6 +3805,7 @@ mod tests {
             width: 4,
             height: 4,
             tile_size: 8,
+            bottom_blank_rows: 0,
             kind: MapKind::Overworld,
             era: None,
             mode7: None,
@@ -4012,6 +4025,92 @@ mod tests {
             assert_eq!(blend_name(mode), name);
             assert_eq!(parse_blend(name, "layer").expect("parse blend"), mode);
         }
+    }
+
+    #[test]
+    fn bottom_blank_rows_round_trips_and_validates_in_tiled() {
+        let mut map = MapDef {
+            id: "blanked_room".to_string(),
+            name: "Blanked Room".to_string(),
+            width: 2,
+            height: 2,
+            tile_size: 16,
+            bottom_blank_rows: 0,
+            kind: MapKind::Interior,
+            era: None,
+            mode7: None,
+            wind_hazard: None,
+            hdma: None,
+            tileset: None,
+            palette: None,
+            music: None,
+            script: None,
+            tile_animations: Vec::new(),
+            tile_copy: None,
+            layers: vec![MapLayer {
+                name: "bg1".to_string(),
+                z_order: 10,
+                tileset: None,
+                blend: BlendMode::Normal,
+                opacity: 1.0,
+                parallax_x: 1.0,
+                parallax_y: 1.0,
+                tiles: vec![TileCell::default(); 4],
+            }],
+            collision: vec![false; 4],
+            spawns: Vec::new(),
+            exits: Vec::new(),
+            actors: Vec::new(),
+        };
+
+        // Default zero omits the Tiled property on export and defaults to 0 on import.
+        let tmj_zero = map_def_to_tiled(&map).expect("export zero blank rows");
+        assert!(
+            !tmj_zero
+                .properties
+                .iter()
+                .any(|p| p.name == "bottom_blank_rows"),
+            "default zero should not emit bottom_blank_rows Tiled property"
+        );
+        let round_zero = tiled_to_map_def(&tmj_zero).expect("import zero blank rows");
+        assert_eq!(round_zero.bottom_blank_rows, 0);
+
+        // Opt-in 13 rows round-trips cleanly through Tiled `.tmj`.
+        map.bottom_blank_rows = 13;
+        let tmj_blank = map_def_to_tiled(&map).expect("export 13 blank rows");
+        let round_blank = tiled_to_map_def(&tmj_blank).expect("import 13 blank rows");
+        assert_eq!(round_blank.bottom_blank_rows, 13);
+
+        // Values >= 224 fail both export and import validation.
+        let mut invalid_export = map.clone();
+        invalid_export.bottom_blank_rows = 224;
+        assert!(matches!(
+            map_def_to_tiled(&invalid_export),
+            Err(TiledError::MapValidation(
+                ContentError::InvalidBottomBlankRows { rows: 224, .. }
+            ))
+        ));
+
+        let mut invalid_tmj = tmj_zero.clone();
+        invalid_tmj
+            .properties
+            .push(prop_int("bottom_blank_rows", 224));
+        assert!(matches!(
+            tiled_to_map_def(&invalid_tmj),
+            Err(TiledError::MapValidation(
+                ContentError::InvalidBottomBlankRows { rows: 224, .. }
+            ))
+        ));
+
+        let mut negative_tmj = tmj_zero;
+        negative_tmj
+            .properties
+            .push(prop_int("bottom_blank_rows", -1));
+        assert!(matches!(
+            tiled_to_map_def(&negative_tmj),
+            Err(TiledError::InvalidProperty { ref property, .. })
+                if property == "bottom_blank_rows"
+        ));
     }
 
     mod tile_copy;

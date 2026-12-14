@@ -14,6 +14,9 @@ pub const LOCATION_TABLE_OFFSET: usize = 0x36_0000;
 pub const OVERWORLD_LOC_BASE: usize = 0x01F0;
 /// Number of indoor location slots (`0..0x1F0`).
 pub const INDOOR_LOCATION_COUNT: usize = OVERWORLD_LOC_BASE;
+/// The seven indoor field and battle samples on the comparison route
+/// blank rows 211 through 223 of the 224-line display (docs/ORACLE.md).
+pub const INDOOR_FIELD_BOTTOM_BLANK_ROWS: u8 = 13;
 /// Number of location entries.
 pub const LOCATION_COUNT: usize = 512;
 pub(crate) const LOCATION_STRIDE: usize = 14;
@@ -478,6 +481,7 @@ pub(crate) fn extract_maps_for_route(
             width,
             height,
             tile_size: 8,
+            bottom_blank_rows: INDOOR_FIELD_BOTTOM_BLANK_ROWS,
             kind: MapKind::Interior,
             era: None,
             mode7: None,

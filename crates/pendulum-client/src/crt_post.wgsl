@@ -1,7 +1,7 @@
 struct CrtPostUniform {
     // x: logical_w_px, y: logical_h_px, z: output_w_px, w: output_h_px
     dims: vec4<f32>,
-    // x: shader_mode (0=CrispRaw, 1=CrtSubtle, 2=CrtClassic), y: scaling_filter (0=Integer, 1=SharpBilinear), z: pixel_aspect_x, w: unused
+    // x: shader_mode (0=CrispRaw, 1=CrtSubtle, 2=CrtClassic), y: scaling_filter (0=Integer, 1=SharpBilinear), z: pixel_aspect_x, w: local_bottom_blank_rows
     params: vec4<f32>,
     // x: curvature, y: vignette_strength, z: brightness_lift, w: scanline_strength
     crt_tuning: vec4<f32>,
@@ -37,6 +37,10 @@ fn fragment(
     let warped_uv = warp_crt_uv(uv, curvature);
     let in_bounds =
         warped_uv.x >= 0.0 && warped_uv.x <= 1.0 && warped_uv.y >= 0.0 && warped_uv.y <= 1.0;
+    let blank_rows = max(params.params.w, 0.0);
+    let visible_rows = max(logical_size.y - blank_rows, 0.0);
+    let in_visible_rows = blank_rows <= 0.0 || warped_uv.y * logical_size.y < visible_rows;
+    let visible = in_bounds && in_visible_rows;
     let clamped_uv = clamp(warped_uv, vec2<f32>(0.0), vec2<f32>(1.0));
 
     let nearest_uv = (floor(clamped_uv * logical_size) + vec2<f32>(0.5)) / logical_size;
@@ -47,13 +51,18 @@ fn fragment(
     let sharp_uv = (floor(texel_pos) + vec2<f32>(0.5) + sharp_offset) / logical_size;
 
     let sample_uv = select(nearest_uv, sharp_uv, use_sharp_bilinear);
-    // Keep textureSample in uniform control flow across all GPU shader backends.
-    let raw_sample = textureSample(
-        scene_texture,
-        scene_sampler,
-        clamp(sample_uv, vec2<f32>(0.0), vec2<f32>(1.0)),
+    let max_sample_v = select(
+        1.0,
+        max((visible_rows - 0.5) / logical_size.y, 0.0),
+        blank_rows > 0.0,
     );
-    var color = raw_sample.rgb * select(0.0, 1.0, in_bounds);
+    let safe_sample_uv = vec2<f32>(
+        clamp(sample_uv.x, 0.0, 1.0),
+        clamp(sample_uv.y, 0.0, max_sample_v),
+    );
+    // Keep textureSample in uniform control flow across all GPU shader backends.
+    let raw_sample = textureSample(scene_texture, scene_sampler, safe_sample_uv);
+    var color = raw_sample.rgb * select(0.0, 1.0, visible);
 
     if mode <= 0 {
         return vec4<f32>(color, 1.0);
@@ -84,7 +93,7 @@ fn fragment(
     let corner = warped_uv * (vec2<f32>(1.0) - warped_uv);
     let vig_base = clamp(corner.x * corner.y * 16.0, 0.0, 1.0);
     let vignette = mix(1.0, pow(vig_base, 0.22), clamp(params.crt_tuning.y, 0.0, 1.0));
-    color = clamp(color * vignette * select(0.0, 1.0, in_bounds), vec3<f32>(0.0), vec3<f32>(1.0));
+    color = clamp(color * vignette * select(0.0, 1.0, visible), vec3<f32>(0.0), vec3<f32>(1.0));
 
     return vec4<f32>(color, 1.0);
 }

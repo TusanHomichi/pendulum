@@ -102,6 +102,27 @@
             }
           ]
         },
+        "bottom_blank_rows": {
+          "anyOf": [
+            {
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "$unset": {
+                  "const": true
+                }
+              },
+              "required": [
+                "$unset"
+              ],
+              "type": "object"
+            }
+          ]
+        },
         "collision": {
           "$ref": "#/$defs/any"
         },
@@ -2105,6 +2126,11 @@
               },
               "maxItems": 4294967295,
               "type": "array"
+            },
+            "bottom_blank_rows": {
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
             },
             "collision": {
               "$ref": "#/$defs/any"

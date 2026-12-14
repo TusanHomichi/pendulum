@@ -524,6 +524,7 @@ fn scaffold_total_conversion(
         width: w as u16,
         height: h as u16,
         tile_size: 16,
+        bottom_blank_rows: 0,
         kind: MapKind::Interior,
         era: None,
         mode7: None,

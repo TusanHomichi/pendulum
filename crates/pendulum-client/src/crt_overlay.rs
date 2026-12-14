@@ -9,11 +9,19 @@ use bevy::sprite_render::{AlphaMode2d, Material2d, Material2dPlugin};
 use kit_bevy_host::DisplayOutputTarget;
 use pendulum_core::viewport::{
     SNES_LOGICAL_HEIGHT, SNES_LOGICAL_WIDTH, ViewportMetrics, ViewportRect,
+    compute_local_bottom_blank_rows, resolve_bottom_blank_rows,
 };
 use pendulum_schema::{ScalingFilter, ShaderPreset};
 
+use crate::ending_ui::EndingInputSet;
+use crate::launcher::{LauncherInputSet, LauncherState};
+use crate::menu_state::FieldMenuState;
+use crate::menu_ui::MenuInputSet;
+use crate::mod_manager::ModManagerState;
+use crate::mod_manager_ui::ModManagerInputSet;
 use crate::settings_store::SettingsState;
-use crate::world::WorldSyncSet;
+use crate::ui::SettingsInputSet;
+use crate::world::{SimResource, WorldSyncSet};
 
 /// Render layer holding the offscreen SNES scene (world planes, sprites, battle, Mode 7, HDMA).
 pub const WORLD_RENDER_LAYER: usize = 0;
@@ -116,11 +124,22 @@ struct PostProcessState {
     material: Option<Handle<CrtPostMaterial>>,
 }
 
-/// Builds the shader uniform parameters for the current display preset, scaling filter, and viewport.
+type PostProcessInputs<'w> = (
+    Res<'w, ActiveViewportMetrics>,
+    Res<'w, SettingsState>,
+    Option<Res<'w, SimResource>>,
+    Option<Res<'w, FieldMenuState>>,
+    Option<Res<'w, LauncherState>>,
+    Option<Res<'w, ModManagerState>>,
+);
+
+/// Builds the shader uniform parameters for the current display preset, scaling filter, viewport,
+/// and active bottom-blank row count.
 pub fn build_crt_post_uniform(
     metrics: ViewportMetrics,
     scaling: ScalingFilter,
     shader: ShaderPreset,
+    active_bottom_blank_rows: u8,
 ) -> CrtPostUniform {
     let shader_mode = match shader {
         ShaderPreset::CrispRaw => 0.0,
@@ -136,6 +155,8 @@ pub fn build_crt_post_uniform(
         ShaderPreset::CrtSubtle => Vec4::new(0.06, 0.14, 1.04, 0.24),
         ShaderPreset::CrtClassic => Vec4::new(0.11, 0.28, 1.10, 0.48),
     };
+    let local_blank_rows =
+        compute_local_bottom_blank_rows(metrics.logical_height, active_bottom_blank_rows);
     CrtPostUniform {
         dims: Vec4::new(
             metrics.logical_width.max(1.0),
@@ -143,9 +164,37 @@ pub fn build_crt_post_uniform(
             metrics.output_rect.width.max(1) as f32,
             metrics.output_rect.height.max(1) as f32,
         ),
-        params: Vec4::new(shader_mode, scaling_mode, metrics.pixel_aspect_x, 0.0),
+        params: Vec4::new(
+            shader_mode,
+            scaling_mode,
+            metrics.pixel_aspect_x,
+            local_blank_rows,
+        ),
         crt_tuning,
     }
+}
+
+fn post_process_uniform_from_inputs(inputs: &PostProcessInputs<'_>) -> CrtPostUniform {
+    let (viewport, settings, sim, menu, launcher, mod_manager) = inputs;
+    // Field and on-map battle share the world's scanlines. The other
+    // screens use the whole target, including the frame that opens them.
+    let active_blank_rows = sim.as_ref().map_or(0, |world| {
+        let sim = &world.sim;
+        let full_screen = settings.menu_open
+            || menu.as_ref().is_some_and(|menu| menu.open)
+            || launcher.as_ref().is_some_and(|launcher| launcher.open)
+            || mod_manager.as_ref().is_some_and(|manager| manager.open)
+            || sim.is_mode7_active()
+            || sim.active_shop().is_some()
+            || sim.active_ending().is_some();
+        resolve_bottom_blank_rows(sim.current_map().bottom_blank_rows, full_screen)
+    });
+    build_crt_post_uniform(
+        viewport.metrics,
+        settings.settings.graphics.scaling,
+        settings.settings.graphics.shader,
+        active_blank_rows,
+    )
 }
 
 pub fn plugin(app: &mut App) {
@@ -156,27 +205,30 @@ pub fn plugin(app: &mut App) {
         .init_resource::<ActiveViewportMetrics>()
         .init_resource::<PostProcessState>()
         .add_systems(Startup, setup_post_process_stage)
-        .add_systems(Update, sync_post_process_stage.after(WorldSyncSet));
+        .add_systems(
+            Update,
+            sync_post_process_stage
+                .after(WorldSyncSet)
+                .after(ModManagerInputSet)
+                .after(EndingInputSet)
+                .after(MenuInputSet)
+                .after(SettingsInputSet)
+                .after(LauncherInputSet),
+        );
 }
 
-#[allow(clippy::too_many_arguments)]
 fn setup_post_process_stage(
     mut commands: Commands,
     scene_rt: Res<SceneRenderTarget>,
     output_target: Option<Res<DisplayOutputTarget>>,
-    viewport: Res<ActiveViewportMetrics>,
-    settings: Res<SettingsState>,
+    inputs: PostProcessInputs,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<CrtPostMaterial>>,
     mut state: ResMut<PostProcessState>,
 ) {
     let mat_handle = materials.add(CrtPostMaterial {
         scene_texture: scene_rt.image.clone(),
-        params: build_crt_post_uniform(
-            viewport.metrics,
-            settings.settings.graphics.scaling,
-            settings.settings.graphics.shader,
-        ),
+        params: post_process_uniform_from_inputs(&inputs),
     });
     state.material = Some(mat_handle.clone());
 
@@ -226,15 +278,15 @@ fn setup_post_process_stage(
 
 fn sync_post_process_stage(
     mut scene_rt: ResMut<SceneRenderTarget>,
-    viewport: Res<ActiveViewportMetrics>,
-    settings: Res<SettingsState>,
+    inputs: PostProcessInputs,
     state: Res<PostProcessState>,
     mut images: ResMut<Assets<Image>>,
     mut materials: ResMut<Assets<CrtPostMaterial>>,
     mut display_cam_q: Query<&mut Camera, With<DisplayCamera>>,
 ) {
-    let target_w = (viewport.metrics.logical_width.round().max(1.0)) as u32;
-    let target_h = (viewport.metrics.logical_height.round().max(1.0)) as u32;
+    let viewport = &inputs.0;
+    let target_w = viewport.metrics.logical_width.round().max(1.0) as u32;
+    let target_h = viewport.metrics.logical_height.round().max(1.0) as u32;
     if (scene_rt.width != target_w || scene_rt.height != target_h)
         && let Some(mut image) = images.get_mut(&scene_rt.image)
     {
@@ -259,11 +311,7 @@ fn sync_post_process_stage(
     if let Some(handle) = &state.material
         && let Some(mut mat) = materials.get_mut(handle)
     {
-        mat.params = build_crt_post_uniform(
-            viewport.metrics,
-            settings.settings.graphics.scaling,
-            settings.settings.graphics.shader,
-        );
+        mat.params = post_process_uniform_from_inputs(&inputs);
     }
 }
 
@@ -346,20 +394,49 @@ mod tests {
             pillarboxed_room: false,
         };
 
-        let raw = build_crt_post_uniform(metrics, ScalingFilter::Integer, ShaderPreset::CrispRaw);
+        let raw =
+            build_crt_post_uniform(metrics, ScalingFilter::Integer, ShaderPreset::CrispRaw, 0);
         assert_eq!(raw.dims, Vec4::new(320.0, 224.0, 960.0, 672.0));
         assert_eq!(raw.params.x, 0.0);
         assert_eq!(raw.params.y, 0.0);
+        assert_eq!(raw.params.w, 0.0);
         assert_eq!(raw.crt_tuning.x, 0.0);
         assert_eq!(raw.crt_tuning.w, 0.0);
+
+        let blanked =
+            build_crt_post_uniform(metrics, ScalingFilter::Integer, ShaderPreset::CrispRaw, 13);
+        assert_eq!(blanked.params.w, 13.0);
+
+        let room_208 = ViewportMetrics {
+            logical_height: 208.0,
+            ..metrics
+        };
+        assert_eq!(
+            build_crt_post_uniform(room_208, ScalingFilter::Integer, ShaderPreset::CrispRaw, 13)
+                .params
+                .w,
+            5.0
+        );
+        let room_192 = ViewportMetrics {
+            logical_height: 192.0,
+            ..metrics
+        };
+        assert_eq!(
+            build_crt_post_uniform(room_192, ScalingFilter::Integer, ShaderPreset::CrispRaw, 13)
+                .params
+                .w,
+            0.0
+        );
 
         let subtle = build_crt_post_uniform(
             metrics,
             ScalingFilter::SharpBilinear,
             ShaderPreset::CrtSubtle,
+            13,
         );
         assert_eq!(subtle.params.x, 1.0);
         assert_eq!(subtle.params.y, 1.0);
+        assert_eq!(subtle.params.w, 13.0);
         assert!(subtle.crt_tuning.x > 0.0);
         assert!(subtle.crt_tuning.w > 0.0);
 
@@ -367,10 +444,252 @@ mod tests {
             metrics,
             ScalingFilter::SharpBilinear,
             ShaderPreset::CrtClassic,
+            0,
         );
         assert_eq!(classic.params.x, 2.0);
+        assert_eq!(classic.params.w, 0.0);
         assert!(classic.crt_tuning.x > subtle.crt_tuning.x);
         assert!(classic.crt_tuning.w > subtle.crt_tuning.w);
+    }
+
+    #[test]
+    fn sync_post_process_stage_tracks_blanking_across_field_battle_overlays_mode7_and_maps() {
+        use std::fs;
+        use std::path::Path;
+
+        use kit_pack::PackKind;
+        use pendulum_core::{FLIGHT_TRANSITION_TICKS, InputFrame};
+        use pendulum_schema::ModFile;
+
+        use crate::mod_manager::PackDirs;
+        use crate::world::mount_sim;
+
+        let temp_dir = std::env::temp_dir().join(format!(
+            "pendulum-crt-blank-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let overlay = temp_dir.join("overlay");
+        fs::create_dir_all(overlay.join("patches/maps")).expect("create patches dir");
+        fs::create_dir_all(overlay.join("assets/scripts")).expect("create scripts dir");
+
+        let mut manifest = ModFile::new(
+            "crt_blank_overlay",
+            "CRT Blank Overlay",
+            "0.1.0",
+            PackKind::Overlay,
+        );
+        manifest
+            .requires
+            .insert("sandbox".to_string(), "*".to_string());
+        fs::write(
+            overlay.join("mod.json"),
+            serde_json::to_vec_pretty(&manifest).expect("serialize overlay manifest"),
+        )
+        .expect("write overlay manifest");
+        fs::write(
+            overlay.join("patches/maps/clockwork_square.json"),
+            r#"{ "bottom_blank_rows": 13 }"#,
+        )
+        .expect("write square patch");
+        fs::write(
+            overlay.join("patches/maps/fairground_plaza.json"),
+            r#"{ "bottom_blank_rows": 13 }"#,
+        )
+        .expect("write plaza patch");
+        fs::write(
+            overlay.join("patches/maps/clockwork_overworld.json"),
+            r#"{ "bottom_blank_rows": 13 }"#,
+        )
+        .expect("write overworld mode7 suppression patch");
+        fs::write(
+            overlay.join("assets/scripts/fairground_plaza.script"),
+            "handler init(\"fairground_plaza\") {\n  start_battle(\"probe_fight\", \"enemy.clockwork_beetle\")\n}\n",
+        )
+        .expect("write plaza battle script");
+
+        let sandbox = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packs/sandbox");
+        let (stack, sim) = mount_sim(&[sandbox.clone(), overlay]).expect("mount sandbox + overlay");
+        let settings = SettingsState::in_memory(default(), temp_dir.join("settings.json"));
+        let dirs = PackDirs {
+            packs_dir: temp_dir.join("packs"),
+            base_dir: temp_dir.join("base"),
+            sandbox_dir: sandbox,
+            extra: Vec::new(),
+        };
+        let launcher = LauncherState::unscanned(
+            dirs.base_dir.clone(),
+            dirs.sandbox_dir.clone(),
+            temp_dir.join("roms"),
+        );
+        let mod_manager = ModManagerState::new(dirs, &settings.mods);
+        let field_menu = FieldMenuState::new(temp_dir.join("saves"));
+
+        let mut app = App::new();
+        app.init_resource::<Assets<Image>>()
+            .init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<CrtPostMaterial>>()
+            .init_resource::<SceneRenderTarget>()
+            .init_resource::<ActiveViewportMetrics>()
+            .init_resource::<PostProcessState>()
+            .insert_resource(settings)
+            .insert_resource(launcher)
+            .insert_resource(mod_manager)
+            .insert_resource(field_menu)
+            .insert_resource(SimResource {
+                sim,
+                stack,
+                pack_generation: 0,
+                rendered_map_id: String::new(),
+                queued_confirm: false,
+                queued_cancel: false,
+            })
+            .add_systems(Startup, setup_post_process_stage)
+            .add_systems(Update, sync_post_process_stage);
+
+        let read_blank_rows = |app: &App| -> f32 {
+            let handle = app
+                .world()
+                .resource::<PostProcessState>()
+                .material
+                .as_ref()
+                .expect("post process material");
+            app.world()
+                .resource::<Assets<CrtPostMaterial>>()
+                .get(handle)
+                .expect("material asset")
+                .params
+                .params
+                .w
+        };
+
+        // 1. Indoor field map (`clockwork_square`, patched bottom_blank_rows = 13): blanking active.
+        app.update();
+        assert_eq!(read_blank_rows(&app), 13.0);
+
+        // 2. Full-screen overlays suppress blanking on the exact same update frame and restore on close.
+        app.world_mut().resource_mut::<FieldMenuState>().open = true;
+        app.update();
+        assert_eq!(read_blank_rows(&app), 0.0);
+        app.world_mut().resource_mut::<FieldMenuState>().open = false;
+        app.update();
+        assert_eq!(read_blank_rows(&app), 13.0);
+
+        app.world_mut().resource_mut::<SettingsState>().menu_open = true;
+        app.update();
+        assert_eq!(read_blank_rows(&app), 0.0);
+        app.world_mut().resource_mut::<SettingsState>().menu_open = false;
+        app.update();
+        assert_eq!(read_blank_rows(&app), 13.0);
+
+        app.world_mut().resource_mut::<LauncherState>().open = true;
+        app.update();
+        assert_eq!(read_blank_rows(&app), 0.0);
+        app.world_mut().resource_mut::<LauncherState>().open = false;
+        app.update();
+        assert_eq!(read_blank_rows(&app), 13.0);
+
+        app.world_mut().resource_mut::<ModManagerState>().open = true;
+        app.update();
+        assert_eq!(read_blank_rows(&app), 0.0);
+        app.world_mut().resource_mut::<ModManagerState>().open = false;
+        app.update();
+        assert_eq!(read_blank_rows(&app), 13.0);
+
+        app.world_mut()
+            .resource_mut::<SimResource>()
+            .sim
+            .open_shop("shop.clockwork_armory")
+            .expect("open shop");
+        app.update();
+        assert_eq!(read_blank_rows(&app), 0.0);
+        app.world_mut()
+            .resource_mut::<SimResource>()
+            .sim
+            .close_shop();
+        app.update();
+        assert_eq!(read_blank_rows(&app), 13.0);
+
+        assert!(
+            app.world_mut()
+                .resource_mut::<SimResource>()
+                .sim
+                .start_ending(Some("ending.quiet_clockwork"))
+        );
+        app.update();
+        assert_eq!(read_blank_rows(&app), 0.0);
+        app.world_mut()
+            .resource_mut::<SimResource>()
+            .sim
+            .dismiss_ending();
+        app.update();
+        assert_eq!(read_blank_rows(&app), 13.0);
+
+        // 3. Seamless on-map battle on blanked indoor map preserves bottom 13 blank rows.
+        {
+            let mut sim_res = app.world_mut().resource_mut::<SimResource>();
+            sim_res
+                .sim
+                .enter_map("fairground_plaza", Some("default"))
+                .expect("enter plaza");
+            sim_res.sim.tick(InputFrame::default());
+            assert!(
+                sim_res.sim.active_battle().is_some(),
+                "expected active on-map battle on fairground_plaza"
+            );
+        }
+        app.update();
+        assert_eq!(read_blank_rows(&app), 13.0);
+
+        // 4. Switching to an unpatched map (`gale_ridge`, bottom_blank_rows = 0) clears blanking.
+        {
+            let mut sim_res = app.world_mut().resource_mut::<SimResource>();
+            sim_res
+                .sim
+                .enter_map("gale_ridge", Some("from_fairground"))
+                .expect("enter unblanked map");
+            assert_eq!(sim_res.sim.current_map().bottom_blank_rows, 0);
+        }
+        app.update();
+        assert_eq!(read_blank_rows(&app), 0.0);
+
+        // 5. Mode 7 suppresses blanking even on a map declaring bottom_blank_rows = 13.
+        {
+            let mut sim_res = app.world_mut().resource_mut::<SimResource>();
+            sim_res
+                .sim
+                .enter_map("clockwork_overworld", Some("from_square"))
+                .expect("enter overworld");
+            assert_eq!(sim_res.sim.current_map().bottom_blank_rows, 13);
+            assert!(!sim_res.sim.is_mode7_active());
+        }
+        app.update();
+        assert_eq!(read_blank_rows(&app), 13.0);
+
+        {
+            let mut sim_res = app.world_mut().resource_mut::<SimResource>();
+            for _ in 0..22 {
+                sim_res.sim.tick(InputFrame {
+                    move_x: 1,
+                    ..InputFrame::default()
+                });
+            }
+            sim_res.sim.tick(InputFrame {
+                confirm_pressed: true,
+                ..InputFrame::default()
+            });
+            for _ in 0..usize::from(FLIGHT_TRANSITION_TICKS) {
+                sim_res.sim.tick(InputFrame::default());
+            }
+            assert!(sim_res.sim.is_mode7_active());
+        }
+        app.update();
+        assert_eq!(read_blank_rows(&app), 0.0);
+
+        let _ = fs::remove_dir_all(&temp_dir);
     }
 
     #[test]

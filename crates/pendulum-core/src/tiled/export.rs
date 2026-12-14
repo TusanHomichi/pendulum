@@ -1,6 +1,7 @@
 use pendulum_schema::{MapDef, TileCell, TileZone};
 
 use crate::sim::validate_map_tile_copy;
+use crate::vfs_validate::validate_map_bottom_blank_rows;
 
 use super::{
     TILED_FLIP_H, TILED_FLIP_V, TiledError, TiledLayer, TiledLayerData, TiledMap, TiledObject,
@@ -163,6 +164,13 @@ pub fn map_def_to_tiled(map: &MapDef) -> Result<TiledMap, TiledError> {
         prop_str("name", &map.name),
         prop_str("kind", map_kind_name(map.kind)),
     ];
+    validate_map_bottom_blank_rows(map)?;
+    if map.bottom_blank_rows > 0 {
+        properties.push(prop_int(
+            "bottom_blank_rows",
+            i64::from(map.bottom_blank_rows),
+        ));
+    }
     for (key, val) in [
         ("era", &map.era),
         ("tileset", &map.tileset),

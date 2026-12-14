@@ -795,6 +795,13 @@
       },
       "type": "array"
     },
+    "bottom_blank_rows": {
+      "description": "Bottom display scanlines forced blank (`0` disables blanking; default).\nImported indoor field maps set `13` (211 visible rows inside the\n224-line viewport); overworld, Mode 7, sandbox, and custom maps leave\nthis at `0`.",
+      "format": "uint8",
+      "maximum": 255,
+      "minimum": 0,
+      "type": "integer"
+    },
     "collision": {
       "description": "Row-major `width * height` solidity flags (`true` blocks movement; one\nvalue to the pack engine, so a patch replaces the whole grid).",
       "items": {

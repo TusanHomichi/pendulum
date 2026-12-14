@@ -63,4 +63,7 @@ pub use vfs::{
     ContentError, ContentStack, FoundPack, GameDatabase, MountedPack, PRESENTATION, PackSet,
     describe_adjustments, describe_plan, effective_entries, has_unreadable_packs,
 };
-pub use viewport::{ViewportMetrics, ViewportRect, clamp_camera, compute_viewport};
+pub use viewport::{
+    MAX_BOTTOM_BLANK_ROWS, ViewportMetrics, ViewportRect, clamp_camera,
+    compute_local_bottom_blank_rows, compute_viewport, resolve_bottom_blank_rows,
+};

@@ -67,6 +67,31 @@ pub(super) fn get_bool_prop(
     kit_tiled::get_bool_prop(props, name).map_err(|err| map_prop_err(err, name, context))
 }
 
+pub(super) fn get_u8_prop(
+    props: &[TiledProperty],
+    name: &str,
+    context: &str,
+) -> Result<Option<u8>, TiledError> {
+    let Some(prop) = find_prop(props, name, context)? else {
+        return Ok(None);
+    };
+    let val = prop
+        .value
+        .as_i64()
+        .ok_or_else(|| TiledError::InvalidProperty {
+            context: context.to_string(),
+            property: name.to_string(),
+            reason: "expected integer value".to_string(),
+        })?;
+    u8::try_from(val)
+        .map(Some)
+        .map_err(|_| TiledError::InvalidProperty {
+            context: context.to_string(),
+            property: name.to_string(),
+            reason: format!("integer {val} outside u8 range"),
+        })
+}
+
 pub(super) fn get_i16_prop(
     props: &[TiledProperty],
     name: &str,

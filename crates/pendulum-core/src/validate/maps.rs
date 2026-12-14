@@ -5,9 +5,9 @@ use pendulum_schema::{EraDef, MapDef, PaletteDef};
 use crate::diagnostics::Diagnostic;
 use crate::sim::collect_map_tile_copy_errors;
 use crate::vfs_validate::{
-    collect_map_hdma_errors, collect_map_mode7_errors, collect_map_tile_animation_errors,
-    collect_map_wind_hazard_errors, missing_exit_target_error, missing_exit_targets,
-    validate_single_map_wind_hazard_target,
+    collect_map_bottom_blank_rows_errors, collect_map_hdma_errors, collect_map_mode7_errors,
+    collect_map_tile_animation_errors, collect_map_wind_hazard_errors, missing_exit_target_error,
+    missing_exit_targets, validate_single_map_wind_hazard_target,
 };
 
 use super::locate::{AttrCandidate, JsonStep, SourceLocator, SpanTarget};
@@ -364,6 +364,11 @@ pub(super) fn validate_maps(
             }
         }
         for (field, subtree, errs) in [
+            (
+                "bottom_blank_rows",
+                false,
+                collect_map_bottom_blank_rows_errors(map),
+            ),
             ("mode7", true, collect_map_mode7_errors(map)),
             ("wind_hazard", true, collect_map_wind_hazard_errors(map)),
             ("hdma", true, collect_map_hdma_errors(map)),

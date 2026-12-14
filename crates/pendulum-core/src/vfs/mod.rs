@@ -35,9 +35,10 @@ use thiserror::Error;
 use crate::script::{ScriptError, ScriptProgram};
 use crate::sim::validate_map_tile_copy;
 use crate::vfs_validate::{
-    validate_database_tables, validate_endings, validate_eras_and_maps, validate_map_exits,
-    validate_map_hdma, validate_map_mode7, validate_map_tile_animations, validate_map_wind_hazard,
-    validate_map_wind_hazard_targets, validate_minigames, validate_script_references,
+    validate_database_tables, validate_endings, validate_eras_and_maps,
+    validate_map_bottom_blank_rows, validate_map_exits, validate_map_hdma, validate_map_mode7,
+    validate_map_tile_animations, validate_map_wind_hazard, validate_map_wind_hazard_targets,
+    validate_minigames, validate_script_references,
 };
 
 pub use packs::{
@@ -178,6 +179,8 @@ pub enum ContentError {
     MissingEnding { script: String, ending: String },
     #[error("map '{map}' has invalid tile animation: {reason}")]
     InvalidTileAnimation { map: String, reason: String },
+    #[error("map '{map}' has invalid bottom_blank_rows {rows} (must be <= {max})")]
+    InvalidBottomBlankRows { map: String, rows: u8, max: u8 },
     #[error("map '{map}' has invalid tile copy configuration: {reason}")]
     InvalidTileCopy { map: String, reason: String },
     #[error("script '{script}' has invalid copy_tiles for map '{map}': {reason}")]
@@ -358,6 +361,7 @@ fn validate_maps_against_tables(
     tables: &DecodedTables,
 ) -> Result<(), ContentError> {
     for map in maps.values() {
+        validate_map_bottom_blank_rows(map)?;
         validate_map_mode7(map)?;
         validate_map_wind_hazard(map)?;
         validate_map_hdma(map)?;

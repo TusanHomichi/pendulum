@@ -661,6 +661,7 @@ mod tests {
             width: 16,
             height: 32,
             tile_size: 16,
+            bottom_blank_rows: 0,
             kind: MapKind::Overworld,
             era: None,
             mode7: Some(Mode7Config {

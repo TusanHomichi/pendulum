@@ -45,6 +45,7 @@ fn make_test_map(width: u16, height: u16, has_l3: bool) -> MapDef {
         width,
         height,
         tile_size: 8,
+        bottom_blank_rows: 0,
         kind: MapKind::Interior,
         era: None,
         mode7: None,
