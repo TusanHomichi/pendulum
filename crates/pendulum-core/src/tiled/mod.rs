@@ -377,6 +377,7 @@ pub(super) fn blend_name(blend: BlendMode) -> &'static str {
     match blend {
         BlendMode::Normal => "normal",
         BlendMode::Additive => "additive",
+        BlendMode::Additive5Bit => "additive_5bit",
         BlendMode::Subtractive => "subtractive",
         BlendMode::AlphaHalf => "alpha_half",
     }
@@ -386,6 +387,7 @@ pub(super) fn parse_blend(value: &str, context: &str) -> Result<BlendMode, Tiled
     match value {
         "normal" => Ok(BlendMode::Normal),
         "additive" => Ok(BlendMode::Additive),
+        "additive_5bit" => Ok(BlendMode::Additive5Bit),
         "subtractive" => Ok(BlendMode::Subtractive),
         "alpha_half" => Ok(BlendMode::AlphaHalf),
         other => Err(TiledError::InvalidProperty {
@@ -3996,6 +3998,20 @@ mod tests {
             props::get_bool_prop(&wrong, "solid", "actor"),
             Err(TiledError::InvalidProperty { ref reason, .. }) if reason == "expected boolean value"
         ));
+    }
+
+    #[test]
+    fn blend_mode_names_round_trip_including_additive_5bit() {
+        for (mode, name) in [
+            (BlendMode::Normal, "normal"),
+            (BlendMode::Additive, "additive"),
+            (BlendMode::Additive5Bit, "additive_5bit"),
+            (BlendMode::Subtractive, "subtractive"),
+            (BlendMode::AlphaHalf, "alpha_half"),
+        ] {
+            assert_eq!(blend_name(mode), name);
+            assert_eq!(parse_blend(name, "layer").expect("parse blend"), mode);
+        }
     }
 
     mod tile_copy;

@@ -541,6 +541,7 @@
               "blend": {
                 "enum": [
                   "additive",
+                  "additive_5bit",
                   "alpha_half",
                   "normal",
                   "subtractive"
@@ -2260,6 +2261,7 @@
                   "blend": {
                     "enum": [
                       "additive",
+                      "additive_5bit",
                       "alpha_half",
                       "normal",
                       "subtractive"

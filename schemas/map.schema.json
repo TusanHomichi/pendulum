@@ -61,6 +61,7 @@
       "enum": [
         "normal",
         "additive",
+        "additive_5bit",
         "subtractive",
         "alpha_half"
       ],

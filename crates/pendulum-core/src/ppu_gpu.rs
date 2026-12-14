@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use pendulum_schema::{BlendMode, MapDef, MapLayer, PaletteDef, Rgba8};
 
 use crate::ppu::{
-    IndexedPixelSample, PpuPlaneBuffer, PpuPlaneFormat, TileSheet, TileSheetData,
+    IndexedPixelSample, PpuPlaneBuffer, PpuPlaneFormat, TileSheet, TileSheetData, blend_pixel,
     eval_cycled_palette, has_visible_pixels, pack_rgba, rasterize_layer_into, rasterize_map_planes,
     resolve_animated_tile,
 };
@@ -56,11 +56,13 @@ pub fn rasterize_map_planes_for_gpu(
         let is_parallax = (layer.parallax_x - 1.0).abs() > f32::EPSILON
             || (layer.parallax_y - 1.0).abs() > f32::EPSILON;
         let gpu_blend = match layer.blend {
-            BlendMode::Additive => BlendMode::Additive,
+            BlendMode::Additive | BlendMode::Additive5Bit => layer.blend,
             BlendMode::Subtractive => BlendMode::Subtractive,
             BlendMode::Normal | BlendMode::AlphaHalf => BlendMode::Normal,
         };
 
+        let add_5bit =
+            !is_parallax && layer.opacity >= 1.0 && layer.blend == BlendMode::Additive5Bit;
         if let Some((low_idx, low_has, high_idx, high_has)) =
             try_rasterize_indexed_layer(map, layer, sheet, tick, pal.colors.len(), eff_alpha)
         {
@@ -76,6 +78,9 @@ pub fn rasterize_map_planes_for_gpu(
                 gpu_blend,
                 can_merge,
             );
+            if add_5bit && low_has {
+                low_lane.resolve_addition(&cycled_palette);
+            }
             high_lane.push_indexed(
                 high_idx,
                 high_has,
@@ -93,7 +98,7 @@ pub fn rasterize_map_planes_for_gpu(
             b: 0,
             a: 0,
         };
-        let gpu_color_math = matches!(layer.blend, BlendMode::Additive | BlendMode::Subtractive);
+        let gpu_color_math = gpu_blend != BlendMode::Normal;
         if !is_parallax && !gpu_color_math {
             let (low_buf, high_buf) = (low_lane.begin_rgba(), high_lane.begin_rgba());
             rasterize_layer_into(
@@ -133,6 +138,9 @@ pub fn rasterize_map_planes_for_gpu(
         );
         if has_visible_pixels(&p_low) {
             low_lane.push_rgba_standalone(p_low, layer.parallax_x, layer.parallax_y, gpu_blend);
+            if add_5bit {
+                low_lane.resolve_addition(&cycled_palette);
+            }
         }
         if has_visible_pixels(&p_high) {
             high_lane.push_rgba_standalone(p_high, layer.parallax_x, layer.parallax_y, gpu_blend);
@@ -276,6 +284,55 @@ impl GpuLaneBuilder {
                 buf,
             ));
         }
+    }
+
+    /// Full-strength addition needs both opaque operands in palette space before
+    /// the client linearizes the texture. A color-math plane always flushes
+    /// pending normal layers, so this consumes the same planes as the GPU.
+    /// Keep parallax, earlier GPU effects and all above-actor layers independent.
+    fn resolve_addition(&mut self, palette: &[Rgba8]) {
+        let Some((add, behind)) = self.ready.split_last() else {
+            return;
+        };
+        debug_assert_eq!(add.2, BlendMode::Additive5Bit);
+        debug_assert!(!self.high_priority && matches!(self.pending, PendingGpuPlane::None));
+        if behind.is_empty()
+            || behind.iter().any(|(x, y, blend, _, _)| {
+                (*x - 1.0).abs() > f32::EPSILON
+                    || (*y - 1.0).abs() > f32::EPSILON
+                    || *blend != BlendMode::Normal
+            })
+        {
+            return;
+        }
+        let mut composed = vec![
+            Rgba8 {
+                r: 0,
+                g: 0,
+                b: 0,
+                a: 0
+            };
+            self.pixel_count
+        ];
+        for (_, _, mode, format, bytes) in self.ready.drain(..) {
+            for (dst, &[r, g, b, a]) in composed.iter_mut().zip(bytes.as_chunks::<4>().0) {
+                if a == 0 {
+                    continue;
+                }
+                let src = match format {
+                    PpuPlaneFormat::Rgba8Srgb => Rgba8 { r, g, b, a },
+                    PpuPlaneFormat::IndexedPalette8 => {
+                        // The red component selects the LUT entry. Layer opacity
+                        // is already in the fourth component, as in the shader.
+                        let color = palette[usize::from(r)];
+                        let a = ((u16::from(color.a) * u16::from(a) + 127) / 255) as u8;
+                        Rgba8 { a, ..color }
+                    }
+                };
+                *dst = blend_pixel(*dst, src, mode, 1.0);
+            }
+        }
+        self.pending = PendingGpuPlane::Rgba(composed);
     }
 
     fn finish(mut self, z_base: f32, z_span: f32, max_step: f32) -> Vec<PpuPlaneBuffer> {

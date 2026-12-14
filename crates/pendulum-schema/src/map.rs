@@ -8,6 +8,10 @@ pub enum BlendMode {
     #[default]
     Normal,
     Additive,
+    // Clamped 5-bit addition on opaque, full-strength pixels on a shared
+    // background grid. Independent planes use the client's additive blend.
+    #[serde(rename = "additive_5bit")]
+    Additive5Bit,
     Subtractive,
     AlphaHalf,
 }

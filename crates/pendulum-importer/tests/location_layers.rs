@@ -32,6 +32,8 @@ fn layered_room() -> (Vec<u8>, TileAssembly, TileAssembly) {
     let mut raw_map = vec![0u8; 6 + 256 * 3];
     raw_map[0] = 0x00;
     raw_map[1] = 0x80; // has_l3
+    raw_map[4] = 0x4B; // TM=$13, TS=$04 (BG3 on subscreen)
+    raw_map[5] = 0x43; // CGADSUB=$43 (half-blend)
     let l1_off = 6;
     let l2_off = l1_off + 256;
     let l3_off = l2_off + 256;
@@ -193,4 +195,110 @@ fn extract_maps_applies_p0_bank_bits_and_snes_mode1_bg1_over_bg2_priority() {
     assert_eq!(&low_plane.pixels[64..68], &[1, 0, 0, 255]); // cell 1: BG1 bank-0 (idx 1) over BG2 bank-1 (idx 2)
     assert_eq!(&high_plane.pixels[128..132], &[2, 0, 0, 255]); // cell 2: high-priority BG1 (idx 2) over BG2 (idx 1)
     assert_eq!(&low_plane.pixels[192..196], &[1, 0, 0, 255]); // cell 3: p0=0x04 stays bank-0 (idx 1)
+}
+
+#[test]
+fn extract_maps_decodes_bg3_additive_5bit_and_rasterizes_exact_gpu_sum() {
+    use pendulum_core::{
+        PpuPlaneFormat, TileSheet, TileSheetData, rasterize_map_planes,
+        rasterize_map_planes_for_gpu,
+    };
+    use pendulum_importer::bgr555_to_rgba8;
+    use pendulum_schema::{PaletteDef, Rgba8};
+
+    let mut bytes = vec![0u8; HIROM_4MB_SIZE];
+
+    // Metatile 1 on L2 uses tile 1, sub-palette 7, low priority (word = 7<<10 | 0 = 0x1C00).
+    // Metatile 1 on L3 uses tile 1, sub-palette 6, low priority (word = 6<<10 | 0 = 0x1800).
+    let l12_asm = TileAssembly {
+        metatiles: vec![[0; 4], [0x1C00; 4]],
+    };
+    let l3_asm = TileAssembly {
+        metatiles: vec![[0; 4], [0x1800; 4]],
+    };
+
+    let mut raw_map = vec![0u8; 6 + 256 * 3];
+    raw_map[0] = 0x00;
+    raw_map[1] = 0x80; // has_l3
+    raw_map[4] = 0x4B; // TM=$13, TS=$04
+    raw_map[5] = 0x03; // CGADSUB=$03 (unhalved add on BG1/BG2)
+    let l1_off = 6;
+    let l2_off = l1_off + 256;
+    let l3_off = l2_off + 256;
+    raw_map[l2_off] = 1;
+    raw_map[l3_off] = 1;
+    raw_map.extend_from_slice(&[0x80, 0x00, 0x01, 0x00]);
+
+    let lz_map = wrap_lzss_literals(&raw_map);
+    bytes[0x2A_0000..0x2A_0000 + lz_map.len()].copy_from_slice(&lz_map);
+    bytes[MAP_PTRS_OFFSET + 3..MAP_PTRS_OFFSET + 6].copy_from_slice(&[0x00, 0x00, 0xEA]);
+
+    let loc0 = LOCATION_TABLE_OFFSET;
+    bytes[loc0] = 0xFF;
+    bytes[loc0 + 4..loc0 + 6].copy_from_slice(&1u16.to_le_bytes());
+    bytes[loc0 + 10..loc0 + 14].copy_from_slice(&[0, 0, 0, 0]);
+
+    let rom = RomImage::from_bytes(bytes).expect("synthetic rom");
+    let maps = extract_maps(&rom, &[Some(l12_asm)], &[Some(l3_asm)]).expect("extract maps");
+    assert_eq!(maps.len(), 1);
+    let map = &maps[0];
+    let bg3 = map.layers.iter().find(|l| l.name == "bg3").expect("bg3");
+
+    // Build a realistic 128-color SNES location palette (sub-palette 0 and every sub-palette's
+    // index 0 are transparent, exercising the non-all-opaque multi-plane flattening path).
+    let transparent = Rgba8 {
+        r: 0,
+        g: 0,
+        b: 0,
+        a: 0,
+    };
+    let mut colors = vec![transparent; 128];
+    // 4bpp sub-palette 7, cidx 1 => pidx 113: RGB5 (23, 12, 20) -> (189, 99, 165).
+    colors[7 * 16 + 1] = bgr555_to_rgba8(23 | (12 << 5) | (20 << 10), 255);
+    // 2bpp sub-palette 6, cidx 1 => pidx 25: RGB5 (6, 3, 8) -> (49, 25, 66).
+    colors[6 * 4 + 1] = bgr555_to_rgba8(6 | (3 << 5) | (8 << 10), 255);
+    let pal = PaletteDef {
+        id: "loc_000".to_string(),
+        colors,
+        cycles: Vec::new(),
+        keyframes: Vec::new(),
+    };
+
+    let mut tilesets = BTreeMap::new();
+    tilesets.insert(
+        "ts_l12_000".to_string(),
+        TileSheet {
+            width: 8,
+            height: 8,
+            data: TileSheetData::Indexed {
+                indices: vec![1u8; 64],
+                bpp: 4,
+                fallback_palette: Vec::new(),
+            },
+        },
+    );
+    tilesets.insert(
+        "ts_l3_00".to_string(),
+        TileSheet {
+            width: 8,
+            height: 8,
+            data: TileSheetData::Indexed {
+                indices: vec![1u8; 64],
+                bpp: 2,
+                fallback_palette: Vec::new(),
+            },
+        },
+    );
+
+    let cpu_planes = rasterize_map_planes(map, Some(&pal), 0, &tilesets);
+    let gpu_planes = rasterize_map_planes_for_gpu(map, Some(&pal), 0, &tilesets);
+    assert_eq!(cpu_planes.len(), 1);
+    assert_eq!(gpu_planes.len(), 1);
+    assert_eq!(gpu_planes[0].format, PpuPlaneFormat::Rgba8Srgb);
+    assert_eq!(gpu_planes[0].blend, BlendMode::Normal);
+    assert_eq!(&cpu_planes[0].pixels[0..4], &[239, 123, 230, 255]);
+    assert_eq!(&gpu_planes[0].pixels[0..4], &[239, 123, 230, 255]);
+    assert_eq!(cpu_planes[0].pixels, gpu_planes[0].pixels);
+    // Check the emitted mod-facing token independently of the Rust enum.
+    assert_eq!(serde_json::to_value(bg3.blend).unwrap(), "additive_5bit");
 }

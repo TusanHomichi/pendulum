@@ -161,6 +161,14 @@ second layer. The third layer keeps its own 8-bit index. For tiles of equal
 priority, the importer now puts `bg1` in front of `bg2`. Custom maps keep
 their authored grids and `z_order` values.
 
+The location header selects the third layer's blend. The US routine at
+`$C0:A40B..$C0:A458` expands byte 4 into the main and sub screen masks and
+copies byte 5 to `CGADSUB`. When the two backgrounds participate in full
+addition, the importer chooses [five-bit addition](MODDING.md#8-authoring-maps-in-tiled-tmj).
+A comparison that only checks layer order can miss this error. For example,
+5-bit levels 1 and 2 add to level 3, which expands to 25.
+Adding their already expanded values gives 24.
+
 ### Imported map edits
 
 Reimport a pack to get event-driven map changes. The US handlers for

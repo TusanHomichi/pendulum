@@ -103,6 +103,7 @@ fn obj00_slot1_paired_0x3b_0x3c_emits_l3_ops_builds_bg3_patch_and_round_trips_sa
         l3_w: 64,
         l3_h: 64,
         has_l3: true,
+        bg3_blend: pendulum_schema::BlendMode::Normal,
         l1: raw_l1,
         l2: raw_l2,
         l3: raw_l3,
