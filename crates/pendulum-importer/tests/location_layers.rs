@@ -7,7 +7,9 @@ mod test_lzss;
 
 use std::collections::BTreeMap;
 
-use pendulum_importer::maps::{LOCATION_TABLE_OFFSET, MAP_PTRS_OFFSET};
+use pendulum_importer::maps::{
+    INDOOR_FIELD_BOTTOM_BLANK_ROWS, LOCATION_TABLE_OFFSET, MAP_PTRS_OFFSET,
+};
 use pendulum_importer::{
     EVENT_PTR_TABLE_OFFSET, HIROM_4MB_SIZE, RomImage, TileAssembly, extract_maps,
 };
@@ -110,6 +112,8 @@ fn extract_maps_applies_p0_bank_bits_and_snes_mode1_bg1_over_bg2_priority() {
     let maps = extract_maps(&rom, &[Some(l12_asm)], &[Some(l3_asm)]).expect("extract maps");
     assert_eq!(maps.len(), 1);
     let map = &maps[0];
+    assert_eq!(map.bottom_blank_rows, INDOOR_FIELD_BOTTOM_BLANK_ROWS);
+    assert_eq!(map.bottom_blank_rows, 13);
     let bg1 = map.layers.iter().find(|l| l.name == "bg1").expect("bg1");
     let bg2 = map.layers.iter().find(|l| l.name == "bg2").expect("bg2");
     let bg3 = map.layers.iter().find(|l| l.name == "bg3").expect("bg3");

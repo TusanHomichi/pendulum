@@ -4,6 +4,8 @@ use pendulum_schema::{AspectMode, ScalingFilter};
 /// Classic SNES logical frame dimensions.
 pub const SNES_LOGICAL_WIDTH: u32 = 256;
 pub const SNES_LOGICAL_HEIGHT: u32 = 224;
+/// Maximum allowed `MapDef::bottom_blank_rows` (at least one visible scanline must remain).
+pub const MAX_BOTTOM_BLANK_ROWS: u8 = (SNES_LOGICAL_HEIGHT - 1) as u8;
 
 /// Pixel rectangle inside the output window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -107,9 +109,50 @@ pub fn clamp_camera(
     )
 }
 
+/// Resolves active bottom-blank scanlines for the current frame.
+///
+/// Maps opt in via `MapDef::bottom_blank_rows` (default `0`). Blanking is
+/// suppressed when Mode 7 or a full-screen overlay is active so full 224-line
+/// presentation is preserved there, while remaining active during indoor field
+/// play and seamless on-map battles.
+#[must_use]
+pub const fn resolve_bottom_blank_rows(map_blank_rows: u8, suppress_blanking: bool) -> u8 {
+    if suppress_blanking {
+        0
+    } else if map_blank_rows > MAX_BOTTOM_BLANK_ROWS {
+        MAX_BOTTOM_BLANK_ROWS
+    } else {
+        map_blank_rows
+    }
+}
+
+/// Computes how many bottom rows of a `logical_height`-tall scene target fall
+/// inside the 224-line display's bottom-blank band (`y >= 224 - active_bottom_blank_rows`).
+///
+/// Full-height (`224`) maps return `f32::from(active_bottom_blank_rows)`.
+/// Shorter centered rooms (such as `208`-line rooms padded by 8 rows top and
+/// bottom inside the 224-line frame) mask only the rows overlapping the blank
+/// band (`5.0` rows at `208` with `13` blank rows; `0.0` at `<= 192`).
+#[must_use]
+pub fn compute_local_bottom_blank_rows(logical_height: f32, active_bottom_blank_rows: u8) -> f32 {
+    if active_bottom_blank_rows == 0 {
+        return 0.0;
+    }
+    let logical_h = logical_height.max(1.0);
+    let frame_h = SNES_LOGICAL_HEIGHT as f32;
+    let visible_frame_rows = (frame_h - f32::from(active_bottom_blank_rows)).max(0.0);
+    let top_pad = (frame_h - logical_h).max(0.0) * 0.5;
+    let local_visible = (visible_frame_rows - top_pad).clamp(0.0, logical_h);
+    (logical_h - local_visible).clamp(0.0, logical_h)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn compute_bottom_blank_cutoff_v(height: f32, rows: u8) -> f32 {
+        (height - compute_local_bottom_blank_rows(height, rows)) / height
+    }
 
     #[test]
     fn widescreen_expands_on_large_map_and_pillarboxes_small_room() {
@@ -214,5 +257,89 @@ mod tests {
             clamp_camera(630.0, 500.0, 640.0, 512.0, 256.0, 224.0),
             (512.0, 400.0)
         );
+    }
+
+    #[test]
+    fn resolve_bottom_blank_rows_honors_opt_in_clamps_and_suppresses() {
+        assert_eq!(resolve_bottom_blank_rows(0, false), 0);
+        assert_eq!(resolve_bottom_blank_rows(13, false), 13);
+        assert_eq!(resolve_bottom_blank_rows(13, true), 0);
+        assert_eq!(resolve_bottom_blank_rows(0, true), 0);
+        assert_eq!(
+            resolve_bottom_blank_rows(MAX_BOTTOM_BLANK_ROWS, false),
+            MAX_BOTTOM_BLANK_ROWS
+        );
+        assert_eq!(
+            resolve_bottom_blank_rows(SNES_LOGICAL_HEIGHT as u8, false),
+            MAX_BOTTOM_BLANK_ROWS
+        );
+        assert_eq!(
+            resolve_bottom_blank_rows(u8::MAX, false),
+            MAX_BOTTOM_BLANK_ROWS
+        );
+        assert_eq!(resolve_bottom_blank_rows(u8::MAX, true), 0);
+    }
+
+    #[test]
+    fn local_bottom_blank_rows_and_cutoff_match_exact_scanline_boundaries() {
+        // Default zero blanking never clips regardless of room height.
+        for logical_h in [224.0, 208.0, 192.0, 160.0] {
+            assert_eq!(compute_local_bottom_blank_rows(logical_h, 0), 0.0);
+            assert_eq!(compute_bottom_blank_cutoff_v(logical_h, 0), 1.0);
+        }
+
+        // Standard 224-line map with 13 blank rows: 211 visible (y = 0..=210), 13 blank (211..=223).
+        assert_eq!(compute_local_bottom_blank_rows(224.0, 13), 13.0);
+        assert!((compute_bottom_blank_cutoff_v(224.0, 13) - (211.0 / 224.0)).abs() < 1e-6);
+
+        // 208-line centered room (padded 8 px top/bottom): only local rows 203..=207 (display 211..=215) blank.
+        assert_eq!(compute_local_bottom_blank_rows(208.0, 13), 5.0);
+        assert!((compute_bottom_blank_cutoff_v(208.0, 13) - (203.0 / 208.0)).abs() < 1e-6);
+
+        // 192-line centered room (display y = 16..=207) sits entirely above y = 211 -> 0 local rows clipped.
+        assert_eq!(compute_local_bottom_blank_rows(192.0, 13), 0.0);
+        assert_eq!(compute_bottom_blank_cutoff_v(192.0, 13), 1.0);
+
+        // Verify exact pixel-center classification matching `warped_uv.y * logical_h < visible_rows`
+        // across standard scales, desktop HD/4K outputs, and centered short rooms.
+        let cases = [
+            (224.0_f32, 224usize, 211usize, 13usize),
+            (224.0, 448, 422, 26),
+            (224.0, 672, 633, 39),
+            (224.0, 896, 844, 52),
+            (224.0, 720, 678, 42),
+            (224.0, 1080, 1017, 63),
+            (224.0, 1440, 1356, 84),
+            (224.0, 2160, 2035, 125),
+            (208.0, 208, 203, 5),
+            (208.0, 624, 609, 15),
+            (192.0, 192, 192, 0),
+        ];
+        for (logical_h, out_h, expected_visible, expected_blank) in cases {
+            let local_blank = compute_local_bottom_blank_rows(logical_h, 13);
+            let visible_rows = logical_h - local_blank;
+            let cutoff_v = compute_bottom_blank_cutoff_v(logical_h, 13);
+            let mut visible_count = 0usize;
+            let mut blank_count = 0usize;
+            for y in 0..out_h {
+                let uv_y = (y as f32 + 0.5) / (out_h as f32);
+                let visible_by_rows = local_blank <= 0.0 || uv_y * logical_h < visible_rows;
+                let visible_by_uv = cutoff_v >= 1.0 || uv_y < cutoff_v;
+                assert_eq!(
+                    visible_by_rows, visible_by_uv,
+                    "row/uv cutoff mismatch at logical_h={logical_h} out_h={out_h} y={y}"
+                );
+                if visible_by_rows {
+                    visible_count += 1;
+                } else {
+                    blank_count += 1;
+                }
+            }
+            assert_eq!(
+                (visible_count, blank_count),
+                (expected_visible, expected_blank),
+                "unexpected visible/blank counts for logical_h={logical_h} out_h={out_h}"
+            );
+        }
     }
 }

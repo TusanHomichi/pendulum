@@ -9,13 +9,14 @@ use pendulum_schema::{
 
 use crate::sim::validate_map_tile_copy;
 use crate::vfs_validate::{
-    validate_map_hdma, validate_map_mode7, validate_map_tile_animations, validate_map_wind_hazard,
+    validate_map_bottom_blank_rows, validate_map_hdma, validate_map_mode7,
+    validate_map_tile_animations, validate_map_wind_hazard,
 };
 
 use super::objects::{ObjectGrid, ParsedObjects, import_objectgroup};
 use super::props::{
     get_bool_prop, get_i16_prop, get_json_prop, get_non_empty_string_prop, get_string_prop,
-    get_u32_prop,
+    get_u8_prop, get_u32_prop,
 };
 use super::{
     TILED_FLIP_ALL, TILED_FLIP_D, TILED_FLIP_H, TILED_FLIP_V, TiledError, TiledLayer, TiledMap,
@@ -776,12 +777,16 @@ pub fn tiled_to_map_def_with_defaults(
         }
     }
 
+    let bottom_blank_rows =
+        get_u8_prop(&tiled.properties, "bottom_blank_rows", "map")?.unwrap_or(0);
+
     let map = MapDef {
         id: map_id,
         name: map_name,
         width: map_w,
         height: map_h,
         tile_size,
+        bottom_blank_rows,
         kind,
         era: get_non_empty_string_prop(&tiled.properties, "era", "map")?,
         mode7,
@@ -800,6 +805,7 @@ pub fn tiled_to_map_def_with_defaults(
         actors: parsed_objects.actors,
     };
 
+    validate_map_bottom_blank_rows(&map)?;
     validate_map_mode7(&map)?;
     validate_map_wind_hazard(&map)?;
     validate_map_hdma(&map)?;

@@ -1075,6 +1075,7 @@ mod tests {
             width: 24,
             height: 16,
             tile_size: 16,
+            bottom_blank_rows: 0,
             kind: MapKind::Interior,
             era: None,
             mode7: None,

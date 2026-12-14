@@ -203,9 +203,19 @@ applies a one-row offset after clamping. The synthetic scanline test places a
 stripe on map row 23 and checks display row 22 and its neighbors. It also checks
 sprite alignment, parallax, screen-space effects and Mode 7.
 
-At the south edge, a sample below the map shows the black background. The
-comparison target is 256×224. Remaining differences include the bottom 13
-blanked rows in some scenes, screen-space objects and color math.
+The comparison target stays 256×224. A sample below a map's south edge
+shows the black background. Separately, seven sampled indoor field and
+battle views on the reference route have black rows 211 through 223.
+All six sampled overworld views retain content in those rows. The importer
+uses this boundary for indoor locations. Other locations and scene modes
+still need individual verification.
+
+The [map setting](MODDING.md#8-authoring-maps-in-tiled-tmj) masks the world after sprites
+and before the UI. A centered 208-line room already has eight rows of
+padding below it, so only its last five rows are hidden. The GPU tests
+check the adjacent scanlines, an actor straddling the boundary, a room
+change and overlay transitions. A matching boundary does not establish
+actor or camera parity.
 
 The `pendulum-readback` tool uses the desktop client's Bevy systems and renders
 without a window. The world camera feeds the normal post-process material.
@@ -263,7 +273,7 @@ Repeat `--pack` for overlays. Use a fresh directory for each run.
   export XDG_RUNTIME_DIR
   unset DISPLAY WAYLAND_DISPLAY WGPU_ADAPTER_NAME
   cargo test --locked -p pendulum-readback --test display -- --ignored
-  cargo test --locked -p pendulum-client --test ppu_scanline -- --ignored --test-threads=1
+  cargo test --locked -p pendulum-client --test ppu_scanline --test bottom_blank_rows -- --ignored --test-threads=1
   cargo build --locked -p pendulum-readback -p pendulum-oracle
   bin=${CARGO_TARGET_DIR:-target}/debug/pendulum-readback
   for run in native native-repeat; do

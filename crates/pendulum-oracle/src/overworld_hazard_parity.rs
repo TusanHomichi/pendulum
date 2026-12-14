@@ -334,6 +334,7 @@ fn eval_core_overworld_hazard(
                 width: 8,
                 height: 8,
                 tile_size: 16,
+                bottom_blank_rows: 0,
                 kind: MapKind::Interior,
                 era: None,
                 mode7: None,
@@ -415,6 +416,7 @@ fn eval_core_overworld_hazard(
                 width: 16,
                 height: 16,
                 tile_size: 16,
+                bottom_blank_rows: 0,
                 kind: MapKind::Overworld,
                 era: None,
                 mode7: Some(Mode7Config {

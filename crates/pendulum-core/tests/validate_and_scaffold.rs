@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use pendulum_core::{
-    ContentStack, DiagnosticSeverity, InputFrame, ScaffoldError, ScaffoldOptions, ScriptProgram,
-    WorldSim, map_def_to_tiled, scaffold_pack, tiled_to_map_def, validate_packs,
+    ContentError, ContentStack, DiagnosticSeverity, InputFrame, ScaffoldError, ScaffoldOptions,
+    ScriptProgram, WorldSim, map_def_to_tiled, scaffold_pack, tiled_to_map_def, validate_packs,
     vscode_settings_json,
 };
 use pendulum_schema::{
@@ -1203,6 +1203,93 @@ fn validates_composite_all_of_chance_pct_and_random_choice_enemy_ai_rules() {
     );
 
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn bottom_blank_rows_validates_bounds_and_supports_overlay_patches() {
+    let root_dir = temp_dir("blank-rows-root");
+    let overlay_dir = temp_dir("blank-rows-overlay");
+    scaffold_pack(
+        &root_dir,
+        &ScaffoldOptions {
+            id: "blank_root".to_string(),
+            name: "Blank Root".to_string(),
+            author: "Tester".to_string(),
+            total_conversion: true,
+            dependency: None,
+            schemas_rel_path: None,
+        },
+    )
+    .expect("scaffold root pack");
+
+    let map_path = root_dir.join("maps/opening_clearing.json");
+    let mut map: MapDef =
+        serde_json::from_str(&fs::read_to_string(&map_path).expect("read scaffold map"))
+            .expect("parse scaffold map");
+    assert_eq!(map.bottom_blank_rows, 0);
+
+    // Opt-in 13 rows validates cleanly on the root pack.
+    map.bottom_blank_rows = 13;
+    fs::write(&map_path, serde_json::to_string_pretty(&map).unwrap()).unwrap();
+    let ok_report = validate_packs([&root_dir]);
+    assert!(ok_report.is_ok(), "{}", ok_report.format_human());
+    let db = ContentStack::mount([&root_dir])
+        .expect("mount root")
+        .load_database()
+        .expect("load root db");
+    assert_eq!(db.maps["opening_clearing"].bottom_blank_rows, 13);
+
+    // Overlay sparse patch can reset bottom_blank_rows back to 0.
+    scaffold_pack(
+        &overlay_dir,
+        &ScaffoldOptions {
+            id: "blank_override".to_string(),
+            name: "Blank Override".to_string(),
+            author: "Tester".to_string(),
+            total_conversion: false,
+            dependency: Some("blank_root".to_string()),
+            schemas_rel_path: None,
+        },
+    )
+    .expect("scaffold overlay pack");
+    let patch_path = overlay_dir.join("patches/maps/opening_clearing.json");
+    fs::create_dir_all(patch_path.parent().unwrap()).unwrap();
+    fs::write(&patch_path, r#"{ "bottom_blank_rows": 0 }"#).unwrap();
+    let overlay_report = validate_packs([&root_dir, &overlay_dir]);
+    assert!(overlay_report.is_ok(), "{}", overlay_report.format_human());
+    let patched_db = ContentStack::mount([&root_dir, &overlay_dir])
+        .expect("mount overlay")
+        .load_database()
+        .expect("load patched db");
+    assert_eq!(patched_db.maps["opening_clearing"].bottom_blank_rows, 0);
+
+    // Value >= 224 fails both strict validate_packs and ContentStack::load_database.
+    map.bottom_blank_rows = 224;
+    fs::write(&map_path, serde_json::to_string_pretty(&map).unwrap()).unwrap();
+    let bad_report = validate_packs([&root_dir]);
+    assert!(
+        bad_report
+            .diagnostics
+            .iter()
+            .any(|d| d.severity == DiagnosticSeverity::Error && d.code == "vfs.invalid_map_config"),
+        "expected vfs.invalid_map_config error, got:\n{}",
+        bad_report.format_human()
+    );
+    let err = ContentStack::mount([&root_dir])
+        .expect("mount invalid root")
+        .load_database()
+        .expect_err("reject bottom_blank_rows >= 224");
+    assert!(matches!(
+        err,
+        ContentError::InvalidBottomBlankRows {
+            rows: 224,
+            max: 223,
+            ..
+        }
+    ));
+
+    let _ = fs::remove_dir_all(&root_dir);
+    let _ = fs::remove_dir_all(&overlay_dir);
 }
 
 #[path = "validate_and_scaffold/tile_copy.rs"]

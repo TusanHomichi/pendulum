@@ -779,6 +779,7 @@ mod tests {
             width,
             height,
             tile_size: 8,
+            bottom_blank_rows: 0,
             kind: MapKind::Interior,
             era: None,
             mode7: None,

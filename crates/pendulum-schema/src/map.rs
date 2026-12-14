@@ -497,6 +497,12 @@ pub struct MapDef {
     pub height: u16,
     #[serde(default = "default_tile_size")]
     pub tile_size: u16,
+    /// Bottom display scanlines forced blank (`0` disables blanking; default).
+    /// Imported indoor field maps set `13` (211 visible rows inside the
+    /// 224-line viewport); overworld, Mode 7, sandbox, and custom maps leave
+    /// this at `0`.
+    #[serde(default, skip_serializing_if = "is_zero_u8")]
+    pub bottom_blank_rows: u8,
     #[serde(default)]
     pub kind: MapKind,
     #[serde(default)]
@@ -534,4 +540,8 @@ pub struct MapDef {
 
 const fn default_tile_size() -> u16 {
     16
+}
+
+const fn is_zero_u8(v: &u8) -> bool {
+    *v == 0
 }

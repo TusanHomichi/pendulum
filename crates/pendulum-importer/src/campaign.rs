@@ -152,6 +152,7 @@ pub fn extract_overworld_and_eras(
             width: OVERWORLD_TILE_W,
             height: OVERWORLD_TILE_H,
             tile_size: 8,
+            bottom_blank_rows: 0,
             kind: MapKind::Overworld,
             era: Some(era_id.clone()),
             mode7: Some(Mode7Config {
@@ -882,6 +883,7 @@ pub(crate) mod tests {
             width: 8,
             height: 8,
             tile_size: 8,
+            bottom_blank_rows: 0,
             kind: MapKind::Interior,
             era: None,
             mode7: None,
@@ -917,6 +919,7 @@ pub(crate) mod tests {
             (192, 128, 8)
         );
         assert_eq!(ow.maps[0].kind, MapKind::Overworld);
+        assert_eq!(ow.maps[0].bottom_blank_rows, 0);
         assert_eq!(ow.maps[0].era.as_deref(), Some("era_00"));
         assert_eq!(ow.maps[0].exits.len(), 1);
         assert_eq!(
@@ -1131,6 +1134,7 @@ pub(crate) mod tests {
             width: 8,
             height: 8,
             tile_size: 8,
+            bottom_blank_rows: 0,
             kind: MapKind::Interior,
             era: None,
             mode7: None,

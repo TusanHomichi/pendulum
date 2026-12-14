@@ -8,6 +8,7 @@ use pendulum_schema::{
 use crate::script::{ScriptCondition, ScriptHandlerKind, ScriptOp};
 use crate::sim::{can_character_equip, validate_tile_copy_op_for_map};
 use crate::vfs::ContentError;
+use crate::viewport::MAX_BOTTOM_BLANK_ROWS;
 
 pub(crate) use crate::vfs_validate_enemy::{
     collect_enemy_ai_rules_errors, collect_enemy_phase_cycle_errors_by, validate_enemy_phases,
@@ -423,6 +424,22 @@ pub(crate) fn validate_hdma_config(
     cfg: &HdmaEffectConfig,
 ) -> Result<(), ContentError> {
     first_error(collect_hdma_config_errors(target, cfg))
+}
+
+pub(crate) fn collect_map_bottom_blank_rows_errors(map: &MapDef) -> Vec<ContentError> {
+    if map.bottom_blank_rows > MAX_BOTTOM_BLANK_ROWS {
+        vec![ContentError::InvalidBottomBlankRows {
+            map: map.id.clone(),
+            rows: map.bottom_blank_rows,
+            max: MAX_BOTTOM_BLANK_ROWS,
+        }]
+    } else {
+        Vec::new()
+    }
+}
+
+pub(crate) fn validate_map_bottom_blank_rows(map: &MapDef) -> Result<(), ContentError> {
+    first_error(collect_map_bottom_blank_rows_errors(map))
 }
 
 pub(crate) fn collect_map_hdma_errors(map: &MapDef) -> Vec<ContentError> {

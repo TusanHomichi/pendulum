@@ -217,6 +217,34 @@ mod tests {
     }
 
     #[test]
+    fn map_bottom_blank_rows_defaults_to_zero_and_round_trips() {
+        let legacy_json = r#"{
+            "id": "room",
+            "name": "Room",
+            "width": 2,
+            "height": 2,
+            "layers": [],
+            "collision": [false, false, false, false]
+        }"#;
+        let legacy: MapDef = serde_json::from_str(legacy_json).expect("parse legacy map");
+        assert_eq!(legacy.bottom_blank_rows, 0);
+        let serialized_zero = serde_json::to_value(&legacy).expect("serialize zero blank rows");
+        assert!(
+            serialized_zero.get("bottom_blank_rows").is_none(),
+            "bottom_blank_rows=0 should be omitted for backwards-compatible JSON"
+        );
+
+        let mut blanked = legacy;
+        blanked.bottom_blank_rows = 13;
+        let serialized_nonzero =
+            serde_json::to_value(&blanked).expect("serialize nonzero blank rows");
+        assert_eq!(serialized_nonzero["bottom_blank_rows"], 13);
+        let encoded = serde_json::to_string(&blanked).expect("encode map");
+        let decoded: MapDef = serde_json::from_str(&encoded).expect("round-trip blanked map");
+        assert_eq!(decoded, blanked);
+    }
+
+    #[test]
     fn blend_mode_additive_5bit_round_trips_and_preserves_existing_variants() {
         for (mode, expected) in [
             (BlendMode::Normal, "\"normal\""),
