@@ -68,7 +68,7 @@ pub use tiled::{
 pub use validate::{ValidatedMount, validate_and_mount, validate_packs, validate_plan};
 pub use vfs::{
     ContentError, ContentStack, FoundPack, GameDatabase, MountedPack, PRESENTATION, PackSet,
-    describe_adjustments, describe_plan, effective_entries, has_unreadable_packs,
+    describe_adjustments, describe_plan, has_unreadable_packs,
 };
 pub use viewport::{
     MAX_BOTTOM_BLANK_ROWS, ViewportMetrics, ViewportRect, clamp_camera,

@@ -22,7 +22,7 @@ use kit_pack::resolver::{
     Adjustment, Candidate, InvalidPack, MissingProblem, ModEntry, ModInfo, PlanError, PlanStatus,
     ResolveInput, ResolvedPlan, Strategy, resolve,
 };
-use kit_pack::source::{DirectorySource, SourceErrorKind};
+use kit_pack::source::DirectorySource;
 use pendulum_schema::PendulumExt;
 use pendulum_schema::spec::{DIALOGUE, FAMILIES, content_spec};
 
@@ -159,7 +159,7 @@ impl PackSet {
         let unreadable: Vec<&str> = self
             .invalid
             .iter()
-            .filter(|pack| is_unreadable(pack))
+            .filter(|pack| pack.is_unreadable())
             .map(|pack| pack.source.as_str())
             .collect();
         (!unreadable.is_empty()).then(|| format!("could not read {}", unreadable.join(", ")))
@@ -459,42 +459,10 @@ pub fn describe_plan(plan: &ResolvedPlan) -> String {
     out.trim_end_matches(';').to_owned()
 }
 
-/// Whether `pack` failed with a filesystem I/O error before its id could be
-/// read: an unreadable `packs/` folder, pack folder or `mod.json`, or a pack
-/// symlink whose target is gone (a `mod.json` symlink is refused as a
-/// symlink instead, so it is not).
-///
-/// Workaround until upstream `reborn-kit#6` preserves saved entries across
-/// unreadable scan paths and manifests directly in `kit-pack`.
-fn is_unreadable(pack: &InvalidPack) -> bool {
-    pack.id.is_none()
-        && matches!(
-            &*pack.error.kind,
-            KitPackErrorKind::Source(source) if matches!(source.kind, SourceErrorKind::Io(_))
-        )
-}
-
 /// Whether any scanned location or pack manifest failed to read due to an I/O
 /// error before its id could be determined, leaving saved entries unverified.
 pub fn has_unreadable_packs(plan: &ResolvedPlan) -> bool {
-    plan.invalid.iter().any(is_unreadable)
-}
-
-/// Mod list entries to keep in settings and UI for `plan`: when any scanned
-/// location or manifest could not be read due to an I/O error, unverified
-/// entries in `saved` stay in order alongside any newly discovered entries
-/// rather than being dropped.
-pub fn effective_entries(saved: &[ModEntry], plan: &ResolvedPlan) -> Vec<ModEntry> {
-    if !has_unreadable_packs(plan) {
-        return plan.entries.clone();
-    }
-    let mut out = saved.to_vec();
-    for entry in &plan.entries {
-        if !out.iter().any(|existing| existing.id == entry.id) {
-            out.push(entry.clone());
-        }
-    }
-    out
+    plan.invalid.iter().any(InvalidPack::is_unreadable)
 }
 
 /// What the resolver changed in the player's saved list, for a notice:
@@ -504,10 +472,12 @@ pub fn effective_entries(saved: &[ModEntry], plan: &ResolvedPlan) -> Vec<ModEntr
 /// or validate.
 pub fn describe_adjustments(plan: &ResolvedPlan) -> Option<String> {
     let mut dropped = Vec::new();
+    let mut kept = Vec::new();
     let mut added = Vec::new();
     let mut added_disabled = Vec::new();
     for adjustment in &plan.adjustments {
         match adjustment {
+            Adjustment::UnverifiedEntryKept { id } => kept.push(id.clone()),
             Adjustment::StaleEntryDropped { id } => dropped.push(id.clone()),
             Adjustment::NewModEnabled { id } => added.push(id.clone()),
             Adjustment::NewModDisabled { id } => added_disabled.push(id.clone()),
@@ -515,17 +485,17 @@ pub fn describe_adjustments(plan: &ResolvedPlan) -> Option<String> {
         }
     }
     let mut parts = Vec::new();
+    if !kept.is_empty() {
+        parts.push(format!(
+            "saved mod list entries ({}) were kept until unreadable packs can be read",
+            join(&kept)
+        ));
+    }
     if !dropped.is_empty() {
-        if has_unreadable_packs(plan) {
-            parts.push(
-                "saved mod list entries were kept until unreadable packs can be read".to_owned(),
-            );
-        } else {
-            parts.push(format!(
-                "mod list entries with no pack were dropped: {}",
-                join(&dropped)
-            ));
-        }
+        parts.push(format!(
+            "mod list entries with no pack were dropped: {}",
+            join(&dropped)
+        ));
     }
     if !added.is_empty() {
         parts.push(format!(
@@ -550,7 +520,7 @@ fn describe_invalid(pack: &InvalidPack) -> String {
         format!(
             "{source} still uses the old pack.json layout and was skipped (re-import a base pack; convert a mod to mod.json as docs/MODDING.md describes)"
         )
-    } else if is_unreadable(pack) {
+    } else if pack.is_unreadable() {
         format!(
             "{source} could not be read and was skipped ({})",
             pack.error

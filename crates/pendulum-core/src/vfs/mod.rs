@@ -42,10 +42,7 @@ use crate::vfs_validate::{
     validate_minigames, validate_script_references,
 };
 
-pub use packs::{
-    FoundPack, PackSet, describe_adjustments, describe_plan, effective_entries,
-    has_unreadable_packs,
-};
+pub use packs::{FoundPack, PackSet, describe_adjustments, describe_plan, has_unreadable_packs};
 
 #[cfg(test)]
 pub(crate) use decode::decode_counts;

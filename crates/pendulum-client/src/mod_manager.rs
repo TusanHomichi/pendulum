@@ -16,7 +16,7 @@ use kit_pack::resolver::{ModEntry, PlanStatus, ResolvedPlan};
 use kit_settings::{KnownPack, MigrationContext, ModSettings};
 use pendulum_core::{
     ContentStack, DiagnosticSeverity, PackSet, ValidationReport, WorldSim, describe_adjustments,
-    describe_plan, effective_entries, has_unreadable_packs, validate_plan,
+    describe_plan, has_unreadable_packs, validate_plan,
 };
 
 use crate::launcher;
@@ -243,7 +243,6 @@ pub fn boot_with_settings_or_fallback(
     dirs.retain_legacy_folders(&set, settings);
     settings.finish_initial_mods(&migration_context(&set), set.incomplete());
     let plan = set.plan(settings.mods.root.as_ref(), &settings.mods.entries);
-    let entries = effective_entries(&settings.mods.entries, &plan);
     let notice = describe_adjustments(&plan);
     let attempt = if plan.status == PlanStatus::Ready {
         boot_plan(set, &plan)
@@ -252,7 +251,7 @@ pub fn boot_with_settings_or_fallback(
     };
     match attempt {
         Ok((stack, sim)) => {
-            settings.mods.entries = entries;
+            settings.mods.entries = plan.entries;
             let open_launcher = stack.packs().len() == 1
                 && canonical_or_owned(&stack.packs()[0].root)
                     == canonical_or_owned(&dirs.sandbox_dir)
@@ -395,7 +394,7 @@ impl ModManagerState {
     /// found packs).
     fn replan(&mut self, set: &PackSet) {
         self.plan = set.plan(self.draft.root.as_ref(), &self.draft.entries);
-        self.draft.entries = effective_entries(&self.draft.entries, &self.plan);
+        self.draft.entries.clone_from(&self.plan.entries);
         self.rows = self
             .draft
             .entries
