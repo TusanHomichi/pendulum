@@ -725,6 +725,62 @@ fn a_new_total_conversion_is_found_disabled() {
 }
 
 #[test]
+fn incomplete_scan_persists_the_same_order_that_actually_loaded() {
+    let first = TempPack::overlay("first", &[]);
+    let second = TempPack::new(
+        "second",
+        json!({"kind": "overlay", "requires": {"first": "*"}}),
+        &[],
+    );
+    let entry = |name, enabled| ModEntry {
+        id: PackId::new(name).unwrap(),
+        enabled,
+    };
+    let saved = vec![entry("offline", false), entry("second", true)];
+    let extras = [repo_pack("sandbox"), first.0.clone(), second.0.clone()];
+    // A non-directory guarantees an incomplete folder scan on every host.
+    // The two readable packs were found through separate explicit paths.
+    let set = PackSet::scan(&first.0.join("mod.json"), &extras);
+    let plan = set.plan(None, &saved);
+    assert_eq!(plan.status, PlanStatus::Ready, "{plan:?}");
+    let mounted: Vec<_> = plan.load_order.iter().map(PackId::as_str).collect();
+    assert_eq!(mounted, ["sandbox", "first", "second"]);
+    let persisted = &plan.entries;
+    assert_eq!(
+        persisted,
+        &[
+            entry("offline", false),
+            entry("first", true),
+            entry("second", true)
+        ]
+    );
+    let notice = describe_adjustments(&plan).expect("incomplete scan notice");
+    assert!(
+        notice.contains("offline") && !notice.contains("dropped"),
+        "{notice}"
+    );
+
+    // Reopen the list when the missing pack returns. It must stay disabled,
+    // and the newly found dependency must still precede its dependent.
+    let offline = TempPack::overlay("offline", &[]);
+    let set = PackSet::scan(
+        &offline.0.join("missing"),
+        &[
+            extras[0].clone(),
+            first.0.clone(),
+            second.0.clone(),
+            offline.0.clone(),
+        ],
+    );
+    let recovered = set.plan(None, persisted);
+    assert!(set.incomplete().is_none());
+    assert_eq!(recovered.status, PlanStatus::Ready, "{recovered:?}");
+    assert_eq!(recovered.load_order, plan.load_order);
+    assert_eq!(&recovered.entries, persisted);
+    assert!(describe_adjustments(&recovered).is_none());
+}
+
+#[test]
 fn pack_set_scan_records_unreadable_packs_dir_as_invalid() {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -766,7 +822,7 @@ fn pack_set_scan_records_unreadable_packs_dir_as_invalid() {
     assert_eq!(plan.root.as_ref().map(|id| id.as_str()), Some("sandbox"));
     assert_eq!(plan.invalid.len(), 1, "{plan:?}");
     assert!(has_unreadable_packs(&plan), "{plan:?}");
-    assert_eq!(effective_entries(&saved, &plan), saved);
+    assert_eq!(plan.entries, saved);
     let notice = describe_adjustments(&plan).expect("a notice names the skipped place");
     assert!(
         notice.contains(&format!(
@@ -827,7 +883,7 @@ fn unreadable_manifest_keeps_entries_while_malformed_and_symlink_drop() {
     );
     let plan = set.plan(None, &saved);
     assert!(has_unreadable_packs(&plan), "{plan:?}");
-    assert_eq!(effective_entries(&saved, &plan), saved);
+    assert_eq!(plan.entries, saved);
     let notice = describe_adjustments(&plan).expect("notice");
     assert!(
         notice.contains("could not be read and was skipped")
@@ -843,7 +899,7 @@ fn unreadable_manifest_keeps_entries_while_malformed_and_symlink_drop() {
     assert_eq!(set_bad.incomplete(), None);
     let plan_bad = set_bad.plan(None, &saved);
     assert!(!has_unreadable_packs(&plan_bad), "{plan_bad:?}");
-    assert!(effective_entries(&saved, &plan_bad).is_empty());
+    assert!(plan_bad.entries.is_empty());
     let notice_bad = describe_adjustments(&plan_bad).expect("notice");
     assert!(
         notice_bad.contains("is not a valid pack and was skipped")
