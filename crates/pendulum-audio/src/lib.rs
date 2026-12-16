@@ -13,9 +13,12 @@ use serde::Deserialize;
 
 pub use dsp::{DSP_SAMPLE_RATE, decode_brr_sample};
 pub use external::{
-    AudioError, DecodedPcm, ExternalMusicSource, PcmSampleSource, SpcSampleSource,
-    decode_audio_bytes, decode_audio_file, render_brr_sample_pcm, render_spc_one_shot_pcm,
-    render_spc_sfx_bank_pcm,
+    render_brr_sample_pcm, render_spc_one_shot_pcm, render_spc_sfx_bank_pcm, silent_spc_stream,
+    spc_stream,
+};
+pub use kit_audio::{
+    AudioError, DecodedPcm, ExternalMusicSource, PcmSampleSource, StereoStream, decode_audio_bytes,
+    decode_audio_file,
 };
 pub use spc_file::{SPC_FILE_SIZE, SPC_HEADER_MAGIC, SpcError, SpcFile};
 pub use spc700::SpcApu;
@@ -347,7 +350,6 @@ mod tests {
     use std::path::Path;
     use std::time::{SystemTime, UNIX_EPOCH};
 
-    use crate::external::{decode_audio_file, render_brr_sample_pcm};
     use crate::sandbox_synth::generate_sandbox_audio_files;
 
     use super::*;
@@ -455,6 +457,14 @@ mod tests {
                 apu_a.render_stereo(&mut buf_a);
                 apu_b.render_stereo(&mut buf_b);
                 assert_eq!(buf_a, buf_b, "{rel_path} must synthesize deterministically");
+                let mut stream = crate::spc_stream(&actual).expect("start desktop source");
+                for (index, &direct) in buf_a.iter().enumerate() {
+                    assert_eq!(
+                        stream.next(),
+                        Some(direct),
+                        "desktop output for {rel_path} diverged at sample {index}"
+                    );
+                }
                 let peak = buf_a.iter().fold(0.0f32, |m, &s| m.max(s.abs()));
                 assert!(
                     peak > 0.02 && peak <= 1.0,
@@ -485,8 +495,11 @@ mod tests {
                 }
             } else if rel_path.ends_with(".wav") {
                 let decoded = decode_audio_file(&disk_path).expect("decode sandbox wav");
-                assert!(!decoded.samples.is_empty(), "{rel_path} has empty PCM");
-                let peak = decoded.samples.iter().fold(0.0f32, |m, &s| m.max(s.abs()));
+                assert!(!decoded.samples().is_empty(), "{rel_path} has empty PCM");
+                let peak = decoded
+                    .samples()
+                    .iter()
+                    .fold(0.0f32, |m, &s| m.max(s.abs()));
                 assert!(peak > 0.05, "{rel_path} peak {peak} is unexpectedly quiet");
             }
         }
@@ -527,7 +540,7 @@ mod tests {
         // Also smoke-test BRR sample rendering directly.
         let dummy_brr = [0xA1, 0x55, 0x55, 0x55, 0x55, 0xAA, 0xAA, 0xAA, 0xAA];
         let pcm = render_brr_sample_pcm(&dummy_brr, 0, 0, 0x1000, 0xE0FF, 4096);
-        assert!(!pcm.samples.is_empty());
+        assert!(!pcm.samples().is_empty());
     }
 
     #[test]

@@ -9,8 +9,8 @@ use bevy::audio::{
 use bevy::prelude::*;
 use pendulum_audio::{
     AudioRouter, DSP_SAMPLE_RATE, DecodedPcm, ExternalMusicSource, PcmSampleSource, ResolvedSfx,
-    ResolvedTrack, SpcSampleSource, decode_audio_file, render_brr_sample_pcm,
-    render_spc_one_shot_pcm, render_spc_sfx_bank_pcm,
+    ResolvedTrack, StereoStream, decode_audio_file, render_brr_sample_pcm, render_spc_one_shot_pcm,
+    render_spc_sfx_bank_pcm, silent_spc_stream, spc_stream,
 };
 use pendulum_schema::{AudioSettings, AudioSource};
 
@@ -27,14 +27,14 @@ pub struct SpcTrackAsset {
 }
 
 impl Decodable for SpcTrackAsset {
-    type Decoder = SpcSampleSource;
+    type Decoder = StereoStream;
 
     fn decoder(&self) -> Self::Decoder {
-        match SpcSampleSource::from_spc_bytes(&self.bytes) {
+        match spc_stream(&self.bytes) {
             Ok(source) => source,
             Err(err) => {
                 warn!("invalid SPC snapshot audio stream: {err}");
-                SpcSampleSource::silent()
+                silent_spc_stream()
             }
         }
     }
@@ -326,7 +326,7 @@ fn replace_looping_track(
     *slot_gain = gain;
 
     if let Some(track) = desired {
-        // SpcSampleSource and ExternalMusicSource already loop internally, so ONCE
+        // StereoStream and ExternalMusicSource are already continuous, so ONCE
         // avoids PlaybackMode::Loop's repeat_infinite().buffered() unbounded RAM growth.
         let playback = PlaybackSettings::ONCE.with_volume(Volume::Linear(gain));
         let spawned = match &track {
@@ -408,7 +408,7 @@ fn load_spc_music(
     assets: &mut Assets<SpcTrackAsset>,
 ) -> Option<Handle<SpcTrackAsset>> {
     match fs::read(path) {
-        Ok(bytes) => match SpcSampleSource::from_spc_bytes(&bytes) {
+        Ok(bytes) => match spc_stream(&bytes) {
             Ok(_) => Some(assets.add(SpcTrackAsset {
                 bytes: bytes.into(),
             })),
@@ -515,7 +515,7 @@ fn load_or_cache_sfx(
         }),
     };
 
-    let handle = decoded.filter(|pcm| !pcm.samples.is_empty()).map(|pcm| {
+    let handle = decoded.filter(|pcm| !pcm.samples().is_empty()).map(|pcm| {
         assets.add(PcmAudioAsset {
             pcm: Arc::new(pcm),
             looping: false,
@@ -561,11 +561,7 @@ mod tests {
 
     #[test]
     fn pcm_audio_asset_supports_one_shot_and_looping_decoders() {
-        let pcm = Arc::new(DecodedPcm {
-            channels: 1,
-            sample_rate: 22_050,
-            samples: vec![0.25, -0.25],
-        });
+        let pcm = Arc::new(DecodedPcm::new(1, 22_050, vec![0.25, -0.25]).unwrap());
 
         let one_shot = PcmAudioAsset {
             pcm: Arc::clone(&pcm),

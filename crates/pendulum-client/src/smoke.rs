@@ -419,10 +419,10 @@ fn check_spc_sfx_banks(stack: &ContentStack) -> Result<(bool, f32), String> {
             fs::read(&bank_path).map_err(|err| format!("read {}: {err}", bank_path.display()))?;
         let pcm = render_spc_sfx_bank_pcm(&driver, &bank, bank_aram_addr, resolved_id, 32_000)
             .map_err(|err| err.to_string())?;
-        if pcm.samples.iter().any(|s| !s.is_finite()) {
+        if pcm.samples().iter().any(|s| !s.is_finite()) {
             return Err("SPC700 SFX bank synthesis produced non-finite PCM sample".to_string());
         }
-        let sfx_peak = pcm.samples.iter().fold(0.0f32, |m, &s| m.max(s.abs()));
+        let sfx_peak = pcm.samples().iter().fold(0.0f32, |m, &s| m.max(s.abs()));
         peak = peak.max(sfx_peak);
     }
     if checked && peak <= 0.0 {

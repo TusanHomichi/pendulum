@@ -745,11 +745,11 @@ fn verify_audio_assets(
         };
         match render_spc_sfx_bank_pcm(&driver, &bank, bank_aram_addr, id, VERIFY_SFX_FRAMES) {
             Ok(pcm) => {
-                if pcm.samples.iter().any(|s| !s.is_finite()) {
+                if pcm.samples().iter().any(|s| !s.is_finite()) {
                     issues.push(format!("non-finite SFX sample for '{sfx_id}'"));
                     continue;
                 }
-                let peak = pcm.samples.iter().fold(0.0f32, |m, &s| m.max(s.abs()));
+                let peak = pcm.samples().iter().fold(0.0f32, |m, &s| m.max(s.abs()));
                 if peak > 0.0 {
                     sfx_banks_seen.insert(bank_path);
                     sfx_entries_verified += 1;

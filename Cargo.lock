@@ -3552,9 +3552,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 
 [[package]]
+name = "kit-audio"
+version = "0.4.0"
+source = "git+https://github.com/TusanHomichi/reborn-kit.git?rev=e6792525894d6f71e192ab641a9290e7ad7320b9#e6792525894d6f71e192ab641a9290e7ad7320b9"
+dependencies = [
+ "hound",
+ "rodio",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "kit-bevy-host"
 version = "0.4.0"
-source = "git+https://github.com/TusanHomichi/reborn-kit.git?rev=e809a6ab1adb0bf12eeac493057aa201d3342ab5#e809a6ab1adb0bf12eeac493057aa201d3342ab5"
+source = "git+https://github.com/TusanHomichi/reborn-kit.git?rev=e6792525894d6f71e192ab641a9290e7ad7320b9#e6792525894d6f71e192ab641a9290e7ad7320b9"
 dependencies = [
  "bevy",
  "serde",
@@ -3564,7 +3574,7 @@ dependencies = [
 [[package]]
 name = "kit-diag"
 version = "0.4.0"
-source = "git+https://github.com/TusanHomichi/reborn-kit.git?rev=e809a6ab1adb0bf12eeac493057aa201d3342ab5#e809a6ab1adb0bf12eeac493057aa201d3342ab5"
+source = "git+https://github.com/TusanHomichi/reborn-kit.git?rev=e6792525894d6f71e192ab641a9290e7ad7320b9#e6792525894d6f71e192ab641a9290e7ad7320b9"
 dependencies = [
  "serde",
  "serde_json",
@@ -3573,7 +3583,7 @@ dependencies = [
 [[package]]
 name = "kit-io"
 version = "0.4.0"
-source = "git+https://github.com/TusanHomichi/reborn-kit.git?rev=e809a6ab1adb0bf12eeac493057aa201d3342ab5#e809a6ab1adb0bf12eeac493057aa201d3342ab5"
+source = "git+https://github.com/TusanHomichi/reborn-kit.git?rev=e6792525894d6f71e192ab641a9290e7ad7320b9#e6792525894d6f71e192ab641a9290e7ad7320b9"
 dependencies = [
  "rustix 1.1.6",
 ]
@@ -3581,7 +3591,7 @@ dependencies = [
 [[package]]
 name = "kit-oracle"
 version = "0.4.0"
-source = "git+https://github.com/TusanHomichi/reborn-kit.git?rev=e809a6ab1adb0bf12eeac493057aa201d3342ab5#e809a6ab1adb0bf12eeac493057aa201d3342ab5"
+source = "git+https://github.com/TusanHomichi/reborn-kit.git?rev=e6792525894d6f71e192ab641a9290e7ad7320b9#e6792525894d6f71e192ab641a9290e7ad7320b9"
 dependencies = [
  "schemars",
  "serde",
@@ -3591,7 +3601,7 @@ dependencies = [
 [[package]]
 name = "kit-pack"
 version = "0.4.0"
-source = "git+https://github.com/TusanHomichi/reborn-kit.git?rev=e809a6ab1adb0bf12eeac493057aa201d3342ab5#e809a6ab1adb0bf12eeac493057aa201d3342ab5"
+source = "git+https://github.com/TusanHomichi/reborn-kit.git?rev=e6792525894d6f71e192ab641a9290e7ad7320b9#e6792525894d6f71e192ab641a9290e7ad7320b9"
 dependencies = [
  "kit-diag",
  "semver",
@@ -3602,7 +3612,7 @@ dependencies = [
 [[package]]
 name = "kit-settings"
 version = "0.4.0"
-source = "git+https://github.com/TusanHomichi/reborn-kit.git?rev=e809a6ab1adb0bf12eeac493057aa201d3342ab5#e809a6ab1adb0bf12eeac493057aa201d3342ab5"
+source = "git+https://github.com/TusanHomichi/reborn-kit.git?rev=e6792525894d6f71e192ab641a9290e7ad7320b9#e6792525894d6f71e192ab641a9290e7ad7320b9"
 dependencies = [
  "kit-diag",
  "kit-pack",
@@ -3613,7 +3623,7 @@ dependencies = [
 [[package]]
 name = "kit-tiled"
 version = "0.4.0"
-source = "git+https://github.com/TusanHomichi/reborn-kit.git?rev=e809a6ab1adb0bf12eeac493057aa201d3342ab5#e809a6ab1adb0bf12eeac493057aa201d3342ab5"
+source = "git+https://github.com/TusanHomichi/reborn-kit.git?rev=e6792525894d6f71e192ab641a9290e7ad7320b9#e6792525894d6f71e192ab641a9290e7ad7320b9"
 dependencies = [
  "serde",
  "serde_json",
@@ -3622,12 +3632,12 @@ dependencies = [
 [[package]]
 name = "kit-viewport"
 version = "0.4.0"
-source = "git+https://github.com/TusanHomichi/reborn-kit.git?rev=e809a6ab1adb0bf12eeac493057aa201d3342ab5#e809a6ab1adb0bf12eeac493057aa201d3342ab5"
+source = "git+https://github.com/TusanHomichi/reborn-kit.git?rev=e6792525894d6f71e192ab641a9290e7ad7320b9#e6792525894d6f71e192ab641a9290e7ad7320b9"
 
 [[package]]
 name = "kit-watch"
 version = "0.4.0"
-source = "git+https://github.com/TusanHomichi/reborn-kit.git?rev=e809a6ab1adb0bf12eeac493057aa201d3342ab5#e809a6ab1adb0bf12eeac493057aa201d3342ab5"
+source = "git+https://github.com/TusanHomichi/reborn-kit.git?rev=e6792525894d6f71e192ab641a9290e7ad7320b9#e6792525894d6f71e192ab641a9290e7ad7320b9"
 
 [[package]]
 name = "kqueue"
@@ -4726,9 +4736,9 @@ dependencies = [
 name = "pendulum-audio"
 version = "0.2.0"
 dependencies = [
+ "kit-audio",
  "pendulum-core",
  "pendulum-schema",
- "rodio",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
