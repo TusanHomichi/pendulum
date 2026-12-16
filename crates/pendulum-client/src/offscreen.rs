@@ -26,6 +26,24 @@ use crate::settings_store::SettingsState;
 use crate::world::SimResource;
 use crate::{Client, ClientDisplayOptions};
 
+/// Resolve a new directory outside the base pack and every overlay.
+/// Both the recording and the client's isolated session use this check.
+/// No path is claimed until the caller creates the returned directory.
+pub fn capture_directory(packs: &[PathBuf], output: &Path) -> Result<PathBuf, String> {
+    if packs.is_empty() {
+        return Err("at least one explicit pack is required".into());
+    }
+    let inputs = packs
+        .iter()
+        .map(|dir| {
+            kit_io::MountedDir::open(dir)
+                .map_err(|e| format!("cannot open mounted pack {}: {e}", dir.display()))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    kit_io::fresh_dir_path(output, &inputs)
+        .map_err(|e| format!("capture output must be fresh and outside the mounted packs: {e}"))
+}
+
 /// The launcher's pack discovery and fallback policy are desktop concerns.
 /// Mount exactly what the caller supplied, with a new directory for any
 /// writes the player could make through the menus.
@@ -34,46 +52,82 @@ fn isolated_client(
     scratch: &Path,
     display_options: ClientDisplayOptions,
 ) -> Result<Client, String> {
-    let Some(base) = packs.first() else {
-        return Err("at least one explicit pack is required".into());
-    };
-    kit_io::create_private_dir(scratch)
-        .map_err(|e| format!("cannot create fresh session directory: {e}"))?;
-    let stack = ContentStack::mount(packs).map_err(|e| e.to_string())?;
-    let db = stack.load_database().map_err(|e| e.to_string())?;
-    let sim = WorldSim::new(db).map_err(|e| e.to_string())?;
-    let mut defaults = PlayerSettings::default();
-    let graphics = &mut defaults.graphics;
-    graphics.aspect_mode = AspectMode::FourByThreeSquare;
-    graphics.scaling = ScalingFilter::Integer;
-    graphics.frame_pacing = FramePacing::Snapped60Hz;
-    graphics.shader = ShaderPreset::CrispRaw;
-    graphics.font_style = FontStyle::ClassicPixel;
-    let settings = SettingsState::in_memory(defaults, scratch.join("settings.json"));
-    let dirs = PackDirs {
-        packs_dir: scratch.join("packs"),
-        base_dir: scratch.join("base"),
-        sandbox_dir: base.clone(),
-        extra: packs.to_vec(),
-    };
-    let launcher_state = LauncherState::unscanned(
-        dirs.base_dir.clone(),
-        dirs.sandbox_dir.clone(),
-        scratch.join("roms"),
-    );
-    let mod_manager_state = ModManagerState::new(dirs, &settings.mods);
-    let mut field_menu = FieldMenuState::new(scratch.join("saves"));
-    field_menu.follow_packs(&stack);
-    Ok(Client {
-        stack,
-        sim,
-        settings,
-        launcher_state,
-        mod_manager_state,
-        field_menu,
-        hot_reload_state: DevHotReloadState::new(false),
-        display_options,
-    })
+    PreparedCapture::new(packs, scratch)?.into_client(display_options)
+}
+
+/// A validated output name and the loaded game. Preparation opens neither
+/// the GPU nor any files for writing.
+pub struct PreparedCapture<'a> {
+    packs: &'a [PathBuf],
+    output: PathBuf,
+    stack: ContentStack,
+    sim: WorldSim,
+}
+
+impl<'a> PreparedCapture<'a> {
+    /// Resolve the recording path and load all input before claiming it.
+    pub fn new(packs: &'a [PathBuf], output: &Path) -> Result<Self, String> {
+        let output = capture_directory(packs, output)?;
+        let stack = ContentStack::mount(packs).map_err(|e| e.to_string())?;
+        let db = stack.load_database().map_err(|e| e.to_string())?;
+        let sim = WorldSim::new(db).map_err(|e| e.to_string())?;
+        Ok(Self {
+            packs,
+            output,
+            stack,
+            sim,
+        })
+    }
+
+    /// Boot with a fresh private session inside the recording just created.
+    pub fn start_session(mut self, options: ClientDisplayOptions) -> Result<Offscreen, String> {
+        self.output = capture_directory(self.packs, &self.output.join("session"))?;
+        Offscreen::launch(self.into_client(options)?)
+    }
+
+    fn into_client(self, display_options: ClientDisplayOptions) -> Result<Client, String> {
+        let Self {
+            packs,
+            output: scratch,
+            stack,
+            sim,
+        } = self;
+        let base = &packs[0];
+        kit_io::create_private_dir(&scratch)
+            .map_err(|e| format!("cannot create fresh session directory: {e}"))?;
+        let mut defaults = PlayerSettings::default();
+        let graphics = &mut defaults.graphics;
+        graphics.aspect_mode = AspectMode::FourByThreeSquare;
+        graphics.scaling = ScalingFilter::Integer;
+        graphics.frame_pacing = FramePacing::Snapped60Hz;
+        graphics.shader = ShaderPreset::CrispRaw;
+        graphics.font_style = FontStyle::ClassicPixel;
+        let settings = SettingsState::in_memory(defaults, scratch.join("settings.json"));
+        let dirs = PackDirs {
+            packs_dir: scratch.join("packs"),
+            base_dir: scratch.join("base"),
+            sandbox_dir: base.clone(),
+            extra: packs.to_vec(),
+        };
+        let launcher_state = LauncherState::unscanned(
+            dirs.base_dir.clone(),
+            dirs.sandbox_dir.clone(),
+            scratch.join("roms"),
+        );
+        let mod_manager_state = ModManagerState::new(dirs, &settings.mods);
+        let mut field_menu = FieldMenuState::new(scratch.join("saves"));
+        field_menu.follow_packs(&stack);
+        Ok(Client {
+            stack,
+            sim,
+            settings,
+            launcher_state,
+            mod_manager_state,
+            field_menu,
+            hot_reload_state: DevHotReloadState::new(false),
+            display_options,
+        })
+    }
 }
 
 fn read_tick(world: &World) -> u64 {
@@ -125,7 +179,10 @@ impl Offscreen {
         scratch: &Path,
         display_options: ClientDisplayOptions,
     ) -> Result<Self, String> {
-        let client = isolated_client(packs, scratch, display_options)?;
+        Self::launch(isolated_client(packs, scratch, display_options)?)
+    }
+
+    fn launch(client: Client) -> Result<Self, String> {
         let width = NonZeroU32::new(WIDTH).ok_or("invalid display width")?;
         let height = NonZeroU32::new(HEIGHT).ok_or("invalid display height")?;
         let config = HeadlessConfig::software_vulkan(width, height);
@@ -205,7 +262,7 @@ mod tests {
     use std::fs;
 
     fn scratch_path() -> PathBuf {
-        std::env::temp_dir().join(format!(
+        std::env::temp_dir().canonicalize().unwrap().join(format!(
             "pendulum-readback-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
@@ -245,6 +302,48 @@ mod tests {
         let mode = fs::metadata(&session).unwrap().permissions().mode() & 0o7777;
         fs::remove_dir(&session).unwrap();
         assert_eq!(mode, 0o700, "capture directory lost owner access");
+    }
+
+    #[test]
+    fn a_session_cannot_claim_a_directory_in_any_mounted_input() {
+        let root = scratch_path();
+        fs::create_dir(&root).unwrap();
+        let packs = [root.join("base"), root.join("extra")];
+        for pack in &packs {
+            fs::create_dir(pack).unwrap();
+            fs::write(pack.join("keep"), b"original").unwrap();
+        }
+        let check = |out: &Path| {
+            let error = isolated_client(&packs, out, ClientDisplayOptions::default())
+                .err()
+                .unwrap();
+            assert!(error.contains("overlap"), "{error}");
+            assert!(!out.exists(), "created a directory in a mounted input");
+        };
+        for pack in &packs {
+            check(&pack.join("session"));
+            assert_eq!(fs::read(pack.join("keep")).unwrap(), b"original");
+            assert_eq!(fs::read_dir(pack).unwrap().count(), 1);
+        }
+        #[cfg(unix)]
+        {
+            let alias = root.join("other-name");
+            std::os::unix::fs::symlink(&packs[1], &alias).unwrap();
+            check(&alias.join("session"));
+        }
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn invalid_content_cannot_claim_a_fresh_session() {
+        let root = scratch_path();
+        fs::create_dir(&root).unwrap();
+        let packs = [root.join("empty")];
+        fs::create_dir(&packs[0]).unwrap();
+        let output = root.join("session");
+        assert!(isolated_client(&packs, &output, ClientDisplayOptions::default()).is_err());
+        assert!(!output.exists(), "invalid pack left a session behind");
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

@@ -78,6 +78,81 @@ fn unsupported_buttons_and_output_inside_a_mount_are_refused_before_boot() {
 }
 
 #[test]
+fn invalid_content_cannot_claim_the_recording_directory() {
+    let dir = Scratch::new();
+    let pack = dir.0.join("empty");
+    fs::create_dir(&pack).unwrap();
+    let r = dir.command("out", &pack, 0, false).output().unwrap();
+    assert!(!r.status.success());
+    assert!(
+        !dir.0.join("out").exists(),
+        "invalid pack left a recording behind"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn the_first_pack_hash_precedes_database_loading() {
+    // The empty base will fail to load. A link inside the overlay must
+    // fail the initial hash first, before startup can consume any pack.
+    let dir = Scratch::new();
+    let base = dir.0.join("base");
+    let overlay = dir.0.join("mod");
+    fs::create_dir(&base).unwrap();
+    fs::create_dir(&overlay).unwrap();
+    std::os::unix::fs::symlink(&base, overlay.join("link")).unwrap();
+    let result = dir
+        .command("out", &base, 0, false)
+        .arg("--pack")
+        .arg(&overlay)
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    let error = String::from_utf8_lossy(&result.stderr);
+    assert!(error.contains("cannot list mounted pack"), "{error}");
+    assert!(!dir.0.join("out").exists());
+    assert_eq!(fs::read_link(overlay.join("link")).unwrap(), base);
+}
+
+#[test]
+fn a_capture_cannot_replace_or_contain_an_input_even_through_a_mount_link() {
+    let dir = Scratch::new();
+    let pack = dir.0.join("source");
+    let overlay = dir.0.join("mounted/extra");
+    fs::create_dir(&pack).unwrap();
+    fs::create_dir_all(&overlay).unwrap();
+    fs::write(overlay.join("keep"), b"unchanged").unwrap();
+    let reject = |out: &str, second: &Path| {
+        let result = dir
+            .command(out, &pack, 0, false)
+            .arg("--pack")
+            .arg(second)
+            .output()
+            .unwrap();
+        assert!(!result.status.success());
+        let error = String::from_utf8_lossy(&result.stderr);
+        assert!(
+            error.contains("outside the mounted packs") && error.contains("overlap"),
+            "{error}"
+        );
+    };
+    reject("source", &overlay);
+    reject("mounted", &overlay);
+    #[cfg(unix)]
+    {
+        let holder = dir.0.join("links");
+        fs::create_dir(&holder).unwrap();
+        let alias = holder.join("data");
+        std::os::unix::fs::symlink(&overlay, &alias).unwrap();
+        reject("links", &alias);
+        assert_eq!(fs::read_link(alias).unwrap(), overlay);
+    }
+    assert_eq!(fs::read(overlay.join("keep")).unwrap(), b"unchanged");
+    assert_eq!(fs::read_dir(overlay).unwrap().count(), 1);
+    assert!(fs::read_dir(pack).unwrap().next().is_none());
+}
+
+#[test]
 fn help_lists_hide_status_banner_and_refusals_still_fire_with_it() {
     let help = Command::new(env!("CARGO_BIN_EXE_pendulum-readback"))
         .arg("--help")
