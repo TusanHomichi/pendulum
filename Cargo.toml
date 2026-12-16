@@ -27,19 +27,19 @@ pendulum-importer = { path = "crates/pendulum-importer" }
 pendulum-audio = { path = "crates/pendulum-audio" }
 # reborn-kit is pinned by commit: Renovate moves `rev` (and Cargo.lock) for all
 # crates together, and crane vendors it offline from the lockfile.
-kit-bevy-host = { git = "https://github.com/TusanHomichi/reborn-kit.git", rev = "e809a6ab1adb0bf12eeac493057aa201d3342ab5" }
-kit-diag = { git = "https://github.com/TusanHomichi/reborn-kit.git", rev = "e809a6ab1adb0bf12eeac493057aa201d3342ab5" }
-kit-io = { git = "https://github.com/TusanHomichi/reborn-kit.git", rev = "e809a6ab1adb0bf12eeac493057aa201d3342ab5" }
-kit-oracle = { git = "https://github.com/TusanHomichi/reborn-kit.git", rev = "e809a6ab1adb0bf12eeac493057aa201d3342ab5" }
-kit-pack = { git = "https://github.com/TusanHomichi/reborn-kit.git", rev = "e809a6ab1adb0bf12eeac493057aa201d3342ab5" }
-kit-settings = { git = "https://github.com/TusanHomichi/reborn-kit.git", rev = "e809a6ab1adb0bf12eeac493057aa201d3342ab5" }
-kit-tiled = { git = "https://github.com/TusanHomichi/reborn-kit.git", rev = "e809a6ab1adb0bf12eeac493057aa201d3342ab5" }
-kit-viewport = { git = "https://github.com/TusanHomichi/reborn-kit.git", rev = "e809a6ab1adb0bf12eeac493057aa201d3342ab5" }
-kit-watch = { git = "https://github.com/TusanHomichi/reborn-kit.git", rev = "e809a6ab1adb0bf12eeac493057aa201d3342ab5" }
+kit-audio = { git = "https://github.com/TusanHomichi/reborn-kit.git", rev = "e6792525894d6f71e192ab641a9290e7ad7320b9", features = ["flac"] }
+kit-bevy-host = { git = "https://github.com/TusanHomichi/reborn-kit.git", rev = "e6792525894d6f71e192ab641a9290e7ad7320b9" }
+kit-diag = { git = "https://github.com/TusanHomichi/reborn-kit.git", rev = "e6792525894d6f71e192ab641a9290e7ad7320b9" }
+kit-io = { git = "https://github.com/TusanHomichi/reborn-kit.git", rev = "e6792525894d6f71e192ab641a9290e7ad7320b9" }
+kit-oracle = { git = "https://github.com/TusanHomichi/reborn-kit.git", rev = "e6792525894d6f71e192ab641a9290e7ad7320b9" }
+kit-pack = { git = "https://github.com/TusanHomichi/reborn-kit.git", rev = "e6792525894d6f71e192ab641a9290e7ad7320b9" }
+kit-settings = { git = "https://github.com/TusanHomichi/reborn-kit.git", rev = "e6792525894d6f71e192ab641a9290e7ad7320b9" }
+kit-tiled = { git = "https://github.com/TusanHomichi/reborn-kit.git", rev = "e6792525894d6f71e192ab641a9290e7ad7320b9" }
+kit-viewport = { git = "https://github.com/TusanHomichi/reborn-kit.git", rev = "e6792525894d6f71e192ab641a9290e7ad7320b9" }
+kit-watch = { git = "https://github.com/TusanHomichi/reborn-kit.git", rev = "e6792525894d6f71e192ab641a9290e7ad7320b9" }
 
 # Pinned to one Bevy release; renovate.json holds major/minor bumps until chosen.
 bevy = { version = "0.20.1", default-features = false, features = ["2d", "ui", "vorbis", "flac", "wav"] }
-rodio = { version = "0.22", default-features = false, features = ["claxon", "hound", "lewton"] }
 clap = { version = "4", features = ["derive"] }
 notify = "9"
 png = "0.18"

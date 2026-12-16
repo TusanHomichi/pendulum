@@ -1,267 +1,33 @@
-use std::fs;
-use std::io::{BufReader, Cursor};
-use std::num::NonZero;
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::time::Duration;
+//! Game-specific synthesis feeding the shared audio sources.
 
-use rodio::Source;
-use thiserror::Error;
+use std::num::NonZeroU32;
 
 use crate::SpcSynthesizer;
 use crate::dsp::{DSP_SAMPLE_RATE, Dsp};
 use crate::spc_file::SpcError;
 use crate::spc700::SpcApu;
+use kit_audio::{DecodedPcm, StereoStream};
 
-const CHUNK_FLOATS: usize = 1024;
-
-/// Errors returned while loading or decoding `.spc`, `.ogg`, `.flac`, or `.wav` audio.
-#[derive(Debug, Error)]
-pub enum AudioError {
-    #[error("audio I/O error at {path}: {source}")]
-    Io {
-        path: PathBuf,
-        #[source]
-        source: std::io::Error,
-    },
-    #[error(transparent)]
-    Spc(#[from] SpcError),
-    #[error("failed to decode audio stream: {0}")]
-    Decode(String),
+/// Start the synthesizer at its native rate. The stream requests only
+/// whole stereo frames when playback reaches the end of a block.
+pub fn spc_stream(bytes: &[u8]) -> Result<StereoStream, SpcError> {
+    let mut apu = SpcApu::from_spc_bytes(bytes)?;
+    Ok(StereoStream::new(
+        NonZeroU32::new(DSP_SAMPLE_RATE).unwrap(),
+        move |out| {
+            apu.render_stereo(out);
+        },
+    ))
 }
 
-/// Decoded interleaved floating-point PCM buffer ready for client playback or caching.
-#[derive(Debug, Clone, PartialEq)]
-pub struct DecodedPcm {
-    pub channels: u16,
-    pub sample_rate: u32,
-    pub samples: Vec<f32>,
+/// A corrupt snapshot still needs an infinite source for the live decoder.
+pub fn silent_spc_stream() -> StereoStream {
+    StereoStream::silent(NonZeroU32::new(DSP_SAMPLE_RATE).unwrap())
 }
 
-/// Decodes raw `.ogg`, `.flac`, or `.wav` bytes into interleaved 32-bit float PCM.
-pub fn decode_audio_bytes(bytes: &[u8]) -> Result<DecodedPcm, AudioError> {
-    let decoder = rodio::Decoder::builder()
-        .with_byte_len(bytes.len() as u64)
-        .with_data(Cursor::new(bytes.to_vec()))
-        .build()
-        .map_err(|err| AudioError::Decode(err.to_string()))?;
-
-    let channels = decoder.channels().get();
-    let sample_rate = decoder.sample_rate().get();
-    let samples = decoder.collect();
-    Ok(DecodedPcm {
-        channels,
-        sample_rate,
-        samples,
-    })
-}
-
-/// Loads and decodes an `.ogg`, `.flac`, or `.wav` file from disk.
-pub fn decode_audio_file(path: &Path) -> Result<DecodedPcm, AudioError> {
-    let bytes = fs::read(path).map_err(|source| AudioError::Io {
-        path: path.to_path_buf(),
-        source,
-    })?;
-    decode_audio_bytes(&bytes)
-}
-
-/// Infinite 32 kHz stereo streaming [`rodio::Source`] backed by a pure-Rust [`SpcApu`].
-pub struct SpcSampleSource {
-    apu: Option<Box<SpcApu>>,
-    chunk: [f32; CHUNK_FLOATS],
-    cursor: usize,
-}
-
-impl SpcSampleSource {
-    /// Parses `bytes` and constructs a ready-to-stream SPC700/S-DSP playback iterator.
-    pub fn from_spc_bytes(bytes: &[u8]) -> Result<Self, SpcError> {
-        let apu = SpcApu::from_spc_bytes(bytes)?;
-        Ok(Self {
-            apu: Some(Box::new(apu)),
-            chunk: [0.0; CHUNK_FLOATS],
-            cursor: CHUNK_FLOATS,
-        })
-    }
-
-    /// Creates a silent 32 kHz stereo stream used as a non-panicking fallback if an asset is corrupt.
-    pub fn silent() -> Self {
-        Self {
-            apu: None,
-            chunk: [0.0; CHUNK_FLOATS],
-            cursor: 0,
-        }
-    }
-}
-
-impl Iterator for SpcSampleSource {
-    type Item = f32;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        if self.cursor >= CHUNK_FLOATS {
-            if let Some(apu) = &mut self.apu {
-                apu.render_stereo(&mut self.chunk);
-            } else {
-                self.chunk.fill(0.0);
-            }
-            self.cursor = 0;
-        }
-        let sample = self.chunk[self.cursor];
-        self.cursor += 1;
-        Some(sample)
-    }
-}
-
-impl Source for SpcSampleSource {
-    fn current_span_len(&self) -> Option<usize> {
-        None
-    }
-
-    fn channels(&self) -> rodio::ChannelCount {
-        NonZero::new(2).expect("stereo channels non-zero")
-    }
-
-    fn sample_rate(&self) -> rodio::SampleRate {
-        NonZero::new(DSP_SAMPLE_RATE).expect("DSP sample rate non-zero")
-    }
-
-    fn total_duration(&self) -> Option<Duration> {
-        None
-    }
-}
-
-/// Finite or looping [`rodio::Source`] backed by decoded interleaved [`DecodedPcm`] samples.
-pub struct PcmSampleSource {
-    pcm: Arc<DecodedPcm>,
-    cursor: usize,
-    looping: bool,
-}
-
-impl PcmSampleSource {
-    pub fn new(pcm: Arc<DecodedPcm>, looping: bool) -> Self {
-        Self {
-            pcm,
-            cursor: 0,
-            looping,
-        }
-    }
-}
-
-impl Iterator for PcmSampleSource {
-    type Item = f32;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        if self.pcm.samples.is_empty() {
-            return None;
-        }
-        if self.cursor >= self.pcm.samples.len() {
-            if self.looping {
-                self.cursor = 0;
-            } else {
-                return None;
-            }
-        }
-        let sample = self.pcm.samples[self.cursor];
-        self.cursor += 1;
-        Some(sample)
-    }
-}
-
-impl Source for PcmSampleSource {
-    fn current_span_len(&self) -> Option<usize> {
-        if self.pcm.samples.is_empty() || (!self.looping && self.cursor >= self.pcm.samples.len()) {
-            Some(0)
-        } else if self.looping {
-            None
-        } else {
-            Some(self.pcm.samples.len())
-        }
-    }
-
-    fn channels(&self) -> rodio::ChannelCount {
-        NonZero::new(self.pcm.channels.max(1)).expect("channels non-zero")
-    }
-
-    fn sample_rate(&self) -> rodio::SampleRate {
-        NonZero::new(self.pcm.sample_rate.max(1)).expect("sample rate non-zero")
-    }
-
-    fn total_duration(&self) -> Option<Duration> {
-        None
-    }
-}
-
-/// Streaming looped [`rodio::Source`] backed by an on-disk `.ogg`, `.flac`, or `.wav` file.
-pub struct ExternalMusicSource {
-    decoder: Option<rodio::decoder::LoopedDecoder<BufReader<fs::File>>>,
-}
-
-impl ExternalMusicSource {
-    /// Opens `path` and validates its format for bounded-memory looped streaming.
-    pub fn open(path: &Path) -> Result<Self, AudioError> {
-        let file = fs::File::open(path).map_err(|source| AudioError::Io {
-            path: path.to_path_buf(),
-            source,
-        })?;
-        let byte_len = file
-            .metadata()
-            .map_err(|source| AudioError::Io {
-                path: path.to_path_buf(),
-                source,
-            })?
-            .len();
-        let mut builder = rodio::Decoder::builder()
-            .with_data(BufReader::new(file))
-            .with_byte_len(byte_len)
-            .with_seekable(true);
-        if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
-            builder = builder.with_hint(ext);
-        }
-        let decoder = builder
-            .build_looped()
-            .map_err(|err| AudioError::Decode(err.to_string()))?;
-        Ok(Self {
-            decoder: Some(decoder),
-        })
-    }
-
-    /// Creates a non-panicking ended fallback stream if a track becomes unavailable.
-    pub fn silent() -> Self {
-        Self { decoder: None }
-    }
-}
-
-impl Iterator for ExternalMusicSource {
-    type Item = f32;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        self.decoder.as_mut()?.next()
-    }
-}
-
-impl Source for ExternalMusicSource {
-    fn current_span_len(&self) -> Option<usize> {
-        self.decoder
-            .as_ref()
-            .map_or(Some(0), Source::current_span_len)
-    }
-
-    fn channels(&self) -> rodio::ChannelCount {
-        self.decoder.as_ref().map_or_else(
-            || NonZero::new(2).expect("stereo channels non-zero"),
-            Source::channels,
-        )
-    }
-
-    fn sample_rate(&self) -> rodio::SampleRate {
-        self.decoder.as_ref().map_or_else(
-            || NonZero::new(44_100).expect("sample rate non-zero"),
-            Source::sample_rate,
-        )
-    }
-
-    fn total_duration(&self) -> Option<Duration> {
-        None
-    }
+fn stereo_pcm(samples: Vec<f32>) -> DecodedPcm {
+    DecodedPcm::new(2, DSP_SAMPLE_RATE, samples)
+        .expect("the DSP always emits complete finite stereo frames")
 }
 
 /// Renders one extracted BRR SFX sample entry through the pure-Rust [`Dsp`] into stereo PCM.
@@ -329,11 +95,7 @@ pub fn render_brr_sample_pcm(
     }
 
     trim_trailing_silence(&mut samples);
-    DecodedPcm {
-        channels: 2,
-        sample_rate: DSP_SAMPLE_RATE,
-        samples,
-    }
+    stereo_pcm(samples)
 }
 
 /// Renders a standalone one-shot `.spc` sound effect into a bounded stereo PCM buffer.
@@ -345,11 +107,7 @@ pub fn render_spc_one_shot_pcm(
     let mut samples = vec![0.0f32; max_frames * 2];
     apu.render_stereo(&mut samples);
     trim_trailing_silence(&mut samples);
-    Ok(DecodedPcm {
-        channels: 2,
-        sample_rate: DSP_SAMPLE_RATE,
-        samples,
-    })
+    Ok(stereo_pcm(samples))
 }
 
 /// Renders one hardware N-SPC SFX sequence from a mounted sequence bank (`sfx_bank_0.bin` /
@@ -410,11 +168,7 @@ pub fn render_spc_sfx_bank_pcm(
     }
 
     trim_trailing_silence(&mut samples);
-    Ok(DecodedPcm {
-        channels: 2,
-        sample_rate: DSP_SAMPLE_RATE,
-        samples,
-    })
+    Ok(stereo_pcm(samples))
 }
 
 fn trim_trailing_silence(interleaved_stereo: &mut Vec<f32>) {
@@ -436,6 +190,8 @@ fn trim_trailing_silence(interleaved_stereo: &mut Vec<f32>) {
 mod tests {
     use super::*;
     use crate::spc_file::SpcFile;
+    use kit_audio::{ExternalMusicSource, Source, decode_audio_bytes};
+    use std::fs;
 
     #[test]
     fn decodes_wav_bytes_via_pure_rust_decoder() {
@@ -459,10 +215,10 @@ mod tests {
         }
 
         let decoded = decode_audio_bytes(&wav_bytes).expect("decode wav bytes");
-        assert_eq!(decoded.channels, 1);
-        assert_eq!(decoded.sample_rate, 22_050);
-        assert_eq!(decoded.samples.len(), 512);
-        assert!(decoded.samples.iter().any(|&s| s.abs() > 0.1));
+        assert_eq!(decoded.channels(), 1);
+        assert_eq!(decoded.sample_rate(), 22_050);
+        assert_eq!(decoded.samples().len(), 512);
+        assert!(decoded.samples().iter().any(|&s| s.abs() > 0.1));
     }
 
     #[test]
@@ -474,23 +230,23 @@ mod tests {
         brr[10..18].copy_from_slice(&[0x3D; 8]);
 
         let pcm = render_brr_sample_pcm(&brr, 0, 0, 0x1000, 0xE0FF, 8_000);
-        assert_eq!(pcm.channels, 2);
-        assert_eq!(pcm.sample_rate, DSP_SAMPLE_RATE);
-        assert!(!pcm.samples.is_empty());
-        assert!(pcm.samples.len() < 8_000 * 2);
+        assert_eq!(pcm.channels(), 2);
+        assert_eq!(pcm.sample_rate(), DSP_SAMPLE_RATE);
+        assert!(!pcm.samples().is_empty());
+        assert!(pcm.samples().len() < 8_000 * 2);
     }
 
     #[test]
     fn spc_sample_source_handles_valid_and_silent_streams() {
-        let silent = SpcSampleSource::silent();
+        let silent = silent_spc_stream();
         let zeros: Vec<f32> = silent.take(64).collect();
         assert_eq!(zeros, vec![0.0; 64]);
 
-        let invalid = SpcSampleSource::from_spc_bytes(&[0u8; 10]);
+        let invalid = spc_stream(&[0u8; 10]);
         assert!(invalid.is_err());
 
         let blank_spc = SpcFile::default().to_bytes();
-        let source = SpcSampleSource::from_spc_bytes(&blank_spc).expect("valid empty spc");
+        let source = spc_stream(&blank_spc).expect("valid empty spc");
         assert_eq!(source.channels().get(), 2);
         assert_eq!(source.sample_rate().get(), DSP_SAMPLE_RATE);
     }
@@ -588,10 +344,10 @@ mod tests {
 
         let pcm = render_spc_sfx_bank_pcm(&spc.to_bytes(), &bank, 0x2F00, 3, 8_000)
             .expect("render spc sfx bank entry");
-        assert_eq!(pcm.channels, 2);
-        assert_eq!(pcm.sample_rate, DSP_SAMPLE_RATE);
-        assert!(!pcm.samples.is_empty());
-        let peak = pcm.samples.iter().fold(0.0f32, |m, &s| m.max(s.abs()));
+        assert_eq!(pcm.channels(), 2);
+        assert_eq!(pcm.sample_rate(), DSP_SAMPLE_RATE);
+        assert!(!pcm.samples().is_empty());
+        let peak = pcm.samples().iter().fold(0.0f32, |m, &s| m.max(s.abs()));
         assert!(peak > 0.05 && peak <= 1.0, "unexpected peak {peak}");
     }
 }
