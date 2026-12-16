@@ -13,6 +13,7 @@ path = "src/bin/pendulum_oracle.rs"
 
 [dependencies]
 clap.workspace = true
+kit-io.workspace = true
 kit-oracle.workspace = true
 kit-pack.workspace = true
 pendulum-audio.workspace = true

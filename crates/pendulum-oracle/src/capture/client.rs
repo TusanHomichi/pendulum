@@ -1,9 +1,9 @@
 //! Native display captures from entry or an independently supplied native route.
 //! The tape sample and the live simulation tick are separate observations.
-use std::fs;
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 
+use kit_io::{create_private_dir, publish_new};
 use kit_oracle::{FrameReceipt, Rgb24};
 use kit_pack::{DirectorySource, PackSource};
 use pendulum_core::SaveData;
@@ -124,17 +124,6 @@ fn state_name(frame: u64) -> String {
     format!("{frame:08}.state.json")
 }
 
-fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let mut options = fs::OpenOptions::new();
-    options.create_new(true).write(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    options.open(path)?.write_all(bytes)
-}
-
 /// Own a fresh directory. Only a complete, verified run receives a seal.
 pub struct Writer<'a> {
     schedule: &'a Schedule<'a>,
@@ -144,13 +133,7 @@ pub struct Writer<'a> {
 
 impl<'a> Writer<'a> {
     pub fn create(schedule: &'a Schedule<'a>, dir: &'a Path) -> io::Result<Self> {
-        let mut builder = fs::DirBuilder::new();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt;
-            builder.mode(0o700);
-        }
-        builder.create(dir)?;
+        create_private_dir(dir)?;
         Ok(Self {
             dir,
             schedule,
@@ -173,8 +156,8 @@ impl<'a> Writer<'a> {
         };
         self.schedule
             .check_step(self.samples.len(), self.samples.last(), &sample)?;
-        write_new(&self.dir.join(filename(frame)), rgb)?;
-        write_new(&self.dir.join(state_name(frame)), &bytes)?;
+        publish_new(&self.dir.join(filename(frame)), rgb)?;
+        publish_new(&self.dir.join(state_name(frame)), &bytes)?;
         self.samples.push(sample);
         Ok(())
     }
@@ -193,8 +176,8 @@ impl<'a> Writer<'a> {
         data.check(self.schedule, self.dir)?;
         let mut bytes = serde_json::to_vec_pretty(&data)?;
         bytes.push(b'\n');
-        write_new(&self.dir.join(MANIFEST), &bytes)?;
-        write_new(
+        publish_new(&self.dir.join(MANIFEST), &bytes)?;
+        publish_new(
             &self.dir.join(SEAL),
             format!("{}\n", digest(&bytes)).as_bytes(),
         )

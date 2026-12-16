@@ -53,7 +53,10 @@ Set `SNES_DRIVER` to the trusted local executable, `SNES_TAPE` to the
 input file and export `SNES_ROM` with the path to your verified image.
 The driver checks the same US v1.0 payload as the importer after removing
 an optional copier header. It boots with no save file and keeps writes in
-memory. Each output directory must be new.
+memory. Each output directory must be new. Use a private parent
+directory on a filesystem that supports hard links. The verifier
+stages each seal and frame receipt in its output directory and links
+the complete file into place without replacing an earlier result.
 
 ```sh
 (
@@ -259,6 +262,10 @@ shell. Use the same Nix pin for the Vulkan loader and Mesa as for the
 client. Set `work` to the private directory printed by the recorder,
 `SNES_TAPE` to its input and `PENDULUM_PACK` to the installed pack.
 Repeat `--pack` for overlays. Use a fresh directory for each run.
+The capture and session directories are private on Unix. The native
+writer uses the [same publication rules](#repeat-a-local-run) for
+samples, manifests and seals. A stopped run can leave complete samples
+without a seal.
 
 ```sh
 (

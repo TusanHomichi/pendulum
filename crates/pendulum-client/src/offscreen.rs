@@ -1,7 +1,6 @@
 //! Windowless host for the ordinary client. The display and UI cameras draw
 //! into the same sRGB image. A read observes that image after submission.
 //! The caller owns the input clock and any files it writes.
-use std::fs;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 
@@ -38,7 +37,8 @@ fn isolated_client(
     let Some(base) = packs.first() else {
         return Err("at least one explicit pack is required".into());
     };
-    fs::create_dir(scratch).map_err(|e| format!("cannot create fresh session directory: {e}"))?;
+    kit_io::create_private_dir(scratch)
+        .map_err(|e| format!("cannot create fresh session directory: {e}"))?;
     let stack = ContentStack::mount(packs).map_err(|e| e.to_string())?;
     let db = stack.load_database().map_err(|e| e.to_string())?;
     let sim = WorldSim::new(db).map_err(|e| e.to_string())?;
@@ -202,17 +202,54 @@ impl Offscreen {
 mod tests {
     use super::*;
     use kit_bevy_host::copy_rgb;
+    use std::fs;
 
-    #[test]
-    fn capture_requires_an_explicit_pack_and_isolates_writes_on_each_boot() {
-        let session = std::env::temp_dir().join(format!(
+    fn scratch_path() -> PathBuf {
+        std::env::temp_dir().join(format!(
             "pendulum-readback-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
                 .as_nanos()
-        ));
+        ))
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn capture_session_keeps_owner_access_under_a_restrictive_umask() {
+        use std::{os::unix::fs::PermissionsExt, process::Command};
+        const CHILD: &str = "PENDULUM_TEST_RESTRICTIVE_MASK";
+        if std::env::var_os(CHILD).is_none() {
+            let name =
+                "offscreen::tests::capture_session_keeps_owner_access_under_a_restrictive_umask";
+            let result = Command::new("sh")
+                .args(["-ec", r#"umask 0777; exec "$@""#, "mask"])
+                .arg(std::env::current_exe().unwrap())
+                .args(["--exact", name, "--nocapture"])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            assert!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+            assert!(String::from_utf8_lossy(&result.stdout).contains("1 passed"));
+            return;
+        }
+
+        let session = scratch_path();
+        let packs = [PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../packs/sandbox")];
+        let _client = isolated_client(&packs, &session, ClientDisplayOptions::default()).unwrap();
+        let mode = fs::metadata(&session).unwrap().permissions().mode() & 0o7777;
+        fs::remove_dir(&session).unwrap();
+        assert_eq!(mode, 0o700, "capture directory lost owner access");
+    }
+
+    #[test]
+    fn capture_requires_an_explicit_pack_and_isolates_writes_on_each_boot() {
+        let session = scratch_path();
         assert!(isolated_client(&[], &session, ClientDisplayOptions::default()).is_err());
         assert!(!session.exists());
         let packs = [PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../packs/sandbox")];
@@ -231,6 +268,14 @@ mod tests {
         assert!(launcher.candidates.is_empty() && !launcher.open);
         assert_eq!(launcher.rom_dir, session.join("roms"));
         assert!(fs::read_dir(&session).unwrap().next().is_none());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(&session).unwrap().permissions().mode() & 0o7777,
+                0o700
+            );
+        }
         client.settings.settings.graphics.shader = ShaderPreset::CrtSubtle;
         client.settings.dirty = true;
         client.settings.save_if_dirty();

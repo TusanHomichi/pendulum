@@ -2,7 +2,7 @@
 //! Verification requires the original tape and the sealed recording.
 use std::collections::HashSet;
 use std::fs;
-use std::io::{self, Write};
+use std::io;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
@@ -369,7 +369,7 @@ fn record_from(driver: &Path, tape: &Path, out: &Path, image: &Path) -> io::Resu
         return Err(invalid(format!("reference driver failed ({status})")));
     }
     let (seal, _) = check(&plan, out, Some(&hash))?;
-    fs::File::create_new(out.join(SEAL))?.write_all(seal.as_bytes())?;
+    kit_io::publish_new(&out.join(SEAL), seal.as_bytes())?;
     Ok(plan.pads.len())
 }
 
