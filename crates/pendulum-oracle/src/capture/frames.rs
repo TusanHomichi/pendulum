@@ -1,6 +1,5 @@
 //! Private receipts for the full, unscaled RGB24 images in a sealed recording.
-use std::fs::OpenOptions;
-use std::io::{self, Write};
+use std::io;
 use std::path::Path;
 
 use kit_oracle::{FrameReceipt, Rgb24};
@@ -55,16 +54,9 @@ pub fn export(tape: &Path, dir: &Path, out: &Path) -> io::Result<usize> {
             })
             .collect::<io::Result<_>>()?,
     };
-    let mut output = OpenOptions::new();
-    output.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        output.mode(0o600);
-    }
     let mut bytes = serde_json::to_vec_pretty(&receipts)?;
     bytes.push(b'\n');
-    output.open(out)?.write_all(&bytes)?;
+    kit_io::publish_new(out, &bytes)?;
     Ok(receipts.frames.len())
 }
 

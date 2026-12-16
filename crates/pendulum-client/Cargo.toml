@@ -16,6 +16,7 @@ bevy.workspace = true
 clap.workspace = true
 kit-bevy-host.workspace = true
 kit-diag.workspace = true
+kit-io.workspace = true
 kit-pack.workspace = true
 kit-settings.workspace = true
 kit-watch.workspace = true

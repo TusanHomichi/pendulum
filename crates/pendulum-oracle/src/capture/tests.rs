@@ -273,6 +273,10 @@ exit {status}
         if status == 0 && !wrong_hash {
             assert_eq!(result.unwrap(), 2);
             assert_eq!(verify(&f.tape, &out).unwrap(), 2);
+            assert_eq!(
+                fs::metadata(out.join(SEAL)).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
         } else {
             assert!(result.is_err());
             assert!(!out.join(SEAL).exists());
@@ -506,12 +510,92 @@ fn the_client_reads_only_the_requested_interval_with_the_recorders_clock() {
     assert_eq!(pads.next(), None);
 }
 
+// Apply the file-size limit only to this test in a child process.
+#[cfg(target_os = "linux")]
+fn limited_writer(test: &str, path: &Path, blocks: u8) {
+    let output = Command::new("sh")
+        .args([
+            "-ec",
+            r#"trap '' XFSZ; ulimit -f "$1"; shift; exec "$@""#,
+            "limit",
+        ])
+        .arg(blocks.to_string())
+        .arg(std::env::current_exe().unwrap())
+        .arg("--exact")
+        .arg(test)
+        .env("PENDULUM_TEST_LIMITED_OUTPUT", path)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+        "{output:?}"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_failed_frame_receipt_export_leaves_the_name_available() {
+    if let Some(dir) = std::env::var_os("PENDULUM_TEST_LIMITED_OUTPUT") {
+        let dir = PathBuf::from(dir);
+        let err =
+            frames::export(&dir.join("input.json"), &dir, &dir.join("frames.json")).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::FileTooLarge);
+        return;
+    }
+    let f = Fixture::new();
+    let before = fs::read_dir(&f.dir).unwrap().count();
+    limited_writer(
+        "capture::tests::a_failed_frame_receipt_export_leaves_the_name_available",
+        &f.dir,
+        0,
+    );
+    assert_eq!(
+        fs::read_dir(&f.dir).unwrap().count(),
+        before,
+        "failed export exposed a file"
+    );
+    assert_eq!(
+        frames::export(&f.tape, &f.dir, &f.dir.join("frames.json")).unwrap(),
+        2
+    );
+}
+
 mod display {
     use super::*;
     use client::{Producer, Writer};
     use frames::Comparison;
 
     const SIZE: usize = 256 * 224 * 3;
+
+    // A real short write must leave neither a truncated frame nor a seal.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn short_write_keeps_the_unfinished_frame_private() {
+        const OUTPUT: &str = "PENDULUM_TEST_LIMITED_OUTPUT";
+        if let Some(dir) = std::env::var_os(OUTPUT) {
+            let dir = PathBuf::from(dir);
+            let plan = parse(tape()).unwrap();
+            let schedule = client::Schedule::new(&plan, None).unwrap();
+            let mut writer = Writer::create(&schedule, &dir).unwrap();
+            let err = writer.sample(2, &state(0), &vec![2; SIZE]).unwrap_err();
+            assert_eq!(err.kind(), std::io::ErrorKind::FileTooLarge);
+            return;
+        }
+
+        let f = Fixture::new();
+        let dir = f.dir.join("limited");
+        limited_writer(
+            "capture::tests::display::short_write_keeps_the_unfinished_frame_private",
+            &dir,
+            8,
+        );
+        assert_eq!(
+            fs::read_dir(dir).unwrap().count(),
+            0,
+            "partial frame was exposed"
+        );
+    }
 
     fn packs() -> [PathBuf; 1] {
         [Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packs/sandbox")]
@@ -871,11 +955,28 @@ mod display {
         let schedule = client::Schedule::new(&plan, None).unwrap();
         let mut writer = Writer::create(&schedule, &dir).unwrap();
         assert!(Writer::create(&schedule, &dir).is_err());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
         let rgb = vec![2; SIZE];
         assert!(writer.sample(2, &state(0), &rgb[1..]).is_err());
         assert!(writer.sample(3, &state(0), &rgb).is_err());
         assert!(writer.sample(2, &state(1), &rgb).is_err());
         writer.sample(2, &state(0), &rgb).unwrap();
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+        assert_eq!(fs::read(dir.join("00000002.rgb")).unwrap(), rgb);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
+                0o700
+            );
+            for entry in fs::read_dir(&dir).unwrap() {
+                assert_eq!(
+                    entry.unwrap().metadata().unwrap().permissions().mode() & 0o777,
+                    0o600
+                );
+            }
+        }
         assert!(writer.sample(2, &state(0), &rgb).is_err());
         assert!(writer.finish(producer()).is_err());
         assert!(!dir.join("client.sha256").exists());
