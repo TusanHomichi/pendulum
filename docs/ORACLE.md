@@ -261,7 +261,10 @@ On x86_64 Linux run the following in the repository's Nix development
 shell. Use the same Nix pin for the Vulkan loader and Mesa as for the
 client. Set `work` to the private directory printed by the recorder,
 `SNES_TAPE` to its input and `PENDULUM_PACK` to the installed pack.
-Repeat `--pack` for overlays. Use a fresh directory for each run.
+Repeat `--pack` for overlays. Use a fresh directory for each run. Both
+the recording and its session must be outside every mounted input. The
+readback tool resolves the output parent and checks the location against
+the base pack, overlays and links used to mount them before creating it.
 The capture and session directories are private on Unix. The native
 writer uses the [same publication rules](#repeat-a-local-run) for
 samples, manifests and seals. A stopped run can leave complete samples

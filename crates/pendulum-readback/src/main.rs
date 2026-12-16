@@ -7,7 +7,7 @@ use bevy::prelude::KeyCode;
 use clap::Parser;
 use kit_oracle::sha256_reader;
 use pendulum_client::ClientDisplayOptions;
-use pendulum_client::offscreen::Offscreen;
+use pendulum_client::offscreen::{PreparedCapture, capture_directory};
 use pendulum_oracle::capture::{
     Plan,
     client::{Producer, Schedule, Writer, pack_hashes},
@@ -74,37 +74,28 @@ impl Input {
     }
 }
 
-fn validate(schedule: &Schedule<'_>, packs: &[PathBuf], out: &Path) -> Result<()> {
+fn validate(schedule: &Schedule<'_>, packs: &[PathBuf], out: &Path) -> Result<PathBuf> {
     let supported = KEYS.iter().fold(0, |mask, (button, _)| mask | button);
     if (schedule.buttons() & !supported) != 0 {
         return Err("unsupported input after entry (Select or Y)".into());
     }
-    let parent = out
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."))
-        .canonicalize()?;
-    for pack in packs {
-        if parent.starts_with(pack.canonicalize()?) {
-            return Err("capture output must be outside the mounted packs".into());
-        }
-    }
-    Ok(())
+    Ok(capture_directory(packs, out)?)
 }
 
 fn main() -> Result<()> {
     let args = Args::parse();
     let plan = Plan::read(&args.tape)?;
     let schedule = Schedule::new(&plan, args.route.as_deref())?;
-    validate(&schedule, &args.packs, &args.out)?;
+    let output = validate(&schedule, &args.packs, &args.out)?;
+    // The pair of pack hashes must bracket all reads, including startup.
     let pack_sha256 = pack_hashes(&args.packs)?;
+    let capture = PreparedCapture::new(&args.packs, &output)?;
     let binary_sha256 = sha256_reader(File::open(std::env::current_exe()?)?)?;
-    let mut writer = Writer::create(&schedule, &args.out)?;
+    let mut writer = Writer::create(&schedule, &output)?;
     let display = ClientDisplayOptions {
         show_status_banner: !args.hide_status_banner,
     };
-    let mut client =
-        Offscreen::with_display_options(&args.packs, &args.out.join("session"), display)?;
+    let mut client = capture.start_session(display)?;
     let adapter = client.adapter_receipt();
     let producer = Producer {
         binary_sha256,
