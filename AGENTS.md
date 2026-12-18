@@ -42,10 +42,9 @@ Use `area: plain sentence` (lowercase after the colon, no trailing period, no `f
 
 ## Build and test
 
-`nix flake check` is the gate locally and in CI: `rustfmt`, `clippy` on all
-targets with `-D warnings`, workspace tests on the toolchain in
-`rust-toolchain.toml`, secrets scan, and offline `lychee` link check.
-Inside `nix develop`:
+CI (`.github/workflows/ci.yml`) runs `rustfmt`, `clippy` on all targets with
+`-D warnings`, workspace tests on the toolchain in `rust-toolchain.toml`,
+secrets scan, and offline `lychee` link check:
 
 ```sh
 cargo fmt --all -- --check
