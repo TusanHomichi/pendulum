@@ -1,0 +1,121 @@
+{
+  "conary": "note v1",
+  "change": "5stjsap7wxs4362vvgn9b7n406",
+  "repo": {
+    "owner": "TusanHomichi",
+    "name": "pendulum"
+  },
+  "pr": 72,
+  "url": "https://github.com/TusanHomichi/pendulum/pull/72",
+  "summary": "oracle: pin full frame receipts and compare reference recordings",
+  "task": "tusanhomichi/pendulum#50",
+  "author": {
+    "kind": "person",
+    "login": "TusanHomichi",
+    "id": 41281403,
+    "session": null
+  },
+  "landing": {
+    "revision": "ad964d7e0634510039e47743058d35f4f74c6356b40b1f162210555108a37b65",
+    "before": "178c5ddf98c8cfe2d9b0d4013f1133632d035eb3",
+    "after": "763874b8e40f87e5e7ff323dbb12eed061d11007",
+    "by": {
+      "kind": "merge",
+      "login": "TusanHomichi",
+      "id": 41281403
+    },
+    "at": 1797140044000
+  },
+  "evidence": [
+    {
+      "kind": "ci",
+      "check": "check / check",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/49068083232/job/150943200134"
+    },
+    {
+      "kind": "ci",
+      "check": "check / leg 1 of 1",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/49068083232/job/150935709492"
+    },
+    {
+      "kind": "ci",
+      "check": "check / plan",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/49068083232/job/150935059132"
+    },
+    {
+      "kind": "ci",
+      "check": "check / commits",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/49068083232/job/150935016874"
+    },
+    {
+      "kind": "ci",
+      "check": "check / lane into main",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/49068083232/job/150935016824"
+    },
+    {
+      "kind": "ci",
+      "check": "check / negative",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/49068083232/job/150935016557"
+    },
+    {
+      "kind": "ci",
+      "check": "house",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/49068082821/job/150935014561"
+    },
+    {
+      "kind": "ci",
+      "check": "house/title (#72)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/49068082821"
+    },
+    {
+      "kind": "ci",
+      "check": "house/rust-first (#72)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/49068082821"
+    },
+    {
+      "kind": "ci",
+      "check": "house/timers (#72)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/49068082821"
+    },
+    {
+      "kind": "ci",
+      "check": "house/file-size (#72)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/49068082821"
+    },
+    {
+      "kind": "ci",
+      "check": "house/guide-size (#72)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/49068082821"
+    },
+    {
+      "kind": "ci",
+      "check": "house/model-names (#72)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/49068082821"
+    },
+    {
+      "kind": "ci",
+      "check": "house/branch (#72)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/49068082821"
+    },
+    {
+      "kind": "ci",
+      "check": "house/mention (#72)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/49068082821"
+    }
+  ]
+}

@@ -1,0 +1,109 @@
+{
+  "conary": "note v1",
+  "change": "7bx16hmg4nnjrr8kme138fysbp",
+  "repo": {
+    "owner": "TusanHomichi",
+    "name": "pendulum"
+  },
+  "pr": 35,
+  "url": "https://github.com/TusanHomichi/pendulum/pull/35",
+  "summary": "deps: update rust crate serde_json to v1.0.157 [security]",
+  "task": null,
+  "author": {
+    "kind": "bot",
+    "login": "fieldmouseworks-workers[bot]",
+    "id": 349565860,
+    "session": null
+  },
+  "landing": {
+    "revision": "6ab968a3694bc1125b36d933336ad191e08616b15125f05cb4ca503ab326b9eb",
+    "before": "67db2df1fa7c59dd1ec8374b6778ef0ad8996b4f",
+    "after": "914eb9336295bb4c32ff69d123a6a3c482776381",
+    "by": {
+      "kind": "merge",
+      "login": "TusanHomichi",
+      "id": 41281403
+    },
+    "at": 1797549859000
+  },
+  "evidence": [
+    {
+      "kind": "ci",
+      "check": "check / check",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/48328045661/job/148388588952"
+    },
+    {
+      "kind": "ci",
+      "check": "check / lane into main",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/48328045661/job/148388463139"
+    },
+    {
+      "kind": "ci",
+      "check": "check / negative",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/48328045661/job/148388463118"
+    },
+    {
+      "kind": "ci",
+      "check": "check / commits",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/48328045661/job/148388462472"
+    },
+    {
+      "kind": "ci",
+      "check": "house",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/48328044105/job/148388455692"
+    },
+    {
+      "kind": "ci",
+      "check": "house/title (#35)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/48328044105"
+    },
+    {
+      "kind": "ci",
+      "check": "house/rust-first (#35)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/48328044105"
+    },
+    {
+      "kind": "ci",
+      "check": "house/timers (#35)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/48328044105"
+    },
+    {
+      "kind": "ci",
+      "check": "house/file-size (#35)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/48328044105"
+    },
+    {
+      "kind": "ci",
+      "check": "house/guide-size (#35)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/48328044105"
+    },
+    {
+      "kind": "ci",
+      "check": "house/model-names (#35)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/48328044105"
+    },
+    {
+      "kind": "ci",
+      "check": "house/branch (#35)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/48328044105"
+    },
+    {
+      "kind": "ci",
+      "check": "house/mention (#35)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/48328044105"
+    }
+  ]
+}

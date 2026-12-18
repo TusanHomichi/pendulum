@@ -1,0 +1,175 @@
+{
+  "conary": "note v1",
+  "change": "0qjy0wvf983rhsjvqy40xd2rxf",
+  "repo": {
+    "owner": "TusanHomichi",
+    "name": "pendulum"
+  },
+  "pr": 60,
+  "url": "https://github.com/TusanHomichi/pendulum/pull/60",
+  "summary": "oracle: read saved checkpoints from the correct slot offsets",
+  "task": "tusanhomichi/pendulum#49",
+  "author": {
+    "kind": "person",
+    "login": "TusanHomichi",
+    "id": 41281403,
+    "session": null
+  },
+  "landing": {
+    "revision": "e726f03a2beea4114a898812a661bb46656f04e989a9d9ffe19f963822bfe3d1",
+    "before": "146796ca1c9d5baa294a53a0050a09a51eb09270",
+    "after": "35806c1da0cb10e2ba1fbc137ae8b9b708db367f",
+    "by": {
+      "kind": "merge",
+      "login": "TusanHomichi",
+      "id": 41281403
+    },
+    "at": 1797071211000
+  },
+  "evidence": [
+    {
+      "kind": "ci",
+      "check": "check / check",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/48959612039/job/150595539404"
+    },
+    {
+      "kind": "ci",
+      "check": "check / leg 1 of 1",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/48959612039/job/150586116372"
+    },
+    {
+      "kind": "ci",
+      "check": "house",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/48959670678/job/150585712272"
+    },
+    {
+      "kind": "ci",
+      "check": "check / plan",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/48959612039/job/150585558800"
+    },
+    {
+      "kind": "ci",
+      "check": "check / commits",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/48959612039/job/150585523322"
+    },
+    {
+      "kind": "ci",
+      "check": "check / lane into main",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/48959612039/job/150585523293"
+    },
+    {
+      "kind": "ci",
+      "check": "check / negative",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/48959612039/job/150585523030"
+    },
+    {
+      "kind": "ci",
+      "check": "house",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/48959611815/job/150585521627"
+    },
+    {
+      "kind": "ci",
+      "check": "house/title (#60)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/48959611815"
+    },
+    {
+      "kind": "ci",
+      "check": "house/rust-first (#60)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/48959611815"
+    },
+    {
+      "kind": "ci",
+      "check": "house/timers (#60)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/48959611815"
+    },
+    {
+      "kind": "ci",
+      "check": "house/file-size (#60)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/48959611815"
+    },
+    {
+      "kind": "ci",
+      "check": "house/guide-size (#60)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/48959611815"
+    },
+    {
+      "kind": "ci",
+      "check": "house/model-names (#60)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/48959611815"
+    },
+    {
+      "kind": "ci",
+      "check": "house/branch (#60)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/48959611815"
+    },
+    {
+      "kind": "ci",
+      "check": "house/mention (#60)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/48959611815"
+    },
+    {
+      "kind": "ci",
+      "check": "house/title (#60)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/48959670678"
+    },
+    {
+      "kind": "ci",
+      "check": "house/rust-first (#60)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/48959670678"
+    },
+    {
+      "kind": "ci",
+      "check": "house/timers (#60)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/48959670678"
+    },
+    {
+      "kind": "ci",
+      "check": "house/file-size (#60)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/48959670678"
+    },
+    {
+      "kind": "ci",
+      "check": "house/guide-size (#60)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/48959670678"
+    },
+    {
+      "kind": "ci",
+      "check": "house/model-names (#60)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/48959670678"
+    },
+    {
+      "kind": "ci",
+      "check": "house/branch (#60)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/48959670678"
+    },
+    {
+      "kind": "ci",
+      "check": "house/mention (#60)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/48959670678"
+    }
+  ]
+}

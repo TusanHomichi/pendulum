@@ -1,0 +1,91 @@
+{
+  "conary": "note v1",
+  "change": "5smxzws3rpvczy450m34k2jg7m",
+  "repo": {
+    "owner": "TusanHomichi",
+    "name": "pendulum"
+  },
+  "pr": 102,
+  "url": "https://github.com/TusanHomichi/pendulum/pull/102",
+  "summary": "ci: update burrow workflow and house action pins",
+  "task": null,
+  "author": {
+    "kind": "person",
+    "login": "TusanHomichi",
+    "id": 41281403,
+    "session": null
+  },
+  "landing": {
+    "revision": "b45220832390deb1cb7ddda7fa3440e5f462fabebb9bf45a61486c9dab02e6d2",
+    "before": "914eb9336295bb4c32ff69d123a6a3c482776381",
+    "after": "7e3f98c718dc7aa1b150734347c62e7cca82540e",
+    "by": {
+      "kind": "merge",
+      "login": "TusanHomichi",
+      "id": 41281403
+    },
+    "at": 1797553445000
+  },
+  "evidence": [
+    {
+      "kind": "ci",
+      "check": "check / plan",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/50185992843/job/154770876303"
+    },
+    {
+      "kind": "ci",
+      "check": "check / commits",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/50185992843/job/154770759123"
+    },
+    {
+      "kind": "ci",
+      "check": "check / lane into main",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/50185992843/job/154770758613"
+    },
+    {
+      "kind": "ci",
+      "check": "house",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/50185992158/job/154770754252"
+    },
+    {
+      "kind": "ci",
+      "check": "house/title (#102)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/50185992158"
+    },
+    {
+      "kind": "ci",
+      "check": "house/file-size (#102)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/50185992158"
+    },
+    {
+      "kind": "ci",
+      "check": "house/branch (#102)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/50185992158"
+    },
+    {
+      "kind": "ci",
+      "check": "house/mention (#102)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/50185992158"
+    },
+    {
+      "kind": "ci",
+      "check": "check / check",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/50185992843/job/154788958192"
+    },
+    {
+      "kind": "ci",
+      "check": "check / leg 1 of 1",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/50185992843/job/154773465160"
+    }
+  ]
+}
