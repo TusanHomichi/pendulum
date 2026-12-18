@@ -1,8 +1,9 @@
 {
   description = "Pendulum: MIT-licensed Rust + Bevy native 16-bit time-travel ATB RPG engine";
 
-  # Pinned by commit, so Renovate moves it with the workflows' pins on burrow.
-  inputs.burrow.url = "git+https://github.com/FieldmouseWorks/burrow?ref=main&rev=395c0161a8d7505f95f88edd6136e7a8a9a68a7b";
+  # Tracks burrow's main; `flake.lock` pins the commit (`nix flake update
+  # burrow`).
+  inputs.burrow.url = "git+https://github.com/FieldmouseWorks/burrow?shallow=1";
 
   # `nix develop` for the tools, `nix flake check` for the gate: rustfmt,
   # clippy, workspace tests on rust-toolchain.toml's toolchain, secrets scan,
