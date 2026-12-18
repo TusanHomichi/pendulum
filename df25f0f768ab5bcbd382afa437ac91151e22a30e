@@ -1,0 +1,73 @@
+{
+  "conary": "note v1",
+  "change": "1n0dg6qzjyw8mjrq4wgw0jjhvq",
+  "repo": {
+    "owner": "TusanHomichi",
+    "name": "pendulum"
+  },
+  "pr": 107,
+  "url": "https://github.com/TusanHomichi/pendulum/pull/107",
+  "summary": "ci: replace Nix and burrow flake-check workflows with native CI",
+  "task": null,
+  "author": {
+    "kind": "person",
+    "login": "TusanHomichi",
+    "id": 41281403,
+    "session": null
+  },
+  "landing": {
+    "revision": "ab5a3423a6be493f165a952fdf45893c68e911b92e72878141b1d97578542eb7",
+    "before": "65e15b57470d4f0736c58699b51675710d9c0107",
+    "after": "df25f0f768ab5bcbd382afa437ac91151e22a30e",
+    "by": {
+      "kind": "merge",
+      "login": "TusanHomichi",
+      "id": 41281403
+    },
+    "at": 1797629090000
+  },
+  "evidence": [
+    {
+      "kind": "ci",
+      "check": "rust",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/50388899755/job/155461246015"
+    },
+    {
+      "kind": "ci",
+      "check": "links",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/50388899755/job/155461245617"
+    },
+    {
+      "kind": "ci",
+      "check": "house",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/50388899760/job/155461245477"
+    },
+    {
+      "kind": "ci",
+      "check": "house/title (#107)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/50388899760"
+    },
+    {
+      "kind": "ci",
+      "check": "house/file-size (#107)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/50388899760"
+    },
+    {
+      "kind": "ci",
+      "check": "house/branch (#107)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/50388899760"
+    },
+    {
+      "kind": "ci",
+      "check": "house/mention (#107)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/50388899760"
+    }
+  ]
+}
