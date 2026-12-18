@@ -1,0 +1,73 @@
+{
+  "conary": "note v1",
+  "change": "6c075pkaej6j716dwwjd9yw3q3",
+  "repo": {
+    "owner": "TusanHomichi",
+    "name": "pendulum"
+  },
+  "pr": 108,
+  "url": "https://github.com/TusanHomichi/pendulum/pull/108",
+  "summary": "docs: align docs with native ci and bump house pin",
+  "task": null,
+  "author": {
+    "kind": "person",
+    "login": "TusanHomichi",
+    "id": 41281403,
+    "session": null
+  },
+  "landing": {
+    "revision": "3f09fa5fba389ed2560a23061966539434e243d4a6ffa0fd89618337c27fded6",
+    "before": "df25f0f768ab5bcbd382afa437ac91151e22a30e",
+    "after": "cda4c2072c472bb7bb5841959b32497c01bb022d",
+    "by": {
+      "kind": "merge",
+      "login": "TusanHomichi",
+      "id": 41281403
+    },
+    "at": 1797637170000
+  },
+  "evidence": [
+    {
+      "kind": "ci",
+      "check": "rust",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/50411037550/job/155537240888"
+    },
+    {
+      "kind": "ci",
+      "check": "links",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/50411037550/job/155537240352"
+    },
+    {
+      "kind": "ci",
+      "check": "house",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/50411037494/job/155537239767"
+    },
+    {
+      "kind": "ci",
+      "check": "house/title (#108)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/50411037494"
+    },
+    {
+      "kind": "ci",
+      "check": "house/file-size (#108)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/50411037494"
+    },
+    {
+      "kind": "ci",
+      "check": "house/branch (#108)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/50411037494"
+    },
+    {
+      "kind": "ci",
+      "check": "house/mention (#108)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/50411037494"
+    }
+  ]
+}
