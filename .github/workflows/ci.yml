@@ -32,15 +32,28 @@ jobs:
       - name: Run clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Run tests
-        run: cargo test --workspace --locked
-      - name: Run software Vulkan display tests
-        env:
-          VK_DRIVER_FILES: /usr/share/vulkan/icd.d/lvp_icd.x86_64.json
         run: |
+          unset DISPLAY WAYLAND_DISPLAY WGPU_ADAPTER_NAME WGPU_ADAPTER_NAME_SECONDARY
+          XDG_RUNTIME_DIR=$(mktemp -d)
+          export XDG_RUNTIME_DIR
+          export XDG_CACHE_HOME="$XDG_RUNTIME_DIR/cache"
+          export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json
+          export VK_ICD_FILENAMES="$VK_DRIVER_FILES"
+          test -r "$VK_DRIVER_FILES"
+          cargo test --workspace --locked
+      - name: Run software Vulkan display tests
+        run: |
+          unset DISPLAY WAYLAND_DISPLAY WGPU_ADAPTER_NAME WGPU_ADAPTER_NAME_SECONDARY
+          XDG_RUNTIME_DIR=$(mktemp -d)
+          export XDG_RUNTIME_DIR
+          export XDG_CACHE_HOME="$XDG_RUNTIME_DIR/cache"
+          export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json
+          export VK_ICD_FILENAMES="$VK_DRIVER_FILES"
+          test -r "$VK_DRIVER_FILES"
           cargo test --locked -p pendulum-readback --tests -- --ignored --test-threads=1
           cargo test --locked -p pendulum-client --tests -- --ignored --test-threads=1
       - name: Check licenses and sources
-        run: cargo deny --frozen check licenses sources
+        run: cargo deny --locked check licenses sources
   links:
     runs-on: ubuntu-latest
     steps:
