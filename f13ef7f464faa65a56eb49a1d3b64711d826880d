@@ -1,0 +1,79 @@
+{
+  "conary": "note v1",
+  "change": "1y2s9v347xta3x1yjebbq11bdp",
+  "repo": {
+    "owner": "TusanHomichi",
+    "name": "pendulum"
+  },
+  "pr": 109,
+  "url": "https://github.com/TusanHomichi/pendulum/pull/109",
+  "summary": "ci: avoid rebuilding workspace for vulkan tests and skip docs runs",
+  "task": null,
+  "author": {
+    "kind": "person",
+    "login": "TusanHomichi",
+    "id": 41281403,
+    "session": null
+  },
+  "landing": {
+    "revision": "69c3621173a223006debffa8b91e66842617a161821d788cd8e1a1b7b05b0213",
+    "before": "cda4c2072c472bb7bb5841959b32497c01bb022d",
+    "after": "f13ef7f464faa65a56eb49a1d3b64711d826880d",
+    "by": {
+      "kind": "merge",
+      "login": "TusanHomichi",
+      "id": 41281403
+    },
+    "at": 1797638439000
+  },
+  "evidence": [
+    {
+      "kind": "ci",
+      "check": "rust",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/50414012116/job/155547381867"
+    },
+    {
+      "kind": "ci",
+      "check": "changes",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/50414012116/job/155547292370"
+    },
+    {
+      "kind": "ci",
+      "check": "links",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/50414012116/job/155547292017"
+    },
+    {
+      "kind": "ci",
+      "check": "house",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/50414012055/job/155547291935"
+    },
+    {
+      "kind": "ci",
+      "check": "house/title (#109)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/50414012055"
+    },
+    {
+      "kind": "ci",
+      "check": "house/file-size (#109)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/50414012055"
+    },
+    {
+      "kind": "ci",
+      "check": "house/branch (#109)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/50414012055"
+    },
+    {
+      "kind": "ci",
+      "check": "house/mention (#109)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/50414012055"
+    }
+  ]
+}
