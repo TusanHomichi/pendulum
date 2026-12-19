@@ -15,12 +15,13 @@ path = "src/main.rs"
 bevy.workspace = true
 clap.workspace = true
 kit-bevy-host.workspace = true
+kit-bevy-shell.workspace = true
 kit-diag.workspace = true
 kit-io.workspace = true
 kit-pack.workspace = true
 kit-settings.workspace = true
 kit-watch.workspace = true
-notify.workspace = true
+kit-watch-notify.workspace = true
 pendulum-audio.workspace = true
 pendulum-core.workspace = true
 pendulum-importer.workspace = true
@@ -29,6 +30,9 @@ png.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+
+[dev-dependencies]
+notify.workspace = true
 
 [lints]
 workspace = true
