@@ -1,10 +1,7 @@
 use std::path::PathBuf;
-use std::sync::{Mutex, mpsc};
 
 use bevy::prelude::*;
-use kit_watch::WatchFilter;
-use notify::event::ModifyKind;
-use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher, recommended_watcher};
+use kit_watch_notify::{DirWatcher, WatchFilter};
 use pendulum_core::{WorldSim, validate_and_mount};
 
 use crate::launcher::{LauncherInputSet, LauncherState};
@@ -32,9 +29,7 @@ pub struct DevHotReloadState {
     pub last_error: Option<String>,
     watched_generation: Option<u64>,
     requested_dirs: Vec<PathBuf>,
-    registered_dirs: Vec<PathBuf>,
-    watcher: Option<RecommendedWatcher>,
-    rx: Option<Mutex<mpsc::Receiver<notify::Result<Event>>>>,
+    watcher: DirWatcher,
 }
 
 #[derive(Component)]
@@ -42,18 +37,6 @@ struct DevToastOverlay;
 
 #[derive(Component)]
 struct DevToastText;
-
-/// Filters filesystem notifications to real pack content mutations, avoiding metadata/access loops.
-fn is_relevant_pack_event(roots: &[PathBuf], event: &Event) -> bool {
-    let mutating_kind = matches!(
-        event.kind,
-        EventKind::Create(_)
-            | EventKind::Remove(_)
-            | EventKind::Any
-            | EventKind::Modify(ModifyKind::Data(_) | ModifyKind::Name(_) | ModifyKind::Any)
-    );
-    mutating_kind && WatchFilter::DEFAULT.has_relevant_paths_under(roots, &event.paths)
-}
 
 impl DevHotReloadState {
     pub fn new(enabled: bool) -> Self {
@@ -70,9 +53,7 @@ impl DevHotReloadState {
             last_error: None,
             watched_generation: None,
             requested_dirs: Vec::new(),
-            registered_dirs: Vec::new(),
-            watcher: None,
-            rx: None,
+            watcher: DirWatcher::new(),
         }
     }
 
@@ -83,74 +64,37 @@ impl DevHotReloadState {
         }
         if self.watched_generation == Some(pack_generation)
             && self.requested_dirs == pack_dirs
-            && self.watcher.is_some()
+            && self.watcher.is_active()
         {
             return;
         }
 
-        let (tx, rx) = mpsc::channel();
-        let mut watcher = match recommended_watcher(move |res| {
-            let _ = tx.send(res);
-        }) {
-            Ok(w) => w,
-            Err(err) => {
-                self.last_error = Some(format!("Failed to initialize filesystem watcher: {err}"));
-                return;
+        match self.watcher.sync_roots(pack_dirs) {
+            Ok(()) => {
+                self.requested_dirs = pack_dirs.to_vec();
+                self.watched_generation = Some(pack_generation);
+                self.last_error = None;
             }
-        };
-
-        let mut errors = Vec::new();
-        // Resolve once per mount. Filter with the exact spelling passed to
-        // notify, even if an event describes a path that has since disappeared.
-        self.registered_dirs.clear();
-        for dir in pack_dirs {
-            let root = match dir.canonicalize() {
-                Ok(root) => root,
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(err) => {
-                    errors.push(format!("'{}': {err}", dir.display()));
-                    continue;
+            Err(errors) => {
+                if self.watcher.is_active() {
+                    self.requested_dirs = pack_dirs.to_vec();
+                    self.watched_generation = Some(pack_generation);
                 }
-            };
-            match watcher.watch(&root, RecursiveMode::Recursive) {
-                Ok(()) => self.registered_dirs.push(root),
-                Err(err) => errors.push(format!("'{}': {err}", dir.display())),
+                self.last_error = Some(format!("Watch error(s): {}", errors.join("; ")));
             }
-        }
-
-        self.watcher = Some(watcher);
-        self.rx = Some(Mutex::new(rx));
-        self.requested_dirs = pack_dirs.to_vec();
-        self.watched_generation = Some(pack_generation);
-        if errors.is_empty() {
-            self.last_error = None;
-        } else {
-            self.last_error = Some(format!("Watch error(s): {}", errors.join("; ")));
         }
     }
 
     /// Drains all buffered OS events non-blockingly and returns whether any pack mutation occurred.
     pub fn drain_relevant_events(&mut self) -> bool {
-        let Some(rx_mutex) = &self.rx else {
-            return false;
-        };
-        let Ok(rx) = rx_mutex.lock() else {
-            return false;
-        };
-        let mut triggered = false;
-        while let Ok(item) = rx.try_recv() {
-            match item {
-                Ok(event) => {
-                    if is_relevant_pack_event(&self.registered_dirs, &event) {
-                        triggered = true;
-                    }
-                }
-                Err(err) => {
-                    self.last_error = Some(format!("Watcher notification error: {err}"));
-                }
-            }
+        let outcome = self.watcher.drain_relevant(&WatchFilter::DEFAULT);
+        if !outcome.errors.is_empty() {
+            self.last_error = Some(format!(
+                "Watcher notification error: {}",
+                outcome.errors.join("; ")
+            ));
         }
-        triggered
+        outcome.changed
     }
 
     /// Validates, remounts, and hot-swaps the active packs while keeping gameplay crash-proof.
@@ -336,10 +280,11 @@ mod tests {
     use std::collections::BTreeMap;
     use std::fs;
     use std::path::Path;
-    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
     use kit_pack::manifest::{MANIFEST_FILE, PackKind};
-    use notify::event::{AccessKind, AccessMode, CreateKind, DataChange, MetadataKind};
+    use kit_watch_notify::{Event, EventKind, is_relevant_event};
+    use notify::event::{AccessKind, AccessMode, CreateKind, DataChange, MetadataKind, ModifyKind};
     use pendulum_core::sim::SUBPIXELS_PER_PIXEL;
     use pendulum_schema::{
         DialogueEntry, MapDef, MapKind, MapSpawn, ModFile, PendulumExt, SpawnAnchor,
@@ -429,30 +374,30 @@ mod tests {
     fn filters_access_metadata_and_editor_swap_events() {
         let mut ev = Event::new(EventKind::Access(AccessKind::Open(AccessMode::Read)));
         ev.paths.push(PathBuf::from("packs/sandbox/maps/room.json"));
-        assert!(!is_relevant_pack_event(&[], &ev));
+        assert!(!is_relevant_event(&[], &WatchFilter::DEFAULT, &ev));
 
         let mut meta = Event::new(EventKind::Modify(ModifyKind::Metadata(
             MetadataKind::AccessTime,
         )));
         meta.paths
             .push(PathBuf::from("packs/sandbox/maps/room.json"));
-        assert!(!is_relevant_pack_event(&[], &meta));
+        assert!(!is_relevant_event(&[], &WatchFilter::DEFAULT, &meta));
 
         let mut swap = Event::new(EventKind::Create(CreateKind::File));
         swap.paths
             .push(PathBuf::from("packs/sandbox/room.json.swp"));
-        assert!(!is_relevant_pack_event(&[], &swap));
+        assert!(!is_relevant_event(&[], &WatchFilter::DEFAULT, &swap));
 
         let mut vscode = Event::new(EventKind::Modify(ModifyKind::Data(DataChange::Content)));
         vscode
             .paths
             .push(PathBuf::from("packs/sandbox/.vscode/settings.json"));
-        assert!(!is_relevant_pack_event(&[], &vscode));
+        assert!(!is_relevant_event(&[], &WatchFilter::DEFAULT, &vscode));
 
         let mut real = Event::new(EventKind::Modify(ModifyKind::Data(DataChange::Content)));
         real.paths
             .push(PathBuf::from("packs/sandbox/maps/room.json"));
-        assert!(is_relevant_pack_event(&[], &real));
+        assert!(is_relevant_event(&[], &WatchFilter::DEFAULT, &real));
     }
 
     #[test]
@@ -612,28 +557,23 @@ mod tests {
         hot_reload.sync_watch_roots(std::slice::from_ref(&root), 0);
         assert!(hot_reload.last_error.is_none());
 
-        // Write updated pack dialogue on disk and block reactively on the mpsc channel (no sleep).
+        // Write updated pack dialogue on disk and wait for DirWatcher to observe it.
         write_test_pack(&root, 2, 2, "Saved live via notify");
 
-        let rx_mutex = hot_reload.rx.as_ref().expect("watcher rx");
-        let saw_relevant = {
-            let rx = rx_mutex.lock().expect("lock rx");
-            let mut matched = false;
-            for _ in 0..32 {
-                match rx.recv_timeout(Duration::from_secs(5)) {
-                    Ok(Ok(event))
-                        if is_relevant_pack_event(&hot_reload.registered_dirs, &event) =>
-                    {
-                        matched = true;
-                        break;
-                    }
-                    Ok(Ok(_)) => continue,
-                    Ok(Err(err)) => panic!("watch error: {err}"),
-                    Err(err) => panic!("timed out waiting for notify event: {err}"),
-                }
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut saw_relevant = false;
+        while Instant::now() < deadline {
+            if hot_reload.drain_relevant_events() {
+                saw_relevant = true;
+                break;
             }
-            matched
-        };
+            assert!(
+                hot_reload.last_error.is_none(),
+                "unexpected watch error: {:?}",
+                hot_reload.last_error
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
         assert!(saw_relevant, "expected native filesystem event on write");
 
         hot_reload.trigger_reload(&mut sim_res, &mut menu, "File change");
@@ -643,7 +583,10 @@ mod tests {
             vec!["Saved live via notify"]
         );
 
-        assert_eq!(hot_reload.registered_dirs, [root.canonicalize().unwrap()]);
+        assert_eq!(
+            hot_reload.watcher.watched_roots(),
+            [root.canonicalize().unwrap()]
+        );
         assert_eq!(hot_reload.watched_generation, Some(1));
         drop(hot_reload);
         fs::remove_dir_all(scratch).unwrap();
@@ -665,9 +608,8 @@ mod tests {
         let mut dev = DevHotReloadState::new(true);
         dev.sync_watch_roots(&[requested, scratch.join("missing")], 1);
         let root = root.canonicalize().unwrap();
-        assert_eq!(dev.registered_dirs, std::slice::from_ref(&root));
-        let (tx, rx) = mpsc::channel();
-        dev.rx = Some(Mutex::new(rx));
+        let watched = dev.watcher.watched_roots();
+        assert_eq!(watched, std::slice::from_ref(&root));
         let removed = |name: &str| {
             Event::new(EventKind::Remove(notify::event::RemoveKind::File)).add_path(root.join(name))
         };
@@ -677,21 +619,29 @@ mod tests {
             "target/build.json",
             "#autosave#",
         ] {
-            tx.send(Ok(removed(file))).unwrap();
+            assert!(!is_relevant_event(
+                watched,
+                &WatchFilter::DEFAULT,
+                &removed(file)
+            ));
         }
-        assert!(!dev.drain_relevant_events());
         let rename = Event::new(EventKind::Modify(ModifyKind::Name(
             notify::event::RenameMode::Both,
         )))
         .add_path(root.join(".old"))
         .add_path(root.join("data/script.json"));
-        assert!(!is_relevant_pack_event(&[], &rename));
-        tx.send(Ok(rename)).unwrap();
-        assert!(dev.drain_relevant_events());
-        tx.send(Ok(removed("mod_profile.json"))).unwrap();
-        assert!(dev.drain_relevant_events());
-        tx.send(Ok(Event::new(EventKind::Any))).unwrap();
-        assert!(dev.drain_relevant_events());
+        assert!(!is_relevant_event(&[], &WatchFilter::DEFAULT, &rename));
+        assert!(is_relevant_event(watched, &WatchFilter::DEFAULT, &rename));
+        assert!(is_relevant_event(
+            watched,
+            &WatchFilter::DEFAULT,
+            &removed("mod_profile.json")
+        ));
+        assert!(is_relevant_event(
+            watched,
+            &WatchFilter::DEFAULT,
+            &Event::new(EventKind::Any)
+        ));
         drop(dev);
         fs::remove_dir_all(scratch).unwrap();
     }
