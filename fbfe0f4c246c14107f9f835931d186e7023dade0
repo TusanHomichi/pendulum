@@ -1,0 +1,85 @@
+{
+  "conary": "note v1",
+  "change": "12zks4wbrgwsktxkpr5rt1jvx6",
+  "repo": {
+    "owner": "TusanHomichi",
+    "name": "pendulum"
+  },
+  "pr": 112,
+  "url": "https://github.com/TusanHomichi/pendulum/pull/112",
+  "summary": "core: share tile PNG decoder and clear stale tile copies in oracle sweep",
+  "task": null,
+  "author": {
+    "kind": "person",
+    "login": "TusanHomichi",
+    "id": 41281403,
+    "session": null
+  },
+  "landing": {
+    "revision": "d61f7490b39e9c04b4ef1da3ebac4cfc3288b8f2aa642f668ec083b2a91ef70a",
+    "before": "6eb0a8fb57c2eaeb8fbc7674418e3148a053d9f2",
+    "after": "fbfe0f4c246c14107f9f835931d186e7023dade0",
+    "by": {
+      "kind": "merge",
+      "login": "TusanHomichi",
+      "id": 41281403
+    },
+    "at": 1797967747000
+  },
+  "evidence": [
+    {
+      "kind": "ci",
+      "check": "attest / attest",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51148355457/job/157964418015"
+    },
+    {
+      "kind": "ci",
+      "check": "rust",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51148355457/job/157962073508"
+    },
+    {
+      "kind": "ci",
+      "check": "links",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51148355457/job/157961907219"
+    },
+    {
+      "kind": "ci",
+      "check": "changes",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51148355457/job/157961906856"
+    },
+    {
+      "kind": "ci",
+      "check": "house",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51148354590/job/157961900551"
+    },
+    {
+      "kind": "ci",
+      "check": "house/title (#112)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51148354590"
+    },
+    {
+      "kind": "ci",
+      "check": "house/file-size (#112)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51148354590"
+    },
+    {
+      "kind": "ci",
+      "check": "house/branch (#112)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51148354590"
+    },
+    {
+      "kind": "ci",
+      "check": "house/mention (#112)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51148354590"
+    }
+  ]
+}
