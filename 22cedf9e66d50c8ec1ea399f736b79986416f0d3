@@ -1,0 +1,85 @@
+{
+  "conary": "note v1",
+  "change": "0s51ajec0t2wtjzwppgc6thzg5",
+  "repo": {
+    "owner": "TusanHomichi",
+    "name": "pendulum"
+  },
+  "pr": 120,
+  "url": "https://github.com/TusanHomichi/pendulum/pull/120",
+  "summary": "oracle: add software frame compositor, kit-oracle lockstep, and chapter runner",
+  "task": "tusanhomichi/pendulum#46",
+  "author": {
+    "kind": "person",
+    "login": "TusanHomichi",
+    "id": 41281403,
+    "session": null
+  },
+  "landing": {
+    "revision": "29c85031d7e7df0a5a20d2d9ec81ca0b322391043f74c734fabec529e1bad8e2",
+    "before": "f553cf1d7e810175435331a98327ae45964e6860",
+    "after": "22cedf9e66d50c8ec1ea399f736b79986416f0d3",
+    "by": {
+      "kind": "merge",
+      "login": "TusanHomichi",
+      "id": 41281403
+    },
+    "at": 1797976461000
+  },
+  "evidence": [
+    {
+      "kind": "ci",
+      "check": "attest / attest",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51178728958/job/158069641691"
+    },
+    {
+      "kind": "ci",
+      "check": "rust",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51178728958/job/158067453869"
+    },
+    {
+      "kind": "ci",
+      "check": "changes",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51178728958/job/158067311080"
+    },
+    {
+      "kind": "ci",
+      "check": "links",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51178728958/job/158067310518"
+    },
+    {
+      "kind": "ci",
+      "check": "house",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51178727605/job/158067305889"
+    },
+    {
+      "kind": "ci",
+      "check": "house/title (#120)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51178727605"
+    },
+    {
+      "kind": "ci",
+      "check": "house/file-size (#120)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51178727605"
+    },
+    {
+      "kind": "ci",
+      "check": "house/branch (#120)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51178727605"
+    },
+    {
+      "kind": "ci",
+      "check": "house/mention (#120)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51178727605"
+    }
+  ]
+}
