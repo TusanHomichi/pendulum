@@ -282,10 +282,7 @@ pub(crate) enum Stmt {
     },
     Choice {
         dialogue_id: String,
-        opt0_label: String,
-        opt0_body: Vec<Stmt>,
-        opt1_label: String,
-        opt1_body: Vec<Stmt>,
+        options: Vec<(String, Vec<Stmt>)>,
     },
 }
 
@@ -326,11 +323,7 @@ pub(crate) fn contains_copy_tiles(stmts: &[Stmt]) -> bool {
             else_body,
             ..
         } => contains_copy_tiles(then_body) || contains_copy_tiles(else_body),
-        Stmt::Choice {
-            opt0_body,
-            opt1_body,
-            ..
-        } => contains_copy_tiles(opt0_body) || contains_copy_tiles(opt1_body),
+        Stmt::Choice { options, .. } => options.iter().any(|(_, body)| contains_copy_tiles(body)),
     })
 }
 
@@ -364,13 +357,10 @@ pub(crate) fn collect_referenced_flags(stmts: &[Stmt], out: &mut BTreeSet<String
                 collect_referenced_flags(then_body, out);
                 collect_referenced_flags(else_body, out);
             }
-            Stmt::Choice {
-                opt0_body,
-                opt1_body,
-                ..
-            } => {
-                collect_referenced_flags(opt0_body, out);
-                collect_referenced_flags(opt1_body, out);
+            Stmt::Choice { options, .. } => {
+                for (_, body) in options {
+                    collect_referenced_flags(body, out);
+                }
             }
         }
     }
@@ -397,19 +387,15 @@ pub(crate) fn render_stmts(stmts: &[Stmt], indent_depth: usize, out: &mut Vec<St
             }
             Stmt::Choice {
                 dialogue_id,
-                opt0_label,
-                opt0_body,
-                opt1_label,
-                opt1_body,
+                options,
             } => {
                 let inner_indent = "  ".repeat(indent_depth + 1);
                 out.push(format!("{indent}choice(\"{dialogue_id}\") {{"));
-                out.push(format!("{inner_indent}option(\"{opt0_label}\") {{"));
-                render_stmts(opt0_body, indent_depth + 2, out);
-                out.push(format!("{inner_indent}}}"));
-                out.push(format!("{inner_indent}option(\"{opt1_label}\") {{"));
-                render_stmts(opt1_body, indent_depth + 2, out);
-                out.push(format!("{inner_indent}}}"));
+                for (label, body) in options {
+                    out.push(format!("{inner_indent}option(\"{label}\") {{"));
+                    render_stmts(body, indent_depth + 2, out);
+                    out.push(format!("{inner_indent}}}"));
+                }
                 out.push(format!("{indent}}}"));
             }
         }
@@ -577,21 +563,16 @@ impl EffectSummary {
                     self.record_stmt(s);
                 }
             }
-            Stmt::Choice {
-                opt0_body,
-                opt1_body,
-                ..
-            } => {
+            Stmt::Choice { options, .. } => {
                 self.has_non_sync = true;
                 self.has_barrier = true;
                 self.has_non_state = true;
                 self.has_timed_presentation = true;
                 self.has_timeline_or_visual = true;
-                for s in opt0_body {
-                    self.record_stmt(s);
-                }
-                for s in opt1_body {
-                    self.record_stmt(s);
+                for (_, body) in options {
+                    for s in body {
+                        self.record_stmt(s);
+                    }
                 }
             }
         }

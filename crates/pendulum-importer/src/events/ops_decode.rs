@@ -1,8 +1,12 @@
-use pendulum_schema::{MapSpawn, SpawnAnchor};
+use std::collections::BTreeMap;
+
+use pendulum_schema::{DialogueEntry, MapSpawn, SpawnAnchor};
 
 use crate::campaign::OVERWORLD_MAP_COUNT;
 use crate::events::phase::{LeafStmt, StateKey, Stmt};
-use crate::events_ops::{DecompileCtx, DecompileState};
+use crate::events_ops::{
+    DecompileCtx, DecompileState, MAX_BRANCH_DEPTH, decompile_two_way_branch, sanitize_choice_label,
+};
 use crate::maps::{OVERWORLD_LOC_BASE, decode_exit_facing};
 
 /// Decodes a 3-byte `0xF1` color-math fade opcode (`col`, `param`) into a timed visual statement.
@@ -131,4 +135,165 @@ pub(crate) fn emit_warp_op(
             Vec::new(),
         )));
     }
+}
+
+fn extract_choice_options(entry: &DialogueEntry, line_spec: u8) -> Vec<(u8, String)> {
+    let first = (line_spec >> 2) & 0x03;
+    let last = line_spec & 0x03;
+    let range = if first < last {
+        first..=last
+    } else {
+        first..=(first.saturating_add(1).min(3))
+    };
+    let count = usize::from(range.end() - range.start() + 1);
+    range
+        .enumerate()
+        .map(|(offset, line_idx)| {
+            let label = entry
+                .lines
+                .get(usize::from(line_idx))
+                .map(|line| sanitize_choice_label(line))
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| {
+                    if count == 2 {
+                        if offset == 0 {
+                            "Yes".to_string()
+                        } else {
+                            "No".to_string()
+                        }
+                    } else {
+                        format!("Option {}", offset + 1)
+                    }
+                });
+            (line_idx, label)
+        })
+        .collect()
+}
+
+/// Decodes a 3-byte `0xC0`/`0xC3`/`0xC4` decision box and folds any immediately following
+/// retail `0x1A` (or synthetic `0x12`) choice branches into a structured `choice(...)` block.
+pub(crate) fn emit_choice_op(
+    ctx: &DecompileCtx<'_>,
+    pos: usize,
+    ln: usize,
+    end: usize,
+    state: &mut DecompileState<'_>,
+    out: &mut Vec<Stmt>,
+) -> Option<usize> {
+    let ev = ctx.ev;
+    let tbl = state.str_table?;
+    let key = format!("dlg.{tbl:06x}.{:03}", ev[pos + 1]);
+    let &entry = ctx.valid_dialogue.get(key.as_str())?;
+    let option_specs = extract_choice_options(entry, ev[pos + 2]);
+    let next = pos + ln;
+
+    if state.indent_depth + 2 < MAX_BRANCH_DEPTH {
+        // Retail pattern: one or more consecutive `0x1A <line_idx> <rel_skip>` branches.
+        if next + 3 <= end && ev[next] == 0x1A {
+            let mut bodies: BTreeMap<u8, Vec<Stmt>> = BTreeMap::new();
+            let mut cursor = next;
+            let mut consumed_any = false;
+
+            while cursor + 3 <= end && ev[cursor] == 0x1A {
+                let val = ev[cursor + 1];
+                let target = cursor + 2 + usize::from(ev[cursor + 2]);
+                if target < cursor + 3
+                    || target > end
+                    || !option_specs.iter().any(|(idx, _)| *idx == val)
+                    || bodies.contains_key(&val)
+                {
+                    break;
+                }
+                let (then_stmts, else_stmts, after_branch) = decompile_two_way_branch(
+                    ctx,
+                    cursor + 3,
+                    target,
+                    end,
+                    state,
+                    state.indent_depth + 2,
+                );
+                bodies.insert(val, then_stmts);
+                consumed_any = true;
+                cursor = after_branch;
+
+                if !else_stmts.is_empty() {
+                    if let Some((other_idx, _)) = option_specs
+                        .iter()
+                        .find(|(idx, _)| !bodies.contains_key(idx))
+                    {
+                        bodies.insert(*other_idx, else_stmts);
+                    }
+                    break;
+                }
+            }
+
+            if consumed_any {
+                let any_non_empty = bodies.values().any(|b| !b.is_empty());
+                if any_non_empty {
+                    let options = option_specs
+                        .into_iter()
+                        .map(|(idx, label)| (label, bodies.remove(&idx).unwrap_or_default()))
+                        .collect();
+                    out.push(Stmt::Choice {
+                        dialogue_id: key,
+                        options,
+                    });
+                } else {
+                    out.push(Stmt::Leaf(LeafStmt::barrier(
+                        format!("say(\"{key}\")"),
+                        Vec::new(),
+                        Vec::new(),
+                    )));
+                }
+                return Some(cursor);
+            }
+        }
+
+        // Synthetic/local-var fallback: `0x12 <slot> <0|1> <eq|ne> <rel_skip>`.
+        if next + 5 <= end && ev[next] == 0x12 && option_specs.len() >= 2 {
+            let val = ev[next + 2];
+            let cmp_op = ev[next + 3] & 0x7F;
+            let target = next + 4 + usize::from(ev[next + 4]);
+            if (cmp_op == 0x00 || cmp_op == 0x01) && val <= 1 && target >= next + 5 && target <= end
+            {
+                let (then_stmts, else_stmts, after_branch) = decompile_two_way_branch(
+                    ctx,
+                    next + 5,
+                    target,
+                    end,
+                    state,
+                    state.indent_depth + 2,
+                );
+                if then_stmts.is_empty() && else_stmts.is_empty() {
+                    out.push(Stmt::Leaf(LeafStmt::barrier(
+                        format!("say(\"{key}\")"),
+                        Vec::new(),
+                        Vec::new(),
+                    )));
+                } else {
+                    let then_is_opt0 = (val == 0 && cmp_op == 0x00) || (val == 1 && cmp_op == 0x01);
+                    let (opt0_body, opt1_body) = if then_is_opt0 {
+                        (then_stmts, else_stmts)
+                    } else {
+                        (else_stmts, then_stmts)
+                    };
+                    out.push(Stmt::Choice {
+                        dialogue_id: key,
+                        options: vec![
+                            (option_specs[0].1.clone(), opt0_body),
+                            (option_specs[1].1.clone(), opt1_body),
+                        ],
+                    });
+                }
+                return Some(after_branch);
+            }
+        }
+    }
+
+    out.push(Stmt::Leaf(LeafStmt::barrier(
+        format!("say(\"{key}\")"),
+        Vec::new(),
+        Vec::new(),
+    )));
+    Some(next)
 }
