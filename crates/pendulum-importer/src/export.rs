@@ -11,21 +11,21 @@ use thiserror::Error;
 
 use crate::audio::extract_audio;
 use crate::base_pack_manifest;
-use crate::campaign::{extract_campaign_tables, extract_overworld_and_eras};
+use crate::campaign::{extract_campaign_tables, extract_overworld_and_eras_with_dict};
 use crate::enemy_ai::extract_enemy_ai;
 use crate::events::{EventContextTables, extract_location_events_with_context};
 use crate::graphics::{
     GraphicsError, extract_location_palettes, extract_sprite_palettes, write_indexed_png,
 };
 use crate::lzss::LzssError;
-use crate::maps::extract_maps_for_route;
+use crate::maps::extract_maps;
 use crate::rom::{RomError, RomImage};
 use crate::sprites::extract_sprites_with_packets;
 use crate::tables::{
     extract_characters, extract_enemies, extract_items, extract_shops, extract_techs,
 };
 use crate::text::{SubstringDictionary, extract_dialogue_tables};
-use crate::tile_copy::attach_tile_copy_patches_for_route;
+use crate::tile_copy::attach_tile_copy_patches;
 use crate::tilesets::{extract_font_8x8, extract_tile_assemblies, extract_tilesets};
 
 #[derive(Debug, Error)]
@@ -155,8 +155,8 @@ pub fn export_base_pack(
         .filter_map(|id| id.strip_prefix("enemy_")?.parse::<usize>().ok())
         .collect();
     let route = crate::opening::route(rom)?;
-    let mut maps = extract_maps_for_route(rom, &l12_assemblies, &l3_assemblies, route)?;
-    let overworld = extract_overworld_and_eras(rom, &mut maps)?;
+    let mut maps = extract_maps(rom, &l12_assemblies, &l3_assemblies)?;
+    let overworld = extract_overworld_and_eras_with_dict(rom, &mut maps, &dict)?;
     maps.extend(overworld.maps);
 
     let valid_items: BTreeSet<String> = items.keys().cloned().collect();
@@ -171,11 +171,10 @@ pub fn export_base_pack(
     };
     let mut events =
         extract_location_events_with_context(rom, &mut maps, &dialogue_tables, &event_ctx)?;
-    let tile_copy_maps = attach_tile_copy_patches_for_route(
+    let tile_copy_maps = attach_tile_copy_patches(
         rom,
         &l12_assemblies,
         &l3_assemblies,
-        route,
         &events.tile_copy_reqs,
         &mut maps,
     )?;
@@ -1311,14 +1310,14 @@ mod tests {
         raw_map[l1_off + 2 * 32 + 2] = 1;
         raw_map[l2_off + 2 * 32 + 2] = 2;
         raw_map[l3_off + 2 * 32 + 2] = 1;
-        // Properties: 66 walkable bank-0 cells, cell (2,2)=66 with p0=0x07 (L1+L2 bank bits + shape) and p2=0x80 (solid),
-        // then remaining 957 walkable bank-0 cells (3*256 + 189).
-        raw_map.extend_from_slice(&[0x80, 0x00, 0x00, 66]);
+        // Properties: 66 walkable bank-0 cells (elevation 1), cell (2,2)=66 with p0=0x07 (L1+L2 bank bits + shape 1)
+        // and p2=0x80 (elevation 0 -> solid), then remaining 957 walkable bank-0 cells (3*256 + 189).
+        raw_map.extend_from_slice(&[0x80, 0x00, 0x01, 66]);
         raw_map.extend_from_slice(&[0x07, 0x00, 0x80]);
-        raw_map.extend_from_slice(&[0x80, 0x00, 0x00, 0x00]);
-        raw_map.extend_from_slice(&[0x80, 0x00, 0x00, 0x00]);
-        raw_map.extend_from_slice(&[0x80, 0x00, 0x00, 0x00]);
-        raw_map.extend_from_slice(&[0x80, 0x00, 0x00, 189]);
+        raw_map.extend_from_slice(&[0x80, 0x00, 0x01, 0x00]);
+        raw_map.extend_from_slice(&[0x80, 0x00, 0x01, 0x00]);
+        raw_map.extend_from_slice(&[0x80, 0x00, 0x01, 0x00]);
+        raw_map.extend_from_slice(&[0x80, 0x00, 0x01, 189]);
         let lz_map = wrap_lzss_literals(&raw_map);
         bytes[0x2A_0000..0x2A_0000 + lz_map.len()].copy_from_slice(&lz_map);
         bytes[MAP_PTRS_OFFSET + 3..MAP_PTRS_OFFSET + 6].copy_from_slice(&[0x00, 0x00, 0xEA]);

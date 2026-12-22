@@ -10,7 +10,7 @@ use pendulum_schema::{
 use crate::export::ImportError;
 use crate::maps::{
     INDOOR_LOCATION_COUNT, LOCATION_STRIDE, LOCATION_TABLE_OFFSET, MAP_COUNT, MAP_PTRS_OFFSET,
-    RawMap, decode_with_terrain, expand_collision, expand_layer, location_metatile_bounds,
+    RawMap, decode_raw_map, expand_collision, expand_layer, location_metatile_bounds,
 };
 use crate::rom::RomImage;
 use crate::tilesets::{TileAssembly, decompress_snes_ptr};
@@ -268,23 +268,11 @@ pub fn attach_tile_copy_patches(
     reqs: &BTreeMap<String, MapTileCopyReqs>,
     maps: &mut [MapDef],
 ) -> Result<usize, ImportError> {
-    let route = crate::opening::route(rom)?;
-    attach_tile_copy_patches_for_route(rom, l12_assemblies, l3_assemblies, route, reqs, maps)
-}
-
-pub(crate) fn attach_tile_copy_patches_for_route(
-    rom: &RomImage,
-    l12_assemblies: &[Option<TileAssembly>],
-    l3_assemblies: &[Option<TileAssembly>],
-    route: Option<[usize; 2]>,
-    reqs: &BTreeMap<String, MapTileCopyReqs>,
-    maps: &mut [MapDef],
-) -> Result<usize, ImportError> {
     if reqs.is_empty() {
         return Ok(0);
     }
 
-    let mut raw_cache: BTreeMap<usize, Option<(RawMap, Vec<bool>)>> = BTreeMap::new();
+    let mut raw_cache: BTreeMap<usize, Option<RawMap>> = BTreeMap::new();
     let mut attached = 0usize;
 
     for map in maps.iter_mut() {
@@ -319,24 +307,15 @@ pub(crate) fn attach_tile_copy_patches_for_route(
             Entry::Vacant(entry) => {
                 let ptr24 = rom.read_u24(MAP_PTRS_OFFSET + raw_map_id * 3)?;
                 let decoded =
-                    decompress_snes_ptr(rom, ptr24)?.and_then(|bytes| decode_with_terrain(&bytes));
+                    decompress_snes_ptr(rom, ptr24)?.and_then(|bytes| decode_raw_map(&bytes));
                 entry.insert(decoded)
             }
         };
-        let Some((raw, terrain)) = raw_entry.as_ref() else {
+        let Some(raw) = raw_entry.as_ref() else {
             continue;
         };
         let Some((x0, y0, _x1, _y1)) = location_metatile_bounds(rec, raw.l1_w, raw.l1_h) else {
             continue;
-        };
-
-        let solid = if route.is_some_and(|ids| ids.contains(&loc_id)) {
-            if terrain.len() != raw.solid.len() {
-                return Err(ImportError::Opening("incomplete terrain"));
-            }
-            terrain.as_slice()
-        } else {
-            raw.solid.as_slice()
         };
 
         let l12_asm = l12_assemblies
@@ -344,9 +323,15 @@ pub(crate) fn attach_tile_copy_patches_for_route(
             .and_then(Option::as_ref);
         let l3_asm = l3_assemblies.get(usize::from(ts3)).and_then(Option::as_ref);
 
-        if let Some(cfg) =
-            build_tile_copy_config(map, raw, solid, l12_asm, l3_asm, (x0, y0), map_reqs)
-        {
+        if let Some(cfg) = build_tile_copy_config(
+            map,
+            raw,
+            raw.solid.as_slice(),
+            l12_asm,
+            l3_asm,
+            (x0, y0),
+            map_reqs,
+        ) {
             map.tile_copy = Some(cfg);
             attached += 1;
         }

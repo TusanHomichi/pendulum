@@ -132,12 +132,9 @@ pub(crate) const fn decode_bg3_blend(screen_masks: u8, cgadsub: u8) -> BlendMode
     }
 }
 
-/// Decodes a decompressed SNES map payload into BG1/BG2/BG3 metatile grids, `p0` bank bits, and collision flags.
+/// Decodes a decompressed SNES map payload into BG1/BG2/BG3 metatile grids, `p0` bank bits, and
+/// SNES `$C0:9AE3` elevation-projected collision flags.
 pub fn decode_raw_map(bytes: &[u8]) -> Option<RawMap> {
-    decode_with_terrain(bytes).map(|(raw, _)| raw)
-}
-
-pub(crate) fn decode_with_terrain(bytes: &[u8]) -> Option<(RawMap, Vec<bool>)> {
     if bytes.len() < 6 {
         return None;
     }
@@ -175,7 +172,6 @@ pub(crate) fn decode_with_terrain(bytes: &[u8]) -> Option<(RawMap, Vec<bool>)> {
 
     let mut solid = Vec::with_capacity(l1_len);
     let mut metatile_banks = Vec::with_capacity(l1_len);
-    let mut terrain = Vec::with_capacity(l1_len);
     let mut pos = layers_end;
     while pos + 3 <= bytes.len() && solid.len() < l1_len {
         let p0 = bytes[pos];
@@ -193,38 +189,31 @@ pub(crate) fn decode_with_terrain(bytes: &[u8]) -> Option<(RawMap, Vec<bool>)> {
             (p0, 1)
         };
 
-        // Keep the existing pack convention outside the traced route. Other
-        // rooms need player elevation and live overlays before switching.
-        let is_solid = (p2 & 0x80) != 0 && p0_val != 0;
         // $C0:A5F5 expands the first property byte into $7E:30C0.
         // BG1 ($C0:762D) and BG2 ($C0:79EA) use its bottom two bits.
         let bank_bits = p0_val & (RawMap::L1_BANK_BIT | RawMap::L2_BANK_BIT);
         let count = run.min(l1_len - solid.len());
-        solid.extend(std::iter::repeat_n(is_solid, count));
+        solid.extend(std::iter::repeat_n(solid_metatile(p0_val, p2), count));
         metatile_banks.extend(std::iter::repeat_n(bank_bits, count));
-        terrain.extend(std::iter::repeat_n(solid_metatile(p0_val, p2), count));
     }
     solid.resize(l1_len, false);
     metatile_banks.resize(l1_len, 0);
 
-    Some((
-        RawMap {
-            l1_w,
-            l1_h,
-            l2_w,
-            l2_h,
-            l3_w,
-            l3_h,
-            has_l3,
-            bg3_blend,
-            l1,
-            l2,
-            l3,
-            metatile_banks,
-            solid,
-        },
-        terrain,
-    ))
+    Some(RawMap {
+        l1_w,
+        l1_h,
+        l2_w,
+        l2_h,
+        l3_w,
+        l3_h,
+        has_l3,
+        bg3_blend,
+        l1,
+        l2,
+        l3,
+        metatile_banks,
+        solid,
+    })
 }
 
 /// Static projection for the pack's single collision grid. $C0:9AE3 selects
@@ -359,21 +348,10 @@ pub fn extract_maps(
     l12_assemblies: &[Option<TileAssembly>],
     l3_assemblies: &[Option<TileAssembly>],
 ) -> Result<Vec<MapDef>, ImportError> {
-    let route = crate::opening::route(rom)?;
-    extract_maps_for_route(rom, l12_assemblies, l3_assemblies, route)
-}
-
-pub(crate) fn extract_maps_for_route(
-    rom: &RomImage,
-    l12_assemblies: &[Option<TileAssembly>],
-    l3_assemblies: &[Option<TileAssembly>],
-    route: Option<[usize; 2]>,
-) -> Result<Vec<MapDef>, ImportError> {
     let mut raw_maps = Vec::with_capacity(MAP_COUNT);
     for map_id in 0..MAP_COUNT {
         let ptr24 = rom.read_u24(MAP_PTRS_OFFSET + map_id * 3)?;
-        let decoded =
-            decompress_snes_ptr(rom, ptr24)?.and_then(|bytes| decode_with_terrain(&bytes));
+        let decoded = decompress_snes_ptr(rom, ptr24)?.and_then(|bytes| decode_raw_map(&bytes));
         raw_maps.push(decoded);
     }
 
@@ -390,7 +368,7 @@ pub(crate) fn extract_maps_for_route(
         let ts3 = rec[2];
         let pal = rec[3];
         let map_id = usize::from(u16::from_le_bytes([rec[4], rec[5]]));
-        let Some(Some((raw, terrain))) = raw_maps.get(map_id) else {
+        let Some(Some(raw)) = raw_maps.get(map_id) else {
             continue;
         };
 
@@ -458,17 +436,8 @@ pub(crate) fn extract_maps_for_route(
             });
         }
 
-        // Several locations can share one raw map. Select by location.
-        let solid = if route.is_some_and(|ids| ids.contains(&loc_id)) {
-            if terrain.len() != raw.solid.len() {
-                return Err(ImportError::Opening("incomplete terrain"));
-            }
-            terrain
-        } else {
-            &raw.solid
-        };
-        let collision = expand_collision(solid, raw.l1_w, x0, y0, meta_w, meta_h);
-        let default_spawn = find_default_spawn(solid, raw.l1_w, x0, y0, meta_w, meta_h);
+        let collision = expand_collision(&raw.solid, raw.l1_w, x0, y0, meta_w, meta_h);
+        let default_spawn = find_default_spawn(&raw.solid, raw.l1_w, x0, y0, meta_w, meta_h);
 
         let idx = maps.len();
         loc_meta.insert(
@@ -734,17 +703,16 @@ mod tests {
                 }
             }
         }
-        let (raw, terrain) = decode_with_terrain(&bytes).unwrap();
+        let raw = decode_raw_map(&bytes).unwrap();
         let expected = [
             true, false, true, false, // first surface
             true, true, false, false, // second surface
             true, false, false, false, // split
         ];
-        assert_eq!(terrain[..12], expected);
-        assert_eq!(terrain[12..24], expected);
-        assert_eq!(terrain.len(), 24);
+        assert_eq!(raw.solid[..12], expected);
+        assert_eq!(raw.solid[12..24], expected);
         assert_eq!(raw.solid.len(), 256);
-        assert!(!raw.solid[4]);
+        assert!(!raw.solid[255]);
         assert!(!solid_metatile(1, 0x81));
         assert!(!solid_metatile(0, 4));
         assert!(!solid_metatile(4, 32));
@@ -827,16 +795,14 @@ mod tests {
 
         let rom = RomImage::from_bytes(bytes).expect("synthetic rom");
         let l12 = vec![Some(asm)];
-        let maps = extract_maps(&rom, &l12, &[]).expect("extract maps");
+        let mut maps = extract_maps(&rom, &l12, &[]).expect("extract maps");
         assert_eq!(maps.len(), 2);
-        // Both locations use the same raw map. Only the first is on this
-        // synthetic route, so the second must keep its original grid.
-        let traced = extract_maps_for_route(&rom, &l12, &[], Some([0, 2])).unwrap();
-        assert!(maps[0].collision[2]);
-        assert!(!traced[0].collision[2]);
-        assert_eq!(traced[1], maps[1]);
+        // Metatile (0,0) has shape=1 (second surface == 0 -> solid), while (1,0) has
+        // shape=0 with first surface == 1 (walkable regardless of high bit 0x80).
+        assert!(!maps[0].collision[2]);
+        assert!(!maps[1].collision[2]);
 
-        let m0 = &maps[0];
+        let m0 = &maps.remove(0);
         assert_eq!(m0.id, "loc_000");
         assert_eq!((m0.width, m0.height, m0.tile_size), (8, 8, 8));
         assert_eq!(m0.layers.len(), 3);
@@ -861,7 +827,7 @@ mod tests {
         assert_eq!((m0.exits[0].tile_x, m0.exits[0].tile_y), (4, 2));
         assert_eq!((m0.exits[0].width, m0.exits[0].height), (4, 2));
 
-        let m1 = &maps[1];
+        let m1 = &maps[0];
         assert!(m1.spawns.iter().any(|s| s.id == "from_loc_000_00"
             && s.tile_x == 2
             && s.tile_y == 4

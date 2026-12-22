@@ -521,6 +521,14 @@
           "format": "float",
           "type": "number"
         },
+        "landable": {
+          "description": "Optional row-major `width * height` aerial-vehicle landing mask (`true`\nallows landing). When empty, landing falls back to `landing_zones`.",
+          "items": {
+            "type": "boolean"
+          },
+          "type": "array",
+          "x-pendulum-opaque": true
+        },
         "landing_zones": {
           "default": [],
           "items": {
