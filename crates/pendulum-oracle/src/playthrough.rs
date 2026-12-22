@@ -306,6 +306,7 @@ pub fn verify_campaign_playthrough(
         for map_id in &sample_story_maps {
             let mut save = sim.to_save_data();
             save.map_id = map_id.clone();
+            save.map_tile_copies.clear();
             save.vars.insert("rom_7f0000".to_string(), milestone);
             if let Err(err) = sim.restore_save(&save) {
                 issues.push(format!(
@@ -848,6 +849,69 @@ mod tests {
     use std::path::Path;
 
     use super::*;
+
+    #[test]
+    fn storyline_sweep_does_not_carry_tile_copies_across_maps() {
+        use std::fs;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock after epoch")
+            .as_nanos();
+        let pack_dir = std::env::temp_dir().join(format!(
+            "pendulum-oracle-tilecopy-sweep-{}-{nanos}",
+            std::process::id()
+        ));
+        fs::create_dir_all(pack_dir.join("maps")).unwrap();
+        fs::create_dir_all(pack_dir.join("scripts")).unwrap();
+        fs::create_dir_all(pack_dir.join("data")).unwrap();
+        fs::write(
+            pack_dir.join("mod.json"),
+            r#"{"schema_version":1,"id":"tilecopy_sweep","name":"TileCopy Sweep","version":"0.1.0","kind":"base","game":{"pendulum":{"entry_map":"large_map"}}}"#,
+        )
+        .unwrap();
+        // Large map (6x6) whose init runs a copy_tiles outside small_map's 2x2 bounds.
+        fs::write(
+            pack_dir.join("maps/large_map.json"),
+            r#"{"id":"large_map","name":"Large","width":6,"height":6,"tile_size":8,"layers":[{"name":"bg1","z_order":0,"tiles":[{"tile":1},{"tile":1},{"tile":1},{"tile":1},{"tile":1},{"tile":1},{"tile":1},{"tile":1},{"tile":1},{"tile":1},{"tile":1},{"tile":1},{"tile":1},{"tile":1},{"tile":1},{"tile":1},{"tile":1},{"tile":1},{"tile":1},{"tile":1},{"tile":1},{"tile":1},{"tile":1},{"tile":1},{"tile":1},{"tile":1},{"tile":1},{"tile":1},{"tile":1},{"tile":1},{"tile":1},{"tile":1},{"tile":1},{"tile":1},{"tile":1},{"tile":1}]}],"collision":[false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false],"spawns":[{"id":"default","tile_x":1,"tile_y":1}],"script":"large_map"}"#,
+        )
+        .unwrap();
+        fs::write(
+            pack_dir.join("maps/small_map.json"),
+            r#"{"id":"small_map","name":"Small","width":2,"height":2,"tile_size":8,"layers":[{"name":"bg1","z_order":0,"tiles":[{"tile":1},{"tile":1},{"tile":1},{"tile":1}]}],"collision":[false,false,false,false],"spawns":[{"id":"default","tile_x":0,"tile_y":0}],"script":"small_map"}"#,
+        )
+        .unwrap();
+        fs::write(
+            pack_dir.join("scripts/large_map.script"),
+            "handler init(\"large_map\") {\n  if var(\"rom_7f0000\", \">=\", 0) {\n    copy_tiles(0, 0, 2, 2, 4, 4, 1)\n  }\n}\n",
+        )
+        .unwrap();
+        fs::write(
+            pack_dir.join("scripts/small_map.script"),
+            "handler init(\"small_map\") {\n  if var(\"rom_7f0000\", \">=\", 0) {\n    set_flag(\"visited_small\", true)\n  }\n}\n",
+        )
+        .unwrap();
+
+        let report = verify_campaign_playthrough(std::slice::from_ref(&pack_dir), true)
+            .expect("verify tilecopy sweep");
+        let _ = fs::remove_dir_all(&pack_dir);
+
+        let tile_copy_issues: Vec<&String> = report
+            .issues
+            .iter()
+            .filter(|issue| issue.contains("map_tile_copies"))
+            .collect();
+        assert!(
+            tile_copy_issues.is_empty(),
+            "stale tile copies leaked across maps during storyline sweep: {tile_copy_issues:?}"
+        );
+        assert_eq!(report.storyline_maps_swept, 2);
+        assert_eq!(
+            report.storyline_transitions_ok,
+            2 * STORYLINE_MILESTONES.len()
+        );
+    }
 
     #[test]
     fn campaign_playthrough_verifier_passes_on_in_repo_sandbox_pack() {

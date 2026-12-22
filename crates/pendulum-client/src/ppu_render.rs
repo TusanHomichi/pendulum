@@ -20,11 +20,11 @@ use crate::ppu_material::{
     PpuColorMathMaterial, build_palette_lut_rgba, overlay_plane_to_bevy_image,
     palette_lut_to_bevy_image, plane_buffer_to_bevy_image,
 };
-pub use crate::ppu_png::decode_tile_sheet_png;
 use crate::world::{
     ActorSprite, BattleCombatantSprite, MainCamera, PartyFollowerSprite, PlayerSprite, SimResource,
     WorldSyncSet, ppu_scanline_offset_px,
 };
+pub use pendulum_core::decode_tile_sheet_png;
 
 const PORTAL_TEX_SIZE: u32 = 128;
 const PORTAL_Z: f32 = 30.0;

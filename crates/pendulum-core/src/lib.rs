@@ -5,6 +5,7 @@ pub mod mode7;
 pub mod ppu;
 mod ppu_gpu;
 mod ppu_overlay;
+mod ppu_png;
 pub mod save_store;
 pub mod scaffold;
 pub mod script;
@@ -42,6 +43,7 @@ pub use ppu_overlay::{
     eval_overlay_scroll_px, map_tileset_bpps, rasterize_overlay_planes_for_gpu_with_clocks,
     rasterize_overlay_planes_with_clocks,
 };
+pub use ppu_png::decode_tile_sheet_png;
 pub use save_store::{SAVE_SLOT_COUNT, SaveSlotSummary, SaveStore, SaveStoreError};
 pub use scaffold::{
     ScaffoldError, ScaffoldOptions, ScaffoldOutcome, scaffold_pack, vscode_settings_json,

@@ -2,8 +2,9 @@ use std::fs;
 use std::io::Cursor;
 use std::path::Path;
 
-use pendulum_core::{TileSheet, TileSheetData};
 use pendulum_schema::Rgba8;
+
+use crate::{TileSheet, TileSheetData};
 
 /// Decodes an indexed-color (`PLTE` + `tRNS`) or direct RGBA PNG file into a [`TileSheet`].
 pub fn decode_tile_sheet_png(path: &Path, bpp: u8) -> Result<TileSheet, String> {
@@ -215,13 +216,17 @@ mod tests {
 
     use super::*;
 
-    #[test]
-    fn decodes_indexed_png_with_palette_and_transparency() {
+    fn unique_temp_path(tag: &str) -> std::path::PathBuf {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .expect("clock after epoch")
             .as_nanos();
-        let path = std::env::temp_dir().join(format!("pendulum-ppu-test-{nanos}.png"));
+        std::env::temp_dir().join(format!("pendulum-{tag}-{}-{nanos}.png", std::process::id()))
+    }
+
+    #[test]
+    fn decodes_indexed_8bit_png_with_palette_and_transparency() {
+        let path = unique_temp_path("indexed-8bit");
 
         let indices = vec![0, 1, 2, 1, 0, 2, 1, 0];
         let palette_rgb = [0u8, 0, 0, 250, 80, 40, 20, 180, 220];
@@ -280,12 +285,35 @@ mod tests {
     }
 
     #[test]
+    fn decodes_sub_byte_indexed_pngs() {
+        let path = unique_temp_path("indexed-4bit");
+        let palette_rgb = [0u8, 0, 0, 10, 20, 30, 40, 50, 60, 70, 80, 90];
+        // 4 pixels wide, 2 rows tall, 4-bit packed: [0, 1, 2, 3] and [3, 2, 1, 0].
+        let packed = [0x01u8, 0x23, 0x32, 0x10];
+
+        {
+            let file = File::create(&path).expect("create temp png");
+            let mut encoder = png::Encoder::new(file, 4, 2);
+            encoder.set_color(png::ColorType::Indexed);
+            encoder.set_depth(png::BitDepth::Four);
+            encoder.set_palette(&palette_rgb);
+            let mut writer = encoder.write_header().expect("write png header");
+            writer.write_image_data(&packed).expect("write png pixels");
+        }
+
+        let decoded = decode_tile_sheet_png(&path, 4).expect("decode 4-bit indexed png");
+        let _ = fs::remove_file(&path);
+        match decoded.data {
+            TileSheetData::Indexed { indices, .. } => {
+                assert_eq!(indices, vec![0, 1, 2, 3, 3, 2, 1, 0]);
+            }
+            other => panic!("expected indexed sheet, got {other:?}"),
+        }
+    }
+
+    #[test]
     fn decodes_rgba_png_as_direct_rgba_tile_sheet() {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("clock after epoch")
-            .as_nanos();
-        let path = std::env::temp_dir().join(format!("pendulum-rgba-test-{nanos}.png"));
+        let path = unique_temp_path("rgba");
 
         let rgba_bytes = vec![
             10, 20, 30, 255, 40, 50, 60, 128, 70, 80, 90, 0, 100, 110, 120, 255, 130, 140, 150,
