@@ -1,5 +1,6 @@
 pub mod apu;
 pub mod external;
+pub mod live;
 pub mod sandbox_synth;
 
 use std::fs;
@@ -17,6 +18,10 @@ pub use external::{
 pub use kit_audio::{
     AudioError, DecodedPcm, ExternalMusicSource, PcmSampleSource, StereoStream, decode_audio_bytes,
     decode_audio_file,
+};
+pub use live::{
+    LiveNspcCommand, LiveNspcHandle, LiveNspcSession, LiveNspcStats, live_nspc_stream,
+    supports_shared_nspc_sfx,
 };
 pub use s_apu::{
     DSP_SAMPLE_RATE, Dsp, OutputFilter, ResampleMode, SPC_FILE_SIZE, SPC_HEADER_MAGIC, SnesApu,

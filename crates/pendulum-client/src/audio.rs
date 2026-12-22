@@ -1,16 +1,17 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use bevy::audio::{
     AddAudioSource, AudioSink, AudioSinkPlayback, Decodable, PlaybackSettings, Volume,
 };
 use bevy::prelude::*;
 use pendulum_audio::{
-    AudioRouter, DSP_SAMPLE_RATE, DecodedPcm, ExternalMusicSource, PcmSampleSource, ResolvedSfx,
-    ResolvedTrack, StereoStream, decode_audio_file, render_brr_sample_pcm, render_spc_one_shot_pcm,
-    render_spc_sfx_bank_pcm, silent_spc_stream, spc_stream,
+    AudioRouter, DSP_SAMPLE_RATE, DecodedPcm, ExternalMusicSource, LiveNspcHandle, PcmSampleSource,
+    ResolvedSfx, ResolvedTrack, StereoStream, decode_audio_file, live_nspc_stream,
+    render_brr_sample_pcm, render_spc_one_shot_pcm, render_spc_sfx_bank_pcm, silent_spc_stream,
+    spc_stream, supports_shared_nspc_sfx,
 };
 use pendulum_schema::{AudioSettings, AudioSource};
 
@@ -19,6 +20,34 @@ use crate::world::{SimResource, WorldSyncSet};
 
 const MAX_SPC_SFX_FRAMES: usize = (DSP_SAMPLE_RATE as usize) * 3;
 const MAX_BRR_SFX_FRAMES: usize = (DSP_SAMPLE_RATE as usize) * 2;
+const RETAIL_SFX_BANK_ARAM: u16 = 0x2F00;
+const RETAIL_SFX_BANK_MAX_LEN: usize = 0x1800;
+
+/// Persistent single-APU N-SPC audio stream shared between live music and bank SFX.
+#[derive(Asset, TypePath, Clone)]
+pub struct LiveNspcAudioAsset {
+    stream: Arc<Mutex<Option<StereoStream>>>,
+}
+
+impl LiveNspcAudioAsset {
+    fn new(stream: StereoStream) -> Self {
+        Self {
+            stream: Arc::new(Mutex::new(Some(stream))),
+        }
+    }
+}
+
+impl Decodable for LiveNspcAudioAsset {
+    type Decoder = StereoStream;
+
+    fn decoder(&self) -> Self::Decoder {
+        self.stream
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.take())
+            .unwrap_or_else(silent_spc_stream)
+    }
+}
 
 /// Streamable Bevy asset wrapping a raw `.spc` snapshot buffer.
 #[derive(Asset, TypePath, Clone, Debug)]
@@ -82,6 +111,9 @@ impl Decodable for ExternalMusicAsset {
 struct MusicPlaybackEntity;
 
 #[derive(Component)]
+struct LiveNspcPlaybackEntity;
+
+#[derive(Component)]
 struct AmbientPlaybackEntity;
 
 #[derive(Component)]
@@ -103,6 +135,9 @@ struct AudioPlaybackState {
     active_resolved: Option<ResolvedTrack>,
     active_ambient: Option<ResolvedTrack>,
     music_entity: Option<Entity>,
+    live_nspc_entity: Option<Entity>,
+    live_nspc_handle: Option<LiveNspcHandle>,
+    live_nspc_playing_music: bool,
     ambient_entity: Option<Entity>,
     last_music_gain: f32,
     last_ambient_gain: f32,
@@ -124,6 +159,13 @@ impl AudioPlaybackState {
             self.brr_bank_cache.clear();
             self.active_resolved = None;
             self.active_ambient = None;
+            self.live_nspc_playing_music = false;
+            if let Some(handle) = self.live_nspc_handle.take() {
+                handle.reset();
+            }
+            if let Some(entity) = self.live_nspc_entity.take() {
+                commands.entity(entity).despawn();
+            }
             if let Some(entity) = self.music_entity.take() {
                 commands.entity(entity).despawn();
             }
@@ -136,10 +178,34 @@ impl AudioPlaybackState {
             self.sfx_pcm_cache.clear();
         }
     }
+
+    fn ensure_live_nspc(
+        &mut self,
+        commands: &mut Commands,
+        live_assets: &mut Assets<LiveNspcAudioAsset>,
+        initial_gain: f32,
+    ) -> LiveNspcHandle {
+        if let Some(handle) = &self.live_nspc_handle {
+            return handle.clone();
+        }
+        let (handle, stream) = live_nspc_stream();
+        let asset_handle = live_assets.add(LiveNspcAudioAsset::new(stream));
+        let entity = commands
+            .spawn((
+                LiveNspcPlaybackEntity,
+                AudioPlayer(asset_handle),
+                PlaybackSettings::ONCE.with_volume(Volume::Linear(initial_gain)),
+            ))
+            .id();
+        self.live_nspc_entity = Some(entity);
+        self.live_nspc_handle = Some(handle.clone());
+        handle
+    }
 }
 
 pub fn plugin(app: &mut App) {
     app.add_audio_source::<SpcTrackAsset>()
+        .add_audio_source::<LiveNspcAudioAsset>()
         .add_audio_source::<ExternalMusicAsset>()
         .add_audio_source::<PcmAudioAsset>()
         .init_resource::<AudioPlaybackState>()
@@ -161,9 +227,14 @@ fn sync_music_playback(
     sim_res: Res<SimResource>,
     settings: Res<SettingsState>,
     mut spc_assets: ResMut<Assets<SpcTrackAsset>>,
+    mut live_assets: ResMut<Assets<LiveNspcAudioAsset>>,
     mut ext_music_assets: ResMut<Assets<ExternalMusicAsset>>,
     mut state: ResMut<AudioPlaybackState>,
     mut music_sinks: Query<&mut AudioSink, With<MusicPlaybackEntity>>,
+    mut live_sinks: Query<
+        &mut AudioSink,
+        (With<LiveNspcPlaybackEntity>, Without<MusicPlaybackEntity>),
+    >,
 ) {
     state.sync_pack_and_source(
         &mut commands,
@@ -178,6 +249,41 @@ fn sync_music_playback(
         .and_then(|id| AudioRouter::resolve_music(&sim_res.stack, id, &settings.settings.audio));
 
     if desired != state.active_resolved {
+        let shared_driver = sim_res
+            .stack
+            .resolve_file("audio/sfx/sfx_driver.spc")
+            .and_then(|p| read_cached_audio_blob(&p, &mut state.brr_bank_cache));
+
+        if let (Some(ResolvedTrack::Spc(path)), Some(driver)) = (&desired, shared_driver)
+            && gains.music > 0.0
+            && let Ok(song_bytes) = fs::read(path)
+            && supports_shared_nspc_sfx(
+                &song_bytes,
+                &driver,
+                RETAIL_SFX_BANK_ARAM,
+                RETAIL_SFX_BANK_MAX_LEN,
+            )
+        {
+            if let Some(prev) = state.music_entity.take() {
+                commands.entity(prev).despawn();
+            }
+            let handle = state.ensure_live_nspc(&mut commands, &mut live_assets, gains.music);
+            handle.load_music(song_bytes.into(), Some(driver));
+            state.live_nspc_playing_music = true;
+            state.active_resolved = desired;
+            state.last_music_gain = gains.music;
+            for mut sink in &mut live_sinks {
+                sink.set_volume(Volume::Linear(gains.music));
+            }
+            return;
+        }
+
+        if state.live_nspc_playing_music {
+            if let Some(handle) = &state.live_nspc_handle {
+                handle.stop_music();
+            }
+            state.live_nspc_playing_music = false;
+        }
         switch_music_track(
             &mut commands,
             desired,
@@ -193,6 +299,19 @@ fn sync_music_playback(
         state.last_music_gain = gains.music;
         for mut sink in &mut music_sinks {
             sink.set_volume(Volume::Linear(gains.music));
+        }
+        if state.live_nspc_playing_music {
+            if gains.music <= 0.0 {
+                if let Some(handle) = &state.live_nspc_handle {
+                    handle.stop_music();
+                }
+                state.live_nspc_playing_music = false;
+                state.active_resolved = None;
+            } else {
+                for mut sink in &mut live_sinks {
+                    sink.set_volume(Volume::Linear(gains.music));
+                }
+            }
         }
     }
 }
@@ -361,8 +480,13 @@ fn drain_and_play_sfx(
     mut sim_res: ResMut<SimResource>,
     settings: Res<SettingsState>,
     mut pcm_assets: ResMut<Assets<PcmAudioAsset>>,
+    mut live_assets: ResMut<Assets<LiveNspcAudioAsset>>,
     mut state: ResMut<AudioPlaybackState>,
     mut sfx_sinks: Query<&mut AudioSink, With<SfxPlaybackEntity>>,
+    mut live_sinks: Query<
+        &mut AudioSink,
+        (With<LiveNspcPlaybackEntity>, Without<SfxPlaybackEntity>),
+    >,
 ) {
     state.sync_pack_and_source(
         &mut commands,
@@ -376,6 +500,11 @@ fn drain_and_play_sfx(
         for mut sink in &mut sfx_sinks {
             sink.set_volume(Volume::Linear(gains.sfx));
         }
+        if !state.live_nspc_playing_music {
+            for mut sink in &mut live_sinks {
+                sink.set_volume(Volume::Linear(gains.sfx));
+            }
+        }
     }
 
     let queued = sim_res.sim.take_queued_sfx();
@@ -385,6 +514,54 @@ fn drain_and_play_sfx(
         else {
             continue;
         };
+        let target_gain = if is_ambient_sfx_id(&sfx_id) {
+            gains.ambient
+        } else {
+            gains.sfx
+        };
+
+        if let ResolvedSfx::SpcBank {
+            driver_path,
+            bank_path,
+            bank_aram_addr,
+            sfx_id: resolved_id,
+        } = &resolved
+        {
+            if target_gain <= 0.0 {
+                continue;
+            }
+            let can_use_live = state
+                .live_nspc_handle
+                .as_ref()
+                .is_none_or(LiveNspcHandle::accepts_shared_bank_sfx);
+            if can_use_live
+                && let (Some(driver), Some(bank)) = (
+                    read_cached_audio_blob(driver_path, &mut state.brr_bank_cache),
+                    read_cached_audio_blob(bank_path, &mut state.brr_bank_cache),
+                )
+            {
+                let sink_gain = if state.live_nspc_playing_music {
+                    gains.music
+                } else {
+                    target_gain
+                };
+                let hw_vol = if state.live_nspc_playing_music && gains.music > 1e-4 {
+                    ((target_gain / gains.music).clamp(0.0, 1.0) * 127.0).round() as u8
+                } else {
+                    0x7F
+                };
+                let handle = state.ensure_live_nspc(&mut commands, &mut live_assets, sink_gain);
+                if !state.live_nspc_playing_music {
+                    for mut sink in &mut live_sinks {
+                        sink.set_volume(Volume::Linear(target_gain));
+                    }
+                }
+                if handle.play_bank_sfx(driver, bank, *bank_aram_addr, *resolved_id, 0x80, hw_vol) {
+                    continue;
+                }
+            }
+        }
+
         if let Some(handle) = load_or_cache_sfx(&resolved, &mut pcm_assets, &mut state) {
             if is_ambient_sfx_id(&sfx_id) {
                 commands.spawn((
