@@ -3,10 +3,9 @@
 use std::num::NonZeroU32;
 
 use crate::SpcSynthesizer;
-use crate::dsp::{DSP_SAMPLE_RATE, Dsp};
-use crate::spc_file::SpcError;
-use crate::spc700::SpcApu;
+use crate::apu::SpcApu;
 use kit_audio::{DecodedPcm, StereoStream};
+use s_apu::{DSP_SAMPLE_RATE, Dsp, SpcError};
 
 /// Start the synthesizer at its native rate. The stream requests only
 /// whole stereo frames when playback reaches the end of a block.
@@ -73,6 +72,7 @@ pub fn render_brr_sample_pcm(
 
     let mut samples = Vec::with_capacity(max_frames.min(DSP_SAMPLE_RATE as usize * 4) * 2);
     let release_frame = (max_frames * 3) / 4;
+    let mut seen_active = false;
     let mut seen_non_zero_env = false;
     let mut sent_kof = false;
 
@@ -81,15 +81,19 @@ pub fn render_brr_sample_pcm(
             dsp.write_reg(0x5C, 0x01);
             sent_kof = true;
         }
-        let (l, r) = dsp.step_sample(&mut aram);
+        let [l, r] = dsp.step_sample(&mut aram);
         samples.push(f32::from(l) / 32_768.0);
         samples.push(f32::from(r) / 32_768.0);
 
+        let active = dsp.voice_active(0);
+        if active {
+            seen_active = true;
+        }
         let env = dsp.voice_env(0);
         if env > 0 {
             seen_non_zero_env = true;
         }
-        if !dsp.voice_active(0) || (seen_non_zero_env && env == 0) {
+        if (seen_active && !active) || (seen_non_zero_env && env == 0) {
             break;
         }
     }
@@ -146,7 +150,7 @@ pub fn render_spc_sfx_bank_pcm(
     let mut silent_run = 0usize;
 
     for frame in 0..max_frames {
-        let (l, r) = apu.cpu_mut().step_dsp_frame();
+        let [l, r] = apu.cpu_mut().step_dsp_frame();
         if !acked && (apu.cpu().read_cpu_port(0) == SFX_CMD_PLAY || frame >= ACK_WAIT_FRAMES) {
             apu.cpu_mut().write_cpu_port(0, 0x00);
             acked = true;
@@ -189,8 +193,9 @@ fn trim_trailing_silence(interleaved_stereo: &mut Vec<f32>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::spc_file::SpcFile;
+    use crate::apu::spc_file_to_bytes;
     use kit_audio::{ExternalMusicSource, Source, decode_audio_bytes};
+    use s_apu::SpcFile;
     use std::fs;
 
     #[test]
@@ -245,7 +250,7 @@ mod tests {
         let invalid = spc_stream(&[0u8; 10]);
         assert!(invalid.is_err());
 
-        let blank_spc = SpcFile::default().to_bytes();
+        let blank_spc = spc_file_to_bytes(&SpcFile::default());
         let source = spc_stream(&blank_spc).expect("valid empty spc");
         assert_eq!(source.channels().get(), 2);
         assert_eq!(source.sample_rate().get(), DSP_SAMPLE_RATE);
@@ -342,7 +347,7 @@ mod tests {
         let mut bank = vec![0u8; 32];
         bank[3 * 4..3 * 4 + 2].copy_from_slice(&0x0800u16.to_le_bytes());
 
-        let pcm = render_spc_sfx_bank_pcm(&spc.to_bytes(), &bank, 0x2F00, 3, 8_000)
+        let pcm = render_spc_sfx_bank_pcm(&spc_file_to_bytes(&spc), &bank, 0x2F00, 3, 8_000)
             .expect("render spc sfx bank entry");
         assert_eq!(pcm.channels(), 2);
         assert_eq!(pcm.sample_rate(), DSP_SAMPLE_RATE);

@@ -1,8 +1,6 @@
-pub mod dsp;
+pub mod apu;
 pub mod external;
 pub mod sandbox_synth;
-pub mod spc700;
-pub mod spc_file;
 
 use std::fs;
 use std::path::PathBuf;
@@ -11,7 +9,7 @@ use pendulum_core::ContentStack;
 use pendulum_schema::{AudioSettings, AudioSource};
 use serde::Deserialize;
 
-pub use dsp::{DSP_SAMPLE_RATE, decode_brr_sample};
+pub use apu::{SpcApu, decode_brr_sample, spc_file_to_bytes};
 pub use external::{
     render_brr_sample_pcm, render_spc_one_shot_pcm, render_spc_sfx_bank_pcm, silent_spc_stream,
     spc_stream,
@@ -20,8 +18,10 @@ pub use kit_audio::{
     AudioError, DecodedPcm, ExternalMusicSource, PcmSampleSource, StereoStream, decode_audio_bytes,
     decode_audio_file,
 };
-pub use spc_file::{SPC_FILE_SIZE, SPC_HEADER_MAGIC, SpcError, SpcFile};
-pub use spc700::SpcApu;
+pub use s_apu::{
+    DSP_SAMPLE_RATE, Dsp, OutputFilter, ResampleMode, SPC_FILE_SIZE, SPC_HEADER_MAGIC, SnesApu,
+    Spc700, SpcError, SpcFile, VoiceState,
+};
 
 /// Resolved audio asset path and playback mode for a logical music track ID.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -537,8 +537,12 @@ mod tests {
             );
         }
 
-        // Also smoke-test BRR sample rendering directly.
-        let dummy_brr = [0xA1, 0x55, 0x55, 0x55, 0x55, 0xAA, 0xAA, 0xAA, 0xAA];
+        // Also smoke-test BRR sample rendering directly (2-block non-looping BRR so the
+        // first block survives S-DSP's hardware 5-sample KON startup prefetch).
+        let dummy_brr = [
+            0xA0, 0x55, 0x55, 0x55, 0x55, 0xAA, 0xAA, 0xAA, 0xAA, 0xA1, 0x55, 0x55, 0x55, 0x55,
+            0xAA, 0xAA, 0xAA, 0xAA,
+        ];
         let pcm = render_brr_sample_pcm(&dummy_brr, 0, 0, 0x1000, 0xE0FF, 4096);
         assert!(!pcm.samples().is_empty());
     }
