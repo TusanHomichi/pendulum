@@ -320,18 +320,32 @@ pub(crate) fn decode_branch_opcode(
 pub(crate) const fn is_local_memory_mutation_op(op: u8) -> bool {
     matches!(
         op,
-        0x48 | 0x4F
+        0x20 | 0x48
+            | 0x49
+            | 0x4F
             | 0x50
             | 0x51
+            | 0x52
             | 0x53
+            | 0x54
+            | 0x55
             | 0x5B
+            | 0x5D
+            | 0x5E
             | 0x5F
             | 0x60
+            | 0x61
             | 0x63
             | 0x64
+            | 0x67
+            | 0x69
+            | 0x6B
+            | 0x6F
             | 0x71
+            | 0x72
             | 0x73
             | 0x75
+            | 0x76
             | 0x77
     )
 }
@@ -340,13 +354,23 @@ pub(crate) const fn is_local_memory_mutation_op(op: u8) -> bool {
 pub(crate) fn decode_memory_mutation_stmt(ev: &[u8], pos: usize, ln: usize) -> Option<LeafStmt> {
     let op = ev[pos];
     match op {
+        0x20 if ln >= 2 => {
+            let dst_idx = ev[pos + 1];
+            let dst = rom_local_var_name(dst_idx);
+            Some(LeafStmt::sync_state(
+                format!("random_var(\"{dst}\")"),
+                Vec::new(),
+                vec![StateKey::RomLocal(dst_idx)],
+                None,
+            ))
+        }
         0x5A if ln >= 2 => Some(LeafStmt::sync_state(
             format!("set_var(\"rom_7f0000\", {})", ev[pos + 1]),
             Vec::new(),
             vec![StateKey::RomGlobalByte(0x0000)],
             None,
         )),
-        0x48 if ln >= 5 && ev[pos + 3] == 0x7F && ev[pos + 2] <= 1 => {
+        0x48 | 0x49 if ln >= 5 && ev[pos + 3] == 0x7F && ev[pos + 2] <= 1 => {
             let src_off = rom_global_offset(ev[pos + 1], ev[pos + 2] != 0);
             let src = rom_global_var_name(ev[pos + 1], ev[pos + 2] != 0);
             let dst_idx = ev[pos + 4];
@@ -368,7 +392,18 @@ pub(crate) fn decode_memory_mutation_stmt(ev: &[u8], pos: usize, ln: usize) -> O
                 None,
             ))
         }
-        0x4C if ln >= 5 && ev[pos + 3] == 0x7F && ev[pos + 2] <= 1 => {
+        0x4B if ln >= 6 && ev[pos + 3] == 0x7F && ev[pos + 2] <= 1 => {
+            let dst_off = rom_global_offset(ev[pos + 1], ev[pos + 2] != 0);
+            let dst = rom_global_var_name(ev[pos + 1], ev[pos + 2] != 0);
+            let val = u16::from_le_bytes([ev[pos + 4], ev[pos + 5]]);
+            Some(LeafStmt::sync_state(
+                format!("set_var(\"{dst}\", {val})"),
+                Vec::new(),
+                vec![StateKey::RomGlobalByte(dst_off)],
+                None,
+            ))
+        }
+        0x4C | 0x4D if ln >= 5 && ev[pos + 3] == 0x7F && ev[pos + 2] <= 1 => {
             let dst_off = rom_global_offset(ev[pos + 1], ev[pos + 2] != 0);
             let dst = rom_global_var_name(ev[pos + 1], ev[pos + 2] != 0);
             let src_idx = ev[pos + 4];
@@ -401,7 +436,7 @@ pub(crate) fn decode_memory_mutation_stmt(ev: &[u8], pos: usize, ln: usize) -> O
                 None,
             ))
         }
-        0x51 if ln >= 3 => {
+        0x51 | 0x52 if ln >= 3 => {
             let src_idx = ev[pos + 1];
             let dst_idx = ev[pos + 2];
             let src = rom_local_var_name(src_idx);
@@ -413,7 +448,7 @@ pub(crate) fn decode_memory_mutation_stmt(ev: &[u8], pos: usize, ln: usize) -> O
                 None,
             ))
         }
-        0x53 if ln >= 4 && ev[pos + 2] <= 1 => {
+        0x53 | 0x54 if ln >= 4 && ev[pos + 2] <= 1 => {
             let src_off = rom_global_offset(ev[pos + 1], ev[pos + 2] != 0);
             let src = rom_global_var_name(ev[pos + 1], ev[pos + 2] != 0);
             let dst_idx = ev[pos + 3];
@@ -421,6 +456,16 @@ pub(crate) fn decode_memory_mutation_stmt(ev: &[u8], pos: usize, ln: usize) -> O
             Some(LeafStmt::sync_state(
                 format!("copy_var(\"{dst}\", \"{src}\")"),
                 vec![StateKey::RomGlobalByte(src_off)],
+                vec![StateKey::RomLocal(dst_idx)],
+                None,
+            ))
+        }
+        0x55 if ln >= 2 => {
+            let dst_idx = ev[pos + 1];
+            let dst = rom_local_var_name(dst_idx);
+            Some(LeafStmt::sync_state(
+                format!("copy_var(\"{dst}\", \"rom_7f0000\")"),
+                vec![StateKey::RomGlobalByte(0x0000)],
                 vec![StateKey::RomLocal(dst_idx)],
                 None,
             ))
@@ -435,7 +480,7 @@ pub(crate) fn decode_memory_mutation_stmt(ev: &[u8], pos: usize, ln: usize) -> O
                 None,
             ))
         }
-        0x58 if ln >= 4 && ev[pos + 3] <= 1 => {
+        0x58 | 0x59 if ln >= 4 && ev[pos + 3] <= 1 => {
             let src_idx = ev[pos + 1];
             let dst_off = rom_global_offset(ev[pos + 2], ev[pos + 3] != 0);
             let src = rom_local_var_name(src_idx);
@@ -457,6 +502,18 @@ pub(crate) fn decode_memory_mutation_stmt(ev: &[u8], pos: usize, ln: usize) -> O
                 None,
             ))
         }
+        0x5D | 0x5E if ln >= 3 => {
+            let src_idx = ev[pos + 1];
+            let dst_idx = ev[pos + 2];
+            let src = rom_local_var_name(src_idx);
+            let dst = rom_local_var_name(dst_idx);
+            Some(LeafStmt::sync_state(
+                format!("add_var_var(\"{dst}\", \"{src}\")"),
+                vec![StateKey::RomLocal(src_idx), StateKey::RomLocal(dst_idx)],
+                vec![StateKey::RomLocal(dst_idx)],
+                None,
+            ))
+        }
         0x5F if ln >= 3 => {
             let dst_idx = ev[pos + 2];
             let dst = rom_local_var_name(dst_idx);
@@ -474,6 +531,18 @@ pub(crate) fn decode_memory_mutation_stmt(ev: &[u8], pos: usize, ln: usize) -> O
             Some(LeafStmt::sync_state(
                 format!("sub_var(\"{dst}\", {delta})"),
                 vec![StateKey::RomLocal(dst_idx)],
+                vec![StateKey::RomLocal(dst_idx)],
+                None,
+            ))
+        }
+        0x61 if ln >= 3 => {
+            let src_idx = ev[pos + 1];
+            let dst_idx = ev[pos + 2];
+            let src = rom_local_var_name(src_idx);
+            let dst = rom_local_var_name(dst_idx);
+            Some(LeafStmt::sync_state(
+                format!("sub_var_var(\"{dst}\", \"{src}\")"),
+                vec![StateKey::RomLocal(src_idx), StateKey::RomLocal(dst_idx)],
                 vec![StateKey::RomLocal(dst_idx)],
                 None,
             ))
@@ -501,7 +570,47 @@ pub(crate) fn decode_memory_mutation_stmt(ev: &[u8], pos: usize, ln: usize) -> O
                 Some(flag_name),
             ))
         }
-        0x71 if ln >= 2 => {
+        0x67 if ln >= 3 => {
+            let dst_idx = ev[pos + 2];
+            let dst = rom_local_var_name(dst_idx);
+            Some(LeafStmt::sync_state(
+                format!("and_var(\"{dst}\", {})", ev[pos + 1]),
+                vec![StateKey::RomLocal(dst_idx)],
+                vec![StateKey::RomLocal(dst_idx)],
+                None,
+            ))
+        }
+        0x69 if ln >= 3 => {
+            let dst_idx = ev[pos + 2];
+            let dst = rom_local_var_name(dst_idx);
+            Some(LeafStmt::sync_state(
+                format!("set_bits(\"{dst}\", {})", ev[pos + 1]),
+                vec![StateKey::RomLocal(dst_idx)],
+                vec![StateKey::RomLocal(dst_idx)],
+                None,
+            ))
+        }
+        0x6B if ln >= 3 => {
+            let dst_idx = ev[pos + 2];
+            let dst = rom_local_var_name(dst_idx);
+            Some(LeafStmt::sync_state(
+                format!("xor_var(\"{dst}\", {})", ev[pos + 1]),
+                vec![StateKey::RomLocal(dst_idx)],
+                vec![StateKey::RomLocal(dst_idx)],
+                None,
+            ))
+        }
+        0x6F if ln >= 3 => {
+            let dst_idx = ev[pos + 2];
+            let dst = rom_local_var_name(dst_idx);
+            Some(LeafStmt::sync_state(
+                format!("shr_var(\"{dst}\", {})", ev[pos + 1]),
+                vec![StateKey::RomLocal(dst_idx)],
+                vec![StateKey::RomLocal(dst_idx)],
+                None,
+            ))
+        }
+        0x71 | 0x72 if ln >= 2 => {
             let dst_idx = ev[pos + 1];
             let dst = rom_local_var_name(dst_idx);
             Some(LeafStmt::sync_state(
@@ -521,7 +630,7 @@ pub(crate) fn decode_memory_mutation_stmt(ev: &[u8], pos: usize, ln: usize) -> O
                 None,
             ))
         }
-        0x75 if ln >= 2 => {
+        0x75 | 0x76 if ln >= 2 => {
             let dst_idx = ev[pos + 1];
             let dst = rom_local_var_name(dst_idx);
             Some(LeafStmt::sync_state(
@@ -558,4 +667,65 @@ pub(crate) fn decode_memory_mutation_op(
         referenced_flags.insert(flag.clone());
     }
     Some(format!("{indent}{}", leaf.line))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decodes_extended_word_math_bitwise_and_rng_memory_opcodes() {
+        let cases: &[(&[u8], &str)] = &[
+            (&[0x20, 0x04], r#"random_var("rom_7f02_04")"#),
+            (
+                &[0x49, 0x20, 0x01, 0x7F, 0x08],
+                r#"copy_var("rom_7f02_08", "rom_7f0120")"#,
+            ),
+            (
+                &[0x4B, 0x20, 0x01, 0x7F, 0x34, 0x12],
+                r#"set_var("rom_7f0120", 4660)"#,
+            ),
+            (
+                &[0x4D, 0x20, 0x01, 0x7F, 0x08],
+                r#"copy_var("rom_7f0120", "rom_7f02_08")"#,
+            ),
+            (
+                &[0x52, 0x02, 0x04],
+                r#"copy_var("rom_7f02_04", "rom_7f02_02")"#,
+            ),
+            (
+                &[0x54, 0x10, 0x00, 0x06],
+                r#"copy_var("rom_7f02_06", "rom_7f0010")"#,
+            ),
+            (&[0x55, 0x0A], r#"copy_var("rom_7f02_0a", "rom_7f0000")"#),
+            (
+                &[0x59, 0x06, 0x10, 0x01],
+                r#"copy_var("rom_7f0110", "rom_7f02_06")"#,
+            ),
+            (
+                &[0x5D, 0x02, 0x04],
+                r#"add_var_var("rom_7f02_04", "rom_7f02_02")"#,
+            ),
+            (
+                &[0x5E, 0x02, 0x04],
+                r#"add_var_var("rom_7f02_04", "rom_7f02_02")"#,
+            ),
+            (
+                &[0x61, 0x02, 0x04],
+                r#"sub_var_var("rom_7f02_04", "rom_7f02_02")"#,
+            ),
+            (&[0x67, 0x0F, 0x04], r#"and_var("rom_7f02_04", 15)"#),
+            (&[0x69, 0x80, 0x04], r#"set_bits("rom_7f02_04", 128)"#),
+            (&[0x6B, 0x03, 0x04], r#"xor_var("rom_7f02_04", 3)"#),
+            (&[0x6F, 0x02, 0x04], r#"shr_var("rom_7f02_04", 2)"#),
+            (&[0x72, 0x04], r#"add_var("rom_7f02_04", 1)"#),
+            (&[0x76, 0x04], r#"set_var("rom_7f02_04", 1)"#),
+        ];
+
+        for (bytes, expected) in cases {
+            let leaf = decode_memory_mutation_stmt(bytes, 0, bytes.len())
+                .unwrap_or_else(|| panic!("expected decode for opcode 0x{:02X}", bytes[0]));
+            assert_eq!(leaf.line, *expected, "opcode 0x{:02X}", bytes[0]);
+        }
+    }
 }

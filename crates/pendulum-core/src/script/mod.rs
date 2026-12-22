@@ -185,6 +185,45 @@ pub enum ScriptOp {
         name: String,
         mask: u16,
     },
+    AddVarVar {
+        dst: String,
+        src: String,
+    },
+    SubVarVar {
+        dst: String,
+        src: String,
+    },
+    AndVar {
+        name: String,
+        mask: u16,
+    },
+    XorVar {
+        name: String,
+        mask: u16,
+    },
+    ShrVar {
+        name: String,
+        shift: u8,
+    },
+    RandomVar {
+        name: String,
+    },
+    GetActorPos {
+        actor_id: String,
+        dst_x: String,
+        dst_y: String,
+    },
+    GetPlayerPos {
+        dst_x: String,
+        dst_y: String,
+    },
+    GetActorFacing {
+        actor_id: String,
+        dst: String,
+    },
+    GetPlayerFacing {
+        dst: String,
+    },
     GiveItem {
         item_id: String,
         count: u16,
@@ -242,6 +281,36 @@ pub enum ScriptOp {
     SetActorSolid {
         actor_id: String,
         solid: bool,
+    },
+    PlayActorAnim {
+        actor_id: String,
+        anim_id: u8,
+        looping: bool,
+    },
+    SetActorPose {
+        actor_id: String,
+        pose_id: u8,
+    },
+    ResetActorAnim {
+        actor_id: String,
+    },
+    SetActorPriority {
+        actor_id: String,
+        priority: u8,
+    },
+    FaceActorPlayer {
+        actor_id: String,
+    },
+    MoveActorVector {
+        actor_id: String,
+        angle: u8,
+        steps: u8,
+        speed_subpx: u16,
+    },
+    MovePlayerVector {
+        angle: u8,
+        steps: u8,
+        speed_subpx: u16,
     },
     RegroupParty,
     /// Copy a rectangular region `(src_x..src_x+width, src_y..src_y+height)` to

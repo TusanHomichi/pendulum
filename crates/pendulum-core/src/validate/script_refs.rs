@@ -53,7 +53,15 @@ pub(super) fn collect_set_flags_from_ops(ops: &[SpannedScriptOp], out: &mut BTre
                 | ScriptOp::SubVar { name, .. }
                 | ScriptOp::CopyVar { dst: name, .. }
                 | ScriptOp::SetBits { name, .. }
-                | ScriptOp::ClearBits { name, .. },
+                | ScriptOp::ClearBits { name, .. }
+                | ScriptOp::AddVarVar { dst: name, .. }
+                | ScriptOp::SubVarVar { dst: name, .. }
+                | ScriptOp::AndVar { name, .. }
+                | ScriptOp::XorVar { name, .. }
+                | ScriptOp::ShrVar { name, .. }
+                | ScriptOp::RandomVar { name }
+                | ScriptOp::GetActorFacing { dst: name, .. }
+                | ScriptOp::GetPlayerFacing { dst: name },
             ) => {
                 if let Some(hex_off) = name.strip_prefix("rom_7f")
                     && hex_off.len() == 4
@@ -276,7 +284,15 @@ fn check_op(
             }
             ScriptOp::FaceActor { actor_id, .. }
             | ScriptOp::SetActorVisible { actor_id, .. }
-            | ScriptOp::SetActorSolid { actor_id, .. } => {
+            | ScriptOp::SetActorSolid { actor_id, .. }
+            | ScriptOp::PlayActorAnim { actor_id, .. }
+            | ScriptOp::SetActorPose { actor_id, .. }
+            | ScriptOp::ResetActorAnim { actor_id }
+            | ScriptOp::SetActorPriority { actor_id, .. }
+            | ScriptOp::FaceActorPlayer { actor_id }
+            | ScriptOp::MoveActorVector { actor_id, .. }
+            | ScriptOp::GetActorPos { actor_id, .. }
+            | ScriptOp::GetActorFacing { actor_id, .. } => {
                 check_bound_actor(ctx, span_for(0), actor_id, diags);
             }
             ScriptOp::CopyTiles(copy) => {

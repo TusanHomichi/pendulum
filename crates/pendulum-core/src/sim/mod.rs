@@ -5,6 +5,7 @@ mod minigames;
 mod overworld;
 mod rpg;
 mod script_exec;
+mod script_ext;
 mod start;
 mod tile_copy;
 pub mod types;
@@ -42,7 +43,6 @@ pub use types::{
 };
 use types::{
     ActiveMove, CameraPanState, FadeTween, interpolate_subpx, resolve_map_spawn, subpx_to_px,
-    tile_center_subpx,
 };
 pub use vars::{parse_rom_flag_name, parse_rom_var_name};
 
@@ -631,23 +631,7 @@ impl WorldSim {
         self.actors = map
             .actors
             .iter()
-            .map(|a| {
-                let x = tile_center_subpx(i32::from(a.tile_x), tile_px);
-                let y = tile_center_subpx(i32::from(a.tile_y), tile_px);
-                ActorState {
-                    id: a.id.clone(),
-                    name: a.name.clone(),
-                    sprite: a.sprite.clone(),
-                    x_subpx: x,
-                    y_subpx: y,
-                    prev_x_subpx: x,
-                    prev_y_subpx: y,
-                    facing: Direction::Down,
-                    solid: a.solid,
-                    visible: true,
-                    tint: a.tint,
-                }
-            })
+            .map(|a| ActorState::from_spawn(a, tile_px))
             .collect();
 
         self.sync_overworld_flight_for_current_map();
@@ -1020,6 +1004,7 @@ impl WorldSim {
 mod tests {
     use std::path::Path;
 
+    use crate::sim::types::tile_center_subpx;
     use crate::vfs::ContentStack;
 
     use super::*;

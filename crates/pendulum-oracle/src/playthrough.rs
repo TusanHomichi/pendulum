@@ -452,8 +452,19 @@ fn ops_reference_var(ops: &[ScriptOp], var_name: &str) -> bool {
         | ScriptOp::AddVar { name, .. }
         | ScriptOp::SubVar { name, .. }
         | ScriptOp::SetBits { name, .. }
-        | ScriptOp::ClearBits { name, .. } => name == var_name,
-        ScriptOp::CopyVar { dst, src } => dst == var_name || src == var_name,
+        | ScriptOp::ClearBits { name, .. }
+        | ScriptOp::AndVar { name, .. }
+        | ScriptOp::XorVar { name, .. }
+        | ScriptOp::ShrVar { name, .. }
+        | ScriptOp::RandomVar { name }
+        | ScriptOp::GetActorFacing { dst: name, .. }
+        | ScriptOp::GetPlayerFacing { dst: name } => name == var_name,
+        ScriptOp::GetActorPos { dst_x, dst_y, .. } | ScriptOp::GetPlayerPos { dst_x, dst_y } => {
+            dst_x == var_name || dst_y == var_name
+        }
+        ScriptOp::CopyVar { dst, src }
+        | ScriptOp::AddVarVar { dst, src }
+        | ScriptOp::SubVarVar { dst, src } => dst == var_name || src == var_name,
         ScriptOp::If {
             condition,
             then_ops,
