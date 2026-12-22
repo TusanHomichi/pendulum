@@ -10,7 +10,7 @@ use crate::events::ops_decode::{
 use crate::events::phase::{CondExpr, LeafStmt, StateKey, Stmt, push_conditional_stmt};
 use crate::events_mem::{
     decode_branch_opcode, decode_memory_mutation_stmt, is_local_memory_mutation_op, op_len,
-    split_then_else_branch,
+    rom_local_var_name, split_then_else_branch,
 };
 
 pub(crate) const OBJ_SLOT_TABLE_BYTES: usize = 32;
@@ -139,6 +139,7 @@ pub(crate) enum ActorTarget<'a> {
 pub(crate) struct DecompileState<'a> {
     pub(crate) root_obj_idx: Option<usize>,
     pub(crate) actor_target: ActorTarget<'a>,
+    pub(crate) move_speed_subpx: Option<u16>,
     pub(crate) str_table: Option<u32>,
     pub(crate) indent_depth: usize,
     pub(crate) branch_depth: usize,
@@ -349,6 +350,28 @@ pub(super) fn decompile_slice_with_stop(
                 pos += state.copies.emit(ctx, pos, ln, end, &mut out);
                 continue;
             }
+            0xCC if ln >= 4 => {
+                let amount = u16::from_le_bytes([ev[pos + 1], ev[pos + 2]]);
+                let target = pos + 3 + usize::from(ev[pos + 3]);
+                if target >= pos + 4 && target <= end {
+                    let (then_stmts, else_stmts, next_pos) = decompile_two_way_branch(
+                        ctx,
+                        pos + 4,
+                        target,
+                        end,
+                        state,
+                        state.indent_depth + 1,
+                    );
+                    push_conditional_stmt(
+                        &mut out,
+                        CondExpr::HasGold { amount },
+                        then_stmts,
+                        else_stmts,
+                    );
+                    pos = next_pos;
+                    continue;
+                }
+            }
             0xCF if ln >= 3 => {
                 let target = pos + 2 + usize::from(ev[pos + 2]);
                 let raw_id = ev[pos + 1];
@@ -457,6 +480,19 @@ pub(super) fn decompile_slice_with_stop(
                     continue;
                 }
             }
+            0x84 if ln >= 2 => {
+                if let ActorTarget::Actor(obj_id) = state.actor_target {
+                    let solid = !matches!(ev[pos + 1], 0x00 | 0x08 | 0x09);
+                    out.push(Stmt::Leaf(LeafStmt::actor_sync(
+                        format!("set_actor_solid(\"{obj_id}\", {solid})"),
+                        obj_id.to_string(),
+                    )));
+                }
+            }
+            0x89 if ln >= 2 => {
+                let speed = (u16::from(ev[pos + 1].max(1)) * 12).clamp(12, 128);
+                state.move_speed_subpx = Some(speed);
+            }
             0xCA if ln >= 2 && ev[pos + 1] > 0 => {
                 let raw_id = ev[pos + 1];
                 let item_id = format!("item_{raw_id:03}");
@@ -469,7 +505,7 @@ pub(super) fn decompile_slice_with_stop(
                     )));
                 }
             }
-            0xC9 if ln >= 2 && ev[pos + 1] > 0 => {
+            0xCB if ln >= 2 && ev[pos + 1] > 0 => {
                 let raw_id = ev[pos + 1];
                 let item_id = format!("item_{raw_id:03}");
                 if ctx.has_item(&item_id) {
@@ -481,7 +517,21 @@ pub(super) fn decompile_slice_with_stop(
                     )));
                 }
             }
-            0xCD | 0xCC if ln >= 3 => {
+            0xC9 if ln >= 3 && ev[pos + 1] > 0 => {
+                let raw_id = ev[pos + 1];
+                let dst_idx = ev[pos + 2];
+                let item_id = format!("item_{raw_id:03}");
+                if ctx.has_item(&item_id) {
+                    let dst = rom_local_var_name(dst_idx);
+                    out.push(Stmt::Leaf(LeafStmt::sync_state(
+                        format!("count_item(\"{item_id}\", \"{dst}\")"),
+                        vec![StateKey::Item(raw_id)],
+                        vec![StateKey::RomLocal(dst_idx)],
+                        None,
+                    )));
+                }
+            }
+            0xCD | 0xCE if ln >= 3 => {
                 let amount = u16::from_le_bytes([ev[pos + 1], ev[pos + 2]]);
                 if amount > 0 {
                     let cmd = if op == 0xCD { "give_gold" } else { "take_gold" };
@@ -494,18 +544,54 @@ pub(super) fn decompile_slice_with_stop(
                 }
             }
             0xC8 if ln >= 2 => {
-                // Retail US v1.0 special-screen dispatch: 0x80..=0xBF selects shop (arg & 0x3F),
-                // whereas 0x00 = party switch, 0x40 = save menu, 0xC0..=0xC7 = naming prompts.
+                // Retail US v1.0 special-screen dispatch:
+                // 0x00 = party switch, 0x40/0x41 = save menu,
+                // 0x80..=0xBF = shop (arg & 0x3F),
+                // 0xC0..=0xC6 = rename PC 0..6, 0xC7 = rename vehicle.
                 let arg = ev[pos + 1];
-                if (arg & 0xC0) == 0x80 {
-                    let shop_id = format!("shop_{:02}", arg & 0x3F);
-                    if ctx.has_shop(&shop_id) {
+                match arg {
+                    0x00 => {
                         out.push(Stmt::Leaf(LeafStmt::barrier(
-                            format!("open_shop(\"{shop_id}\")"),
-                            vec![StateKey::Gold],
-                            vec![StateKey::Gold],
+                            "open_party_switch()".to_string(),
+                            vec![StateKey::Party],
+                            vec![StateKey::Party],
                         )));
                     }
+                    0x40 | 0x41 => {
+                        out.push(Stmt::Leaf(LeafStmt::barrier(
+                            "open_save_menu()".to_string(),
+                            Vec::new(),
+                            Vec::new(),
+                        )));
+                    }
+                    0x80..=0xBF => {
+                        let shop_id = format!("shop_{:02}", arg & 0x3F);
+                        if ctx.has_shop(&shop_id) {
+                            out.push(Stmt::Leaf(LeafStmt::barrier(
+                                format!("open_shop(\"{shop_id}\")"),
+                                vec![StateKey::Gold],
+                                vec![StateKey::Gold],
+                            )));
+                        }
+                    }
+                    0xC0..=0xC6 => {
+                        let char_id = format!("pc_{}", arg - 0xC0);
+                        if ctx.has_character(&char_id) {
+                            out.push(Stmt::Leaf(LeafStmt::barrier(
+                                format!("rename_character(\"{char_id}\")"),
+                                Vec::new(),
+                                Vec::new(),
+                            )));
+                        }
+                    }
+                    0xC7 => {
+                        out.push(Stmt::Leaf(LeafStmt::barrier(
+                            "rename_vehicle()".to_string(),
+                            Vec::new(),
+                            Vec::new(),
+                        )));
+                    }
+                    _ => {}
                 }
             }
             0xE8 if ln >= 2 => {
@@ -611,14 +697,18 @@ pub(super) fn decompile_slice_with_stop(
             }
             0x92 | 0x96 | 0xA0 if ln >= 3 => {
                 if let Some((tx, ty)) = ctx.bounds.metatile_to_tile(ev[pos + 1], ev[pos + 2]) {
-                    emit_move(&mut out, state.actor_target, tx, ty, None);
+                    emit_move(&mut out, state.actor_target, tx, ty, state.move_speed_subpx);
                 }
             }
             0x97 if ln >= 3 => {
                 if let Some((tx, ty)) = ctx.bounds.metatile_to_tile(ev[pos + 1], ev[pos + 2]) {
-                    out.push(Stmt::Leaf(LeafStmt::player_move(format!(
-                        "move_player({tx}, {ty})"
-                    ))));
+                    emit_move(
+                        &mut out,
+                        ActorTarget::Player,
+                        tx,
+                        ty,
+                        state.move_speed_subpx,
+                    );
                 }
             }
             0xE6 if ln >= 5 => {
@@ -683,10 +773,19 @@ pub(super) fn decompile_slice_with_stop(
             }
             0xD9 if ln >= 7 => {
                 if let Some((tx, ty)) = ctx.bounds.metatile_to_tile(ev[pos + 1], ev[pos + 2]) {
-                    out.push(Stmt::Leaf(LeafStmt::player_move(format!(
-                        "move_player({tx}, {ty})"
-                    ))));
+                    emit_move(
+                        &mut out,
+                        ActorTarget::Player,
+                        tx,
+                        ty,
+                        state.move_speed_subpx,
+                    );
                 }
+            }
+            0xDA => {
+                out.push(Stmt::Leaf(LeafStmt::player_sync(
+                    "regroup_party()".to_string(),
+                )));
             }
             0xDC..=0xE2 if ln >= 5 => {
                 state.copies.synced.clear();
@@ -743,6 +842,7 @@ fn inline_object_call(
     let mut callee_state = DecompileState {
         root_obj_idx: state.root_obj_idx,
         actor_target: callee_target,
+        move_speed_subpx: None,
         str_table: state.str_table,
         indent_depth: state.indent_depth,
         branch_depth: 0,
@@ -786,6 +886,7 @@ pub(crate) fn decompile_two_way_branch(
     let mut then_state = DecompileState {
         root_obj_idx: state.root_obj_idx,
         actor_target: state.actor_target,
+        move_speed_subpx: state.move_speed_subpx,
         str_table: state.str_table,
         indent_depth: child_indent_depth,
         branch_depth: state.branch_depth + depth_delta,
@@ -807,6 +908,7 @@ pub(crate) fn decompile_two_way_branch(
         let mut else_state = DecompileState {
             root_obj_idx: state.root_obj_idx,
             actor_target: state.actor_target,
+            move_speed_subpx: state.move_speed_subpx,
             str_table: state.str_table,
             indent_depth: child_indent_depth,
             branch_depth: state.branch_depth + depth_delta,

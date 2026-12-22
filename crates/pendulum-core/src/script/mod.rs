@@ -193,6 +193,10 @@ pub enum ScriptOp {
         item_id: String,
         count: u16,
     },
+    CountItem {
+        item_id: String,
+        dst_var: String,
+    },
     GiveGold {
         amount: u32,
     },
@@ -235,6 +239,11 @@ pub enum ScriptOp {
         actor_id: String,
         visible: bool,
     },
+    SetActorSolid {
+        actor_id: String,
+        solid: bool,
+    },
+    RegroupParty,
     /// Copy a rectangular region `(src_x..src_x+width, src_y..src_y+height)` to
     /// `(dst_x, dst_y)` in backing-canvas copy-cell units across `mask` (`1..=15`:
     /// `1=bg1`, `2=bg2`, `4=bg3`, `8=collision`) using in-place row-major order.
@@ -299,6 +308,12 @@ pub enum ScriptOp {
     OpenShop {
         shop_id: String,
     },
+    OpenPartySwitch,
+    OpenSaveMenu,
+    RenameCharacter {
+        character_id: String,
+    },
+    RenameVehicle,
     TriggerEnding {
         ending_id: Option<String>,
     },

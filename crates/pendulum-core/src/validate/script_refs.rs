@@ -230,12 +230,15 @@ fn check_op(
             ScriptOp::Say { dialogue_id } => {
                 check_dialogue(ctx, span_for(0), dialogue_id, diags);
             }
-            ScriptOp::GiveItem { item_id, .. } | ScriptOp::TakeItem { item_id, .. } => {
+            ScriptOp::GiveItem { item_id, .. }
+            | ScriptOp::TakeItem { item_id, .. }
+            | ScriptOp::CountItem { item_id, .. } => {
                 check_item(ctx, span_for(0), item_id, diags);
             }
             ScriptOp::AddParty { character_id }
             | ScriptOp::RemoveParty { character_id }
-            | ScriptOp::SetPartyLeader { character_id } => {
+            | ScriptOp::SetPartyLeader { character_id }
+            | ScriptOp::RenameCharacter { character_id } => {
                 check_character(ctx, span_for(0), character_id, diags);
             }
             ScriptOp::Warp { map_id, spawn_id } => {
@@ -271,7 +274,9 @@ fn check_op(
                     diags,
                 );
             }
-            ScriptOp::FaceActor { actor_id, .. } | ScriptOp::SetActorVisible { actor_id, .. } => {
+            ScriptOp::FaceActor { actor_id, .. }
+            | ScriptOp::SetActorVisible { actor_id, .. }
+            | ScriptOp::SetActorSolid { actor_id, .. } => {
                 check_bound_actor(ctx, span_for(0), actor_id, diags);
             }
             ScriptOp::CopyTiles(copy) => {

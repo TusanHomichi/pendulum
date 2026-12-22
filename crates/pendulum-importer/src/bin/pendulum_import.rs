@@ -26,7 +26,11 @@ enum Command {
         allow_unverified: bool,
     },
     /// Report strictly numeric event-bytecode coverage and jump-alignment statistics for a ROM.
-    AuditEvents { rom: PathBuf },
+    AuditEvents {
+        rom: PathBuf,
+        #[arg(long)]
+        verbose: bool,
+    },
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -45,10 +49,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let summary = export_base_pack(&image, &out, ExportOptions { allow_unverified })?;
             println!("{}", summary.format_report(&out));
         }
-        Command::AuditEvents { rom } => {
+        Command::AuditEvents { rom, verbose } => {
             let image = RomImage::from_file(&rom)?;
             let summary = audit_location_events(&image)?;
-            println!("{}", summary.format_report());
+            println!("{}", summary.format_report_with_options(verbose));
         }
     }
     Ok(())

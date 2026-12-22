@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use crate::battle::{BattleState, compute_party_vitals};
 
-use super::{GameOverState, SimError, WorldSim};
+use super::{GameOverState, SimError, SpecialScreen, WorldSim};
 
 impl WorldSim {
     /// Returns the active display name for `character_id`, honoring player naming overrides.
@@ -68,6 +68,36 @@ impl WorldSim {
         }
     }
 
+    /// Returns the active script-triggered special screen (party switch, save menu, or rename).
+    pub fn active_special_screen(&self) -> Option<&SpecialScreen> {
+        self.active_special_screen.as_ref()
+    }
+
+    /// Dismisses the active script-triggered special screen and resumes queued script ops.
+    pub fn close_special_screen(&mut self) {
+        if self.active_special_screen.take().is_some() {
+            self.drain_script_queue();
+        }
+    }
+
+    /// Applies a player-chosen name for an active rename special screen and resumes scripting.
+    pub fn confirm_rename_special_screen(&mut self, name: &str) {
+        match self.active_special_screen.take() {
+            Some(SpecialScreen::RenameCharacter(character_id)) => {
+                self.set_character_name(character_id, name);
+                self.drain_script_queue();
+            }
+            Some(SpecialScreen::RenameVehicle) => {
+                self.set_vehicle_name(name);
+                self.drain_script_queue();
+            }
+            Some(other) => {
+                self.active_special_screen = Some(other);
+            }
+            None => {}
+        }
+    }
+
     /// Returns the active Game Over snapshot when the party was defeated in battle.
     pub fn active_game_over(&self) -> Option<&GameOverState> {
         self.active_game_over.as_ref()
@@ -112,6 +142,7 @@ impl WorldSim {
 
     pub(super) fn apply_battle_defeat(&mut self, battle: &BattleState) {
         self.active_shop = None;
+        self.active_special_screen = None;
         self.active_dialogue = None;
         self.active_choice = None;
         self.active_choice_branches.clear();

@@ -38,7 +38,7 @@ pub use types::{
     ActiveChoice, ActiveDialogue, ActiveShop, ActorState, AppliedTileCopy, CameraOverride,
     CharacterStatusView, Direction, EquipmentLoadout, EquipmentSlot, GameOverState, InputFrame,
     PartyFollower, PartyVitals, RpgActionError, SUBPIXELS_PER_PIXEL, SaveData, ScreenEffectState,
-    SimError, WALK_SPEED_SUBPX,
+    SimError, SpecialScreen, WALK_SPEED_SUBPX,
 };
 use types::{
     ActiveMove, CameraPanState, FadeTween, interpolate_subpx, resolve_map_spawn, subpx_to_px,
@@ -95,6 +95,7 @@ pub struct WorldSim {
     pub(super) active_choice: Option<ActiveChoice>,
     pub(super) active_choice_branches: Vec<Vec<ScriptOp>>,
     pub(super) active_shop: Option<ActiveShop>,
+    pub(super) active_special_screen: Option<SpecialScreen>,
     pub(super) active_battle: Option<BattleState>,
     pub(super) active_game_over: Option<GameOverState>,
     pub(super) battle_mode: BattleMode,
@@ -362,6 +363,7 @@ impl WorldSim {
             || self.active_choice.is_some()
             || self.active_dialogue.is_some()
             || self.active_shop.is_some()
+            || self.active_special_screen.is_some()
             || self.active_move.is_some()
             || self.camera_pan.is_some()
             || self.fade_tween.is_some()
@@ -450,7 +452,7 @@ impl WorldSim {
             return;
         }
 
-        if self.active_shop.is_some() {
+        if self.active_shop.is_some() || self.active_special_screen.is_some() {
             return;
         }
 
@@ -591,6 +593,7 @@ impl WorldSim {
         self.active_choice = None;
         self.active_choice_branches.clear();
         self.active_shop = None;
+        self.active_special_screen = None;
         self.active_battle = None;
         self.pre_battle_music = None;
         self.active_minigame = None;

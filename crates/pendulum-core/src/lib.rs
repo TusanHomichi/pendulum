@@ -54,8 +54,8 @@ pub use script::{
     ScriptSpan, VarCompareOp,
 };
 pub use session::{
-    GameOverOption, LoadSlotReturn, MAX_CHARACTER_NAME_LEN, NamingState, SessionActionOutcome,
-    SessionFrontDoor, SessionPhase, TitleOption,
+    GameOverOption, LoadSlotReturn, MAX_CHARACTER_NAME_LEN, NamingState, NamingTarget,
+    SessionActionOutcome, SessionFrontDoor, SessionPhase, TitleOption,
 };
 pub use sim::{
     ActiveChoice, ActiveDialogue, ActiveEnding, ActiveMinigame, ActiveMode7Race, ActiveShop,
@@ -63,8 +63,8 @@ pub use sim::{
     CameraOverride, CharacterStatusView, Direction, EndingPhase, EquipmentLoadout, EquipmentSlot,
     GameOverState, HotReloadRestore, HotReloadSnapshot, HotReloadTileEditPolicy, InputFrame,
     MAX_SAVED_TILE_COPIES, MinigameResult, PartyFollower, PartyVitals, RacePhase, ReflexJudgment,
-    ReflexPhase, RpgActionError, SaveData, ScreenEffectState, SimError, TileCopyError,
-    WindHazardState, WindPhase, WorldSim, validate_tile_copy_op_for_map,
+    ReflexPhase, RpgActionError, SaveData, ScreenEffectState, SimError, SpecialScreen,
+    TileCopyError, WindHazardState, WindPhase, WorldSim, validate_tile_copy_op_for_map,
 };
 pub use tiled::{
     TILED_FLIP_D, TILED_FLIP_H, TILED_FLIP_V, TiledError, TiledLayer, TiledLayerData, TiledMap,

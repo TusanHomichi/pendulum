@@ -453,6 +453,10 @@ impl WorldSim {
                 ScriptOp::TakeItem { item_id, count } => {
                     decrement_inventory(&mut self.inventory, &item_id, count);
                 }
+                ScriptOp::CountItem { item_id, dst_var } => {
+                    let count = self.item_count(&item_id);
+                    self.set_var_value(&dst_var, count);
+                }
                 ScriptOp::GiveGold { amount } => {
                     self.gold = self.gold.saturating_add(amount);
                 }
@@ -522,6 +526,14 @@ impl WorldSim {
                     if let Some(actor) = self.actors.iter_mut().find(|a| a.id == actor_id) {
                         actor.visible = visible;
                     }
+                }
+                ScriptOp::SetActorSolid { actor_id, solid } => {
+                    if let Some(actor) = self.actors.iter_mut().find(|a| a.id == actor_id) {
+                        actor.solid = solid;
+                    }
+                }
+                ScriptOp::RegroupParty => {
+                    self.rebuild_followers_snapped();
                 }
                 ScriptOp::CopyTiles(copy) => {
                     if !self.apply_tile_copy(copy) {
@@ -797,6 +809,26 @@ impl WorldSim {
                         return ScriptDrainOutcome::Yielded;
                     }
                     self.queued_sfx.push("sfx.buzzer".to_string());
+                }
+                ScriptOp::OpenPartySwitch => {
+                    self.active_special_screen = Some(super::SpecialScreen::PartySwitch);
+                    return ScriptDrainOutcome::Yielded;
+                }
+                ScriptOp::OpenSaveMenu => {
+                    self.active_special_screen = Some(super::SpecialScreen::SaveMenu);
+                    return ScriptDrainOutcome::Yielded;
+                }
+                ScriptOp::RenameCharacter { character_id } => {
+                    if self.db.characters.contains_key(&character_id) {
+                        self.active_special_screen =
+                            Some(super::SpecialScreen::RenameCharacter(character_id));
+                        return ScriptDrainOutcome::Yielded;
+                    }
+                    self.queued_sfx.push("sfx.buzzer".to_string());
+                }
+                ScriptOp::RenameVehicle => {
+                    self.active_special_screen = Some(super::SpecialScreen::RenameVehicle);
+                    return ScriptDrainOutcome::Yielded;
                 }
                 ScriptOp::TriggerEnding { ending_id } => {
                     if self.start_ending(ending_id.as_deref()) {

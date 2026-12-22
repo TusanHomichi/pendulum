@@ -66,6 +66,9 @@ pub(crate) enum CondExpr {
     InParty {
         char_id: String,
     },
+    HasGold {
+        amount: u16,
+    },
     Not(Box<CondExpr>),
 }
 
@@ -93,6 +96,7 @@ impl CondExpr {
             } => format!("var_cmp(\"{lhs_name}\", \"{op}\", \"{rhs_name}\")"),
             Self::HasItem { item_id, .. } => format!("has_item(\"{item_id}\")"),
             Self::InParty { char_id } => format!("in_party(\"{char_id}\")"),
+            Self::HasGold { amount } => format!("has_gold({amount})"),
             Self::Not(inner) => format!("not {}", inner.render()),
         }
     }
@@ -115,6 +119,9 @@ impl CondExpr {
             Self::InParty { .. } => {
                 out.insert(StateKey::Party);
             }
+            Self::HasGold { .. } => {
+                out.insert(StateKey::Gold);
+            }
             Self::Not(inner) => inner.collect_reads(out),
         }
     }
@@ -129,7 +136,8 @@ impl CondExpr {
             Self::Var { .. }
             | Self::VarCmp { .. }
             | Self::HasItem { .. }
-            | Self::InParty { .. } => {}
+            | Self::InParty { .. }
+            | Self::HasGold { .. } => {}
         }
     }
 }
