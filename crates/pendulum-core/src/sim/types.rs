@@ -94,9 +94,35 @@ pub struct ActorState {
     pub solid: bool,
     pub visible: bool,
     pub tint: [u8; 4],
+    pub anim_override: Option<u8>,
+    pub anim_looping: bool,
+    pub pose_override: Option<u8>,
+    pub sprite_priority: u8,
 }
 
 impl ActorState {
+    pub(crate) fn from_spawn(a: &pendulum_schema::ActorSpawn, tile_px: i32) -> Self {
+        let x = tile_center_subpx(i32::from(a.tile_x), tile_px);
+        let y = tile_center_subpx(i32::from(a.tile_y), tile_px);
+        Self {
+            id: a.id.clone(),
+            name: a.name.clone(),
+            sprite: a.sprite.clone(),
+            x_subpx: x,
+            y_subpx: y,
+            prev_x_subpx: x,
+            prev_y_subpx: y,
+            facing: Direction::Down,
+            solid: a.solid,
+            visible: true,
+            tint: a.tint,
+            anim_override: None,
+            anim_looping: false,
+            pose_override: None,
+            sprite_priority: 0,
+        }
+    }
+
     pub fn pos_px(&self) -> (f32, f32) {
         subpx_to_px(self.x_subpx, self.y_subpx)
     }

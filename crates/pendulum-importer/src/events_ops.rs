@@ -5,7 +5,7 @@ use pendulum_schema::{DialogueEntry, MapSpawn};
 use crate::audio::SONG_COUNT;
 use crate::events::copies::TileCopySink;
 use crate::events::ops_decode::{
-    decode_color_fade_stmt, emit_battle_op, emit_choice_op, emit_warp_op,
+    decode_color_fade_stmt, emit_battle_op, emit_choice_op, emit_extended_event_op, emit_warp_op,
 };
 use crate::events::phase::{CondExpr, LeafStmt, StateKey, Stmt, push_conditional_stmt};
 use crate::events_mem::{
@@ -106,7 +106,7 @@ pub(crate) struct DecompileCtx<'a> {
 }
 
 impl DecompileCtx<'_> {
-    fn is_spawned_actor(&self, obj_idx: usize, root_obj_idx: Option<usize>) -> bool {
+    pub(crate) fn is_spawned_actor(&self, obj_idx: usize, root_obj_idx: Option<usize>) -> bool {
         self.guaranteed_actors.contains(&obj_idx) || root_obj_idx == Some(obj_idx)
     }
 
@@ -256,7 +256,7 @@ pub(super) fn decompile_slice_with_stop(
         let op = ev[pos];
         let ln = op_len(ev, pos, end).min(end - pos).max(1);
 
-        if matches!(op, 0x00 | 0x11) && state.branch_depth == 0 {
+        if matches!(op, 0x00 | 0x11 | 0xB2) && state.branch_depth == 0 {
             break;
         }
 
@@ -400,7 +400,7 @@ pub(super) fn decompile_slice_with_stop(
                     continue;
                 }
             }
-            0xD2 if ln >= 3 => {
+            0xD2 | 0xD7 if ln >= 3 => {
                 let target = pos + 2 + usize::from(ev[pos + 2]);
                 let char_id = format!("pc_{}", ev[pos + 1]);
                 if target >= pos + 3 && target <= end {
@@ -791,7 +791,9 @@ pub(super) fn decompile_slice_with_stop(
                 state.copies.synced.clear();
                 emit_warp_op(ctx, pos, op, state, &mut out);
             }
-            _ => {}
+            _ => {
+                emit_extended_event_op(ctx, pos, ln, op, state, &mut out);
+            }
         }
 
         pos += ln;

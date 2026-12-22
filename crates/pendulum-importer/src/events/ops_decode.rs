@@ -4,8 +4,10 @@ use pendulum_schema::{DialogueEntry, MapSpawn, SpawnAnchor};
 
 use crate::campaign::OVERWORLD_MAP_COUNT;
 use crate::events::phase::{LeafStmt, StateKey, Stmt};
+use crate::events_mem::rom_local_var_name;
 use crate::events_ops::{
-    DecompileCtx, DecompileState, MAX_BRANCH_DEPTH, decompile_two_way_branch, sanitize_choice_label,
+    ActorTarget, DecompileCtx, DecompileState, MAX_BRANCH_DEPTH, decompile_two_way_branch,
+    sanitize_choice_label,
 };
 use crate::maps::{OVERWORLD_LOC_BASE, decode_exit_facing};
 
@@ -296,4 +298,164 @@ pub(crate) fn emit_choice_op(
         Vec::new(),
     )));
     Some(next)
+}
+
+/// Decodes extended SNES Bank `$C0` event opcodes (animations, poses, sprite priority,
+/// coordinate/facing queries, vector movement, frame yields, and volume fades).
+pub(crate) fn emit_extended_event_op(
+    ctx: &DecompileCtx<'_>,
+    pos: usize,
+    ln: usize,
+    op: u8,
+    state: &DecompileState<'_>,
+    out: &mut Vec<Stmt>,
+) {
+    let ev = ctx.ev;
+    match op {
+        // $C0:65AA — read object metatile coords into local vars (var_x, var_y).
+        0x21 if ln >= 4 && (ev[pos + 1] & 1) == 0 => {
+            let target_obj = usize::from(ev[pos + 1] >> 1);
+            if target_obj < ctx.n_objs && ctx.is_spawned_actor(target_obj, state.root_obj_idx) {
+                let actor_id = format!("obj_{target_obj:02}");
+                let vx_idx = ev[pos + 2];
+                let vy_idx = ev[pos + 3];
+                let vx = rom_local_var_name(vx_idx);
+                let vy = rom_local_var_name(vy_idx);
+                out.push(Stmt::Leaf(LeafStmt::sync_state(
+                    format!("get_actor_pos(\"{actor_id}\", \"{vx}\", \"{vy}\")"),
+                    Vec::new(),
+                    vec![StateKey::RomLocal(vx_idx), StateKey::RomLocal(vy_idx)],
+                    None,
+                )));
+            }
+        }
+        // $C0:65EB — read PC metatile coords into local vars (var_x, var_y).
+        0x22 if ln >= 4 => {
+            let vx_idx = ev[pos + 2];
+            let vy_idx = ev[pos + 3];
+            let vx = rom_local_var_name(vx_idx);
+            let vy = rom_local_var_name(vy_idx);
+            out.push(Stmt::Leaf(LeafStmt::sync_state(
+                format!("get_player_pos(\"{vx}\", \"{vy}\")"),
+                Vec::new(),
+                vec![StateKey::RomLocal(vx_idx), StateKey::RomLocal(vy_idx)],
+                None,
+            )));
+        }
+        // $C0:65F8 — read object facing direction (0..3) into local var.
+        0x23 if ln >= 3 && (ev[pos + 1] & 1) == 0 => {
+            let target_obj = usize::from(ev[pos + 1] >> 1);
+            if target_obj < ctx.n_objs && ctx.is_spawned_actor(target_obj, state.root_obj_idx) {
+                let actor_id = format!("obj_{target_obj:02}");
+                let dst_idx = ev[pos + 2];
+                let dst = rom_local_var_name(dst_idx);
+                out.push(Stmt::Leaf(LeafStmt::sync_state(
+                    format!("get_actor_facing(\"{actor_id}\", \"{dst}\")"),
+                    Vec::new(),
+                    vec![StateKey::RomLocal(dst_idx)],
+                    None,
+                )));
+            }
+        }
+        // $C0:661F — read PC facing direction (0..3) into local var.
+        0x24 if ln >= 3 => {
+            let dst_idx = ev[pos + 2];
+            let dst = rom_local_var_name(dst_idx);
+            out.push(Stmt::Leaf(LeafStmt::sync_state(
+                format!("get_player_facing(\"{dst}\")"),
+                Vec::new(),
+                vec![StateKey::RomLocal(dst_idx)],
+                None,
+            )));
+        }
+        // $C0:2E67 / $C0:2E9A — play looping (0xAA) or one-shot (0xAB) actor animation.
+        0xAA | 0xAB if ln >= 2 => {
+            if let ActorTarget::Actor(obj_id) = state.actor_target {
+                let looping = op == 0xAA;
+                out.push(Stmt::Leaf(LeafStmt::actor_sync(
+                    format!("play_actor_anim(\"{obj_id}\", {}, {looping})", ev[pos + 1]),
+                    obj_id.to_string(),
+                )));
+            }
+        }
+        // $C0:2F71 — hold static actor sprite pose.
+        0xAC if ln >= 2 => {
+            if let ActorTarget::Actor(obj_id) = state.actor_target {
+                out.push(Stmt::Leaf(LeafStmt::actor_sync(
+                    format!("set_actor_pose(\"{obj_id}\", {})", ev[pos + 1]),
+                    obj_id.to_string(),
+                )));
+            }
+        }
+        // $C0:2E8F — reset actor animation back to idle/walk loop.
+        0xAE => {
+            if let ActorTarget::Actor(obj_id) = state.actor_target {
+                out.push(Stmt::Leaf(LeafStmt::actor_sync(
+                    format!("reset_actor_anim(\"{obj_id}\")"),
+                    obj_id.to_string(),
+                )));
+            }
+        }
+        // $C0:4C74 — set sprite draw priority byte.
+        0x8E if ln >= 2 => {
+            if let ActorTarget::Actor(obj_id) = state.actor_target {
+                out.push(Stmt::Leaf(LeafStmt::actor_sync(
+                    format!("set_actor_priority(\"{obj_id}\", {})", ev[pos + 1]),
+                    obj_id.to_string(),
+                )));
+            }
+        }
+        // $C0:5605 — turn actor toward target PC (player).
+        0xA9 if ln >= 2 => {
+            if let ActorTarget::Actor(obj_id) = state.actor_target {
+                out.push(Stmt::Leaf(LeafStmt::actor_sync(
+                    format!("face_actor_player(\"{obj_id}\")"),
+                    obj_id.to_string(),
+                )));
+            }
+        }
+        // $C0:4EC7 / $C0:4F0A — vector move `(angle, steps)` along current speed.
+        0x9C | 0x9D if ln >= 3 => {
+            let angle = ev[pos + 1];
+            let steps = ev[pos + 2];
+            if steps > 0 {
+                match (state.actor_target, state.move_speed_subpx) {
+                    (ActorTarget::Actor(obj_id), Some(speed)) => {
+                        out.push(Stmt::Leaf(LeafStmt::actor_move(
+                            format!("move_actor_vector(\"{obj_id}\", {angle}, {steps}, {speed})"),
+                            obj_id.to_string(),
+                        )));
+                    }
+                    (ActorTarget::Actor(obj_id), None) => {
+                        out.push(Stmt::Leaf(LeafStmt::actor_move(
+                            format!("move_actor_vector(\"{obj_id}\", {angle}, {steps})"),
+                            obj_id.to_string(),
+                        )));
+                    }
+                    (ActorTarget::Player, Some(speed)) => {
+                        out.push(Stmt::Leaf(LeafStmt::player_move(format!(
+                            "move_player_vector({angle}, {steps}, {speed})"
+                        ))));
+                    }
+                    (ActorTarget::Player, None) => {
+                        out.push(Stmt::Leaf(LeafStmt::player_move(format!(
+                            "move_player_vector({angle}, {steps})"
+                        ))));
+                    }
+                    (ActorTarget::None, _) => {}
+                }
+            }
+        }
+        // $C0:353F — yield 1 frame before continuing handler.
+        0xB1 => {
+            out.push(Stmt::Leaf(LeafStmt::wait("wait(1)".to_string(), 1)));
+        }
+        // $C0:3C4C — audio volume fade (stop music cleanly when fading to silence).
+        0xEB if ln >= 3 && ev[pos + 2] == 0 => {
+            out.push(Stmt::Leaf(LeafStmt::music("stop_music()".to_string())));
+        }
+        // $C0:3002 (sync barrier), $C0:3C05 (explore mode), $C0:4876 (processing mode),
+        // $C0:6269/$C0:6282 (pause/resume obj), $C0:6295/$C0:62A4 (dynamic move collision flags).
+        _ => {}
+    }
 }

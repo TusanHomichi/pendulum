@@ -19,6 +19,16 @@ pub(super) const KNOWN_COMMANDS: &[&str] = &[
     "copy_var",
     "set_bits",
     "clear_bits",
+    "add_var_var",
+    "sub_var_var",
+    "and_var",
+    "xor_var",
+    "shr_var",
+    "random_var",
+    "get_actor_pos",
+    "get_player_pos",
+    "get_actor_facing",
+    "get_player_facing",
     "give_item",
     "take_item",
     "count_item",
@@ -35,6 +45,13 @@ pub(super) const KNOWN_COMMANDS: &[&str] = &[
     "face_player",
     "set_actor_visible",
     "set_actor_solid",
+    "play_actor_anim",
+    "set_actor_pose",
+    "reset_actor_anim",
+    "set_actor_priority",
+    "face_actor_player",
+    "move_actor_vector",
+    "move_player_vector",
     "regroup_party",
     "copy_tiles",
     "camera_pan",
@@ -123,6 +140,75 @@ pub(super) fn parse_statement(
             ScriptOp::ClearBits {
                 name: unquote(ctx, line, args[0])?,
                 mask: parse_u16(ctx, line, "bit mask", args[1])?,
+            }
+        }
+        "add_var_var" => {
+            expect_argc(ctx, line, name, &args, 2)?;
+            ScriptOp::AddVarVar {
+                dst: unquote(ctx, line, args[0])?,
+                src: unquote(ctx, line, args[1])?,
+            }
+        }
+        "sub_var_var" => {
+            expect_argc(ctx, line, name, &args, 2)?;
+            ScriptOp::SubVarVar {
+                dst: unquote(ctx, line, args[0])?,
+                src: unquote(ctx, line, args[1])?,
+            }
+        }
+        "and_var" => {
+            expect_argc(ctx, line, name, &args, 2)?;
+            ScriptOp::AndVar {
+                name: unquote(ctx, line, args[0])?,
+                mask: parse_u16(ctx, line, "bit mask", args[1])?,
+            }
+        }
+        "xor_var" => {
+            expect_argc(ctx, line, name, &args, 2)?;
+            ScriptOp::XorVar {
+                name: unquote(ctx, line, args[0])?,
+                mask: parse_u16(ctx, line, "bit mask", args[1])?,
+            }
+        }
+        "shr_var" => {
+            expect_argc(ctx, line, name, &args, 2)?;
+            ScriptOp::ShrVar {
+                name: unquote(ctx, line, args[0])?,
+                shift: parse_u8(ctx, line, "shift count", args[1])?,
+            }
+        }
+        "random_var" => {
+            expect_argc(ctx, line, name, &args, 1)?;
+            ScriptOp::RandomVar {
+                name: unquote(ctx, line, args[0])?,
+            }
+        }
+        "get_actor_pos" => {
+            expect_argc(ctx, line, name, &args, 3)?;
+            ScriptOp::GetActorPos {
+                actor_id: unquote(ctx, line, args[0])?,
+                dst_x: unquote(ctx, line, args[1])?,
+                dst_y: unquote(ctx, line, args[2])?,
+            }
+        }
+        "get_player_pos" => {
+            expect_argc(ctx, line, name, &args, 2)?;
+            ScriptOp::GetPlayerPos {
+                dst_x: unquote(ctx, line, args[0])?,
+                dst_y: unquote(ctx, line, args[1])?,
+            }
+        }
+        "get_actor_facing" => {
+            expect_argc(ctx, line, name, &args, 2)?;
+            ScriptOp::GetActorFacing {
+                actor_id: unquote(ctx, line, args[0])?,
+                dst: unquote(ctx, line, args[1])?,
+            }
+        }
+        "get_player_facing" => {
+            expect_argc(ctx, line, name, &args, 1)?;
+            ScriptOp::GetPlayerFacing {
+                dst: unquote(ctx, line, args[0])?,
             }
         }
         "give_item" => {
@@ -229,6 +315,57 @@ pub(super) fn parse_statement(
             ScriptOp::SetActorSolid {
                 actor_id: unquote(ctx, line, args[0])?,
                 solid: parse_bool(ctx, line, args[1])?,
+            }
+        }
+        "play_actor_anim" => {
+            expect_argc(ctx, line, name, &args, 3)?;
+            ScriptOp::PlayActorAnim {
+                actor_id: unquote(ctx, line, args[0])?,
+                anim_id: parse_u8(ctx, line, "anim_id", args[1])?,
+                looping: parse_bool(ctx, line, args[2])?,
+            }
+        }
+        "set_actor_pose" => {
+            expect_argc(ctx, line, name, &args, 2)?;
+            ScriptOp::SetActorPose {
+                actor_id: unquote(ctx, line, args[0])?,
+                pose_id: parse_u8(ctx, line, "pose_id", args[1])?,
+            }
+        }
+        "reset_actor_anim" => {
+            expect_argc(ctx, line, name, &args, 1)?;
+            ScriptOp::ResetActorAnim {
+                actor_id: unquote(ctx, line, args[0])?,
+            }
+        }
+        "set_actor_priority" => {
+            expect_argc(ctx, line, name, &args, 2)?;
+            ScriptOp::SetActorPriority {
+                actor_id: unquote(ctx, line, args[0])?,
+                priority: parse_u8(ctx, line, "priority", args[1])?,
+            }
+        }
+        "face_actor_player" => {
+            expect_argc(ctx, line, name, &args, 1)?;
+            ScriptOp::FaceActorPlayer {
+                actor_id: unquote(ctx, line, args[0])?,
+            }
+        }
+        "move_actor_vector" => {
+            expect_argc_range(ctx, line, name, &args, 3, 4)?;
+            ScriptOp::MoveActorVector {
+                actor_id: unquote(ctx, line, args[0])?,
+                angle: parse_u8(ctx, line, "angle", args[1])?,
+                steps: parse_u8(ctx, line, "steps", args[2])?,
+                speed_subpx: parse_speed_opt(ctx, line, args.get(3).copied())?,
+            }
+        }
+        "move_player_vector" => {
+            expect_argc_range(ctx, line, name, &args, 2, 3)?;
+            ScriptOp::MovePlayerVector {
+                angle: parse_u8(ctx, line, "angle", args[0])?,
+                steps: parse_u8(ctx, line, "steps", args[1])?,
+                speed_subpx: parse_speed_opt(ctx, line, args.get(2).copied())?,
             }
         }
         "regroup_party" => {

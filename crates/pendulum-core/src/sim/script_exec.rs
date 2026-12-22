@@ -447,6 +447,53 @@ impl WorldSim {
                     let next = self.var(&name) & !mask;
                     self.set_var_value(&name, next);
                 }
+                ScriptOp::AddVarVar { dst, src } => {
+                    let next = self.var(&dst).wrapping_add(self.var(&src));
+                    self.set_var_value(&dst, next);
+                }
+                ScriptOp::SubVarVar { dst, src } => {
+                    let next = self.var(&dst).wrapping_sub(self.var(&src));
+                    self.set_var_value(&dst, next);
+                }
+                ScriptOp::AndVar { name, mask } => {
+                    let next = self.var(&name) & mask;
+                    self.set_var_value(&name, next);
+                }
+                ScriptOp::XorVar { name, mask } => {
+                    let next = self.var(&name) ^ mask;
+                    self.set_var_value(&name, next);
+                }
+                ScriptOp::ShrVar { name, shift } => {
+                    let next = self.var(&name).checked_shr(u32::from(shift)).unwrap_or(0);
+                    self.set_var_value(&name, next);
+                }
+                ScriptOp::RandomVar { name } => {
+                    let val = self.script_rng_byte();
+                    self.set_var_value(&name, val);
+                }
+                ScriptOp::GetActorPos {
+                    actor_id,
+                    dst_x,
+                    dst_y,
+                } => {
+                    if let Some((tx, ty)) = self.script_actor_tile_coords(&actor_id) {
+                        self.set_var_value(&dst_x, tx);
+                        self.set_var_value(&dst_y, ty);
+                    }
+                }
+                ScriptOp::GetPlayerPos { dst_x, dst_y } => {
+                    let (tx, ty) = self.script_player_tile_coords();
+                    self.set_var_value(&dst_x, tx);
+                    self.set_var_value(&dst_y, ty);
+                }
+                ScriptOp::GetActorFacing { actor_id, dst } => {
+                    if let Some(actor) = self.actors.iter().find(|a| a.id == actor_id) {
+                        self.set_var_value(&dst, Self::script_facing_code(actor.facing));
+                    }
+                }
+                ScriptOp::GetPlayerFacing { dst } => {
+                    self.set_var_value(&dst, Self::script_facing_code(self.facing));
+                }
                 ScriptOp::GiveItem { item_id, count } => {
                     add_inventory(&mut self.inventory, &item_id, count);
                 }
@@ -530,6 +577,66 @@ impl WorldSim {
                 ScriptOp::SetActorSolid { actor_id, solid } => {
                     if let Some(actor) = self.actors.iter_mut().find(|a| a.id == actor_id) {
                         actor.solid = solid;
+                    }
+                }
+                ScriptOp::PlayActorAnim {
+                    actor_id,
+                    anim_id,
+                    looping,
+                } => {
+                    if let Some(actor) = self.actors.iter_mut().find(|a| a.id == actor_id) {
+                        actor.anim_override = Some(anim_id);
+                        actor.anim_looping = looping;
+                        actor.pose_override = None;
+                    }
+                }
+                ScriptOp::SetActorPose { actor_id, pose_id } => {
+                    if let Some(actor) = self.actors.iter_mut().find(|a| a.id == actor_id) {
+                        actor.pose_override = Some(pose_id);
+                        actor.anim_override = None;
+                    }
+                }
+                ScriptOp::ResetActorAnim { actor_id } => {
+                    if let Some(actor) = self.actors.iter_mut().find(|a| a.id == actor_id) {
+                        actor.anim_override = None;
+                        actor.anim_looping = false;
+                        actor.pose_override = None;
+                    }
+                }
+                ScriptOp::SetActorPriority { actor_id, priority } => {
+                    if let Some(actor) = self.actors.iter_mut().find(|a| a.id == actor_id) {
+                        actor.sprite_priority = priority;
+                    }
+                }
+                ScriptOp::FaceActorPlayer { actor_id } => {
+                    self.script_face_actor_toward_player(&actor_id);
+                }
+                ScriptOp::MoveActorVector {
+                    actor_id,
+                    angle,
+                    steps,
+                    speed_subpx,
+                } => {
+                    if let Some(mv) = self.script_vector_move(
+                        MoveTarget::Actor(actor_id),
+                        angle,
+                        steps,
+                        speed_subpx,
+                    ) {
+                        self.active_move = Some(mv);
+                        return ScriptDrainOutcome::Yielded;
+                    }
+                }
+                ScriptOp::MovePlayerVector {
+                    angle,
+                    steps,
+                    speed_subpx,
+                } => {
+                    if let Some(mv) =
+                        self.script_vector_move(MoveTarget::Player, angle, steps, speed_subpx)
+                    {
+                        self.active_move = Some(mv);
+                        return ScriptDrainOutcome::Yielded;
                     }
                 }
                 ScriptOp::RegroupParty => {
