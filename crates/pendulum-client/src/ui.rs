@@ -94,6 +94,15 @@ struct StatusBanner;
 struct DialoguePanel;
 
 #[derive(Component)]
+struct DialogueSpeakerRow;
+
+#[derive(Component)]
+struct DialoguePortraitBadge;
+
+#[derive(Component)]
+struct DialoguePortraitGlyph;
+
+#[derive(Component)]
 struct DialogueSpeakerText;
 
 #[derive(Component)]
@@ -148,7 +157,7 @@ fn setup_ui(mut commands: Commands, display: Res<ClientDisplayOptions>) {
             ));
     }
 
-    // Bottom classic JRPG dialogue window.
+    // Bottom classic SNES double-framed JRPG dialogue window with speaker nameplate & portrait badge.
     commands
         .spawn((
             DialoguePanel,
@@ -157,30 +166,76 @@ fn setup_ui(mut commands: Commands, display: Res<ClientDisplayOptions>) {
                 left: Val::Percent(10.0),
                 right: Val::Percent(10.0),
                 bottom: Val::Px(24.0),
-                flex_direction: FlexDirection::Column,
-                row_gap: Val::Px(8.0),
-                padding: UiRect::all(Val::Px(16.0)),
-                border: UiRect::all(Val::Px(3.0)),
+                padding: UiRect::all(Val::Px(3.0)),
+                border: UiRect::all(Val::Px(2.0)),
                 ..default()
             },
-            BackgroundColor(Color::srgba(0.08, 0.12, 0.28, 0.94)),
-            BorderColor::all(Color::srgb(0.86, 0.84, 0.76)),
+            BackgroundColor(Color::srgba(0.03, 0.05, 0.14, 0.96)),
+            BorderColor::all(Color::srgb(0.92, 0.86, 0.68)),
             Visibility::Hidden,
             GlobalZIndex(20),
         ))
-        .with_children(|box_node| {
-            box_node.spawn((
-                DialogueSpeakerText,
-                Text::new(""),
-                TextFont::from_font_size(18.0),
-                TextColor(Color::srgb(0.98, 0.86, 0.45)),
-            ));
-            box_node.spawn((
-                DialogueBodyText,
-                Text::new(""),
-                TextFont::from_font_size(17.0),
-                TextColor(Color::srgb(0.96, 0.96, 0.98)),
-            ));
+        .with_children(|outer| {
+            outer
+                .spawn((
+                    Node {
+                        width: Val::Percent(100.0),
+                        flex_direction: FlexDirection::Column,
+                        row_gap: Val::Px(8.0),
+                        padding: UiRect::all(Val::Px(14.0)),
+                        border: UiRect::all(Val::Px(2.0)),
+                        ..default()
+                    },
+                    BackgroundColor(Color::srgba(0.08, 0.13, 0.30, 0.95)),
+                    BorderColor::all(Color::srgb(0.42, 0.56, 0.82)),
+                ))
+                .with_children(|box_node| {
+                    box_node
+                        .spawn((
+                            DialogueSpeakerRow,
+                            Node {
+                                flex_direction: FlexDirection::Row,
+                                align_items: AlignItems::Center,
+                                column_gap: Val::Px(10.0),
+                                ..default()
+                            },
+                            Visibility::Inherited,
+                        ))
+                        .with_children(|header| {
+                            header
+                                .spawn((
+                                    DialoguePortraitBadge,
+                                    Node {
+                                        width: Val::Px(28.0),
+                                        height: Val::Px(28.0),
+                                        justify_content: JustifyContent::Center,
+                                        align_items: AlignItems::Center,
+                                        border: UiRect::all(Val::Px(2.0)),
+                                        ..default()
+                                    },
+                                    BackgroundColor(Color::srgb(0.22, 0.36, 0.62)),
+                                    BorderColor::all(Color::srgb(0.94, 0.86, 0.58)),
+                                ))
+                                .with_child((
+                                    DialoguePortraitGlyph,
+                                    Text::new(""),
+                                    TextFont::from_font_size(14.0),
+                                    TextColor(Color::srgb(0.98, 0.97, 0.92)),
+                                ));
+                            header.spawn((
+                                DialogueSpeakerText,
+                                Text::new(""),
+                                TextFont::from_font_size(18.0),
+                                TextColor(Color::srgb(0.98, 0.86, 0.45)),
+                            ));
+                        });
+                    box_node.spawn((
+                        DialogueBodyText,
+                        Text::new(""),
+                        TextFont::from_font_size(17.0),
+                        TextColor(Color::srgb(0.96, 0.96, 0.98)),
+                    ));
+                });
         });
 
     // Centered live Settings & QoL overlay.
@@ -430,25 +485,92 @@ fn format_choice_text(choice: &ActiveChoice, confirm_label: &str) -> (String, St
     (choice.speaker.clone().unwrap_or_default(), lines.join("\n"))
 }
 
+/// Computes a deterministic speaker portrait monogram and accent color for the dialogue nameplate.
+pub(crate) fn speaker_badge_style(speaker: &str, sim: &WorldSim) -> (String, Color) {
+    let trimmed = speaker.trim();
+    if trimmed.is_empty() {
+        return (String::new(), Color::srgb(0.22, 0.36, 0.62));
+    }
+    let monogram: String = trimmed
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .take(2)
+        .collect::<String>()
+        .to_ascii_uppercase();
+    let label = if monogram.is_empty() {
+        "?".to_string()
+    } else {
+        monogram
+    };
+
+    // Party/roster characters get distinct heroic nameplate accents; NPCs hash to a warm palette.
+    if let Some((idx, _)) = sim
+        .party()
+        .iter()
+        .enumerate()
+        .find(|(_, id)| sim.character_name(id).eq_ignore_ascii_case(trimmed))
+    {
+        let palette = [
+            Color::srgb(0.20, 0.42, 0.78),
+            Color::srgb(0.68, 0.26, 0.34),
+            Color::srgb(0.24, 0.56, 0.42),
+        ];
+        return (label, palette[idx % palette.len()]);
+    }
+
+    let hash = trimmed.bytes().fold(0u32, |acc, b| {
+        acc.wrapping_mul(31).wrapping_add(u32::from(b))
+    });
+    let npc_palette = [
+        Color::srgb(0.46, 0.34, 0.18),
+        Color::srgb(0.32, 0.40, 0.54),
+        Color::srgb(0.42, 0.28, 0.48),
+        Color::srgb(0.26, 0.46, 0.38),
+    ];
+    (label, npc_palette[(hash as usize) % npc_palette.len()])
+}
+
 type DialogueSpeakerQuery<'w, 's> = Query<
     'w,
     's,
     (&'static mut Text, &'static mut TextFont),
-    (With<DialogueSpeakerText>, Without<DialogueBodyText>),
+    (
+        With<DialogueSpeakerText>,
+        Without<DialogueBodyText>,
+        Without<DialoguePortraitGlyph>,
+    ),
 >;
 type DialogueBodyQuery<'w, 's> = Query<
     'w,
     's,
     (&'static mut Text, &'static mut TextFont),
-    (With<DialogueBodyText>, Without<DialogueSpeakerText>),
+    (
+        With<DialogueBodyText>,
+        Without<DialogueSpeakerText>,
+        Without<DialoguePortraitGlyph>,
+    ),
+>;
+type DialoguePortraitGlyphQuery<'w, 's> = Query<
+    'w,
+    's,
+    &'static mut Text,
+    (
+        With<DialoguePortraitGlyph>,
+        Without<DialogueSpeakerText>,
+        Without<DialogueBodyText>,
+    ),
 >;
 
+#[allow(clippy::too_many_arguments)]
 fn sync_dialogue_panel(
     sim_res: Res<SimResource>,
     settings: Res<SettingsState>,
     gamepad: Option<Res<GamepadInputState>>,
     mut dialogue_reveal: Option<ResMut<DialogueRevealState>>,
-    mut panel_q: Query<&mut Visibility, With<DialoguePanel>>,
+    mut panel_q: Query<&mut Visibility, (With<DialoguePanel>, Without<DialogueSpeakerRow>)>,
+    mut speaker_row_q: Query<&mut Visibility, (With<DialogueSpeakerRow>, Without<DialoguePanel>)>,
+    mut badge_q: Query<&mut BackgroundColor, With<DialoguePortraitBadge>>,
+    mut glyph_q: DialoguePortraitGlyphQuery,
     mut speaker_q: DialogueSpeakerQuery,
     mut body_q: DialogueBodyQuery,
 ) {
@@ -494,6 +616,22 @@ fn sync_dialogue_panel(
         FontStyle::ClassicPixel => (16.0, 15.0),
         FontStyle::ModernHd => (19.0, 18.0),
     };
+
+    let has_speaker = !speaker.trim().is_empty();
+    let (badge_glyph, badge_color) = speaker_badge_style(&speaker, &sim_res.sim);
+    if let Ok(mut row_vis) = speaker_row_q.single_mut() {
+        *row_vis = if has_speaker {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        };
+    }
+    if let Ok(mut bg) = badge_q.single_mut() {
+        bg.0 = badge_color;
+    }
+    if let Ok(mut glyph) = glyph_q.single_mut() {
+        glyph.0 = badge_glyph;
+    }
 
     if let Ok((mut text, mut font)) = speaker_q.single_mut() {
         text.0 = speaker;
@@ -611,6 +749,11 @@ mod tests {
         assert_eq!(spk, "Guide");
         assert!(body.contains("Line one\nLine two"));
         assert!(body.contains("Nintendo"));
+
+        let (glyph, _color) = speaker_badge_style("Guide", &sim);
+        assert_eq!(glyph, "GU");
+        let (empty_glyph, _) = speaker_badge_style("   ", &sim);
+        assert!(empty_glyph.is_empty());
 
         let mut reveal = DialogueRevealState::default();
         reveal.sync_with_dialogue(Some(&dialogue), 2);
