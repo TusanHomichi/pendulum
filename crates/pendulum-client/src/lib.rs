@@ -19,7 +19,6 @@ pub mod offscreen;
 mod overlay_render;
 mod pixel_font_ttf;
 mod ppu_material;
-mod ppu_png;
 mod ppu_render;
 mod settings_store;
 mod smoke;

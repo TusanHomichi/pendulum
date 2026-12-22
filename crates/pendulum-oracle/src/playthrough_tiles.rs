@@ -1,10 +1,7 @@
 use std::collections::BTreeMap;
-use std::fs;
-use std::io::Cursor;
-use std::path::Path;
 
-use pendulum_core::{ContentStack, TileSheet, TileSheetData, map_tileset_bpps};
-use pendulum_schema::{MapDef, Rgba8};
+use pendulum_core::{ContentStack, TileSheet, decode_tile_sheet_png, map_tileset_bpps};
+use pendulum_schema::MapDef;
 
 /// Loads all tileset PNGs referenced by `map` into `cache`, returning the map's subset.
 pub(crate) fn load_tilesets_cached(
@@ -22,7 +19,7 @@ pub(crate) fn load_tilesets_cached(
             else {
                 continue;
             };
-            match decode_png_tilesheet(&path, bpp) {
+            match decode_tile_sheet_png(&path, bpp) {
                 Ok(sheet) => {
                     cache.insert(id.clone(), sheet);
                 }
@@ -36,117 +33,105 @@ pub(crate) fn load_tilesets_cached(
     out
 }
 
-fn decode_png_tilesheet(path: &Path, bpp: u8) -> Result<TileSheet, String> {
-    let bytes = fs::read(path).map_err(|err| format!("read {}: {err}", path.display()))?;
-    let mut decoder = png::Decoder::new(Cursor::new(&bytes));
-    decoder.set_transformations(png::Transformations::IDENTITY);
-    let mut reader = decoder
-        .read_info()
-        .map_err(|err| format!("read PNG {}: {err}", path.display()))?;
-    let (width, height, bit_depth, color_type, palette) = {
-        let info = reader.info();
-        let pal = info
-            .palette
-            .as_deref()
-            .map(|plte| {
-                let trns = info.trns.as_deref().unwrap_or(&[]);
-                plte.as_chunks::<3>()
-                    .0
-                    .iter()
-                    .enumerate()
-                    .map(|(i, rgb)| Rgba8 {
-                        r: rgb[0],
-                        g: rgb[1],
-                        b: rgb[2],
-                        a: trns.get(i).copied().unwrap_or(255),
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        (
-            info.width,
-            info.height,
-            info.bit_depth,
-            info.color_type,
-            pal,
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::fs::{self, File};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    use pendulum_core::{ContentStack, TileSheetData};
+    use pendulum_schema::{BlendMode, MapDef, MapKind, MapLayer, TileCell};
+
+    use super::load_tilesets_cached;
+
+    #[test]
+    fn load_tilesets_cached_handles_8bit_indexed_png_without_overflow() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock after epoch")
+            .as_nanos();
+        let pack_dir = std::env::temp_dir().join(format!(
+            "pendulum-oracle-tileset-8bit-{}-{nanos}",
+            std::process::id()
+        ));
+        let tilesets_dir = pack_dir.join("tilesets");
+        fs::create_dir_all(&tilesets_dir).expect("create tilesets dir");
+        fs::write(
+            pack_dir.join("mod.json"),
+            r#"{"schema_version":1,"id":"test_tileset","name":"Test","version":"0.1.0","kind":"base","game":{"pendulum":{"entry_map":"m"}}}"#,
         )
-    };
-    if color_type == png::ColorType::Indexed {
-        let buf_len = reader
-            .output_buffer_size()
-            .ok_or_else(|| format!("{}: unknown PNG buffer size", path.display()))?;
-        let mut raw = vec![0u8; buf_len];
-        let frame = reader
-            .next_frame(&mut raw)
-            .map_err(|err| format!("decode PNG {}: {err}", path.display()))?;
-        let indices = unpack_indexed(&raw[..frame.buffer_size()], width, height, bit_depth);
-        return Ok(TileSheet {
-            width,
-            height,
-            data: TileSheetData::Indexed {
-                indices,
-                bpp,
-                fallback_palette: palette,
-            },
-        });
-    }
+        .expect("write mod.json");
 
-    let mut rgba_dec = png::Decoder::new(Cursor::new(&bytes));
-    rgba_dec.set_transformations(
-        png::Transformations::EXPAND | png::Transformations::STRIP_16 | png::Transformations::ALPHA,
-    );
-    let mut rgba_reader = rgba_dec
-        .read_info()
-        .map_err(|err| format!("read PNG {}: {err}", path.display()))?;
-    let buf_len = rgba_reader
-        .output_buffer_size()
-        .ok_or_else(|| format!("{}: unknown RGBA buffer size", path.display()))?;
-    let mut raw = vec![0u8; buf_len];
-    let frame = rgba_reader
-        .next_frame(&mut raw)
-        .map_err(|err| format!("decode RGBA {}: {err}", path.display()))?;
-    let pixels = raw[..frame.buffer_size()]
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|px| Rgba8 {
-            r: px[0],
-            g: px[1],
-            b: px[2],
-            a: px[3],
-        })
-        .collect();
-    Ok(TileSheet {
-        width: frame.width,
-        height: frame.height,
-        data: TileSheetData::Rgba(pixels),
-    })
-}
+        // Importer always emits 8-bit indexed PNG tilesets; previously `unpack_indexed`
+        // panicked with shift overflow (`1u8 << 8`) on this format.
+        let png_path = tilesets_dir.join("ts_8bit.png");
+        let mut indices = vec![0u8; 64];
+        indices[0] = 1;
+        indices[63] = 2;
+        let palette = [0u8, 0, 0, 200, 100, 50, 10, 120, 240];
+        {
+            let file = File::create(&png_path).expect("create png");
+            let mut encoder = png::Encoder::new(file, 8, 8);
+            encoder.set_color(png::ColorType::Indexed);
+            encoder.set_depth(png::BitDepth::Eight);
+            encoder.set_palette(&palette);
+            let mut writer = encoder.write_header().expect("write header");
+            writer.write_image_data(&indices).expect("write data");
+        }
 
-fn unpack_indexed(raw: &[u8], width: u32, height: u32, bit_depth: png::BitDepth) -> Vec<u8> {
-    let w = width as usize;
-    let h = height as usize;
-    let mut out = Vec::with_capacity(w * h);
-    let bpp = match bit_depth {
-        png::BitDepth::One => 1usize,
-        png::BitDepth::Two => 2,
-        png::BitDepth::Four => 4,
-        _ => 8,
-    };
-    let row_bytes = (w * bpp).div_ceil(8);
-    let mask = (1u8 << bpp).wrapping_sub(1);
-    for y in 0..h {
-        let row = &raw[y * row_bytes..((y + 1) * row_bytes).min(raw.len())];
-        for x in 0..w {
-            if bpp == 8 {
-                out.push(row.get(x).copied().unwrap_or(0));
-            } else {
-                let bit_pos = x * bpp;
-                let byte = row.get(bit_pos / 8).copied().unwrap_or(0);
-                let shift = 8 - bpp - (bit_pos % 8);
-                out.push((byte >> shift) & mask);
+        let stack = ContentStack::mount([pack_dir.as_path()]).expect("mount pack");
+        let map = MapDef {
+            id: "m".to_string(),
+            name: "M".to_string(),
+            width: 1,
+            height: 1,
+            tile_size: 8,
+            bottom_blank_rows: 0,
+            kind: MapKind::Interior,
+            era: None,
+            mode7: None,
+            wind_hazard: None,
+            hdma: None,
+            tileset: Some("ts_8bit".to_string()),
+            palette: None,
+            music: None,
+            script: None,
+            tile_animations: Vec::new(),
+            tile_copy: None,
+            layers: vec![MapLayer {
+                name: "bg1".to_string(),
+                z_order: 0,
+                tileset: Some("ts_8bit".to_string()),
+                tileset_bpp: Some(4),
+                blend: BlendMode::Normal,
+                opacity: 1.0,
+                parallax_x: 1.0,
+                parallax_y: 1.0,
+                overlay: None,
+                tiles: vec![TileCell::default()],
+            }],
+            collision: vec![false],
+            spawns: Vec::new(),
+            exits: Vec::new(),
+            actors: Vec::new(),
+        };
+
+        let mut cache = BTreeMap::new();
+        let mut issues = Vec::new();
+        let loaded = load_tilesets_cached(&stack, &map, &mut cache, &mut issues);
+        let _ = fs::remove_dir_all(&pack_dir);
+
+        assert!(issues.is_empty(), "unexpected decode issues: {issues:?}");
+        let sheet = loaded.get("ts_8bit").expect("loaded ts_8bit");
+        assert_eq!(sheet.width, 8);
+        assert_eq!(sheet.height, 8);
+        match &sheet.data {
+            TileSheetData::Indexed { indices: got, .. } => {
+                assert_eq!(got.len(), 64);
+                assert_eq!(got[0], 1);
+                assert_eq!(got[63], 2);
             }
+            other => panic!("expected indexed tilesheet, got {other:?}"),
         }
     }
-    out
 }
