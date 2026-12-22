@@ -6,6 +6,7 @@ use pendulum_schema::{
     TimedReflexConfig,
 };
 
+use crate::audio::SONG_COUNT;
 use crate::export::ImportError;
 use crate::maps::{
     EXITS_TABLE_END_SENTINEL, INDOOR_LOCATION_COUNT, LOCATION_EXITS_OFFSET, LOCATION_STRIDE,
@@ -14,18 +15,19 @@ use crate::maps::{
 };
 pub use crate::overworld_bank06::{
     OVERWORLD_BG3_MAPS_OFFSET, OVERWORLD_COLLISION_OFFSET, OVERWORLD_ERA_HDRS_OFFSET,
-    OVERWORLD_EXITS_OFFSET, OVERWORLD_GFX_PTRS_OFFSET, OVERWORLD_METATILES_OFFSET,
-    OVERWORLD_PALETTES_OFFSET, OVERWORLD_PTRS_OFFSET, OVERWORLD_SCRIPTS_OFFSET,
-    decode_snes_64x32_screenblocks,
+    OVERWORLD_EXITS_OFFSET, OVERWORLD_GFX_PTRS_OFFSET, OVERWORLD_LOCATION_NAMES_OFFSET,
+    OVERWORLD_METATILES_OFFSET, OVERWORLD_PALETTES_OFFSET, OVERWORLD_PTRS_OFFSET,
+    OVERWORLD_SCRIPTS_OFFSET, decode_snes_64x32_screenblocks,
 };
 use crate::overworld_bank06::{
     OVERWORLD_GRID_BYTES, OVERWORLD_LAYER_BYTES, OVERWORLD_TILE_H, OVERWORLD_TILE_W,
     expand_overworld_fallback_layer, expand_overworld_metatile_layer, extract_overworld_bg3,
-    extract_overworld_collision, extract_overworld_metatiles, extract_overworld_palette,
-    extract_overworld_palette_keyframes_with_script, extract_overworld_tileset,
-    load_overworld_script, read_overworld_era_header,
+    extract_overworld_collision, extract_overworld_location_names, extract_overworld_metatiles,
+    extract_overworld_palette, extract_overworld_palette_keyframes_with_script,
+    extract_overworld_tileset, load_overworld_script, read_overworld_era_header,
 };
 use crate::rom::RomImage;
+use crate::text::SubstringDictionary;
 use crate::tilesets::{IndexedImage, decompress_snes_ptr};
 
 /// Number of retail playable time eras in Bank `$06` (`ow_00`..`ow_06`).
@@ -35,7 +37,6 @@ pub const MINIGAME_TABLE_OFFSET: usize = 0x3F_0800;
 /// Bank `$3F` branching ending definition table (`b"PEND"` + `count` + 16-byte records).
 pub const ENDINGS_TABLE_OFFSET: usize = 0x3F_0A00;
 
-const MAX_OVERWORLD_LANDING_ZONES: usize = 16;
 const MAX_CAMPAIGN_RECORDS: usize = 16;
 
 /// Extracted Mode 7 overworld maps paired with `data/eras.json`, palettes, and 4bpp tilesets.
@@ -61,6 +62,17 @@ pub fn extract_overworld_and_eras(
     rom: &RomImage,
     indoor_maps: &mut [MapDef],
 ) -> Result<ExtractedOverworld, ImportError> {
+    extract_overworld_and_eras_with_dict(rom, indoor_maps, &SubstringDictionary::default())
+}
+
+/// Extracts Bank `$06` Mode 7 overworld maps, music, full landing masks, and ROM-decoded
+/// location labels using `dict`.
+pub fn extract_overworld_and_eras_with_dict(
+    rom: &RomImage,
+    indoor_maps: &mut [MapDef],
+    dict: &SubstringDictionary,
+) -> Result<ExtractedOverworld, ImportError> {
+    let ow_location_names = extract_overworld_location_names(rom, dict)?;
     let loc_index: BTreeMap<usize, usize> = indoor_maps
         .iter()
         .enumerate()
@@ -127,8 +139,22 @@ pub fn extract_overworld_and_eras(
         };
         let ow_col = extract_overworld_collision(rom, hdr.collision_idx, raw_l1)?;
 
-        let exits =
-            extract_overworld_exits_for_era(rom, idx, hdr.exit_idx, indoor_maps, &loc_index)?;
+        let exits = extract_overworld_exits_for_era(
+            rom,
+            idx,
+            hdr.exit_idx,
+            indoor_maps,
+            &loc_index,
+            &ow_location_names,
+        )?;
+        let ow_loc_off = LOCATION_TABLE_OFFSET + (OVERWORLD_LOC_BASE + idx) * LOCATION_STRIDE;
+        let ow_music = if ow_loc_off < rom.bytes().len() {
+            let track = rom.read_u8(ow_loc_off)?;
+            (track != 0x00 && track != 0xFF && usize::from(track) < SONG_COUNT)
+                .then(|| format!("track_{track:02x}"))
+        } else {
+            None
+        };
         let mut layers = vec![
             MapLayer {
                 name: "bg1".to_string(),
@@ -182,7 +208,7 @@ pub fn extract_overworld_and_eras(
             hdma: None,
             tileset: tileset_id,
             palette: Some(map_id.clone()),
-            music: None,
+            music: ow_music,
             script: None,
             tile_animations: Vec::new(),
             tile_copy: None,
@@ -215,9 +241,9 @@ pub fn extract_overworld_and_eras(
     attach_indoor_to_overworld_exits(rom, indoor_maps, &loc_index, &mut maps, &ow_index)?;
     for (map_pos, map) in maps.iter_mut().enumerate() {
         let landable = landable_masks
-            .get(map_pos)
-            .map(Vec::as_slice)
-            .unwrap_or(&[]);
+            .get_mut(map_pos)
+            .map(Vec::as_mut_slice)
+            .unwrap_or(&mut []);
         finalize_overworld_spawns_and_zones(map_pos, map, landable);
     }
 
@@ -235,6 +261,7 @@ fn extract_overworld_exits_for_era(
     exit_idx: usize,
     indoor_maps: &mut [MapDef],
     loc_index: &BTreeMap<usize, usize>,
+    ow_location_names: &[String],
 ) -> Result<Vec<MapExit>, ImportError> {
     let ptr = rom.read_u24(OVERWORLD_EXITS_OFFSET + exit_idx * 3)?;
     let Some(raw_exits) = decompress_snes_ptr(rom, ptr)? else {
@@ -279,6 +306,13 @@ fn extract_overworld_exits_for_era(
             (usize::from(rec[6]).saturating_sub(ty0) * 2).min(usize::from(target_h - 1)) as u16;
         let facing = decode_exit_facing(dst_word);
         let spawn_id = format!("from_ow_{idx:02}_{r:02}");
+
+        let name_idx = usize::from(rec[2]);
+        if let Some(label) = ow_location_names.get(name_idx).filter(|s| !s.is_empty())
+            && indoor_maps[target_idx].name.starts_with("Location ")
+        {
+            indoor_maps[target_idx].name = label.clone();
+        }
 
         indoor_maps[target_idx].spawns.push(MapSpawn {
             id: spawn_id.clone(),
@@ -380,7 +414,7 @@ fn attach_indoor_to_overworld_exits(
     Ok(())
 }
 
-fn finalize_overworld_spawns_and_zones(idx: usize, map: &mut MapDef, landable: &[bool]) {
+fn finalize_overworld_spawns_and_zones(idx: usize, map: &mut MapDef, landable: &mut [bool]) {
     let w = usize::from(map.width);
     let h = usize::from(map.height);
 
@@ -426,7 +460,11 @@ fn finalize_overworld_spawns_and_zones(idx: usize, map: &mut MapDef, landable: &
         let inset = usize::from(spawn.anchor == SpawnAnchor::Origin);
         for cy in y - inset..=y {
             for cx in x - inset..=x {
-                map.collision[cy * w + cx] = false;
+                let cell = cy * w + cx;
+                map.collision[cell] = false;
+                if let Some(slot) = landable.get_mut(cell) {
+                    *slot = true;
+                }
             }
         }
     }
@@ -445,9 +483,6 @@ fn finalize_overworld_spawns_and_zones(idx: usize, map: &mut MapDef, landable: &
     for (zx, zy) in
         std::iter::once((def_x, def_y)).chain(map.exits.iter().map(|e| (e.tile_x, e.tile_y)))
     {
-        if zones.len() > MAX_OVERWORLD_LANDING_ZONES {
-            break;
-        }
         let target =
             find_nearby_landable(zx, zy, map.width, map.height, is_landable).unwrap_or((zx, zy));
         if !zone_coords.insert(target) {
@@ -469,6 +504,9 @@ fn finalize_overworld_spawns_and_zones(idx: usize, map: &mut MapDef, landable: &
     if let Some(m7) = map.mode7.as_mut() {
         m7.vehicle_spawn = Some([def_x, def_y]);
         m7.landing_zones = zones;
+        if landable.len() == map.collision.len() {
+            m7.landable = landable.to_vec();
+        }
     }
 }
 
@@ -1300,5 +1338,70 @@ pub(crate) mod tests {
         });
         assert_eq!(sim.current_map().id, "loc_000");
         assert_eq!(sim.player_pos_px(), (20.0, 20.0));
+    }
+
+    #[test]
+    fn extracts_overworld_music_full_landable_mask_and_bank06_location_labels() {
+        let mut rom_bytes = vec![0u8; HIROM_4MB_SIZE];
+        write_synthetic_bank06_overworld(&mut rom_bytes);
+        // Overworld location record 0x1F0 -> music track 0x01.
+        rom_bytes[LOCATION_TABLE_OFFSET + OVERWORLD_LOC_BASE * LOCATION_STRIDE] = 0x01;
+        // Bank $06 overworld location name index 5 at 0x06_F020: "Town" (0xB3, 0xC8, 0xD0, 0xC7, 0x00).
+        rom_bytes[OVERWORLD_LOCATION_NAMES_OFFSET + 5 * 2..OVERWORLD_LOCATION_NAMES_OFFSET + 6 * 2]
+            .copy_from_slice(&0xF020u16.to_le_bytes());
+        rom_bytes[0x06_F020..0x06_F025].copy_from_slice(&[0xB3, 0xC8, 0xD0, 0xC7, 0x00]);
+        // Overwrite exit 0 in the synthetic overworld exits table so rec[2] = 5 -> loc_000.
+        let mut raw_exits = vec![1u8];
+        let coord: u16 = (20 << 7) | 10;
+        raw_exits.extend_from_slice(&coord.to_le_bytes());
+        raw_exits.push(5); // label index 5
+        raw_exits.extend_from_slice(&0u16.to_le_bytes()); // target loc_000
+        raw_exits.extend_from_slice(&[1, 1]);
+        let lz_exits = wrap_lzss_literals(&raw_exits);
+        rom_bytes[0x23_0000..0x23_0000 + lz_exits.len()].copy_from_slice(&lz_exits);
+        rom_bytes[OVERWORLD_EXITS_OFFSET..OVERWORLD_EXITS_OFFSET + 3]
+            .copy_from_slice(&[0x00, 0x00, 0xE3]);
+
+        let rom = RomImage::from_bytes(rom_bytes).expect("synthetic rom");
+        let mut indoor_maps = vec![MapDef {
+            id: "loc_000".to_string(),
+            name: "Location 000".to_string(),
+            width: 16,
+            height: 16,
+            tile_size: 8,
+            bottom_blank_rows: 0,
+            kind: MapKind::Interior,
+            era: None,
+            mode7: None,
+            wind_hazard: None,
+            hdma: None,
+            tileset: None,
+            palette: None,
+            music: None,
+            script: None,
+            tile_animations: Vec::new(),
+            tile_copy: None,
+            layers: Vec::new(),
+            collision: vec![false; 16 * 16],
+            spawns: Vec::new(),
+            exits: Vec::new(),
+            actors: Vec::new(),
+        }];
+
+        let ow = extract_overworld_and_eras_with_dict(
+            &rom,
+            &mut indoor_maps,
+            &SubstringDictionary::default(),
+        )
+        .expect("extract overworld");
+        let ow0 = ow
+            .maps
+            .iter()
+            .find(|m| m.id == "ow_00")
+            .expect("ow_00 extracted");
+        assert_eq!(ow0.music.as_deref(), Some("track_01"));
+        let m7 = ow0.mode7.as_ref().expect("mode7");
+        assert_eq!(m7.landable.len(), ow0.collision.len());
+        assert_eq!(indoor_maps[0].name, "Town");
     }
 }

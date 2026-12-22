@@ -361,6 +361,7 @@ pub fn build_mode7_flight_pack(root: &Path, id: &str, bottom_blank_rows: u8) {
         vehicle_spawn: Some([8, 8]),
         vehicle_name: Some("Probe Craft".to_string()),
         landing_zones: Vec::new(),
+        landable: Vec::new(),
     });
     write_root_pack_skeleton(
         root,

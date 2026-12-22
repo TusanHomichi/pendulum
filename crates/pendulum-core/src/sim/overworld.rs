@@ -140,6 +140,9 @@ impl WorldSim {
         if actor_blocks {
             return false;
         }
+        if !cfg.landable.is_empty() {
+            return cfg.landable.get(idx).copied().unwrap_or(false);
+        }
         if cfg.landing_zones.is_empty() {
             return true;
         }
@@ -688,5 +691,48 @@ mod tests {
             Err(SimError::InvalidParkedVehicle { .. })
         ));
         assert_eq!(sim.gold(), before_gold);
+    }
+
+    #[test]
+    fn explicit_landable_mask_overrides_landing_zones_when_populated() {
+        // 12x10 custom overworld: mark (3, 5) unlandable and (5, 5) landable, while placing
+        // a legacy landing_zone at (3, 5) to verify `landable` takes precedence.
+        let mut landable = vec![false; 12 * 10];
+        landable[5 * 12 + 5] = true;
+        let mut sim = custom_overworld_sim(
+            Mode7Config {
+                wrap_edges: true,
+                vehicle_spawn: Some([3, 5]),
+                landing_zones: vec![LandingZone {
+                    id: "blocked_by_mask".to_string(),
+                    tile_x: 3,
+                    tile_y: 5,
+                    width: 1,
+                    height: 1,
+                }],
+                landable,
+                ..Mode7Config::default()
+            },
+            Some(
+                r#"
+                handler init("ow_test") {
+                    board_vehicle()
+                }
+                "#,
+            ),
+        );
+        hold(&mut sim, 0, 0, usize::from(FLIGHT_TRANSITION_TICKS));
+        assert_eq!(
+            sim.overworld_flight().map(|f| f.phase),
+            Some(FlightPhase::Cruising)
+        );
+        // Spawn tile (3, 5) has landable=false despite landing_zones -> blocked.
+        assert!(!sim.can_land_overworld_vehicle());
+
+        // Fly East onto tile (5, 5) where landable=true (outside landing_zones) -> allowed.
+        hold(&mut sim, 0, -1, 12);
+        let tx = (sim.overworld_flight().unwrap().craft_pos_px().0 / 16.0).floor() as u16;
+        assert_eq!(tx, 5);
+        assert!(sim.can_land_overworld_vehicle());
     }
 }

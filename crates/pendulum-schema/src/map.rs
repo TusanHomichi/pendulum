@@ -257,6 +257,11 @@ pub struct Mode7Config {
     pub vehicle_name: Option<String>,
     #[serde(default)]
     pub landing_zones: Vec<LandingZone>,
+    /// Optional row-major `width * height` aerial-vehicle landing mask (`true`
+    /// allows landing). When empty, landing falls back to `landing_zones`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(extend("x-pendulum-opaque" = true))]
+    pub landable: Vec<bool>,
 }
 
 impl Default for Mode7Config {
@@ -272,6 +277,7 @@ impl Default for Mode7Config {
             vehicle_spawn: None,
             vehicle_name: None,
             landing_zones: Vec::new(),
+            landable: Vec::new(),
         }
     }
 }

@@ -765,6 +765,7 @@ mod tests {
                     width: 2,
                     height: 1,
                 }],
+                landable: Vec::new(),
             }),
             wind_hazard: Some(WindHazardConfig {
                 calm_ticks: 90,

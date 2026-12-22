@@ -128,6 +128,31 @@ pub(super) fn validate_maps(
                 None,
             ));
         }
+        if let Some(m7) = &map.mode7
+            && !m7.landable.is_empty()
+            && m7.landable.len() != expected_cells
+        {
+            let cands = [
+                AttrCandidate::field_key(
+                    &["mode7"],
+                    &[JsonStep::Field("mode7"), JsonStep::Field("landable")],
+                ),
+                width_cand,
+                height_cand,
+            ];
+            diags.push(locator.diag_document(
+                doc,
+                "vfs.invalid_map",
+                format!(
+                    "map '{map_id}' mode7.landable grid length {} does not match {}x{} ({expected_cells})",
+                    m7.landable.len(),
+                    map.width,
+                    map.height
+                ),
+                &cands,
+                None,
+            ));
+        }
         for (layer_idx, layer) in map.layers.iter().enumerate() {
             let layer_expected = expected_layer_tile_count(map, layer);
             if layer.overlay.is_none() && layer.tiles.len() != layer_expected {

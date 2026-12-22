@@ -538,6 +538,14 @@ mod tests {
             panic!("a map is a struct");
         };
         assert_eq!(map.fields["collision"].ty, Ty::Any);
+        let Ty::Nullable(mode7) = &map.fields["mode7"].ty else {
+            panic!("mode7 is nullable");
+        };
+        let Ty::Struct(mode7) = &**mode7 else {
+            panic!("mode7 is a struct");
+        };
+        assert!(!mode7.fields["landable"].required);
+        assert_eq!(mode7.fields["landable"].ty, Ty::Any);
         let Ty::List { item, .. } = &map.fields["layers"].ty else {
             panic!("layers is a list");
         };

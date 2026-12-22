@@ -838,6 +838,25 @@
                             }
                           ]
                         },
+                        "landable": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/$defs/any"
+                            },
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "$unset": {
+                                  "const": true
+                                }
+                              },
+                              "required": [
+                                "$unset"
+                              ],
+                              "type": "object"
+                            }
+                          ]
+                        },
                         "landing_zones": {
                           "anyOf": [
                             {
@@ -1049,6 +1068,9 @@
                               "maximum": 3.4028234663852886e+38,
                               "minimum": -3.4028234663852886e+38,
                               "type": "number"
+                            },
+                            "landable": {
+                              "$ref": "#/$defs/any"
                             },
                             "landing_zones": {
                               "items": {
@@ -2619,6 +2641,9 @@
                       "maximum": 3.4028234663852886e+38,
                       "minimum": -3.4028234663852886e+38,
                       "type": "number"
+                    },
+                    "landable": {
+                      "$ref": "#/$defs/any"
                     },
                     "landing_zones": {
                       "items": {

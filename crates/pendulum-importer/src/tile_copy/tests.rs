@@ -451,19 +451,12 @@ fn build_tile_copy_config_respects_core_combined_patch_budget() {
 
 #[test]
 fn p2_only_does_not_fabricate_walkable_when_src_and_dst_p0_differ() {
-    // Non-route raw.solid: src=(p0=0x00,p2=0x80)->false, dst=(p0=0x04,p2=0x00)->false.
-    // Retail P2-only (0x20) leaves dst.p0=0x04 with src.p2=0x80 -> solid=true.
-    let mut non_route = vec![0u8; 6 + 256 * 2];
-    non_route.extend_from_slice(&[0x00, 0x00, 0x80, 0x04, 0x00, 0x00, 0x80, 0x00, 0x00, 254]);
-    let (raw_nr, _) = decode_with_terrain(&non_route).expect("non-route raw");
-    assert!(!raw_nr.solid[0] && !raw_nr.solid[1]);
-
-    // Route terrain (solid_metatile): src=(p0=0x00,p2=0x01)->false, dst=(p0=0x04,p2=0x08)->false.
+    // Terrain projection (solid_metatile): src=(p0=0x00,p2=0x01)->false, dst=(p0=0x04,p2=0x08)->false.
     // Retail P2-only (0x20) yields (p0=0x04,p2=0x01) -> second==0 -> solid=true.
-    let mut route_map = vec![0u8; 6 + 256 * 2];
-    route_map.extend_from_slice(&[0x00, 0x00, 0x01, 0x04, 0x00, 0x08, 0x80, 0x00, 0x00, 254]);
-    let (_, terrain) = decode_with_terrain(&route_map).expect("route raw");
-    assert!(!terrain[0] && !terrain[1]);
+    let mut map_bytes = vec![0u8; 6 + 256 * 2];
+    map_bytes.extend_from_slice(&[0x00, 0x00, 0x01, 0x04, 0x00, 0x08, 0x80, 0x00, 0x01, 254]);
+    let raw = decode_raw_map(&map_bytes).expect("raw map");
+    assert!(!raw.solid[0] && !raw.solid[1]);
 
     // Pre-baked single-plane collision copy cannot preserve destination p0 shape on P2-only (0x20).
     assert!(

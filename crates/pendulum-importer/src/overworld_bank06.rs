@@ -13,7 +13,12 @@ use crate::export::ImportError;
 use crate::graphics::{assemble_tile_sheet, decode_palette_bgr555, decode_tile_4bpp};
 use crate::maps::decode_bg_word;
 use crate::rom::RomImage;
+use crate::text::{SubstringDictionary, decode_compressed_lines};
 use crate::tilesets::{IndexedImage, decompress_snes_ptr};
+
+/// Verified US v1.0 file offset of Bank `$06` overworld location-name pointers (`112` x `u16` offsets into `$06:F000..$06:F3FF`).
+pub const OVERWORLD_LOCATION_NAMES_OFFSET: usize = 0x06_F400;
+const OVERWORLD_LOCATION_NAME_COUNT: usize = 112;
 
 /// Verified US v1.0 file offset of Bank `$06` overworld era header pointers (`8` x `u16` offsets).
 pub const OVERWORLD_ERA_HDRS_OFFSET: usize = 0x06_FD00;
@@ -444,4 +449,37 @@ pub(crate) fn extract_overworld_collision(
     }
 
     Ok(OverworldCollision { solid, landable })
+}
+
+/// Extracts Bank `$06` compressed overworld location labels from `0x06_F400` (`0..112`).
+pub(crate) fn extract_overworld_location_names(
+    rom: &RomImage,
+    dict: &SubstringDictionary,
+) -> Result<Vec<String>, ImportError> {
+    let mut names = Vec::with_capacity(OVERWORLD_LOCATION_NAME_COUNT);
+    for idx in 0..OVERWORLD_LOCATION_NAME_COUNT {
+        let ptr_off = OVERWORLD_LOCATION_NAMES_OFFSET + idx * 2;
+        if ptr_off + 2 > rom.bytes().len() {
+            break;
+        }
+        let ptr = usize::from(rom.read_u16(ptr_off)?);
+        if !(0xF000..0xF400).contains(&ptr) {
+            names.push(String::new());
+            continue;
+        }
+        let str_off = BANK_06_BASE + ptr;
+        if str_off >= rom.bytes().len() {
+            names.push(String::new());
+            continue;
+        }
+        let lines = decode_compressed_lines(&rom.bytes()[str_off..], dict);
+        let label = lines
+            .into_iter()
+            .map(|l| l.trim().to_string())
+            .filter(|l| !l.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
+        names.push(label);
+    }
+    Ok(names)
 }
