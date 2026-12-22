@@ -1,0 +1,85 @@
+{
+  "conary": "note v1",
+  "change": "13yyb3qbz0jf9hdgdh417w3vkr",
+  "repo": {
+    "owner": "TusanHomichi",
+    "name": "pendulum"
+  },
+  "pr": 113,
+  "url": "https://github.com/TusanHomichi/pendulum/pull/113",
+  "summary": "audio: replace in-tree SPC700 and S-DSP with s-apu",
+  "task": null,
+  "author": {
+    "kind": "person",
+    "login": "TusanHomichi",
+    "id": 41281403,
+    "session": null
+  },
+  "landing": {
+    "revision": "5d5b764ee9f645fc3b563ac440e7fe0b734658d26f240c101364b11ae03a3dcc",
+    "before": "fbfe0f4c246c14107f9f835931d186e7023dade0",
+    "after": "e82315a0d03a0e5b2e52e1e79d0e08ef6d800644",
+    "by": {
+      "kind": "merge",
+      "login": "TusanHomichi",
+      "id": 41281403
+    },
+    "at": 1797968478000
+  },
+  "evidence": [
+    {
+      "kind": "ci",
+      "check": "changes",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51150756057/job/157970304389"
+    },
+    {
+      "kind": "ci",
+      "check": "links",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51150756057/job/157970303799"
+    },
+    {
+      "kind": "ci",
+      "check": "house",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51150754904/job/157970300587"
+    },
+    {
+      "kind": "ci",
+      "check": "house/title (#113)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51150754904"
+    },
+    {
+      "kind": "ci",
+      "check": "house/file-size (#113)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51150754904"
+    },
+    {
+      "kind": "ci",
+      "check": "house/branch (#113)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51150754904"
+    },
+    {
+      "kind": "ci",
+      "check": "house/mention (#113)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51150754904"
+    },
+    {
+      "kind": "ci",
+      "check": "attest / attest",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51150756057/job/157972860204"
+    },
+    {
+      "kind": "ci",
+      "check": "rust",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51150756057/job/157970672328"
+    }
+  ]
+}

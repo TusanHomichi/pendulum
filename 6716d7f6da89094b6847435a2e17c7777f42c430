@@ -1,0 +1,85 @@
+{
+  "conary": "note v1",
+  "change": "38v2yw69fmt23n7302ttpwn1q7",
+  "repo": {
+    "owner": "TusanHomichi",
+    "name": "pendulum"
+  },
+  "pr": 114,
+  "url": "https://github.com/TusanHomichi/pendulum/pull/114",
+  "summary": "audio: share one live N-SPC APU between music and bank SFX",
+  "task": null,
+  "author": {
+    "kind": "person",
+    "login": "TusanHomichi",
+    "id": 41281403,
+    "session": null
+  },
+  "landing": {
+    "revision": "3be0a7621cd8ea9b6c473721e9ca534573bd9459ce6f291ea2fa3a22c3989813",
+    "before": "e82315a0d03a0e5b2e52e1e79d0e08ef6d800644",
+    "after": "6716d7f6da89094b6847435a2e17c7777f42c430",
+    "by": {
+      "kind": "merge",
+      "login": "TusanHomichi",
+      "id": 41281403
+    },
+    "at": 1797969107000
+  },
+  "evidence": [
+    {
+      "kind": "ci",
+      "check": "attest / attest",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51153280028/job/157981617509"
+    },
+    {
+      "kind": "ci",
+      "check": "rust",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51153280028/job/157979289214"
+    },
+    {
+      "kind": "ci",
+      "check": "links",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51153280028/job/157979149403"
+    },
+    {
+      "kind": "ci",
+      "check": "changes",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51153280028/job/157979148834"
+    },
+    {
+      "kind": "ci",
+      "check": "house",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51153279307/job/157979143543"
+    },
+    {
+      "kind": "ci",
+      "check": "house/title (#114)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51153279307"
+    },
+    {
+      "kind": "ci",
+      "check": "house/file-size (#114)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51153279307"
+    },
+    {
+      "kind": "ci",
+      "check": "house/branch (#114)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51153279307"
+    },
+    {
+      "kind": "ci",
+      "check": "house/mention (#114)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51153279307"
+    }
+  ]
+}
