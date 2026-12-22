@@ -3,7 +3,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use pendulum_audio::{
-    AudioRouter, ResolvedSfx, ResolvedTrack, SpcApu, SpcSynthesizer, render_spc_sfx_bank_pcm,
+    AudioRouter, LiveNspcSession, ResolvedSfx, ResolvedTrack, SpcApu, SpcSynthesizer,
+    render_spc_sfx_bank_pcm, supports_shared_nspc_sfx,
 };
 use pendulum_core::{
     BattleMode, BattleState, BattleTickOutcome, ContentStack, EquipmentLoadout, InputFrame,
@@ -401,6 +402,8 @@ fn check_spc_sfx_banks(stack: &ContentStack) -> Result<(bool, f32), String> {
     let settings = AudioSettings::default();
     let mut checked = false;
     let mut peak = 0.0f32;
+    let mut shared_checked = false;
+    let first_music_spc = find_first_music_spc(stack);
     for sfx_id in ["sfx.cursor", "sfx.attack"] {
         let Some(ResolvedSfx::SpcBank {
             driver_path,
@@ -423,11 +426,59 @@ fn check_spc_sfx_banks(stack: &ContentStack) -> Result<(bool, f32), String> {
         }
         let sfx_peak = pcm.samples().iter().fold(0.0f32, |m, &s| m.max(s.abs()));
         peak = peak.max(sfx_peak);
+
+        if !shared_checked
+            && let Some(song_bytes) = first_music_spc.as_ref()
+            && supports_shared_nspc_sfx(song_bytes, &driver, bank_aram_addr, bank.len())
+        {
+            let mut session = LiveNspcSession::new();
+            session
+                .load_music(song_bytes, Some(&driver))
+                .map_err(|err| err.to_string())?;
+            let mut warm = vec![0.0f32; 2_048 * 2];
+            session.render_stereo(&mut warm);
+            session
+                .play_bank_sfx(
+                    driver.into(),
+                    bank.into(),
+                    bank_aram_addr,
+                    resolved_id,
+                    0x80,
+                    0x7F,
+                )
+                .map_err(|err| err.to_string())?;
+            let mut mixed = vec![0.0f32; 8_192 * 2];
+            session.render_stereo(&mut mixed);
+            if mixed.iter().any(|s| !s.is_finite()) {
+                return Err("Live N-SPC shared session produced non-finite PCM sample".to_string());
+            }
+            let stats = session.stats();
+            if stats.shared_voice_sfx < 1 || stats.sfx_acked < 1 {
+                return Err(format!(
+                    "Live N-SPC shared session failed to acknowledge SFX (sent={}, acked={}, timed_out={})",
+                    stats.sfx_sent, stats.sfx_acked, stats.sfx_timed_out
+                ));
+            }
+            shared_checked = true;
+        }
     }
     if checked && peak <= 0.0 {
         return Err("SPC700 SFX bank synthesis produced only silence".to_string());
     }
     Ok((checked, peak))
+}
+
+fn find_first_music_spc(stack: &ContentStack) -> Option<Vec<u8>> {
+    let settings = AudioSettings::default();
+    for track_id in ["track_01", "track_02", "track_03", "square_theme"] {
+        if let Some(ResolvedTrack::Spc(path)) =
+            AudioRouter::resolve_music(stack, track_id, &settings)
+            && let Ok(bytes) = fs::read(path)
+        {
+            return Some(bytes);
+        }
+    }
+    None
 }
 
 #[cfg(test)]
