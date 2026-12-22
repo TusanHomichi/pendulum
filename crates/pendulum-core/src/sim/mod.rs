@@ -2195,6 +2195,7 @@ mod tests {
         let make_hero = |name: &str| CharacterDef {
             name: name.to_string(),
             sprite: name.to_lowercase(),
+            portrait: None,
             level: 1,
             base_stats: CharacterStats {
                 hp: 80,
@@ -2422,6 +2423,7 @@ mod tests {
             CharacterDef {
                 name: "Hero".to_string(),
                 sprite: "pc_0".to_string(),
+                portrait: None,
                 level: 1,
                 base_stats: CharacterStats {
                     hp: 80,
@@ -2719,6 +2721,7 @@ mod tests {
             CharacterDef {
                 name: "Hero".to_string(),
                 sprite: "sprites/hero".to_string(),
+                portrait: None,
                 level: 1,
                 base_stats: CharacterStats {
                     hp: 80,

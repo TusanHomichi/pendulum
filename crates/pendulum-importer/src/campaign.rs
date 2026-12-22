@@ -1264,6 +1264,7 @@ pub(crate) mod tests {
             CharacterDef {
                 name: "Hero".to_string(),
                 sprite: "sprites/pc_0".to_string(),
+                portrait: None,
                 level: 1,
                 base_stats: CharacterStats {
                     hp: 80,

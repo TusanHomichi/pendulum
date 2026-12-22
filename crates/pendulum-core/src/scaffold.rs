@@ -373,6 +373,7 @@ fn scaffold_total_conversion(
         CharacterDef {
             name: "Aria".to_string(),
             sprite: "sprites/voyager".to_string(),
+            portrait: None,
             level: 1,
             base_stats: CharacterStats {
                 hp: 90,

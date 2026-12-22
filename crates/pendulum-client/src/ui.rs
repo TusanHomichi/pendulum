@@ -1,6 +1,8 @@
+use std::collections::BTreeMap;
+
 use bevy::prelude::*;
 use pendulum_audio::AudioRouter;
-use pendulum_core::{ActiveChoice, ActiveDialogue, WorldSim};
+use pendulum_core::{ActiveChoice, ActiveDialogue, TileSheetData, WorldSim, decode_tile_sheet_png};
 use pendulum_schema::{FontStyle, InputBindings};
 
 use crate::ClientDisplayOptions;
@@ -12,6 +14,7 @@ use crate::input_map::{
 use crate::launcher::{LauncherInputSet, LauncherState};
 use crate::menu_state::FieldMenuState;
 use crate::mod_manager::ModManagerState;
+use crate::ppu_render::rgba_to_bevy_image;
 use crate::settings_store::SettingsState;
 use crate::world::{SimResource, TurboState};
 
@@ -96,8 +99,18 @@ struct DialoguePanel;
 #[derive(Component)]
 struct DialogueSpeakerRow;
 
+/// Cached 48×48 character portrait textures loaded from the active pack stack.
+#[derive(Resource, Debug, Default)]
+struct DialoguePortraitCache {
+    pack_generation: Option<u64>,
+    by_character_id: BTreeMap<String, Handle<Image>>,
+}
+
 #[derive(Component)]
 struct DialoguePortraitBadge;
+
+#[derive(Component)]
+struct DialoguePortraitImage;
 
 #[derive(Component)]
 struct DialoguePortraitGlyph;
@@ -119,6 +132,7 @@ struct SettingsFooterText;
 
 pub fn plugin(app: &mut App) {
     app.init_resource::<DialogueRevealState>()
+        .init_resource::<DialoguePortraitCache>()
         .init_resource::<ClientDisplayOptions>()
         .add_systems(Startup, setup_ui)
         .add_systems(
@@ -127,6 +141,7 @@ pub fn plugin(app: &mut App) {
                 handle_settings_input
                     .in_set(SettingsInputSet)
                     .before(LauncherInputSet),
+                sync_dialogue_portraits,
                 sync_status_banner,
                 sync_dialogue_panel,
                 sync_settings_overlay,
@@ -216,12 +231,24 @@ fn setup_ui(mut commands: Commands, display: Res<ClientDisplayOptions>) {
                                     BackgroundColor(Color::srgb(0.22, 0.36, 0.62)),
                                     BorderColor::all(Color::srgb(0.94, 0.86, 0.58)),
                                 ))
-                                .with_child((
-                                    DialoguePortraitGlyph,
-                                    Text::new(""),
-                                    TextFont::from_font_size(14.0),
-                                    TextColor(Color::srgb(0.98, 0.97, 0.92)),
-                                ));
+                                .with_children(|badge| {
+                                    badge.spawn((
+                                        DialoguePortraitImage,
+                                        ImageNode::default(),
+                                        Node {
+                                            width: Val::Px(48.0),
+                                            height: Val::Px(48.0),
+                                            display: Display::None,
+                                            ..default()
+                                        },
+                                    ));
+                                    badge.spawn((
+                                        DialoguePortraitGlyph,
+                                        Text::new(""),
+                                        TextFont::from_font_size(14.0),
+                                        TextColor(Color::srgb(0.98, 0.97, 0.92)),
+                                    ));
+                                });
                             header.spawn((
                                 DialogueSpeakerText,
                                 Text::new(""),
@@ -550,14 +577,108 @@ type DialogueBodyQuery<'w, 's> = Query<
         Without<DialoguePortraitGlyph>,
     ),
 >;
+fn sync_dialogue_portraits(
+    sim_res: Option<Res<SimResource>>,
+    mut cache: ResMut<DialoguePortraitCache>,
+    images: Option<ResMut<Assets<Image>>>,
+) {
+    let (Some(sim_res), Some(mut images)) = (sim_res, images) else {
+        return;
+    };
+    if cache.pack_generation == Some(sim_res.pack_generation) {
+        return;
+    }
+    cache.by_character_id.clear();
+    cache.pack_generation = Some(sim_res.pack_generation);
+    for (char_id, def) in &sim_res.sim.db().characters {
+        let Some(rel_path) = def.portrait.as_deref() else {
+            continue;
+        };
+        let Some(abs_path) = sim_res.stack.resolve_file(rel_path) else {
+            continue;
+        };
+        let Ok(sheet) = decode_tile_sheet_png(abs_path.as_path(), 4) else {
+            continue;
+        };
+        let rgba: Vec<u8> = match &sheet.data {
+            TileSheetData::Indexed {
+                indices,
+                fallback_palette,
+                ..
+            } => indices
+                .iter()
+                .flat_map(|&idx| {
+                    let c = fallback_palette.get(usize::from(idx)).copied().unwrap_or(
+                        pendulum_schema::Rgba8 {
+                            r: 0,
+                            g: 0,
+                            b: 0,
+                            a: 255,
+                        },
+                    );
+                    [c.r, c.g, c.b, 255]
+                })
+                .collect(),
+            TileSheetData::Rgba(pixels) => {
+                pixels.iter().flat_map(|c| [c.r, c.g, c.b, c.a]).collect()
+            }
+        };
+        let handle = images.add(rgba_to_bevy_image(sheet.width, sheet.height, rgba));
+        cache.by_character_id.insert(char_id.clone(), handle);
+    }
+}
+
+fn resolve_speaker_portrait(
+    speaker: &str,
+    sim: &WorldSim,
+    cache: &DialoguePortraitCache,
+) -> Option<Handle<Image>> {
+    let trimmed = speaker.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    for (char_id, def) in &sim.db().characters {
+        if (char_id.eq_ignore_ascii_case(trimmed)
+            || def.name.eq_ignore_ascii_case(trimmed)
+            || sim.character_name(char_id).eq_ignore_ascii_case(trimmed))
+            && let Some(handle) = cache.by_character_id.get(char_id)
+        {
+            return Some(handle.clone());
+        }
+    }
+    None
+}
+
 type DialoguePortraitGlyphQuery<'w, 's> = Query<
     'w,
     's,
-    &'static mut Text,
+    (&'static mut Text, &'static mut Node),
     (
         With<DialoguePortraitGlyph>,
         Without<DialogueSpeakerText>,
         Without<DialogueBodyText>,
+        Without<DialoguePortraitBadge>,
+        Without<DialoguePortraitImage>,
+    ),
+>;
+type DialoguePortraitBadgeQuery<'w, 's> = Query<
+    'w,
+    's,
+    (&'static mut BackgroundColor, &'static mut Node),
+    (
+        With<DialoguePortraitBadge>,
+        Without<DialoguePortraitImage>,
+        Without<DialoguePortraitGlyph>,
+    ),
+>;
+type DialoguePortraitImageQuery<'w, 's> = Query<
+    'w,
+    's,
+    (&'static mut ImageNode, &'static mut Node),
+    (
+        With<DialoguePortraitImage>,
+        Without<DialoguePortraitBadge>,
+        Without<DialoguePortraitGlyph>,
     ),
 >;
 
@@ -566,10 +687,12 @@ fn sync_dialogue_panel(
     sim_res: Res<SimResource>,
     settings: Res<SettingsState>,
     gamepad: Option<Res<GamepadInputState>>,
+    portrait_cache: Option<Res<DialoguePortraitCache>>,
     mut dialogue_reveal: Option<ResMut<DialogueRevealState>>,
     mut panel_q: Query<&mut Visibility, (With<DialoguePanel>, Without<DialogueSpeakerRow>)>,
     mut speaker_row_q: Query<&mut Visibility, (With<DialogueSpeakerRow>, Without<DialoguePanel>)>,
-    mut badge_q: Query<&mut BackgroundColor, With<DialoguePortraitBadge>>,
+    mut badge_q: DialoguePortraitBadgeQuery,
+    mut portrait_img_q: DialoguePortraitImageQuery,
     mut glyph_q: DialoguePortraitGlyphQuery,
     mut speaker_q: DialogueSpeakerQuery,
     mut body_q: DialogueBodyQuery,
@@ -618,6 +741,9 @@ fn sync_dialogue_panel(
     };
 
     let has_speaker = !speaker.trim().is_empty();
+    let portrait_handle = portrait_cache
+        .as_deref()
+        .and_then(|cache| resolve_speaker_portrait(&speaker, &sim_res.sim, cache));
     let (badge_glyph, badge_color) = speaker_badge_style(&speaker, &sim_res.sim);
     if let Ok(mut row_vis) = speaker_row_q.single_mut() {
         *row_vis = if has_speaker {
@@ -626,11 +752,28 @@ fn sync_dialogue_panel(
             Visibility::Hidden
         };
     }
-    if let Ok(mut bg) = badge_q.single_mut() {
+    let show_portrait = portrait_handle.is_some();
+    if let Ok((mut bg, mut node)) = badge_q.single_mut() {
         bg.0 = badge_color;
+        let dim = if show_portrait { 52.0 } else { 28.0 };
+        node.width = Val::Px(dim);
+        node.height = Val::Px(dim);
     }
-    if let Ok(mut glyph) = glyph_q.single_mut() {
+    if let Ok((mut img, mut node)) = portrait_img_q.single_mut() {
+        if let Some(handle) = portrait_handle {
+            img.image = handle;
+            node.display = Display::Flex;
+        } else {
+            node.display = Display::None;
+        }
+    }
+    if let Ok((mut glyph, mut node)) = glyph_q.single_mut() {
         glyph.0 = badge_glyph;
+        node.display = if show_portrait {
+            Display::None
+        } else {
+            Display::Flex
+        };
     }
 
     if let Ok((mut text, mut font)) = speaker_q.single_mut() {

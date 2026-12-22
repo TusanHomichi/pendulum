@@ -974,6 +974,7 @@ mod tests {
                 CharacterDef {
                     name: name.to_string(),
                     sprite: id.to_string(),
+                    portrait: None,
                     level: 1,
                     base_stats: CharacterStats {
                         hp: 100,

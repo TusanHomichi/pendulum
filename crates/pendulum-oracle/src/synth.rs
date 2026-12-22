@@ -596,6 +596,7 @@ pub fn build_parity_world_sim() -> (WorldSim, OracleMemoryMap) {
         CharacterDef {
             name: "Traveler".to_string(),
             sprite: "pc_0".to_string(),
+            portrait: None,
             level: 1,
             base_stats: CharacterStats {
                 hp: 100,

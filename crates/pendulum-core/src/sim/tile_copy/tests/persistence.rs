@@ -23,6 +23,7 @@ fn make_character(name: &str) -> CharacterDef {
     CharacterDef {
         name: name.to_string(),
         sprite: name.to_lowercase(),
+        portrait: None,
         level: 1,
         base_stats: CharacterStats {
             hp: 100,

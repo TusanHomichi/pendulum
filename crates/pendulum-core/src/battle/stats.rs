@@ -299,6 +299,7 @@ mod tests {
         CharacterDef {
             name: "Vanguard".to_string(),
             sprite: "pc_0".to_string(),
+            portrait: None,
             level,
             base_stats: CharacterStats {
                 hp: 70,

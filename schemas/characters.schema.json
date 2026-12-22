@@ -56,6 +56,12 @@
         "name": {
           "type": "string"
         },
+        "portrait": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "sprite": {
           "type": "string"
         },

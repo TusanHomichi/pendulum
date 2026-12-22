@@ -980,6 +980,7 @@ mod tests {
             CharacterDef {
                 name: "Rowan".to_string(),
                 sprite: "a".to_string(),
+                portrait: None,
                 level: 1,
                 base_stats: CharacterStats {
                     hp: 90,
@@ -1004,6 +1005,7 @@ mod tests {
             CharacterDef {
                 name: "Mina".to_string(),
                 sprite: "b".to_string(),
+                portrait: None,
                 level: 1,
                 base_stats: CharacterStats {
                     hp: 75,
