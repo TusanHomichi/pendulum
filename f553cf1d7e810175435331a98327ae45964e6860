@@ -1,0 +1,85 @@
+{
+  "conary": "note v1",
+  "change": "4574hb0bsxwgeytr90bkwt14xc",
+  "repo": {
+    "owner": "TusanHomichi",
+    "name": "pendulum"
+  },
+  "pr": 119,
+  "url": "https://github.com/TusanHomichi/pendulum/pull/119",
+  "summary": "battle: add flee, charm steal, ready-ally switch, equipment passives, and reserve exp",
+  "task": null,
+  "author": {
+    "kind": "person",
+    "login": "TusanHomichi",
+    "id": 41281403,
+    "session": null
+  },
+  "landing": {
+    "revision": "029b3af0d3ff10de0ae6379b1e4ffc9b3b253f18afc119be94b87d4d22130f8a",
+    "before": "806a415d1f986a8b53f6a57acba865faaed361cc",
+    "after": "f553cf1d7e810175435331a98327ae45964e6860",
+    "by": {
+      "kind": "merge",
+      "login": "TusanHomichi",
+      "id": 41281403
+    },
+    "at": 1797974892000
+  },
+  "evidence": [
+    {
+      "kind": "ci",
+      "check": "attest / attest",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51173237350/job/158050584706"
+    },
+    {
+      "kind": "ci",
+      "check": "rust",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51173237350/job/158048452140"
+    },
+    {
+      "kind": "ci",
+      "check": "links",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51173237350/job/158048296825"
+    },
+    {
+      "kind": "ci",
+      "check": "changes",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51173237350/job/158048296305"
+    },
+    {
+      "kind": "ci",
+      "check": "house",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51173236445/job/158048293717"
+    },
+    {
+      "kind": "ci",
+      "check": "house/title (#119)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51173236445"
+    },
+    {
+      "kind": "ci",
+      "check": "house/file-size (#119)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51173236445"
+    },
+    {
+      "kind": "ci",
+      "check": "house/branch (#119)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51173236445"
+    },
+    {
+      "kind": "ci",
+      "check": "house/mention (#119)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51173236445"
+    }
+  ]
+}
