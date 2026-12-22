@@ -9,6 +9,20 @@ use crate::rom::RomImage;
 use crate::text::EVENT_PTR_TABLE_OFFSET;
 use crate::tilesets::decompress_snes_ptr;
 
+/// One misaligned jump target discovered during bytecode auditing (strictly numeric).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MisalignedJumpSample {
+    pub ev_id: usize,
+    pub fn_start: usize,
+    pub jump_pos: usize,
+    pub opcode: u8,
+    pub target: usize,
+    /// `(offset, opcode, decoded_len)` pairs from `fn_start` up to `jump_pos`.
+    pub prefix_ops: Vec<(usize, u8, usize)>,
+    /// `(offset, opcode, decoded_len)` pairs walked between the jump and target.
+    pub span_ops: Vec<(usize, u8, usize)>,
+}
+
 /// Strictly numeric clean-room coverage and boundary-alignment report for ROM event scripts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EventAuditSummary {
@@ -26,6 +40,8 @@ pub struct EventAuditSummary {
     pub skipped_opcode_counts: [usize; 256],
     pub misaligned_by_opcode: [usize; 256],
     pub opcodes_in_misaligned_spans: [usize; 256],
+    pub misaligned_samples: Vec<MisalignedJumpSample>,
+    pub special_screen_args: std::collections::BTreeMap<u8, usize>,
 }
 
 impl Default for EventAuditSummary {
@@ -45,6 +61,8 @@ impl Default for EventAuditSummary {
             skipped_opcode_counts: [0; 256],
             misaligned_by_opcode: [0; 256],
             opcodes_in_misaligned_spans: [0; 256],
+            misaligned_samples: Vec::new(),
+            special_screen_args: std::collections::BTreeMap::new(),
         }
     }
 }
@@ -74,6 +92,12 @@ impl EventAuditSummary {
 
     /// Formats strictly numeric coverage and jump-alignment statistics.
     pub fn format_report(&self) -> String {
+        self.format_report_with_options(false)
+    }
+
+    /// Formats strictly numeric coverage and jump-alignment statistics, optionally including
+    /// per-site misaligned jump spans.
+    pub fn format_report_with_options(&self, verbose: bool) -> String {
         let mut lines = vec![
             "Event bytecode audit:".to_string(),
             format!(
@@ -128,6 +152,38 @@ impl EventAuditSummary {
             for (op, cnt) in span_ops {
                 lines.push(format!("    0x{op:02X}: {cnt}"));
             }
+            if verbose && !self.misaligned_samples.is_empty() {
+                lines.push("  misaligned_jump_samples:".to_string());
+                for sample in &self.misaligned_samples {
+                    let prefix: Vec<String> = sample
+                        .prefix_ops
+                        .iter()
+                        .map(|(off, op, ln)| format!("{off:#x}:0x{op:02X}/{ln}"))
+                        .collect();
+                    let ops: Vec<String> = sample
+                        .span_ops
+                        .iter()
+                        .map(|(off, op, ln)| format!("{off:#x}:0x{op:02X}/{ln}"))
+                        .collect();
+                    lines.push(format!(
+                        "    ev={:03} fn={:#x} jump={:#x} op=0x{:02X} -> target={:#x} prefix=[{}] span=[{}]",
+                        sample.ev_id,
+                        sample.fn_start,
+                        sample.jump_pos,
+                        sample.opcode,
+                        sample.target,
+                        prefix.join(", "),
+                        ops.join(", ")
+                    ));
+                }
+            }
+        }
+
+        if verbose && !self.special_screen_args.is_empty() {
+            lines.push("  special_screen_0xC8_args:".to_string());
+            for (arg, cnt) in &self.special_screen_args {
+                lines.push(format!("    0x{arg:02X}: {cnt}"));
+            }
         }
 
         lines.join("\n")
@@ -169,6 +225,7 @@ pub const fn is_decoded_event_opcode(opcode: u8) -> bool {
             | 0x82
             | 0x83
             | 0x84
+            | 0x89
             | 0x8B
             | 0x8D
             | 0x90
@@ -185,12 +242,9 @@ pub const fn is_decoded_event_opcode(opcode: u8) -> bool {
             | 0xB8
             | 0xBB
             | 0xC0..=0xC4
-            | 0xC8..=0xCA
-            | 0xCC
-            | 0xCD
-            | 0xCF..=0xD4
+            | 0xC8..=0xD4
             | 0xD6
-            | 0xD8..=0xD9
+            | 0xD8..=0xDA
             | 0xDC..=0xE2
             | 0xE4..=0xE8
             | 0xEA
@@ -241,14 +295,20 @@ pub fn audit_location_events(rom: &RomImage) -> Result<EventAuditSummary, Import
                 continue;
             }
             summary.total_handlers += 1;
-            audit_fn_slice(&ev, start, end, &mut summary);
+            audit_fn_slice(ev_id, &ev, start, end, &mut summary);
         }
     }
 
     Ok(summary)
 }
 
-fn audit_fn_slice(ev: &[u8], start: usize, end: usize, summary: &mut EventAuditSummary) {
+fn audit_fn_slice(
+    ev_id: usize,
+    ev: &[u8],
+    start: usize,
+    end: usize,
+    summary: &mut EventAuditSummary,
+) {
     let mut boundaries = BTreeSet::new();
     let mut pos = start;
     while pos < end {
@@ -271,6 +331,9 @@ fn audit_fn_slice(ev: &[u8], start: usize, end: usize, summary: &mut EventAuditS
             summary.skipped_instructions += 1;
             summary.skipped_opcode_counts[idx] += 1;
         }
+        if op == 0xC8 && ln >= 2 {
+            *summary.special_screen_args.entry(ev[pos + 1]).or_insert(0) += 1;
+        }
 
         if let Some(target) = jump_target(ev, pos, ln, start, end) {
             summary.jump_targets_checked += 1;
@@ -285,11 +348,37 @@ fn audit_fn_slice(ev: &[u8], start: usize, end: usize, summary: &mut EventAuditS
                     (target, pos)
                 };
                 let mut cur = lo;
+                let mut span_ops = Vec::new();
                 while cur < hi && cur < end {
                     let span_op = ev[cur];
                     summary.opcodes_in_misaligned_spans[usize::from(span_op)] += 1;
                     let sln = op_len(ev, cur, end).min(end - cur).max(1);
+                    if summary.misaligned_samples.len() < 32 && span_ops.len() < 16 {
+                        span_ops.push((cur, span_op, sln));
+                    }
                     cur += sln;
+                }
+                if summary.misaligned_samples.len() < 32 {
+                    let mut prefix_ops = Vec::new();
+                    let mut p = start;
+                    while p < pos && p < end {
+                        let pop = ev[p];
+                        let pln = op_len(ev, p, end).min(end - p).max(1);
+                        prefix_ops.push((p, pop, pln));
+                        p += pln;
+                    }
+                    if prefix_ops.len() > 24 {
+                        prefix_ops = prefix_ops.split_off(prefix_ops.len() - 24);
+                    }
+                    summary.misaligned_samples.push(MisalignedJumpSample {
+                        ev_id,
+                        fn_start: start,
+                        jump_pos: pos,
+                        opcode: op,
+                        target,
+                        prefix_ops,
+                        span_ops,
+                    });
                 }
             }
         }
@@ -308,6 +397,7 @@ fn jump_target(ev: &[u8], pos: usize, ln: usize, start: usize, end: usize) -> Op
         }
         0x12 | 0x14 | 0x15 | 0x16 if ln == 5 => Some(pos + 4 + usize::from(ev[pos + 4])),
         0x13 if ln == 6 => Some(pos + 5 + usize::from(ev[pos + 5])),
+        0xCC if ln == 4 => Some(pos + 3 + usize::from(ev[pos + 3])),
         0x18 | 0x1A | 0xCF | 0xD2 if ln == 3 => Some(pos + 2 + usize::from(ev[pos + 2])),
         _ => None,
     }
@@ -364,7 +454,7 @@ mod tests {
             0x00, // pos=12 (jump target!)
         ];
         let mut summary = EventAuditSummary::default();
-        audit_fn_slice(&ev, 0, ev.len(), &mut summary);
+        audit_fn_slice(0, &ev, 0, ev.len(), &mut summary);
         assert_eq!(summary.total_instructions, 4);
         assert_eq!(summary.jump_targets_checked, 1);
         assert_eq!(summary.jump_targets_aligned, 1);
@@ -382,12 +472,38 @@ mod tests {
             0x00, // pos=21 (aligned jump target)
         ];
         let mut summary = EventAuditSummary::default();
-        audit_fn_slice(&ev, 0, ev.len(), &mut summary);
+        audit_fn_slice(0, &ev, 0, ev.len(), &mut summary);
         assert_eq!(summary.total_instructions, 4);
         assert_eq!(summary.decoded_instructions, 4);
         assert_eq!(summary.skipped_instructions, 0);
         assert_eq!(summary.jump_targets_checked, 1);
         assert_eq!(summary.jump_targets_aligned, 1);
         assert_eq!(summary.jump_targets_misaligned, 0);
+    }
+
+    #[test]
+    fn aligns_0xcc_gold_branch_0xc9_count_0xce_sub_gold_and_tracks_0xc8_args() {
+        let ev = [
+            0xC9, 0x02, 0x10, // 3B count_item
+            0xCC, 0x64, 0x00, 0x04, // 4B has_gold -> pos+3+4 = pos+7 (0xC8)
+            0xCE, 0x64, 0x00, // 3B take_gold
+            0xC8, 0x00, // 2B open_party_switch
+            0xC8, 0xC0, // 2B rename_character
+            0x00, // 1B return
+        ];
+        let mut summary = EventAuditSummary::default();
+        audit_fn_slice(42, &ev, 0, ev.len(), &mut summary);
+        assert_eq!(summary.total_instructions, 6);
+        assert_eq!(summary.decoded_instructions, 6);
+        assert_eq!(summary.jump_targets_checked, 1);
+        assert_eq!(summary.jump_targets_aligned, 1);
+        assert_eq!(summary.jump_targets_misaligned, 0);
+        assert_eq!(summary.special_screen_args.get(&0x00), Some(&1));
+        assert_eq!(summary.special_screen_args.get(&0xC0), Some(&1));
+        assert!(
+            summary
+                .format_report_with_options(true)
+                .contains("special_screen_0xC8_args")
+        );
     }
 }

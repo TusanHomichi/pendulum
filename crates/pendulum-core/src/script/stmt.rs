@@ -21,6 +21,7 @@ pub(super) const KNOWN_COMMANDS: &[&str] = &[
     "clear_bits",
     "give_item",
     "take_item",
+    "count_item",
     "give_gold",
     "take_gold",
     "warp",
@@ -33,6 +34,8 @@ pub(super) const KNOWN_COMMANDS: &[&str] = &[
     "face_actor",
     "face_player",
     "set_actor_visible",
+    "set_actor_solid",
+    "regroup_party",
     "copy_tiles",
     "camera_pan",
     "camera_scroll",
@@ -50,6 +53,10 @@ pub(super) const KNOWN_COMMANDS: &[&str] = &[
     "start_field_battle",
     "start_minigame",
     "open_shop",
+    "open_party_switch",
+    "open_save_menu",
+    "rename_character",
+    "rename_vehicle",
     "trigger_ending",
     "board_vehicle",
 ];
@@ -132,6 +139,13 @@ pub(super) fn parse_statement(
                 count: parse_u16(ctx, line, "item count", args[1])?,
             }
         }
+        "count_item" => {
+            expect_argc(ctx, line, name, &args, 2)?;
+            ScriptOp::CountItem {
+                item_id: unquote(ctx, line, args[0])?,
+                dst_var: unquote(ctx, line, args[1])?,
+            }
+        }
         "give_gold" => {
             expect_argc(ctx, line, name, &args, 1)?;
             ScriptOp::GiveGold {
@@ -209,6 +223,17 @@ pub(super) fn parse_statement(
                 actor_id: unquote(ctx, line, args[0])?,
                 visible: parse_bool(ctx, line, args[1])?,
             }
+        }
+        "set_actor_solid" => {
+            expect_argc(ctx, line, name, &args, 2)?;
+            ScriptOp::SetActorSolid {
+                actor_id: unquote(ctx, line, args[0])?,
+                solid: parse_bool(ctx, line, args[1])?,
+            }
+        }
+        "regroup_party" => {
+            expect_argc(ctx, line, name, &args, 0)?;
+            ScriptOp::RegroupParty
         }
         "copy_tiles" => {
             expect_argc(ctx, line, name, &args, 7)?;
@@ -399,6 +424,24 @@ pub(super) fn parse_statement(
             ScriptOp::OpenShop {
                 shop_id: unquote(ctx, line, args[0])?,
             }
+        }
+        "open_party_switch" => {
+            expect_argc(ctx, line, name, &args, 0)?;
+            ScriptOp::OpenPartySwitch
+        }
+        "open_save_menu" => {
+            expect_argc(ctx, line, name, &args, 0)?;
+            ScriptOp::OpenSaveMenu
+        }
+        "rename_character" => {
+            expect_argc(ctx, line, name, &args, 1)?;
+            ScriptOp::RenameCharacter {
+                character_id: unquote(ctx, line, args[0])?,
+            }
+        }
+        "rename_vehicle" => {
+            expect_argc(ctx, line, name, &args, 0)?;
+            ScriptOp::RenameVehicle
         }
         "board_vehicle" => {
             expect_argc(ctx, line, name, &args, 0)?;

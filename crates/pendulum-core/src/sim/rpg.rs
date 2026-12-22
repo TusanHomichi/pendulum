@@ -825,6 +825,7 @@ impl WorldSim {
         self.active_choice = None;
         self.active_choice_branches.clear();
         self.active_shop = None;
+        self.active_special_screen = None;
         self.active_battle = None;
         self.active_game_over = None;
         self.pre_battle_music = None;

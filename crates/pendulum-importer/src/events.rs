@@ -331,6 +331,7 @@ pub fn extract_location_events_with_context(
                     let mut act_state = DecompileState {
                         root_obj_idx: Some(obj_idx),
                         actor_target: ActorTarget::Actor(&actor_id),
+                        move_speed_subpx: None,
                         str_table: default_str_table,
                         indent_depth: 0,
                         branch_depth: 0,
@@ -357,6 +358,7 @@ pub fn extract_location_events_with_context(
                     let mut touch_state = DecompileState {
                         root_obj_idx: Some(obj_idx),
                         actor_target: ActorTarget::Actor(&actor_id),
+                        move_speed_subpx: None,
                         str_table: default_str_table,
                         indent_depth: 0,
                         branch_depth: 0,
@@ -487,6 +489,7 @@ pub fn extract_location_events_with_context(
             let mut init_state = DecompileState {
                 root_obj_idx: None,
                 actor_target: ActorTarget::None,
+                move_speed_subpx: None,
                 str_table: init_str_table,
                 indent_depth: 0,
                 branch_depth: 0,
@@ -527,6 +530,7 @@ pub fn extract_location_events_with_context(
             let mut slot1_state = DecompileState {
                 root_obj_idx: None,
                 actor_target: ActorTarget::None,
+                move_speed_subpx: None,
                 str_table: None,
                 indent_depth: 0,
                 branch_depth: 0,
@@ -554,6 +558,7 @@ pub fn extract_location_events_with_context(
             let mut post_state = DecompileState {
                 root_obj_idx: None,
                 actor_target: ActorTarget::None,
+                move_speed_subpx: None,
                 str_table: init_str_table,
                 indent_depth: 0,
                 branch_depth: 0,
@@ -1322,12 +1327,12 @@ mod tests {
         ev.extend_from_slice(&[0x82, 0x03, 0x8B, 2, 2, 0x00]);
         let o1_act = ev.len();
         ev.extend_from_slice(&[
-            0xC9, 0x01, // take_item("item_001", 1)
+            0xCB, 0x01, // take_item("item_001", 1)
             0xCD, 0x90, 0x01, // give_gold(400)
-            0xCC, 0x32, 0x00, // take_gold(50)
+            0xCE, 0x32, 0x00, // take_gold(50)
             0xC8, 0x82, // open_shop("shop_02") (present in valid_shops -> kept)
             0xC8, 0x89, // open_shop("shop_09") (missing from valid_shops -> skipped)
-            0xC8, 0x00, // party switch special screen -> must NOT open shop_00
+            0xC8, 0x00, // open_party_switch() (must NOT open shop_00)
             0xD3, 0x00, // set_party_leader("pc_0")
             0xD8, 0x04, 0x20, // start_battle using map enemy actor (enemy_004)
             0x97, 3, 4, // move_player(6, 8)
@@ -3208,7 +3213,7 @@ mod tests {
         ev.extend_from_slice(&[
             0xC0, 0x00, 0x06, // lines 1..=2
             0x1A, 0x01, 0x05, // if choice == 1 (skip 4B body -> rel = 1 + 4 = 5)
-            0xCC, 0x0A, 0x00, // take_gold(10)
+            0xCE, 0x0A, 0x00, // take_gold(10)
             0xF8, // heal_party()
             0x00,
         ]);
@@ -3293,6 +3298,89 @@ mod tests {
         assert!(src.contains("option(\"Option Gamma\")"), "{src}");
         assert!(src.contains("give_gold(10)"), "{src}");
         assert!(src.contains("give_gold(20)"), "{src}");
+    }
+
+    #[test]
+    fn decompiles_retail_gold_branch_item_count_special_screens_speed_and_regroup() {
+        let mut rom_bytes = vec![0u8; HIROM_4MB_SIZE];
+        let loc0 = LOCATION_TABLE_OFFSET;
+        rom_bytes[loc0 + 8..loc0 + 10].copy_from_slice(&0u16.to_le_bytes());
+        rom_bytes[loc0 + 10..loc0 + 14].copy_from_slice(&[0, 0, 7, 7]);
+
+        let code_base = 1 + 2 * OBJ_SLOT_TABLE_BYTES;
+        let mut ev = vec![0u8; code_base];
+        ev[0] = 2;
+        let set_slot = |ev_buf: &mut [u8], obj: usize, slot: usize, abs_idx: usize| {
+            let rel = (abs_idx - 1) as u16;
+            let off = 1 + obj * OBJ_SLOT_TABLE_BYTES + slot * 2;
+            ev_buf[off..off + 2].copy_from_slice(&rel.to_le_bytes());
+        };
+
+        let o0_init = ev.len();
+        ev.extend_from_slice(&[0xB8, 0x00, 0x00, 0xF8, 0x00]);
+        let o0_idle = ev.len();
+        ev.push(0x00);
+
+        let o1_init = ev.len();
+        ev.extend_from_slice(&[0x82, 0x03, 0x8B, 2, 1, 0x00]);
+        let o1_act = ev.len();
+        ev.extend_from_slice(&[
+            0xC9, 0x02, 0x13, // count_item("item_002", "rom_7f02_13")
+            0xCB, 0x02, // take_item("item_002", 1)
+            0xCC, 0x64, 0x00,
+            0x06, // if has_gold(100) { take_gold(100); else ... } -> skip 3+2=5 -> rel=6
+            0xCE, 0x64, 0x00, // take_gold(100)
+            0x10, 0x04, // else skip 3B give_gold -> rel=1+3=4
+            0xCD, 0x0A, 0x00, // give_gold(10)
+            0xC8, 0x00, // open_party_switch()
+            0xC8, 0x40, // open_save_menu()
+            0xC8, 0xC2, // rename_character("pc_2")
+            0xC8, 0xC7, // rename_vehicle()
+            0x84, 0x00, // set_actor_solid("obj_01", false)
+            0x89, 0x04, // move speed 4 -> 48 subpx
+            0x92, 3, 2,    // move_actor("obj_01", 6, 4, 48)
+            0xDA, // regroup_party()
+            0x00,
+        ]);
+
+        set_slot(&mut ev, 0, 0, o0_init);
+        for slot in 1..16 {
+            set_slot(&mut ev, 0, slot, o0_idle);
+        }
+        set_slot(&mut ev, 1, 0, o1_init);
+        set_slot(&mut ev, 1, 1, o1_act);
+        for slot in 2..16 {
+            set_slot(&mut ev, 1, slot, o1_init);
+        }
+
+        let lz = wrap_lzss_literals(&ev);
+        rom_bytes[0x37_0000..0x37_0000 + lz.len()].copy_from_slice(&lz);
+        rom_bytes[EVENT_PTR_TABLE_OFFSET..EVENT_PTR_TABLE_OFFSET + 3]
+            .copy_from_slice(&[0x00, 0x00, 0xF7]);
+
+        let rom = RomImage::from_bytes(rom_bytes).expect("synthetic rom");
+        let dialogue_tables = BTreeMap::new();
+        let mut maps = vec![make_empty_map("loc_000", 16, 16)];
+        let extracted = extract_location_events(&rom, &mut maps, &dialogue_tables)
+            .expect("extract retail gold/item/special ops");
+        let src = &extracted.scripts[0].source;
+        ScriptProgram::parse(src).expect("generated script must parse cleanly");
+
+        assert!(
+            src.contains("count_item(\"item_002\", \"rom_7f02_13\")"),
+            "{src}"
+        );
+        assert!(src.contains("take_item(\"item_002\", 1)"), "{src}");
+        assert!(src.contains("if has_gold(100) {"), "{src}");
+        assert!(src.contains("take_gold(100)"), "{src}");
+        assert!(src.contains("give_gold(10)"), "{src}");
+        assert!(src.contains("open_party_switch()"), "{src}");
+        assert!(src.contains("open_save_menu()"), "{src}");
+        assert!(src.contains("rename_character(\"pc_2\")"), "{src}");
+        assert!(src.contains("rename_vehicle()"), "{src}");
+        assert!(src.contains("set_actor_solid(\"obj_01\", false)"), "{src}");
+        assert!(src.contains("move_actor(\"obj_01\", 6, 4, 48)"), "{src}");
+        assert!(src.contains("regroup_party()"), "{src}");
     }
 
     mod paired;

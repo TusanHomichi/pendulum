@@ -113,6 +113,7 @@ impl WorldSim {
         self.active_choice = None;
         self.active_choice_branches.clear();
         self.active_shop = None;
+        self.active_special_screen = None;
         self.pending_ops.clear();
         self.wait_ticks = 0;
         self.fade_tween = None;

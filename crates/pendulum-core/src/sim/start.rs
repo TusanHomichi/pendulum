@@ -78,6 +78,7 @@ impl WorldSim {
             active_choice: None,
             active_choice_branches: Vec::new(),
             active_shop: None,
+            active_special_screen: None,
             active_battle: None,
             active_game_over: None,
             battle_mode: BattleMode::Active,

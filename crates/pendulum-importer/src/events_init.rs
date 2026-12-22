@@ -167,6 +167,22 @@ fn decompile_actor_init_slice(
                 pos += tile_copy.emit(ctx, pos, ln, end, &mut out);
                 continue;
             }
+            0xCC if ln >= 4 => {
+                let amount = u16::from_le_bytes([ev[pos + 1], ev[pos + 2]]);
+                let target_pos = pos + 3 + usize::from(ev[pos + 3]);
+                if target_pos >= pos + 4 && target_pos <= end {
+                    pos = handle_init_branch(
+                        ctx,
+                        target,
+                        (pos + 4, target_pos, end),
+                        Some(CondExpr::HasGold { amount }),
+                        branch_depth,
+                        tile_copy,
+                        &mut out,
+                    );
+                    continue;
+                }
+            }
             0xCF if ln >= 3 => {
                 let target_pos = pos + 2 + usize::from(ev[pos + 2]);
                 let raw_id = ev[pos + 1];

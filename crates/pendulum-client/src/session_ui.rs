@@ -3,8 +3,8 @@
 
 use bevy::prelude::*;
 use pendulum_core::{
-    GameOverOption, GameOverState, LoadSlotReturn, SaveSlotSummary, SessionActionOutcome,
-    SessionFrontDoor, SessionPhase, TitleOption,
+    GameOverOption, GameOverState, LoadSlotReturn, NamingTarget, SaveSlotSummary,
+    SessionActionOutcome, SessionFrontDoor, SessionPhase, TitleOption,
 };
 use pendulum_schema::{FontStyle, InputBindings};
 
@@ -163,19 +163,25 @@ pub(crate) fn format_session_overlay(
             (header, body, footer)
         }
         SessionPhase::Naming(naming) => {
-            let header = format!("{pack_title}\nName Your Hero");
+            let (title, prompt, confirm_label) = match naming.target {
+                NamingTarget::NewGameLeader => ("Name Your Hero", "Hero Name", "Start"),
+                NamingTarget::InGameCharacter => ("Rename Character", "Character Name", "Confirm"),
+                NamingTarget::InGameVehicle => ("Name Your Vehicle", "Vehicle Name", "Confirm"),
+            };
+            let header = format!("{pack_title}\n{title}");
             let shown = if naming.buffer.is_empty() {
                 format!("_  (Enter uses default: {})", naming.default_name)
             } else {
                 format!("{}_", naming.buffer)
             };
             let body = format!(
-                "Hero Name ({}/{}):\n\n  {shown}{status}",
+                "{prompt} ({}/{}):\n\n  {shown}{status}",
                 naming.buffer.len(),
                 naming.max_len
             );
-            let footer = "[Type A-Z/0-9] Edit  [Backspace] Delete  [Up/Down] Cycle  [Enter] Start  [Esc] Back"
-                .to_string();
+            let footer = format!(
+                "[Type A-Z/0-9] Edit  [Backspace] Delete  [Up/Down] Cycle  [Enter] {confirm_label}  [Esc] Back"
+            );
             (header, body, footer)
         }
         SessionPhase::LoadSlot {
@@ -279,7 +285,7 @@ fn handle_session_input(
 
     if matches!(session.front_door.phase, SessionPhase::Naming(_)) {
         if keys.just_pressed(KeyCode::Escape) || gp.is_some_and(|g| g.cancel) {
-            session.front_door.cancel();
+            session.front_door.cancel_with_sim(&mut sim_res.sim);
             if keys.just_pressed(KeyCode::Escape) {
                 menu.mark_escape_locked();
             }

@@ -1,4 +1,5 @@
 use bevy::prelude::*;
+use pendulum_core::SpecialScreen;
 use pendulum_schema::{FontStyle, InputBindings};
 
 use crate::input_map::{
@@ -7,7 +8,7 @@ use crate::input_map::{
 };
 use crate::launcher::{LauncherInputSet, LauncherState};
 use crate::menu_render::{render_field_menu, render_shop_overlay};
-use crate::menu_state::{FieldMenuState, ShopTab, ShopUiState};
+use crate::menu_state::{FieldMenuState, MenuTab, ShopTab, ShopUiState};
 use crate::mod_manager::ModManagerState;
 use crate::session_ui::SessionState;
 use crate::settings_store::SettingsState;
@@ -181,13 +182,54 @@ fn handle_menu_and_shop_input(
         return;
     }
 
+    match sim_res.sim.active_special_screen() {
+        Some(SpecialScreen::PartySwitch) => {
+            if !menu.open {
+                menu.open_special_tab(
+                    MenuTab::Party,
+                    "Switch party members, then press Close/Esc to return.",
+                );
+                menu.mark_world_input_locked();
+                return;
+            }
+        }
+        Some(SpecialScreen::SaveMenu) => {
+            if !menu.open {
+                menu.open_special_tab(
+                    MenuTab::SaveLoad,
+                    "Choose a save slot, then press Close/Esc to return.",
+                );
+                menu.mark_world_input_locked();
+                return;
+            }
+        }
+        Some(SpecialScreen::RenameCharacter(_) | SpecialScreen::RenameVehicle) => {
+            menu.open = false;
+            menu.script_special_screen = false;
+            return;
+        }
+        None => {
+            if menu.script_special_screen {
+                menu.close(false);
+            }
+        }
+    }
+
+    let is_special_menu = matches!(
+        sim_res.sim.active_special_screen(),
+        Some(SpecialScreen::PartySwitch | SpecialScreen::SaveMenu)
+    );
+
     if (menu_just_pressed(&keys, &settings.settings.input) || gp.is_some_and(|g| g.menu))
-        && !sim_res.sim.is_script_busy()
+        && (is_special_menu || !sim_res.sim.is_script_busy())
         && !sim_res.sim.is_mode7_active()
     {
         menu.mark_world_input_locked();
         if menu.open {
             menu.close(false);
+            if is_special_menu {
+                sim_res.sim.close_special_screen();
+            }
         } else {
             menu.open_default();
         }
@@ -201,6 +243,9 @@ fn handle_menu_and_shop_input(
     menu.mark_world_input_locked();
     if escape_dismiss_just_pressed(&keys, &settings.settings.input) {
         menu.close(true);
+        if is_special_menu {
+            sim_res.sim.close_special_screen();
+        }
         return;
     }
 
@@ -212,6 +257,9 @@ fn handle_menu_and_shop_input(
     }
     if cancel_just_pressed(&keys, &settings.settings.input) || gp.is_some_and(|g| g.cancel) {
         menu.cancel();
+        if !menu.open && is_special_menu {
+            sim_res.sim.close_special_screen();
+        }
         return;
     }
     if settings_just_pressed(&keys, &settings.settings.input) || gp.is_some_and(|g| g.settings) {

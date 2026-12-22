@@ -117,6 +117,7 @@ impl Default for MenuFocus {
 #[derive(Resource, Debug, Clone)]
 pub struct FieldMenuState {
     pub open: bool,
+    pub script_special_screen: bool,
     pub tab: MenuTab,
     pub focus: MenuFocus,
     pub feedback: String,
@@ -133,6 +134,7 @@ impl FieldMenuState {
         let saves_root = saves_root.into();
         Self {
             open: false,
+            script_special_screen: false,
             tab: MenuTab::Items,
             focus: MenuFocus::ItemsBrowse { item_idx: 0 },
             feedback: "Browse party items, equipment, techs, formation, and save slots."
@@ -153,14 +155,23 @@ impl FieldMenuState {
 
     pub fn open_default(&mut self) {
         self.open = true;
+        self.script_special_screen = false;
         self.tab = MenuTab::Items;
         self.focus = MenuFocus::ItemsBrowse { item_idx: 0 };
         self.feedback =
             "Use [Left/Right] to switch tabs, Confirm to select, or Close to return.".to_string();
     }
 
+    pub fn open_special_tab(&mut self, tab: MenuTab, feedback: &str) {
+        self.open = true;
+        self.script_special_screen = true;
+        self.reset_focus_for_tab(tab);
+        self.feedback = feedback.to_string();
+    }
+
     pub fn close(&mut self, from_escape: bool) {
         self.open = false;
+        self.script_special_screen = false;
         self.reset_focus_for_tab(self.tab);
         if from_escape {
             self.escape_locked = true;

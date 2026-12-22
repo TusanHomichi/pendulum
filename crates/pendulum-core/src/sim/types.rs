@@ -293,6 +293,15 @@ pub struct ActiveShop {
     pub items: Vec<String>,
 }
 
+/// Interactive special-screen modal opened by a script command (`0xC8` dispatch).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SpecialScreen {
+    PartySwitch,
+    SaveMenu,
+    RenameCharacter(String),
+    RenameVehicle,
+}
+
 /// Snapshot of one character's vitals, effective stats, gear, and techs for JRPG menus.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CharacterStatusView {

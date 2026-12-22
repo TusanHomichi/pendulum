@@ -1,6 +1,6 @@
 //! Pure-Rust front-door session state machine (`Title` → `Naming` / `LoadSlot` → `Playing` → `GameOver`).
 
-use crate::{SAVE_SLOT_COUNT, SaveSlotSummary, SaveStore, SimError, WorldSim};
+use crate::{SAVE_SLOT_COUNT, SaveSlotSummary, SaveStore, SimError, SpecialScreen, WorldSim};
 
 /// Maximum printable ASCII length of a player-chosen character or vehicle name.
 pub const MAX_CHARACTER_NAME_LEN: usize = 12;
@@ -29,9 +29,18 @@ pub enum LoadSlotReturn {
     GameOver,
 }
 
-/// Active character-naming prompt state.
+/// Which naming workflow owns an active [`NamingState`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NamingTarget {
+    NewGameLeader,
+    InGameCharacter,
+    InGameVehicle,
+}
+
+/// Active character- or vehicle-naming prompt state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NamingState {
+    pub target: NamingTarget,
     pub character_id: String,
     pub default_name: String,
     pub buffer: String,
@@ -105,11 +114,41 @@ impl SessionFrontDoor {
         self.status_message = None;
     }
 
-    /// Synchronizes [`SessionPhase::Playing`] with [`WorldSim::is_game_over`].
+    /// Synchronizes [`SessionPhase::Playing`] with [`WorldSim::is_game_over`] and
+    /// script-triggered rename prompts (`rename_character` / `rename_vehicle`).
     pub fn sync_with_sim(&mut self, sim: &WorldSim) {
-        if matches!(self.phase, SessionPhase::Playing) && sim.is_game_over() {
+        if !matches!(self.phase, SessionPhase::Playing) {
+            return;
+        }
+        if sim.is_game_over() {
             self.phase = SessionPhase::GameOver { selected: 0 };
             self.status_message = None;
+            return;
+        }
+        match sim.active_special_screen() {
+            Some(SpecialScreen::RenameCharacter(character_id)) => {
+                let current = sim.character_name(character_id);
+                self.phase = SessionPhase::Naming(NamingState {
+                    target: NamingTarget::InGameCharacter,
+                    character_id: character_id.clone(),
+                    default_name: current.clone(),
+                    buffer: current,
+                    max_len: MAX_CHARACTER_NAME_LEN,
+                });
+                self.status_message = None;
+            }
+            Some(SpecialScreen::RenameVehicle) => {
+                let current = sim.vehicle_name();
+                self.phase = SessionPhase::Naming(NamingState {
+                    target: NamingTarget::InGameVehicle,
+                    character_id: String::new(),
+                    default_name: current.clone(),
+                    buffer: current,
+                    max_len: MAX_CHARACTER_NAME_LEN,
+                });
+                self.status_message = None;
+            }
+            Some(SpecialScreen::PartySwitch | SpecialScreen::SaveMenu) | None => {}
         }
     }
 
@@ -194,10 +233,15 @@ impl SessionFrontDoor {
     /// Cancels out of Naming or LoadSlot back to its parent front-door screen.
     pub fn cancel(&mut self) {
         self.status_message = None;
-        match self.phase {
-            SessionPhase::Naming(_) => {
-                self.phase = SessionPhase::Title { selected: 0 };
-            }
+        match &self.phase {
+            SessionPhase::Naming(naming) => match naming.target {
+                NamingTarget::NewGameLeader => {
+                    self.phase = SessionPhase::Title { selected: 0 };
+                }
+                NamingTarget::InGameCharacter | NamingTarget::InGameVehicle => {
+                    self.phase = SessionPhase::Playing;
+                }
+            },
             SessionPhase::LoadSlot { return_to, .. } => {
                 self.phase = match return_to {
                     LoadSlotReturn::Title => SessionPhase::Title { selected: 0 },
@@ -205,6 +249,21 @@ impl SessionFrontDoor {
                 };
             }
             SessionPhase::Title { .. } | SessionPhase::Playing | SessionPhase::GameOver { .. } => {}
+        }
+    }
+
+    /// Cancels out of Naming or LoadSlot, also dismissing any active in-game rename prompt.
+    pub fn cancel_with_sim(&mut self, sim: &mut WorldSim) {
+        let dismiss_sim_rename = matches!(
+            &self.phase,
+            SessionPhase::Naming(NamingState {
+                target: NamingTarget::InGameCharacter | NamingTarget::InGameVehicle,
+                ..
+            })
+        );
+        self.cancel();
+        if dismiss_sim_rename {
+            sim.close_special_screen();
         }
     }
 
@@ -224,6 +283,7 @@ impl SessionFrontDoor {
                     Some(TitleOption::NewGame) => {
                         let (char_id, default_name) = lead_character_default(sim);
                         self.phase = SessionPhase::Naming(NamingState {
+                            target: NamingTarget::NewGameLeader,
                             character_id: char_id,
                             default_name: default_name.clone(),
                             buffer: default_name,
@@ -261,18 +321,27 @@ impl SessionFrontDoor {
                 }
             }
             SessionPhase::Naming(naming) => {
-                sim.reset_new_game()?;
                 let chosen = naming.buffer.trim();
                 let final_name = if chosen.is_empty() {
                     naming.default_name.as_str()
                 } else {
                     chosen
                 };
-                if !naming.character_id.is_empty() {
-                    sim.set_character_name(naming.character_id, final_name);
+                match naming.target {
+                    NamingTarget::NewGameLeader => {
+                        sim.reset_new_game()?;
+                        if !naming.character_id.is_empty() {
+                            sim.set_character_name(naming.character_id, final_name);
+                        }
+                        self.phase = SessionPhase::Playing;
+                        Ok(SessionActionOutcome::EnteredPlaying)
+                    }
+                    NamingTarget::InGameCharacter | NamingTarget::InGameVehicle => {
+                        sim.confirm_rename_special_screen(final_name);
+                        self.phase = SessionPhase::Playing;
+                        Ok(SessionActionOutcome::None)
+                    }
                 }
-                self.phase = SessionPhase::Playing;
-                Ok(SessionActionOutcome::EnteredPlaying)
             }
             SessionPhase::LoadSlot {
                 selected_slot,
@@ -503,6 +572,129 @@ mod tests {
             SessionActionOutcome::EnteredPlaying
         );
         assert_eq!(sim.character_name(&lead_id), "ChronoX");
+
+        let _ = fs::remove_dir_all(&save_dir);
+    }
+
+    #[test]
+    fn script_special_screens_count_item_solidity_and_in_game_rename_resume_cleanly() {
+        let sandbox = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packs/sandbox");
+        let mut db = ContentStack::mount([sandbox])
+            .expect("mount sandbox")
+            .load_database()
+            .expect("load sandbox db");
+        let lead_id = db
+            .characters
+            .keys()
+            .next()
+            .expect("sandbox character")
+            .clone();
+        let item_id = db.items.keys().next().expect("sandbox item").clone();
+        let entry_map = db.entry_map.clone();
+        let actor_id = db
+            .maps
+            .get(&entry_map)
+            .and_then(|m| m.actors.first().map(|a| a.id.clone()))
+            .expect("sandbox actor");
+
+        let script_src = format!(
+            r#"
+handler init("{entry_map}") {{
+  give_item("{item_id}", 3)
+  count_item("{item_id}", "rom_7f02_10")
+  set_actor_solid("{actor_id}", false)
+  regroup_party()
+  open_party_switch()
+  open_save_menu()
+  rename_character("{lead_id}")
+  rename_vehicle()
+  set_flag("after_specials", true)
+}}
+"#
+        );
+        let program = crate::ScriptProgram::parse(&script_src).expect("parse special script");
+        let script_key = db
+            .maps
+            .get(&entry_map)
+            .and_then(|m| m.script.clone())
+            .expect("entry map script");
+        db.scripts.insert(script_key, program);
+
+        let mut sim = WorldSim::new(db).expect("boot sim");
+        assert_eq!(sim.var("rom_7f02_10"), 3);
+        assert!(
+            !sim.actors()
+                .iter()
+                .find(|a| a.id == actor_id)
+                .expect("actor")
+                .solid
+        );
+        assert_eq!(
+            sim.active_special_screen(),
+            Some(&SpecialScreen::PartySwitch)
+        );
+        assert!(!sim.flag("after_specials"));
+
+        // Dismiss party switch -> advances to save menu.
+        sim.close_special_screen();
+        assert_eq!(sim.active_special_screen(), Some(&SpecialScreen::SaveMenu));
+
+        // Dismiss save menu -> advances to rename_character -> synced into SessionFrontDoor.
+        sim.close_special_screen();
+        assert_eq!(
+            sim.active_special_screen(),
+            Some(&SpecialScreen::RenameCharacter(lead_id.clone()))
+        );
+
+        let (store, save_dir) = temp_save_store("special");
+        let slots = store.list_slots(sim.db());
+
+        let mut front = SessionFrontDoor::playing();
+        front.sync_with_sim(&sim);
+        assert!(matches!(
+            front.phase,
+            SessionPhase::Naming(NamingState {
+                target: NamingTarget::InGameCharacter,
+                ..
+            })
+        ));
+        while front.pop_name_char() {}
+        for ch in "Astra".chars() {
+            front.push_name_char(ch);
+        }
+        // Confirming in-game rename updates name without resetting the simulation.
+        assert_eq!(
+            front.confirm(&mut sim, &store, &slots).unwrap(),
+            SessionActionOutcome::None
+        );
+        assert_eq!(front.phase, SessionPhase::Playing);
+        assert_eq!(sim.character_name(&lead_id), "Astra");
+        assert_eq!(sim.var("rom_7f02_10"), 3);
+
+        // Script immediately advanced to rename_vehicle.
+        assert_eq!(
+            sim.active_special_screen(),
+            Some(&SpecialScreen::RenameVehicle)
+        );
+        front.sync_with_sim(&sim);
+        assert!(matches!(
+            front.phase,
+            SessionPhase::Naming(NamingState {
+                target: NamingTarget::InGameVehicle,
+                ..
+            })
+        ));
+        while front.pop_name_char() {}
+        for ch in "EpochX".chars() {
+            front.push_name_char(ch);
+        }
+        assert_eq!(
+            front.confirm(&mut sim, &store, &slots).unwrap(),
+            SessionActionOutcome::None
+        );
+        assert_eq!(sim.vehicle_name(), "EpochX");
+        assert!(sim.active_special_screen().is_none());
+        assert!(sim.flag("after_specials"));
 
         let _ = fs::remove_dir_all(&save_dir);
     }
