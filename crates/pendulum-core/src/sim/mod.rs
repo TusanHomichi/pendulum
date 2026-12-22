@@ -1,4 +1,5 @@
 mod endings;
+mod front_door;
 mod hazards;
 mod minigames;
 mod overworld;
