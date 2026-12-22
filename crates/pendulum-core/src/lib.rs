@@ -1,5 +1,6 @@
 pub mod battle;
 pub mod diagnostics;
+pub mod frame;
 pub mod hdma;
 pub mod mode7;
 pub mod ppu;
@@ -26,6 +27,7 @@ pub use battle::{
     resolve_elemental_damage, status_short_label, tech_participant_mp_cost, unlocked_combo_techs,
 };
 pub use diagnostics::{Diagnostic, DiagnosticSeverity, ValidationReport, suggest_closest};
+pub use frame::{FRAME_HEIGHT, FRAME_RGB24_LEN, FRAME_WIDTH, SoftwareFrameCompositor};
 pub use hdma::{HdmaScanlineSample, SNES_SCANLINES, evaluate_hdma_scanline, sample_hdma_table};
 pub use mode7::{
     FLIGHT_TRANSITION_TICKS, FlightPhase, MODE7_CRAFT_SCREEN_V, Mode7Camera, OverworldFlightState,

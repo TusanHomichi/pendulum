@@ -9,7 +9,7 @@ use pendulum_oracle::{
     CheckpointSnapshot, CheckpointTolerance, DEFAULT_BOOT_MAX_STEPS, DEFAULT_FRAME_MAX_STEPS,
     SnesOracle, checkpoint_from_save_data, checkpoint_from_world_sim, compare_checkpoints,
     parse_sram_slot_checkpoint, parse_wram_checkpoint, run_builtin_self_test,
-    run_campaign_parity_self_test, verify_campaign_playthrough,
+    run_campaign_chapters, run_campaign_parity_self_test, verify_campaign_playthrough,
 };
 
 #[derive(Debug, Parser)]
@@ -97,8 +97,15 @@ enum Command {
         #[arg(value_enum)]
         kind: pendulum_oracle::capture::Schema,
     },
-    /// Run built-in clean-room synthetic 65C816 ROM world and battle-math parity checks.
+    /// Run clean-room SYNTHETIC 65C816 VM formula/math self-tests (not retail cartridge parity;
+    /// use verify-recording / compare-recording / compare-frames for real cartridge captures).
     SelfTest,
+    /// Run pad-driven chapter playthroughs with SaveData round-trip & kit-oracle RGB24 lockstep.
+    RunChapters {
+        /// One or more pack directories mounted in load order (e.g. packs/sandbox or packs/base).
+        #[arg(required = true)]
+        packs: Vec<PathBuf>,
+    },
     /// Step a local user-supplied HiROM image headlessly and summarize registers and $7F story flags.
     Inspect {
         /// Path to a local user-supplied 4 MiB SNES HiROM image (.sfc/.smc).
@@ -268,31 +275,39 @@ fn run(cli: Cli) -> Result<bool, Box<dyn std::error::Error>> {
             Ok(true)
         }
         Command::SelfTest => {
+            println!(
+                "[synthetic 65C816 VM self-test — verifies Pendulum math/VM against clean-room synthetic ROMs, NOT retail cartridge parity]"
+            );
             let (world, battle) = run_builtin_self_test()?;
             let campaign = run_campaign_parity_self_test()?;
-            println!("world parity:           {}", world.format_summary());
-            println!("battle parity:          {}", battle.format_summary());
+            println!("synthetic world VM:          {}", world.format_summary());
+            println!("synthetic battle math VM:    {}", battle.format_summary());
             println!(
-                "extended battle parity: {}",
+                "synthetic extended battle:   {}",
                 campaign.extended_battle_report.format_summary()
             );
             println!(
-                "boss phase parity:      {}",
+                "synthetic boss phase VM:     {}",
                 campaign.boss_phase_report.format_summary()
             );
             println!(
-                "ending resolution parity: {}",
+                "synthetic ending lookup VM:  {}",
                 campaign.ending_resolution_report.format_summary()
             );
             println!(
-                "enemy ai parity:        {}",
+                "synthetic enemy ai VM:       {}",
                 campaign.enemy_ai_report.format_summary()
             );
             println!(
-                "overworld/hazard parity: {}",
+                "synthetic overworld/hazard:  {}",
                 campaign.overworld_hazard_report.format_summary()
             );
             Ok(world.is_clean() && battle.is_clean() && campaign.is_clean())
+        }
+        Command::RunChapters { packs } => {
+            let report = run_campaign_chapters(&packs)?;
+            println!("{}", report.format_summary());
+            Ok(report.is_clean())
         }
         Command::Inspect {
             rom,
