@@ -402,6 +402,7 @@ impl BattleState {
                 let hit_count = u32::from(tech.hit_count.max(1));
                 let aoe = tech.aoe;
                 let element = tech.element;
+                let steals_item = tech.steals_item;
                 let inflicts = tech.inflicts_status.clone();
                 let tech_name = tech.name.clone();
                 let blind_miss = if tech.kind == TechKind::Single && !is_magic {
@@ -420,6 +421,7 @@ impl BattleState {
                     &self.enemies,
                     target_idx,
                 );
+                let steal_only = steals_item && tech_power == 0 && inflicts.is_empty();
                 let status_only = tech_power == 0 && !inflicts.is_empty();
                 let offense = if is_magic {
                     u32::from(tech_power) * 2 + sum_magic
@@ -431,7 +433,38 @@ impl BattleState {
                     let core_protected = self.is_core_protected(idx);
                     let target = &mut self.enemies[idx];
                     let was_alive = target.is_alive();
-                    let connected = if status_only {
+                    let mut stolen_hit = false;
+                    if steals_item {
+                        if let Some(stolen_id) = target.charm_item.take() {
+                            let stolen_label = db
+                                .items
+                                .get(&stolen_id)
+                                .map(|i| i.name.clone())
+                                .unwrap_or_else(|| stolen_id.clone());
+                            self.banked_drops.push(stolen_id);
+                            self.popups.push(DamagePopup {
+                                value: 0,
+                                kind: PopupKind::Status(format!("STOLE {stolen_label}")),
+                                x_subpx: target.x_subpx,
+                                y_subpx: target.y_subpx,
+                                age_ticks: 0,
+                                max_ticks: POPUP_MAX_TICKS,
+                            });
+                            stolen_hit = true;
+                        } else if steal_only {
+                            self.popups.push(DamagePopup {
+                                value: 0,
+                                kind: PopupKind::Miss,
+                                x_subpx: target.x_subpx,
+                                y_subpx: target.y_subpx,
+                                age_ticks: 0,
+                                max_ticks: POPUP_MAX_TICKS,
+                            });
+                        }
+                    }
+                    let connected = if steal_only {
+                        stolen_hit
+                    } else if status_only {
                         let mut applied = false;
                         for &status in &inflicts {
                             if apply_status(target, status) {

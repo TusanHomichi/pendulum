@@ -149,6 +149,7 @@ pub enum BattleMenuFocus {
 pub enum BattleTickOutcome {
     Ongoing,
     FinishedVictory(BattleRewards),
+    FinishedFled,
     FinishedDefeat,
 }
 
@@ -190,6 +191,7 @@ pub struct BattleCombatant {
     pub gold_reward: u32,
     pub tp_reward: u16,
     pub drop_item: Option<String>,
+    pub charm_item: Option<String>,
     pub statuses: BTreeMap<StatusEffect, u16>,
     pub poison_tick_accum: u16,
     pub elemental_affinities: BTreeMap<Element, ElementAffinity>,

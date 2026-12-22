@@ -589,6 +589,7 @@ fn eval_core_enemy_ai_code(base_db: &GameDatabase, case: &EnemyAiParityCase) -> 
             revive: false,
             targets_allies: false,
             is_magic: true,
+            steals_item: false,
             hit_count: 1,
         },
     );
@@ -695,6 +696,7 @@ fn eval_core_enemy_ai_code(base_db: &GameDatabase, case: &EnemyAiParityCase) -> 
             multipart_role: MultipartRole::Standard,
             protected_while_parts_alive: false,
             phase_transitions: Vec::new(),
+            can_flee: true,
         },
     );
 

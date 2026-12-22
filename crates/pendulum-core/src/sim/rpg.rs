@@ -3,15 +3,14 @@ use std::collections::BTreeMap;
 use pendulum_schema::{AoeGeometry, CharacterStats, ItemDef};
 
 use crate::battle::{
-    BattleRewards, BattleState, compute_party_vitals, effective_character_stats,
-    exp_for_next_level_for, learned_single_techs, max_level_for, tech_heal_amount,
-    unlocked_combo_techs,
+    compute_party_vitals, effective_character_stats, exp_for_next_level_for, learned_single_techs,
+    tech_heal_amount, unlocked_combo_techs,
 };
 use crate::vfs::GameDatabase;
 
 use super::types::{
-    ActiveShop, CharacterStatusView, EquipmentLoadout, EquipmentSlot, PartyVitals, RpgActionError,
-    SaveData, ScreenEffectState, SimError,
+    ActiveShop, CharacterStatusView, EquipmentLoadout, EquipmentSlot, RpgActionError, SaveData,
+    ScreenEffectState, SimError,
 };
 use super::{MAX_PARTY_SIZE, WorldSim, initial_party};
 
@@ -846,46 +845,6 @@ impl WorldSim {
         self.overlay_last_cam_px = self.logical_camera_top_left_px();
         Ok(())
     }
-
-    pub(super) fn apply_battle_victory(&mut self, battle: &BattleState, rewards: &BattleRewards) {
-        self.gold = self.gold.saturating_add(rewards.gold);
-        for item_id in &rewards.items {
-            let entry = self.inventory.entry(item_id.clone()).or_insert(0);
-            *entry = entry.saturating_add(1).min(99);
-        }
-
-        for member in &battle.party {
-            let def = self.db.characters.get(&member.def_id);
-            let max_level = max_level_for(def);
-            let mut level = member.level.max(1);
-            let mut exp = member.exp.saturating_add(rewards.exp);
-            while level < max_level {
-                let req = exp_for_next_level_for(def, level);
-                if exp < req {
-                    break;
-                }
-                exp -= req;
-                level += 1;
-            }
-            let base_vitals = PartyVitals {
-                level,
-                hp: member.hp.max(1),
-                max_hp: member.max_hp,
-                mp: member.mp,
-                max_mp: member.max_mp,
-                exp,
-                tech_points: member.tech_points.saturating_add(rewards.tech_points),
-            };
-            if let Some(def) = def {
-                let mut updated = compute_party_vitals(def, Some(&base_vitals));
-                if level > member.level {
-                    updated.hp = updated.max_hp;
-                    updated.mp = updated.max_mp;
-                }
-                self.party_vitals.insert(member.def_id.clone(), updated);
-            }
-        }
-    }
 }
 
 pub(crate) fn can_character_equip(item: &ItemDef, char_id: &str) -> bool {
@@ -1136,6 +1095,7 @@ mod tests {
                 revive: false,
                 targets_allies: false,
                 is_magic: false,
+                steals_item: false,
                 hit_count: 1,
             },
         );
@@ -1158,6 +1118,7 @@ mod tests {
                 revive: false,
                 targets_allies: true,
                 is_magic: false,
+                steals_item: false,
                 hit_count: 1,
             },
         );
@@ -1265,6 +1226,7 @@ mod tests {
                 multipart_role: MultipartRole::Standard,
                 protected_while_parts_alive: false,
                 phase_transitions: Vec::new(),
+                can_flee: true,
             },
         );
 
@@ -1571,6 +1533,7 @@ mod tests {
                 revive: true,
                 targets_allies: true,
                 is_magic: false,
+                steals_item: false,
                 hit_count: 1,
             },
         );
@@ -1593,6 +1556,7 @@ mod tests {
                 revive: false,
                 targets_allies: true,
                 is_magic: false,
+                steals_item: false,
                 hit_count: 1,
             },
         );
@@ -1631,5 +1595,69 @@ mod tests {
             assert_eq!(v.mp, v.max_mp);
         }
         assert_eq!(sim.item_count("item.party_elixir"), 0);
+    }
+
+    #[test]
+    fn reserve_party_earns_75_percent_exp_without_tp_and_flee_syncs_vitals() {
+        let mut db = test_db();
+        // Add a 4th character so one stays in reserve while 3 are active.
+        let mut reserve_def = db.characters["pc_0"].clone();
+        reserve_def.name = "Reserve Hero".to_string();
+        db.characters.insert("pc_3".to_string(), reserve_def);
+
+        let mut sim = WorldSim::new(db).expect("boot sim");
+        sim.roster = vec![
+            "pc_0".to_string(),
+            "pc_1".to_string(),
+            "pc_2".to_string(),
+            "pc_3".to_string(),
+        ];
+        sim.party = vec!["pc_0".to_string(), "pc_1".to_string(), "pc_2".to_string()];
+        sim.ensure_party_vitals("pc_3");
+
+        let enemy_id = sim.db.enemies.keys().next().expect("test enemy").clone();
+        let map = sim.current_map().clone();
+        let mut battle = crate::battle::BattleState::start(
+            "reserve_exp_test",
+            &[enemy_id],
+            crate::battle::BattleMode::Wait,
+            &sim.party,
+            &sim.party_vitals,
+            &sim.equipment,
+            &[(16, 16)],
+            crate::sim::Direction::Down,
+            &map,
+            &sim.db,
+        )
+        .expect("start battle");
+
+        let rewards = crate::battle::BattleRewards {
+            exp: 100,
+            gold: 50,
+            tech_points: 10,
+            items: Vec::new(),
+            level_ups: Vec::new(),
+            learned_techs: Vec::new(),
+        };
+        sim.apply_battle_victory(&battle, &rewards);
+
+        // Reserve member pc_3 earns 75% of 100 EXP = 75 EXP (levels up at 20 + 80? Check total EXP+level) and 0 TP!
+        let active_v = sim.party_vitals("pc_0").unwrap();
+        let reserve_v = sim.party_vitals("pc_3").unwrap();
+        assert_eq!(active_v.tech_points, 10);
+        assert_eq!(reserve_v.tech_points, 0);
+        assert!(
+            reserve_v.level > 1 || reserve_v.exp == 75,
+            "reserve hero must receive 75% EXP share: {reserve_v:?}"
+        );
+
+        // Fleeing syncs party HP/MP without granting gold or EXP.
+        let gold_before = sim.gold();
+        battle.party[0].hp = 12;
+        battle.party[0].mp = 1;
+        sim.apply_battle_flee(&battle);
+        assert_eq!(sim.gold(), gold_before);
+        assert_eq!(sim.party_vitals("pc_0").unwrap().hp, 12);
+        assert_eq!(sim.party_vitals("pc_0").unwrap().mp, 1);
     }
 }

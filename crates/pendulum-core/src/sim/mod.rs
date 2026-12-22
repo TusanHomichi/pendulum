@@ -443,6 +443,10 @@ impl WorldSim {
                     self.active_music = self.pre_battle_music.take();
                     self.drain_script_queue();
                 }
+                BattleTickOutcome::FinishedFled => {
+                    self.pending_ops.clear();
+                    self.apply_battle_flee(&battle);
+                }
                 BattleTickOutcome::FinishedDefeat => {
                     // Re-entry can enqueue a fresh init handler, including a retry.
                     self.pending_ops.clear();

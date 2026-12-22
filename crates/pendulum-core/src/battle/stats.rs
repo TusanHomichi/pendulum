@@ -1,6 +1,9 @@
 use std::collections::BTreeMap;
 
-use pendulum_schema::{CharacterDef, CharacterStats, ItemDef, ItemKind, LevelGrowthTier};
+use pendulum_schema::{
+    CharacterDef, CharacterStats, Element, ElementAffinity, ItemDef, ItemKind, LevelGrowthTier,
+    StatusEffect,
+};
 
 use crate::sim::{EquipmentLoadout, PartyVitals};
 
@@ -222,6 +225,64 @@ pub(crate) fn effective_combat_precision(
         evade.clamp(0, i32::from(u16::MAX)) as u16,
         crit_rate,
     )
+}
+
+const fn affinity_protection_rank(aff: ElementAffinity) -> u8 {
+    match aff {
+        ElementAffinity::Weak => 0,
+        ElementAffinity::Normal => 1,
+        ElementAffinity::Resist => 2,
+        ElementAffinity::Immune => 3,
+        ElementAffinity::Absorb => 4,
+    }
+}
+
+/// Aggregates passive elemental affinities, status immunities, and battle-start auto-statuses
+/// from a character's equipped weapon, armor, helm, and accessory.
+pub(crate) fn collect_equipment_passives(
+    loadout: Option<&EquipmentLoadout>,
+    items: &BTreeMap<String, ItemDef>,
+) -> (
+    BTreeMap<Element, ElementAffinity>,
+    Vec<StatusEffect>,
+    BTreeMap<StatusEffect, u16>,
+) {
+    let mut affinities: BTreeMap<Element, ElementAffinity> = BTreeMap::new();
+    let mut immunities: Vec<StatusEffect> = Vec::new();
+    let mut auto_statuses: BTreeMap<StatusEffect, u16> = BTreeMap::new();
+
+    let Some(loadout) = loadout else {
+        return (affinities, immunities, auto_statuses);
+    };
+
+    for item_id in loadout.iter_ids() {
+        let Some(item) = items.get(item_id) else {
+            continue;
+        };
+        if matches!(item.kind, ItemKind::Consumable | ItemKind::KeyItem) {
+            continue;
+        }
+        for (&elem, &aff) in &item.elemental_affinities {
+            affinities
+                .entry(elem)
+                .and_modify(|existing| {
+                    if affinity_protection_rank(aff) > affinity_protection_rank(*existing) {
+                        *existing = aff;
+                    }
+                })
+                .or_insert(aff);
+        }
+        for &status in &item.status_immunities {
+            if !immunities.contains(&status) {
+                immunities.push(status);
+            }
+        }
+        for &status in &item.auto_statuses {
+            auto_statuses.insert(status, 6000);
+        }
+    }
+
+    (affinities, immunities, auto_statuses)
 }
 
 #[cfg(test)]

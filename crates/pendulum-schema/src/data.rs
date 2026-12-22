@@ -197,6 +197,17 @@ pub struct EnemyDef {
     pub protected_while_parts_alive: bool,
     #[serde(default)]
     pub phase_transitions: Vec<EnemyPhaseTransition>,
+    /// Whether the party can flee from encounters containing this enemy (`false` for bosses).
+    #[serde(default = "default_can_flee", skip_serializing_if = "is_true")]
+    pub can_flee: bool,
+}
+
+const fn default_can_flee() -> bool {
+    true
+}
+
+const fn is_true(v: &bool) -> bool {
+    *v
 }
 
 /// Area-of-effect shape evaluated on live 2D battle coordinates.
@@ -274,6 +285,8 @@ pub struct TechDef {
     pub targets_allies: bool,
     #[serde(default)]
     pub is_magic: bool,
+    #[serde(default)]
+    pub steals_item: bool,
     #[serde(default = "default_hit_count")]
     pub hit_count: u8,
 }
@@ -542,6 +555,15 @@ pub struct ItemDef {
     /// Restricted character IDs allowed to equip this item (empty means any character).
     #[serde(default)]
     pub equip_users: Vec<String>,
+    /// Passive elemental affinities granted while equipped (armor/helm/accessory).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub elemental_affinities: BTreeMap<Element, ElementAffinity>,
+    /// Passive status immunities granted while equipped.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub status_immunities: Vec<StatusEffect>,
+    /// Passive battle-start buffs granted while equipped (e.g. Haste, Protect, Barrier).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub auto_statuses: Vec<StatusEffect>,
 }
 
 /// Named story flag declaration (`data/flags.json`).

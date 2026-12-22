@@ -18,8 +18,8 @@ pub use actions::{
 };
 pub use stats::effective_character_stats;
 pub(crate) use stats::{
-    compute_party_vitals, effective_combat_precision, exp_for_next_level_for, max_level_for,
-    tech_heal_amount,
+    collect_equipment_passives, compute_party_vitals, effective_combat_precision,
+    exp_for_next_level_for, max_level_for, tech_heal_amount,
 };
 pub use status::{ElementalOutcome, resolve_elemental_damage, status_short_label};
 pub use types::{
@@ -52,6 +52,7 @@ pub struct BattleState {
     pub(super) banked_gold: u32,
     pub(super) banked_tp: u16,
     pub(super) banked_drops: Vec<String>,
+    pub(super) pending_flee: bool,
     pub(super) battle_min_x: i32,
     pub(super) battle_max_x: i32,
     pub(super) battle_min_y: i32,
@@ -141,6 +142,8 @@ impl BattleState {
                     techs.push(learned);
                 }
             }
+            let (equip_affinities, equip_immunities, equip_statuses) =
+                collect_equipment_passives(equipment.get(char_id), &db.items);
             party.push(BattleCombatant {
                 id: format!("party_{idx}"),
                 def_id: char_id.clone(),
@@ -177,10 +180,11 @@ impl BattleState {
                 gold_reward: 0,
                 tp_reward: 0,
                 drop_item: None,
-                statuses: BTreeMap::new(),
+                charm_item: None,
+                statuses: equip_statuses,
                 poison_tick_accum: 0,
-                elemental_affinities: BTreeMap::new(),
-                status_immunities: Vec::new(),
+                elemental_affinities: equip_affinities,
+                status_immunities: equip_immunities,
                 ai_script: None,
                 multipart_group: None,
                 multipart_role: MultipartRole::Standard,
@@ -261,6 +265,7 @@ impl BattleState {
                 gold_reward: def.gold,
                 tp_reward: def.tech_points,
                 drop_item: def.drop_item.clone(),
+                charm_item: def.charm_item.clone(),
                 statuses: BTreeMap::new(),
                 poison_tick_accum: 0,
                 elemental_affinities: def.elemental_affinities.clone(),
@@ -298,6 +303,7 @@ impl BattleState {
             banked_gold: 0,
             banked_tp: 0,
             banked_drops: Vec::new(),
+            pending_flee: false,
             battle_min_x: min_x,
             battle_max_x: max_x,
             battle_min_y: min_y,
@@ -310,6 +316,32 @@ impl BattleState {
     pub fn active_actor(&self) -> Option<&BattleCombatant> {
         self.active_turn_party_idx
             .and_then(|idx| self.party.get(idx))
+    }
+
+    /// Returns whether the party can flee this encounter (`false` if any living enemy is a boss/un-fleeable).
+    pub fn can_flee(&self, db: &GameDatabase) -> bool {
+        self.enemies.iter().filter(|e| e.is_alive()).all(|e| {
+            e.multipart_group.is_none()
+                && db
+                    .enemies
+                    .get(&e.def_id)
+                    .is_none_or(|def| def.can_flee && def.phase_transitions.is_empty())
+        })
+    }
+
+    /// Returns the count of living, ready, non-confused party members awaiting commands.
+    pub fn ready_party_count(&self) -> usize {
+        self.party
+            .iter()
+            .filter(|m| m.is_ready() && !m.is_confused())
+            .count()
+    }
+
+    fn next_ready_party_member(&self, current: usize, delta: i8) -> Option<usize> {
+        step_matching(&self.party, current, delta, |m| {
+            m.is_ready() && !m.is_confused()
+        })
+        .filter(|&next| next != current)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -359,6 +391,10 @@ impl BattleState {
                 if next == 0 {
                     self.reset_all_positions_home();
                     self.active_lunge = None;
+                    if self.pending_flee {
+                        self.pending_flee = false;
+                        return BattleTickOutcome::FinishedFled;
+                    }
                     if self.evaluate_boss_phase_transitions(db, queued_sfx) {
                         return BattleTickOutcome::Ongoing;
                     }
@@ -546,8 +582,17 @@ impl BattleState {
 
         match menu {
             BattleMenuFocus::Command { mut selected } => {
+                if nav_x != 0 || input.cancel_pressed {
+                    let step = if nav_x < 0 { -1 } else { 1 };
+                    if let Some(next_idx) = self.next_ready_party_member(party_idx, step) {
+                        self.active_turn_party_idx = Some(next_idx);
+                        self.menu = Some(BattleMenuFocus::Command { selected: 0 });
+                        queued_sfx.push("sfx.cursor".to_string());
+                    }
+                    return;
+                }
                 if nav_y != 0 {
-                    selected = step_wrap(selected, 3, nav_y);
+                    selected = step_wrap(selected, 4, nav_y);
                     self.menu = Some(BattleMenuFocus::Command { selected });
                     return;
                 }
@@ -572,12 +617,38 @@ impl BattleState {
                                 queued_sfx.push("sfx.cursor".to_string());
                             }
                         }
-                        _ => {
+                        2 => {
                             if Self::available_consumables(inventory, db).is_empty() {
                                 queued_sfx.push("sfx.buzzer".to_string());
                             } else {
                                 self.menu = Some(BattleMenuFocus::ItemSelect { selected: 0 });
                                 queued_sfx.push("sfx.cursor".to_string());
+                            }
+                        }
+                        _ => {
+                            if self.can_flee(db) {
+                                let actor_name = self.party[party_idx].name.clone();
+                                self.party[party_idx].atb = 0;
+                                self.pending_flee = true;
+                                self.active_turn_party_idx = None;
+                                self.menu = None;
+                                queued_sfx.push("sfx.cursor".to_string());
+                                self.phase = BattlePhase::ActionAnim {
+                                    actor_name,
+                                    label: "Escaped!".to_string(),
+                                    ticks_remaining: ACTION_ANIM_TICKS,
+                                };
+                            } else {
+                                let actor = &self.party[party_idx];
+                                self.popups.push(DamagePopup {
+                                    value: 0,
+                                    kind: PopupKind::Status("NO ESCAPE".to_string()),
+                                    x_subpx: actor.x_subpx,
+                                    y_subpx: actor.y_subpx,
+                                    age_ticks: 0,
+                                    max_ticks: POPUP_MAX_TICKS,
+                                });
+                                queued_sfx.push("sfx.buzzer".to_string());
                             }
                         }
                     }
@@ -983,6 +1054,7 @@ mod tests {
                 multipart_role: MultipartRole::Standard,
                 protected_while_parts_alive: false,
                 phase_transitions: Vec::new(),
+                can_flee: true,
             },
         );
 
@@ -1006,6 +1078,7 @@ mod tests {
                 revive: false,
                 targets_allies: false,
                 is_magic: false,
+                steals_item: false,
                 hit_count: 1,
             },
         );
@@ -1065,6 +1138,7 @@ mod tests {
                 revive: false,
                 targets_allies: true,
                 is_magic: false,
+                steals_item: false,
                 hit_count: 1,
             },
         );
@@ -1162,6 +1236,7 @@ mod tests {
             gold_reward: 0,
             tp_reward: 0,
             drop_item: None,
+            charm_item: None,
             statuses: BTreeMap::new(),
             poison_tick_accum: 0,
             elemental_affinities: BTreeMap::new(),
@@ -2415,6 +2490,7 @@ mod tests {
                 revive: false,
                 targets_allies: false,
                 is_magic: true,
+                steals_item: false,
                 hit_count: 1,
             },
         );
@@ -4042,6 +4118,7 @@ mod tests {
                 revive: false,
                 targets_allies: false,
                 is_magic: false,
+                steals_item: false,
                 hit_count: 1,
             },
         );
@@ -4064,6 +4141,7 @@ mod tests {
                 revive: false,
                 targets_allies: false,
                 is_magic: false,
+                steals_item: false,
                 hit_count: 4,
             },
         );
@@ -4086,6 +4164,7 @@ mod tests {
                 revive: false,
                 targets_allies: false,
                 is_magic: true,
+                steals_item: false,
                 hit_count: 1,
             },
         );
@@ -4108,6 +4187,7 @@ mod tests {
                 revive: false,
                 targets_allies: false,
                 is_magic: true,
+                steals_item: false,
                 hit_count: 1,
             },
         );
@@ -4130,6 +4210,7 @@ mod tests {
                 revive: true,
                 targets_allies: true,
                 is_magic: false,
+                steals_item: false,
                 hit_count: 1,
             },
         );
@@ -4275,5 +4356,204 @@ mod tests {
         let rewards = battle.compute_rewards(&db);
         // hero.a has exp_to_next = [10, 30] and enemy grants 15 EXP -> levels up to Lv 2 (hero.b uses legacy 20 EXP -> stays Lv 1).
         assert_eq!(rewards.level_ups, vec![("Rowan".to_string(), 2)]);
+    }
+
+    #[test]
+    fn run_flee_ready_ally_switch_charm_steal_and_equipment_passives_work() {
+        use pendulum_schema::{ElementAffinity, StatusEffect};
+        let mut db = test_db();
+        // Equipment with Fire Absorb, Sleep immunity, and Auto-Haste.
+        db.items.insert(
+            "item.flame_plate".to_string(),
+            ItemDef {
+                name: "Flame Plate".to_string(),
+                kind: ItemKind::Armor,
+                power: 20,
+                elemental_affinities: BTreeMap::from([(Element::Fire, ElementAffinity::Absorb)]),
+                status_immunities: vec![StatusEffect::Sleep],
+                auto_statuses: vec![StatusEffect::Haste],
+                ..ItemDef::default()
+            },
+        );
+        db.items.insert(
+            "item.stolen_gem".to_string(),
+            ItemDef {
+                name: "Stolen Gem".to_string(),
+                kind: ItemKind::Consumable,
+                power: 50,
+                ..ItemDef::default()
+            },
+        );
+        db.techs.insert(
+            "tech.charm".to_string(),
+            TechDef {
+                name: "Charm".to_string(),
+                kind: TechKind::Single,
+                mp_cost: 4,
+                power: 0,
+                aoe: AoeGeometry::Single,
+                participants: vec!["hero.a".to_string()],
+                required_techs: Vec::new(),
+                participant_mp_costs: vec![4],
+                element: Element::Physical,
+                inflicts_status: Vec::new(),
+                cures_status: Vec::new(),
+                description: String::new(),
+                is_heal: false,
+                revive: false,
+                targets_allies: false,
+                is_magic: false,
+                steals_item: true,
+                hit_count: 1,
+            },
+        );
+        db.characters
+            .get_mut("hero.a")
+            .unwrap()
+            .starting_techs
+            .push("tech.charm".to_string());
+        let enemy_id = db.enemies.keys().next().expect("test enemy").clone();
+        db.enemies.get_mut(&enemy_id).unwrap().charm_item = Some("item.stolen_gem".to_string());
+
+        let mut equip = BTreeMap::new();
+        equip.insert(
+            "hero.a".to_string(),
+            EquipmentLoadout {
+                armor: Some("item.flame_plate".to_string()),
+                ..EquipmentLoadout::default()
+            },
+        );
+        let map = db.maps.values().next().expect("test map").clone();
+        let mut battle = BattleState::start(
+            "phase6_test",
+            std::slice::from_ref(&enemy_id),
+            BattleMode::Wait,
+            &["hero.a".to_string(), "hero.b".to_string()],
+            &BTreeMap::new(),
+            &equip,
+            &[(40 * SUBPIXELS_PER_PIXEL, 40 * SUBPIXELS_PER_PIXEL)],
+            Direction::Right,
+            &map,
+            &db,
+        )
+        .expect("start battle");
+
+        // 1. Equipment passives applied at battle start.
+        assert_eq!(
+            battle.party[0].elemental_affinities.get(&Element::Fire),
+            Some(&ElementAffinity::Absorb)
+        );
+        assert!(
+            battle.party[0]
+                .status_immunities
+                .contains(&StatusEffect::Sleep)
+        );
+        assert!(battle.party[0].has_status(StatusEffect::Haste));
+
+        // 2. Switching between multiple ready party members via Left/Right & Cancel.
+        battle.phase = BattlePhase::Active;
+        battle.party[0].atb = ATB_MAX;
+        battle.party[1].atb = ATB_MAX;
+        battle.active_turn_party_idx = Some(0);
+        battle.menu = Some(BattleMenuFocus::Command { selected: 0 });
+        assert_eq!(battle.ready_party_count(), 2);
+
+        let mut inv = BTreeMap::new();
+        let mut sfx = Vec::new();
+        battle.tick_battle(
+            InputFrame {
+                move_x: 1,
+                ..InputFrame::default()
+            },
+            0,
+            0,
+            &db,
+            &mut inv,
+            &mut sfx,
+        );
+        assert_eq!(battle.active_turn_party_idx, Some(1));
+        battle.tick_battle(
+            InputFrame {
+                cancel_pressed: true,
+                ..InputFrame::default()
+            },
+            0,
+            0,
+            &db,
+            &mut inv,
+            &mut sfx,
+        );
+        assert_eq!(battle.active_turn_party_idx, Some(0));
+
+        // 3. Charm steals enemy charm_item into banked rewards once, misses second time.
+        battle.execute_party_enemy_action(
+            0,
+            PendingPartyAction::Tech("tech.charm".to_string()),
+            0,
+            &db,
+            &mut sfx,
+        );
+        assert!(battle.enemies[0].charm_item.is_none());
+        let rewards = battle.compute_rewards(&db);
+        assert!(rewards.items.contains(&"item.stolen_gem".to_string()));
+        battle.phase = BattlePhase::Active;
+        battle.party[0].atb = ATB_MAX;
+        battle.popups.clear();
+        battle.execute_party_enemy_action(
+            0,
+            PendingPartyAction::Tech("tech.charm".to_string()),
+            0,
+            &db,
+            &mut sfx,
+        );
+        assert!(battle.popups.iter().any(|p| p.kind == PopupKind::Miss));
+
+        // 4. Boss enemy (`can_flee: false`) blocks Run; normal enemy allows Run -> FinishedFled.
+        battle.phase = BattlePhase::Active;
+        battle.party[0].atb = ATB_MAX;
+        battle.active_turn_party_idx = Some(0);
+        battle.menu = Some(BattleMenuFocus::Command { selected: 3 });
+        db.enemies.get_mut(&enemy_id).unwrap().can_flee = false;
+        assert!(!battle.can_flee(&db));
+        let blocked = battle.tick_battle(
+            InputFrame {
+                confirm_pressed: true,
+                ..InputFrame::default()
+            },
+            0,
+            0,
+            &db,
+            &mut inv,
+            &mut sfx,
+        );
+        assert_eq!(blocked, BattleTickOutcome::Ongoing);
+        assert!(matches!(battle.phase, BattlePhase::Active));
+
+        db.enemies.get_mut(&enemy_id).unwrap().can_flee = true;
+        assert!(battle.can_flee(&db));
+        battle.tick_battle(
+            InputFrame {
+                confirm_pressed: true,
+                ..InputFrame::default()
+            },
+            0,
+            0,
+            &db,
+            &mut inv,
+            &mut sfx,
+        );
+        let mut fled = false;
+        for _ in 0..ACTION_ANIM_TICKS + 2 {
+            if battle.tick_battle(InputFrame::default(), 0, 0, &db, &mut inv, &mut sfx)
+                == BattleTickOutcome::FinishedFled
+            {
+                fled = true;
+                break;
+            }
+        }
+        assert!(
+            fled,
+            "Run on fleeable encounter must finish with FinishedFled"
+        );
     }
 }

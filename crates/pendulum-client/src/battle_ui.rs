@@ -214,16 +214,24 @@ fn format_command_panel(
                     } else {
                         "Tech"
                     };
-                    let choices = ["Attack", tech_label, "Item"];
-                    choices
+                    let run_label = if battle.can_flee(db) {
+                        "Run"
+                    } else {
+                        "Run [NO ESCAPE]"
+                    };
+                    let choices = ["Attack", tech_label, "Item", run_label];
+                    let mut lines: Vec<String> = choices
                         .iter()
                         .enumerate()
                         .map(|(i, c)| {
                             let mark = if i == *selected { ">" } else { " " };
                             format!("{mark} {c}")
                         })
-                        .collect::<Vec<_>>()
-                        .join("\n")
+                        .collect();
+                    if battle.ready_party_count() > 1 {
+                        lines.push("[Left/Right] Switch Ready Ally".to_string());
+                    }
+                    lines.join("\n")
                 }
                 Some(BattleMenuFocus::TechSelect { selected }) => {
                     let selectable = battle.selectable_techs(party_idx, db);

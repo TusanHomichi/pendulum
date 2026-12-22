@@ -2,8 +2,11 @@
 
 use std::collections::BTreeMap;
 
-use crate::battle::{BattleState, compute_party_vitals};
+use crate::battle::{
+    BattleRewards, BattleState, compute_party_vitals, exp_for_next_level_for, max_level_for,
+};
 
+use super::types::PartyVitals;
 use super::{GameOverState, SimError, SpecialScreen, WorldSim};
 
 impl WorldSim {
@@ -138,6 +141,98 @@ impl WorldSim {
             self.active_music = fallback_music;
         }
         Ok(())
+    }
+
+    pub(super) fn apply_battle_victory(&mut self, battle: &BattleState, rewards: &BattleRewards) {
+        self.gold = self.gold.saturating_add(rewards.gold);
+        for item_id in &rewards.items {
+            let entry = self.inventory.entry(item_id.clone()).or_insert(0);
+            *entry = entry.saturating_add(1).min(99);
+        }
+
+        for member in &battle.party {
+            let def = self.db.characters.get(&member.def_id);
+            let max_level = max_level_for(def);
+            let mut level = member.level.max(1);
+            let mut exp = member.exp.saturating_add(rewards.exp);
+            while level < max_level {
+                let req = exp_for_next_level_for(def, level);
+                if exp < req {
+                    break;
+                }
+                exp -= req;
+                level += 1;
+            }
+            let base_vitals = PartyVitals {
+                level,
+                hp: member.hp.max(1),
+                max_hp: member.max_hp,
+                mp: member.mp,
+                max_mp: member.max_mp,
+                exp,
+                tech_points: member.tech_points.saturating_add(rewards.tech_points),
+            };
+            if let Some(def) = def {
+                let mut updated = compute_party_vitals(def, Some(&base_vitals));
+                if level > member.level {
+                    updated.hp = updated.max_hp;
+                    updated.mp = updated.max_mp;
+                }
+                self.party_vitals.insert(member.def_id.clone(), updated);
+            }
+        }
+
+        // Authentic reserve-party EXP share: recruited allies outside the active party
+        // earn 75% of encounter EXP (and level up cleanly) without receiving TP.
+        let reserve_exp = (rewards.exp.saturating_mul(3)) / 4;
+        if reserve_exp > 0 {
+            let reserve_ids: Vec<String> = self
+                .roster
+                .iter()
+                .filter(|id| !battle.party.iter().any(|m| &m.def_id == *id))
+                .cloned()
+                .collect();
+            for char_id in reserve_ids {
+                let Some(def) = self.db.characters.get(&char_id) else {
+                    continue;
+                };
+                let prev = compute_party_vitals(def, self.party_vitals.get(&char_id));
+                let max_level = max_level_for(Some(def));
+                let mut level = prev.level.max(1);
+                let mut exp = prev.exp.saturating_add(reserve_exp);
+                while level < max_level {
+                    let req = exp_for_next_level_for(Some(def), level);
+                    if exp < req {
+                        break;
+                    }
+                    exp -= req;
+                    level += 1;
+                }
+                let base_vitals = PartyVitals { level, exp, ..prev };
+                let mut updated = compute_party_vitals(def, Some(&base_vitals));
+                if level > prev.level {
+                    updated.hp = updated.max_hp;
+                    updated.mp = updated.max_mp;
+                }
+                self.party_vitals.insert(char_id, updated);
+            }
+        }
+    }
+
+    pub(super) fn apply_battle_flee(&mut self, battle: &BattleState) {
+        for member in &battle.party {
+            let Some(def) = self.db.characters.get(&member.def_id) else {
+                continue;
+            };
+            let prev = compute_party_vitals(def, self.party_vitals.get(&member.def_id));
+            let synced = PartyVitals {
+                hp: member.hp.max(1).min(prev.max_hp),
+                mp: member.mp.min(prev.max_mp),
+                ..prev
+            };
+            self.party_vitals.insert(member.def_id.clone(), synced);
+        }
+        self.active_music = self.pre_battle_music.take();
     }
 
     pub(super) fn apply_battle_defeat(&mut self, battle: &BattleState) {

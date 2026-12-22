@@ -382,6 +382,7 @@ fn evaluate_core_battle_math(case: &BattleMathCase) -> (u8, u32) {
         gold_reward: 0,
         tp_reward: 0,
         drop_item: None,
+        charm_item: None,
         statuses,
         poison_tick_accum: 0,
         elemental_affinities: affinities,

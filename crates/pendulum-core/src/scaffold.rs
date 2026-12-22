@@ -310,6 +310,7 @@ fn scaffold_total_conversion(
             revive: false,
             targets_allies: false,
             is_magic: true,
+            steals_item: false,
             hit_count: 1,
             inflicts_status: Vec::new(),
             cures_status: Vec::new(),

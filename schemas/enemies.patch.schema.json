@@ -67,6 +67,25 @@
                     }
                   ]
                 },
+                "can_flee": {
+                  "anyOf": [
+                    {
+                      "type": "boolean"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "$unset": {
+                          "const": true
+                        }
+                      },
+                      "required": [
+                        "$unset"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                },
                 "charm_item": {
                   "anyOf": [
                     {
@@ -848,6 +867,9 @@
                         }
                       ]
                     },
+                    "can_flee": {
+                      "type": "boolean"
+                    },
                     "charm_item": {
                       "anyOf": [
                         {
@@ -1273,6 +1295,9 @@
                       "type": "string"
                     }
                   ]
+                },
+                "can_flee": {
+                  "type": "boolean"
                 },
                 "charm_item": {
                   "anyOf": [
@@ -1706,6 +1731,9 @@
                       "type": "string"
                     }
                   ]
+                },
+                "can_flee": {
+                  "type": "boolean"
                 },
                 "charm_item": {
                   "anyOf": [

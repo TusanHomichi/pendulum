@@ -78,6 +78,7 @@ fn default_enemies() -> BTreeMap<String, EnemyDef> {
             multipart_role: MultipartRole::default(),
             protected_while_parts_alive: false,
             phase_transitions: Vec::new(),
+            can_flee: true,
         },
     )])
 }
