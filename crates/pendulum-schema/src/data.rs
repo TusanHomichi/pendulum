@@ -59,6 +59,8 @@ pub struct CharacterGrowth {
 pub struct CharacterDef {
     pub name: String,
     pub sprite: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub portrait: Option<String>,
     #[serde(default)]
     pub level: u8,
     pub base_stats: CharacterStats,

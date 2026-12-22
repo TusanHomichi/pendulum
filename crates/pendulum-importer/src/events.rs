@@ -1145,6 +1145,7 @@ mod tests {
                 CharacterDef {
                     name: name.to_string(),
                     sprite: id.to_string(),
+                    portrait: None,
                     level: 1,
                     base_stats: CharacterStats {
                         hp: 50,
@@ -2100,6 +2101,7 @@ mod tests {
             CharacterDef {
                 name: "Lead".to_string(),
                 sprite: "pc_0".to_string(),
+                portrait: None,
                 level: 1,
                 base_stats: CharacterStats {
                     hp: 50,
@@ -2320,6 +2322,7 @@ mod tests {
             CharacterDef {
                 name: "Lead".to_string(),
                 sprite: "pc_0".to_string(),
+                portrait: None,
                 level: 1,
                 base_stats: CharacterStats {
                     hp: 50,

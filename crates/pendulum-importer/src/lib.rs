@@ -20,6 +20,7 @@ pub mod tables;
 pub mod text;
 pub mod tile_copy;
 pub mod tilesets;
+pub mod ui_assets;
 
 #[cfg(test)]
 #[path = "../tests/support/load_event.rs"]
@@ -81,6 +82,11 @@ pub use tile_copy::{
 };
 pub use tilesets::{
     IndexedImage, TileAssembly, extract_font_8x8, extract_tile_assemblies, extract_tilesets,
+};
+pub use ui_assets::{
+    ExtractedVwfFont, FONT_VWF_LEFT_OFFSET, FONT_VWF_RIGHT_OFFSET, FONT_VWF_WIDTHS_OFFSET,
+    PORTRAIT_COUNT, PORTRAITS_GFX_OFFSET, PORTRAITS_PALETTE_OFFSET, VwfFontMetadata,
+    extract_font_vwf, extract_portraits,
 };
 
 use kit_pack::PackKind;

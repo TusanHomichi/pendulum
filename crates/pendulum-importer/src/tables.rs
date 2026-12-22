@@ -91,6 +91,7 @@ pub fn extract_characters(rom: &RomImage) -> Result<BTreeMap<String, CharacterDe
             CharacterDef {
                 name,
                 sprite: format!("pc_{i}"),
+                portrait: Some(format!("portraits/pc_{i}.png")),
                 level: c[18],
                 base_stats: CharacterStats {
                     hp,

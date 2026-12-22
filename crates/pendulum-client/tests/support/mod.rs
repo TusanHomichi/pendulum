@@ -177,6 +177,7 @@ fn default_characters() -> BTreeMap<String, CharacterDef> {
         CharacterDef {
             name: "Probe".to_string(),
             sprite: "probe_hero".to_string(),
+            portrait: None,
             level: 1,
             base_stats: CharacterStats {
                 hp: 100,

@@ -27,6 +27,7 @@ use crate::tables::{
 use crate::text::{SubstringDictionary, extract_dialogue_tables};
 use crate::tile_copy::attach_tile_copy_patches;
 use crate::tilesets::{extract_font_8x8, extract_tile_assemblies, extract_tilesets};
+use crate::ui_assets::{extract_font_vwf, extract_portraits};
 
 #[derive(Debug, Error)]
 pub enum ImportError {
@@ -78,6 +79,7 @@ pub struct ExportSummary {
     pub sprite_palettes: usize,
     pub tilesets: usize,
     pub fonts: usize,
+    pub portraits: usize,
     pub sprites: usize,
     pub sprite_anims: usize,
     pub maps: usize,
@@ -93,7 +95,7 @@ impl ExportSummary {
     /// Formats a human-readable export summary for CLI output.
     pub fn format_report(&self, out_dir: &Path) -> String {
         format!(
-            "Exported base pack to {}\n  characters:         {}\n  enemies:            {}\n  enemy AI scripts:   {}\n  techs:              {}\n  items:              {}\n  shops:              {}\n  eras:               {}\n  minigames:          {}\n  endings:            {}\n  flags:              {}\n  dialogue:           {} tables ({} entries)\n  location palettes:  {}\n  overworld palettes: {}\n  sprite palettes:    {}\n  tilesets:           {}\n  fonts:              {}\n  sprites:            {}\n  sprite anims:       {}\n  maps:               {}\n  tile-copy maps:     {}\n  exits:              {}\n  actor spawns:       {}\n  scripts:            {}\n  music tracks:       {}\n  sfx banks:          {}",
+            "Exported base pack to {}\n  characters:         {}\n  enemies:            {}\n  enemy AI scripts:   {}\n  techs:              {}\n  items:              {}\n  shops:              {}\n  eras:               {}\n  minigames:          {}\n  endings:            {}\n  flags:              {}\n  dialogue:           {} tables ({} entries)\n  location palettes:  {}\n  overworld palettes: {}\n  sprite palettes:    {}\n  tilesets:           {}\n  fonts:              {}\n  portraits:          {}\n  sprites:            {}\n  sprite anims:       {}\n  maps:               {}\n  tile-copy maps:     {}\n  exits:              {}\n  actor spawns:       {}\n  scripts:            {}\n  music tracks:       {}\n  sfx banks:          {}",
             out_dir.display(),
             self.characters,
             self.enemies,
@@ -112,6 +114,7 @@ impl ExportSummary {
             self.sprite_palettes,
             self.tilesets,
             self.fonts,
+            self.portraits,
             self.sprites,
             self.sprite_anims,
             self.maps,
@@ -150,6 +153,8 @@ pub fn export_base_pack(
     let (l12_assemblies, l3_assemblies) = extract_tile_assemblies(rom)?;
     let tilesets = extract_tilesets(rom, &location_palettes)?;
     let font_8x8 = extract_font_8x8(rom)?;
+    let font_vwf = extract_font_vwf(rom)?;
+    let portraits = extract_portraits(rom)?;
     let enemy_indices: Vec<usize> = enemies
         .keys()
         .filter_map(|id| id.strip_prefix("enemy_")?.parse::<usize>().ok())
@@ -215,6 +220,7 @@ pub fn export_base_pack(
     let palettes_dir = out_dir.join("palettes");
     let tilesets_dir = out_dir.join("tilesets");
     let fonts_dir = out_dir.join("fonts");
+    let portraits_dir = out_dir.join("portraits");
     let sprites_dir = out_dir.join("sprites");
     let audio_music_dir = out_dir.join("audio/music");
     let audio_sfx_dir = out_dir.join("audio/sfx");
@@ -250,6 +256,7 @@ pub fn export_base_pack(
     reset_dir(&palettes_dir)?;
     reset_dir(&tilesets_dir)?;
     reset_dir(&fonts_dir)?;
+    reset_dir(&portraits_dir)?;
     reset_dir(&sprites_dir)?;
     reset_dir(&audio_music_dir)?;
     reset_dir(&audio_sfx_dir)?;
@@ -298,6 +305,29 @@ pub fn export_base_pack(
         &font_8x8.pixels,
         &font_8x8.palette,
     )?;
+    write_indexed_png(
+        &fonts_dir.join(format!("{}.png", font_vwf.sheet.id)),
+        font_vwf.sheet.width,
+        font_vwf.sheet.height,
+        &font_vwf.sheet.pixels,
+        &font_vwf.sheet.palette,
+    )?;
+    write_json(&fonts_dir.join("font_vwf.json"), &font_vwf.metadata)?;
+    let mut font_count = 2usize;
+    if let Some(ttf) = &font_vwf.ttf_bytes {
+        write_bytes(&fonts_dir.join("pixel.ttf"), ttf)?;
+        font_count += 1;
+    }
+
+    for portrait in &portraits {
+        write_indexed_png(
+            &portraits_dir.join(format!("{}.png", portrait.id)),
+            portrait.width,
+            portrait.height,
+            &portrait.pixels,
+            &portrait.palette,
+        )?;
+    }
 
     for sheet in &sprites.sheets {
         write_indexed_png(
@@ -377,7 +407,8 @@ pub fn export_base_pack(
         overworld_palettes: overworld.palettes.len(),
         sprite_palettes: sprite_palettes.len(),
         tilesets: tilesets.len() + overworld.tilesets.len(),
-        fonts: 1,
+        fonts: font_count,
+        portraits: portraits.len(),
         sprites: sprites.sheets.len(),
         sprite_anims: sprites.anims.len(),
         maps: maps.len(),
@@ -747,7 +778,8 @@ mod tests {
         assert_eq!(summary.overworld_palettes, 0);
         assert_eq!(summary.sprite_palettes, 256);
         assert_eq!(summary.tilesets, 2);
-        assert_eq!(summary.fonts, 1);
+        assert_eq!(summary.fonts, 2);
+        assert_eq!(summary.portraits, 7);
         assert_eq!(summary.sprites, 2);
         assert_eq!(summary.sprite_anims, 3);
         assert_eq!(summary.maps, 1);
@@ -759,6 +791,10 @@ mod tests {
         assert!(out_dir.join("tilesets/ts_l12_000.png").is_file());
         assert!(out_dir.join("tilesets/ts_l3_00.png").is_file());
         assert!(out_dir.join("fonts/font_8x8.png").is_file());
+        assert!(out_dir.join("fonts/font_vwf.png").is_file());
+        assert!(out_dir.join("fonts/font_vwf.json").is_file());
+        assert!(out_dir.join("portraits/pc_0.png").is_file());
+        assert!(out_dir.join("portraits/pc_6.png").is_file());
         assert!(out_dir.join("sprites/pc_0.png").is_file());
         assert!(out_dir.join("sprites/spr_079.png").is_file());
         assert!(out_dir.join("sprites/enemy_000.anim.json").is_file());

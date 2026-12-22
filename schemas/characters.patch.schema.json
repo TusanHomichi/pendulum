@@ -633,6 +633,33 @@
                   "maxLength": 4294967295,
                   "type": "string"
                 },
+                "portrait": {
+                  "anyOf": [
+                    {
+                      "anyOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "maxLength": 4294967295,
+                          "type": "string"
+                        }
+                      ]
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "$unset": {
+                          "const": true
+                        }
+                      },
+                      "required": [
+                        "$unset"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                },
                 "sprite": {
                   "maxLength": 4294967295,
                   "type": "string"
@@ -891,6 +918,17 @@
                       "maxLength": 4294967295,
                       "type": "string"
                     },
+                    "portrait": {
+                      "anyOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "maxLength": 4294967295,
+                          "type": "string"
+                        }
+                      ]
+                    },
                     "sprite": {
                       "maxLength": 4294967295,
                       "type": "string"
@@ -1132,6 +1170,17 @@
                 "name": {
                   "maxLength": 4294967295,
                   "type": "string"
+                },
+                "portrait": {
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "maxLength": 4294967295,
+                      "type": "string"
+                    }
+                  ]
                 },
                 "sprite": {
                   "maxLength": 4294967295,
@@ -1381,6 +1430,17 @@
                 "name": {
                   "maxLength": 4294967295,
                   "type": "string"
+                },
+                "portrait": {
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "maxLength": 4294967295,
+                      "type": "string"
+                    }
+                  ]
                 },
                 "sprite": {
                   "maxLength": 4294967295,
