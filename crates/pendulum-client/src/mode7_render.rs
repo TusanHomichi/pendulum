@@ -240,6 +240,92 @@ pub(crate) fn project_rival_sprite(
     Some((pos, scale))
 }
 
+const CRAFT_SPRITE_W: u32 = 18;
+const CRAFT_SPRITE_H: u32 = 14;
+const SHADOW_SPRITE_W: u32 = 16;
+const SHADOW_SPRITE_H: u32 = 6;
+
+/// Procedural clean-room 18×14 pixel-art skycraft/speeder RGBA texture.
+pub(crate) fn build_mode7_craft_rgba(rival: bool) -> Vec<u8> {
+    // 18x14 symmetric pixel art:
+    // '.' transparent, 'o' dark outline, 'h' primary hull, 's' shaded hull,
+    // 'c' cockpit canopy, 'w' wing highlight, 't' thruster glow.
+    const PATTERN: [&str; 14] = [
+        "........oo........",
+        ".......ohho.......",
+        "......ohccho......",
+        ".....oohcchoo.....",
+        "....oohhccshho....",
+        "...owwhhhhhwwso...",
+        "..owwhhsssshhwso..",
+        ".owwhhsssssshhwso.",
+        ".osshhhsssshhhss..",
+        "..ooohhhhhhhhooo..",
+        "....ooshhhhsoo....",
+        "....ootthhttoo....",
+        ".....ot.oo.to.....",
+        "..................",
+    ];
+    let (outline, hull, shade, canopy, wing, thrust) = if rival {
+        (
+            [18u8, 28, 48, 255],
+            [62, 168, 236, 255],
+            [36, 108, 178, 255],
+            [218, 246, 255, 255],
+            [148, 214, 255, 255],
+            [255, 118, 86, 255],
+        )
+    } else {
+        (
+            [42u8, 28, 16, 255],
+            [236, 194, 78, 255],
+            [176, 126, 42, 255],
+            [142, 224, 250, 255],
+            [252, 232, 148, 255],
+            [102, 212, 255, 255],
+        )
+    };
+    let mut out = Vec::with_capacity((CRAFT_SPRITE_W * CRAFT_SPRITE_H * 4) as usize);
+    for row in PATTERN {
+        for ch in row.chars().take(CRAFT_SPRITE_W as usize) {
+            let px = match ch {
+                'o' => outline,
+                'h' => hull,
+                's' => shade,
+                'c' => canopy,
+                'w' => wing,
+                't' => thrust,
+                _ => [0, 0, 0, 0],
+            };
+            out.extend_from_slice(&px);
+        }
+    }
+    out
+}
+
+/// Procedural clean-room 16×6 soft elliptical shadow RGBA texture beneath Mode 7 vehicles.
+pub(crate) fn build_mode7_shadow_rgba() -> Vec<u8> {
+    let mut out = Vec::with_capacity((SHADOW_SPRITE_W * SHADOW_SPRITE_H * 4) as usize);
+    let cx = (SHADOW_SPRITE_W as f32 - 1.0) * 0.5;
+    let cy = (SHADOW_SPRITE_H as f32 - 1.0) * 0.5;
+    let rx = SHADOW_SPRITE_W as f32 * 0.48;
+    let ry = SHADOW_SPRITE_H as f32 * 0.48;
+    for y in 0..SHADOW_SPRITE_H {
+        let dy = (y as f32 - cy) / ry;
+        for x in 0..SHADOW_SPRITE_W {
+            let dx = (x as f32 - cx) / rx;
+            let d2 = dx * dx + dy * dy;
+            let alpha = if d2 >= 1.0 {
+                0
+            } else {
+                ((1.0 - d2) * 145.0).round().clamp(0.0, 150.0) as u8
+            };
+            out.extend_from_slice(&[10, 14, 28, alpha]);
+        }
+    }
+    out
+}
+
 fn setup_mode7_visuals(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -266,6 +352,22 @@ fn setup_mode7_visuals(
     state.ground_image = Some(ground_handle);
     state.material = Some(mat_handle.clone());
 
+    let craft_tex = images.add(rgba_to_bevy_image(
+        CRAFT_SPRITE_W,
+        CRAFT_SPRITE_H,
+        build_mode7_craft_rgba(false),
+    ));
+    let rival_tex = images.add(rgba_to_bevy_image(
+        CRAFT_SPRITE_W,
+        CRAFT_SPRITE_H,
+        build_mode7_craft_rgba(true),
+    ));
+    let shadow_tex = images.add(rgba_to_bevy_image(
+        SHADOW_SPRITE_W,
+        SHADOW_SPRITE_H,
+        build_mode7_shadow_rgba(),
+    ));
+
     commands.spawn((
         Mode7PlaneEntity,
         Mesh2d(meshes.add(Rectangle::new(1.0, 1.0))),
@@ -276,28 +378,44 @@ fn setup_mode7_visuals(
 
     commands.spawn((
         FlightShadowSprite,
-        Sprite::from_color(Color::srgba(0.04, 0.06, 0.12, 0.55), Vec2::new(16.0, 6.0)),
+        Sprite {
+            image: shadow_tex,
+            custom_size: Some(Vec2::new(16.0, 6.0)),
+            ..default()
+        },
         Transform::from_xyz(0.0, 0.0, FLIGHT_SHADOW_Z),
         Visibility::Hidden,
     ));
 
     commands.spawn((
         FlightCraftSprite,
-        Sprite::from_color(Color::srgb(0.92, 0.78, 0.34), Vec2::new(18.0, 14.0)),
+        Sprite {
+            image: craft_tex.clone(),
+            custom_size: Some(Vec2::new(18.0, 14.0)),
+            ..default()
+        },
         Transform::from_xyz(0.0, 0.0, FLIGHT_CRAFT_Z),
         Visibility::Hidden,
     ));
 
     commands.spawn((
         RivalRacerSprite,
-        Sprite::from_color(Color::srgb(0.32, 0.72, 0.96), Vec2::new(18.0, 14.0)),
+        Sprite {
+            image: rival_tex,
+            custom_size: Some(Vec2::new(18.0, 14.0)),
+            ..default()
+        },
         Transform::from_xyz(0.0, 0.0, FLIGHT_CRAFT_Z - 0.1),
         Visibility::Hidden,
     ));
 
     commands.spawn((
         ParkedVehicleSprite,
-        Sprite::from_color(Color::srgb(0.92, 0.78, 0.34), Vec2::new(16.0, 12.0)),
+        Sprite {
+            image: craft_tex,
+            custom_size: Some(Vec2::new(16.0, 12.0)),
+            ..default()
+        },
         Transform::from_xyz(0.0, 0.0, PARKED_CRAFT_Z),
         Visibility::Hidden,
     ));
@@ -826,5 +944,27 @@ mod tests {
                 .expect("rival projected ahead of camera");
         assert!(rival_pos.x.abs() < 128.0);
         assert!(scale > 0.2 && scale <= 1.8);
+    }
+
+    #[test]
+    fn procedural_mode7_craft_and_shadow_sprites_have_valid_dimensions_and_palettes() {
+        let player = build_mode7_craft_rgba(false);
+        let rival = build_mode7_craft_rgba(true);
+        let shadow = build_mode7_shadow_rgba();
+
+        assert_eq!(player.len(), (CRAFT_SPRITE_W * CRAFT_SPRITE_H * 4) as usize);
+        assert_eq!(rival.len(), (CRAFT_SPRITE_W * CRAFT_SPRITE_H * 4) as usize);
+        assert_eq!(
+            shadow.len(),
+            (SHADOW_SPRITE_W * SHADOW_SPRITE_H * 4) as usize
+        );
+        // Top-left corner is transparent; center hull is opaque and distinct between player & rival.
+        assert_eq!(player[3], 0);
+        assert_eq!(rival[3], 0);
+        assert_eq!(shadow[3], 0);
+        let center = ((7 * CRAFT_SPRITE_W + 9) * 4) as usize;
+        assert_eq!(player[center + 3], 255);
+        assert_eq!(rival[center + 3], 255);
+        assert_ne!(&player[center..center + 3], &rival[center..center + 3]);
     }
 }

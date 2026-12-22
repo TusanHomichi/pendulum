@@ -1,5 +1,6 @@
 pub mod audio;
 pub mod campaign;
+mod campaign_retail;
 pub mod enemy_ai;
 pub mod events;
 pub mod events_audit;

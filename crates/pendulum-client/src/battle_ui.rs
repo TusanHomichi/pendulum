@@ -1,12 +1,15 @@
+use bevy::camera::visibility::RenderLayers;
 use bevy::prelude::*;
+use pendulum_core::sim::types::SUBPIXELS_PER_PIXEL;
 use pendulum_core::{
-    BattleMenuFocus, BattleMode, BattlePhase, BattleState, GameDatabase, PopupKind,
-    status_short_label,
+    ACTION_ANIM_TICKS, BattleMenuFocus, BattleMode, BattlePhase, BattleState, GameDatabase,
+    PopupKind, status_short_label,
 };
 use pendulum_schema::{
     AoeGeometry, Element, FontStyle, InputBindings, MultipartRole, TechDef, TechKind,
 };
 
+use crate::crt_overlay::WORLD_RENDER_LAYER;
 use crate::input_map::{RebindAction, action_primary_label, cancel_hint_label, confirm_hint_label};
 use crate::settings_store::SettingsState;
 use crate::world::SimResource;
@@ -23,9 +26,14 @@ struct BattleStatusText;
 #[derive(Component)]
 struct BattlePopupEntity;
 
+#[derive(Component)]
+struct BattleFxEntity;
+
 pub fn plugin(app: &mut App) {
-    app.add_systems(Startup, setup_battle_hud)
-        .add_systems(Update, (sync_battle_hud, sync_battle_popups));
+    app.add_systems(Startup, setup_battle_hud).add_systems(
+        Update,
+        (sync_battle_hud, sync_battle_popups, sync_battle_fx),
+    );
 }
 
 fn setup_battle_hud(mut commands: Commands) {
@@ -153,6 +161,145 @@ fn sync_battle_popups(
             TextColor(color),
             Transform::from_xyz(px, map_h_px - py, 25.0),
         ));
+    }
+}
+
+/// Resolves an expressive battlefield FX tint for an active battle action or tech name.
+pub(crate) fn battle_action_fx_color(label: &str, db: &GameDatabase) -> Color {
+    if let Some(tech) = db
+        .techs
+        .values()
+        .find(|t| t.name.eq_ignore_ascii_case(label))
+    {
+        if tech.is_heal || tech.revive {
+            return Color::srgba(0.32, 0.96, 0.58, 0.85);
+        }
+        return match tech.element {
+            Element::Fire => Color::srgba(1.0, 0.42, 0.16, 0.88),
+            Element::Water => Color::srgba(0.24, 0.78, 1.0, 0.88),
+            Element::Lightning => Color::srgba(1.0, 0.92, 0.28, 0.90),
+            Element::Shadow => Color::srgba(0.68, 0.34, 0.96, 0.88),
+            Element::Physical => Color::srgba(0.98, 0.94, 0.78, 0.85),
+        };
+    }
+    let lower = label.to_ascii_lowercase();
+    if lower.contains("heal") || lower.contains("tonic") || lower.contains("potion") {
+        Color::srgba(0.32, 0.96, 0.58, 0.85)
+    } else if lower.contains("fire") || lower.contains("flame") {
+        Color::srgba(1.0, 0.42, 0.16, 0.88)
+    } else if lower.contains("ice") || lower.contains("water") {
+        Color::srgba(0.24, 0.78, 1.0, 0.88)
+    } else if lower.contains("bolt") || lower.contains("volt") || lower.contains("light") {
+        Color::srgba(1.0, 0.92, 0.28, 0.90)
+    } else {
+        Color::srgba(0.98, 0.90, 0.62, 0.82)
+    }
+}
+
+fn sync_battle_fx(
+    mut commands: Commands,
+    sim_res: Res<SimResource>,
+    existing_q: Query<Entity, With<BattleFxEntity>>,
+) {
+    for entity in &existing_q {
+        commands.entity(entity).despawn();
+    }
+
+    let Some(battle) = sim_res.sim.active_battle() else {
+        return;
+    };
+    let map = sim_res.sim.current_map();
+    let map_h_px = f32::from(map.height) * f32::from(map.tile_size);
+    let world_layer = RenderLayers::layer(WORLD_RENDER_LAYER);
+    let pulse = ((sim_res.sim.tick_count() as f32) * 0.22).sin() * 0.5 + 0.5;
+
+    match &battle.phase {
+        BattlePhase::ActionAnim {
+            actor_name,
+            label,
+            ticks_remaining,
+        } => {
+            let progress = 1.0
+                - (f32::from(*ticks_remaining) / f32::from(ACTION_ANIM_TICKS.max(1)))
+                    .clamp(0.0, 1.0);
+            let tint = battle_action_fx_color(label, sim_res.sim.db());
+            // Center burst over the most recent popup or acting combatant.
+            let (fx_x, fx_y) = battle
+                .popups
+                .last()
+                .map(|p| {
+                    (
+                        p.x_subpx as f32 / SUBPIXELS_PER_PIXEL as f32,
+                        p.y_subpx as f32 / SUBPIXELS_PER_PIXEL as f32,
+                    )
+                })
+                .or_else(|| {
+                    battle
+                        .party
+                        .iter()
+                        .chain(&battle.enemies)
+                        .find(|c| c.name == *actor_name)
+                        .map(|c| {
+                            (
+                                c.x_subpx as f32 / SUBPIXELS_PER_PIXEL as f32,
+                                c.y_subpx as f32 / SUBPIXELS_PER_PIXEL as f32,
+                            )
+                        })
+                })
+                .unwrap_or((128.0, 112.0));
+            let radius = 10.0 + progress * 22.0;
+            let fade = (1.0 - progress * 0.65).clamp(0.2, 1.0);
+            let burst_color = tint.with_alpha(fade * 0.72);
+            commands.spawn((
+                BattleFxEntity,
+                Sprite::from_color(burst_color, Vec2::new(radius, radius * 0.72)),
+                Transform::from_xyz(fx_x, map_h_px - fx_y, 24.0).with_rotation(
+                    Quat::from_rotation_z(progress * std::f32::consts::FRAC_PI_2),
+                ),
+                world_layer.clone(),
+            ));
+            commands.spawn((
+                BattleFxEntity,
+                Sprite::from_color(
+                    Color::srgba(1.0, 0.98, 0.92, fade * 0.85),
+                    Vec2::new(radius * 0.45, radius * 0.45),
+                ),
+                Transform::from_xyz(fx_x, map_h_px - fx_y, 24.2),
+                world_layer,
+            ));
+        }
+        BattlePhase::PhaseTransition {
+            actor_name,
+            ticks_remaining,
+            ..
+        } => {
+            if let Some(boss) = battle.enemies.iter().find(|e| e.name == *actor_name) {
+                let bx = boss.x_subpx as f32 / SUBPIXELS_PER_PIXEL as f32;
+                let by = boss.y_subpx as f32 / SUBPIXELS_PER_PIXEL as f32;
+                let wave = 18.0 + ((f32::from(*ticks_remaining) * 0.35).sin().abs()) * 16.0;
+                commands.spawn((
+                    BattleFxEntity,
+                    Sprite::from_color(Color::srgba(0.95, 0.30, 0.85, 0.55), Vec2::new(wave, wave)),
+                    Transform::from_xyz(bx, map_h_px - by, 24.0),
+                    world_layer,
+                ));
+            }
+        }
+        BattlePhase::Active => {
+            if let Some(actor) = battle.active_actor() {
+                let ax = actor.x_subpx as f32 / SUBPIXELS_PER_PIXEL as f32;
+                let ay = actor.y_subpx as f32 / SUBPIXELS_PER_PIXEL as f32;
+                let bob = pulse * 3.0;
+                commands.spawn((
+                    BattleFxEntity,
+                    Sprite::from_color(Color::srgba(1.0, 0.90, 0.32, 0.92), Vec2::new(7.0, 7.0)),
+                    Transform::from_xyz(ax, map_h_px - ay + 15.0 + bob, 24.0)
+                        .with_rotation(Quat::from_rotation_z(std::f32::consts::FRAC_PI_4)),
+                    world_layer,
+                ));
+            }
+        }
+        _ => {}
     }
 }
 
@@ -540,5 +687,10 @@ mod tests {
         );
         let rvic = format_command_panel(&battle, &db, &std::collections::BTreeMap::new(), &rebound);
         assert!(rvic.contains("[J/Enter] Continue"), "{rvic}");
+
+        // Elemental & heal FX tint lookup stays responsive to tech/action names.
+        let volt_color = battle_action_fx_color("Volt Cyclone", &db);
+        let heal_color = battle_action_fx_color("Tonic", &db);
+        assert_ne!(volt_color, heal_color);
     }
 }

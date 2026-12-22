@@ -7,6 +7,7 @@ use pendulum_schema::{
 };
 
 use crate::audio::SONG_COUNT;
+use crate::campaign_retail::{build_retail_endings, build_retail_minigames};
 use crate::export::ImportError;
 use crate::maps::{
     EXITS_TABLE_END_SENTINEL, INDOOR_LOCATION_COUNT, LOCATION_EXITS_OFFSET, LOCATION_STRIDE,
@@ -652,6 +653,8 @@ pub fn extract_campaign_tables(
                 },
             );
         }
+    } else if rom.info().is_known_us_v1 {
+        minigames = build_retail_minigames(&map_by_id, valid_items, &mut all_flags);
     }
 
     let mut endings = BTreeMap::new();
@@ -714,6 +717,8 @@ pub fn extract_campaign_tables(
                 },
             );
         }
+    } else if rom.info().is_known_us_v1 {
+        endings = build_retail_endings(valid_characters, &mut all_flags);
     }
 
     let mut flags = BTreeMap::new();
