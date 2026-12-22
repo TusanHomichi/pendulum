@@ -35,9 +35,9 @@ pub use tile_copy::{
 pub(crate) use tile_copy::{collect_map_tile_copy_errors, validate_map_tile_copy};
 pub use types::{
     ActiveChoice, ActiveDialogue, ActiveShop, ActorState, AppliedTileCopy, CameraOverride,
-    CharacterStatusView, Direction, EquipmentLoadout, EquipmentSlot, InputFrame, PartyFollower,
-    PartyVitals, RpgActionError, SUBPIXELS_PER_PIXEL, SaveData, ScreenEffectState, SimError,
-    WALK_SPEED_SUBPX,
+    CharacterStatusView, Direction, EquipmentLoadout, EquipmentSlot, GameOverState, InputFrame,
+    PartyFollower, PartyVitals, RpgActionError, SUBPIXELS_PER_PIXEL, SaveData, ScreenEffectState,
+    SimError, WALK_SPEED_SUBPX,
 };
 use types::{
     ActiveMove, CameraPanState, FadeTween, interpolate_subpx, resolve_map_spawn, subpx_to_px,
@@ -86,6 +86,8 @@ pub struct WorldSim {
     pub(super) gold: u32,
     pub(super) party_vitals: BTreeMap<String, PartyVitals>,
     pub(super) equipment: BTreeMap<String, EquipmentLoadout>,
+    pub(super) custom_names: BTreeMap<String, String>,
+    pub(super) vehicle_name_override: Option<String>,
     pub(super) active_music: Option<String>,
     pub(super) pre_battle_music: Option<String>,
     pub(super) active_dialogue: Option<ActiveDialogue>,
@@ -93,6 +95,7 @@ pub struct WorldSim {
     pub(super) active_choice_branches: Vec<Vec<ScriptOp>>,
     pub(super) active_shop: Option<ActiveShop>,
     pub(super) active_battle: Option<BattleState>,
+    pub(super) active_game_over: Option<GameOverState>,
     pub(super) battle_mode: BattleMode,
     pub(super) pending_ops: VecDeque<ScriptOp>,
     pub(super) wait_ticks: u16,
@@ -130,6 +133,33 @@ impl WorldSim {
     /// pauses during modal overlays, and persists across saves and hot reloads).
     pub fn map_tick_count(&self) -> u64 {
         self.map_tick
+    }
+
+    #[cfg(test)]
+    pub(crate) fn force_test_battle_defeat(&mut self) {
+        let enemy_id = self
+            .db
+            .enemies
+            .keys()
+            .next()
+            .expect("pack has at least one enemy")
+            .clone();
+        let party_starts = vec![(self.player_x_subpx, self.player_y_subpx)];
+        let mut battle = BattleState::start(
+            "session_defeat_test",
+            &[enemy_id],
+            self.battle_mode,
+            &self.party,
+            &self.party_vitals,
+            &self.equipment,
+            &party_starts,
+            self.facing,
+            self.current_map(),
+            &self.db,
+        )
+        .expect("start test battle");
+        battle.phase = crate::battle::BattlePhase::Defeat;
+        self.active_battle = Some(battle);
     }
 
     /// Returns the single animation clock tick for `palette`: active map ticks when
@@ -377,6 +407,10 @@ impl WorldSim {
         self.tick += 1;
         self.snapshot_prev_positions();
         self.step_screen_shake();
+
+        if self.active_game_over.is_some() {
+            return;
+        }
 
         if self.active_ending.is_some() {
             self.tick_ending(input);
@@ -1438,10 +1472,13 @@ mod tests {
         };
         sim.active_battle.as_mut().unwrap().phase = BattlePhase::Defeat;
         sim.tick(confirm);
+        assert!(sim.is_game_over());
         assert_eq!(sim.var("mask"), 7);
         assert_eq!(sim.var("returns"), 0);
 
-        // Defeat already ran init again. The new battle owns the new queue.
+        // Retrying after game over re-runs init. The new battle owns the new queue.
+        sim.retry_after_game_over().expect("retry after game over");
+        assert!(!sim.is_game_over());
         sim.active_battle.as_mut().unwrap().phase = BattlePhase::Victory {
             rewards: Default::default(),
             ticks_elapsed: 0,

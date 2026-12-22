@@ -287,6 +287,8 @@ impl WorldSim {
             gold: cleared.gold,
             party_vitals,
             equipment,
+            custom_names: cleared.custom_names.clone(),
+            vehicle_name_override: cleared.vehicle_name_override.clone(),
             parked_vehicles: BTreeMap::new(),
             current_era: entry_map.era.clone(),
             clear_count: cleared.clear_count,

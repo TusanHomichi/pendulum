@@ -22,6 +22,7 @@ use crate::launcher::LauncherState;
 use crate::menu_state::FieldMenuState;
 use crate::mod_manager::{ModManagerState, PackDirs};
 use crate::overlay_render::OverlayPostState;
+use crate::session_ui::SessionState;
 use crate::settings_store::SettingsState;
 use crate::world::SimResource;
 use crate::{Client, ClientDisplayOptions};
@@ -121,6 +122,7 @@ impl<'a> PreparedCapture<'a> {
             stack,
             sim,
             settings,
+            session_state: SessionState::playing(),
             launcher_state,
             mod_manager_state,
             field_menu,

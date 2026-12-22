@@ -20,6 +20,7 @@ mod overlay_render;
 mod pixel_font_ttf;
 mod ppu_material;
 mod ppu_render;
+mod session_ui;
 mod settings_store;
 mod smoke;
 mod ui;
@@ -32,6 +33,7 @@ use launcher::LauncherState;
 use menu_state::{FieldMenuState, ShopUiState};
 use mod_manager::{ModManagerState, PackDirs};
 use pendulum_core::{BattleMode, ContentStack, WorldSim};
+use session_ui::SessionState;
 use settings_store::SettingsState;
 use std::path::PathBuf;
 use world::{SimResource, TurboState};
@@ -136,6 +138,7 @@ pub fn run_windowed(
     );
     Client {
         settings,
+        session_state: SessionState::at_title(),
         launcher_state,
         mod_manager_state,
         hot_reload_state,
@@ -153,6 +156,7 @@ struct Client {
     sim: WorldSim,
     stack: ContentStack,
     settings: SettingsState,
+    session_state: SessionState,
     field_menu: FieldMenuState,
     launcher_state: LauncherState,
     mod_manager_state: ModManagerState,
@@ -168,6 +172,7 @@ impl Client {
             mut sim,
             stack,
             settings,
+            session_state,
             field_menu,
             launcher_state,
             mod_manager_state,
@@ -181,6 +186,7 @@ impl Client {
         });
         app.insert_resource(ClearColor(Color::BLACK))
             .insert_resource(settings)
+            .insert_resource(session_state)
             .insert_resource(launcher_state)
             .insert_resource(mod_manager_state)
             .insert_resource(hot_reload_state)
@@ -209,6 +215,7 @@ impl Client {
             crt_overlay::plugin,
             overlay_render::plugin,
             ui::plugin,
+            session_ui::plugin,
             menu_ui::plugin,
             ending_ui::plugin,
             battle_ui::plugin,

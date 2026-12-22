@@ -173,8 +173,13 @@ impl SaveStore {
             .map_or_else(|| data.map_id.clone(), |m| m.name.clone());
         let leader_id = data.party.first().map(String::as_str);
         let leader_name = leader_id
-            .and_then(|id| db.characters.get(id))
-            .map_or_else(|| "---".to_string(), |c| c.name.clone());
+            .and_then(|id| {
+                data.custom_names
+                    .get(id)
+                    .cloned()
+                    .or_else(|| db.characters.get(id).map(|c| c.name.clone()))
+            })
+            .unwrap_or_else(|| "---".to_string());
         let leader_level = leader_id
             .and_then(|id| data.party_vitals.get(id))
             .map_or(1, |v| v.level);
