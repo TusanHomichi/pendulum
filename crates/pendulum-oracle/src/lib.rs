@@ -1,9 +1,11 @@
 pub mod bus;
 pub mod campaign_parity;
+pub mod campaign_runner;
 pub mod campaign_systems_parity;
 pub mod capture;
 pub mod checkpoint;
 pub mod cpu;
+pub mod lockstep;
 pub mod memory_map;
 pub mod overworld_hazard_parity;
 pub mod parity;
@@ -20,6 +22,7 @@ pub use campaign_parity::{
     default_boss_phase_cases, extended_battle_math_cases, run_boss_phase_parity,
     run_campaign_parity_self_test,
 };
+pub use campaign_runner::{CampaignChaptersReport, ChapterResult, run_campaign_chapters};
 pub use campaign_systems_parity::{
     EndingResolutionCase, EnemyAiParityCase, build_ending_parity_test_rom,
     build_enemy_ai_parity_test_rom, default_ending_resolution_cases, default_enemy_ai_parity_cases,
@@ -32,6 +35,11 @@ pub use checkpoint::{
     parse_sram_slot_checkpoint, parse_wram_checkpoint,
 };
 pub use cpu::{Cpu65816, CpuError};
+pub use lockstep::{
+    DeterminismLockstepReport, LockstepBackendError, LockstepObservationError,
+    LockstepParityReport, SnesOracleBackend, WorldSimBackend, run_self_determinism_lockstep,
+    run_world_lockstep,
+};
 pub use memory_map::{
     BattleMathMemoryMap, FlagBinding, OracleMemoryMap, input_frame_to_snes_joypad,
 };
