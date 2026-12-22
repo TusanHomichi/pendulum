@@ -476,6 +476,7 @@ fn evaluate_core_boss_phase_case(
             clear_statuses: true,
             shake_intensity_px: 0,
         }],
+        can_flee: false,
     };
     let next_boss = EnemyDef {
         name: "Parity Boss P2".to_string(),

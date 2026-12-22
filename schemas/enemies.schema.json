@@ -77,6 +77,10 @@
             "null"
           ]
         },
+        "can_flee": {
+          "description": "Whether the party can flee from encounters containing this enemy (`false` for bosses).",
+          "type": "boolean"
+        },
         "charm_item": {
           "default": null,
           "type": [

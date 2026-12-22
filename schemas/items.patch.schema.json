@@ -40,6 +40,40 @@
             {
               "additionalProperties": false,
               "properties": {
+                "auto_statuses": {
+                  "anyOf": [
+                    {
+                      "items": {
+                        "enum": [
+                          "barrier",
+                          "blind",
+                          "chaos",
+                          "haste",
+                          "lock",
+                          "poison",
+                          "protect",
+                          "sleep",
+                          "slow",
+                          "stop"
+                        ]
+                      },
+                      "maxItems": 4294967295,
+                      "type": "array"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "$unset": {
+                          "const": true
+                        }
+                      },
+                      "required": [
+                        "$unset"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                },
                 "crit_rate": {
                   "anyOf": [
                     {
@@ -121,6 +155,217 @@
                     {
                       "maxLength": 4294967295,
                       "type": "string"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "$unset": {
+                          "const": true
+                        }
+                      },
+                      "required": [
+                        "$unset"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                },
+                "elemental_affinities": {
+                  "anyOf": [
+                    {
+                      "anyOf": [
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "fire": {
+                              "anyOf": [
+                                {
+                                  "enum": [
+                                    "absorb",
+                                    "immune",
+                                    "normal",
+                                    "resist",
+                                    "weak"
+                                  ]
+                                },
+                                {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "$unset": {
+                                      "const": true
+                                    }
+                                  },
+                                  "required": [
+                                    "$unset"
+                                  ],
+                                  "type": "object"
+                                }
+                              ]
+                            },
+                            "lightning": {
+                              "anyOf": [
+                                {
+                                  "enum": [
+                                    "absorb",
+                                    "immune",
+                                    "normal",
+                                    "resist",
+                                    "weak"
+                                  ]
+                                },
+                                {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "$unset": {
+                                      "const": true
+                                    }
+                                  },
+                                  "required": [
+                                    "$unset"
+                                  ],
+                                  "type": "object"
+                                }
+                              ]
+                            },
+                            "physical": {
+                              "anyOf": [
+                                {
+                                  "enum": [
+                                    "absorb",
+                                    "immune",
+                                    "normal",
+                                    "resist",
+                                    "weak"
+                                  ]
+                                },
+                                {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "$unset": {
+                                      "const": true
+                                    }
+                                  },
+                                  "required": [
+                                    "$unset"
+                                  ],
+                                  "type": "object"
+                                }
+                              ]
+                            },
+                            "shadow": {
+                              "anyOf": [
+                                {
+                                  "enum": [
+                                    "absorb",
+                                    "immune",
+                                    "normal",
+                                    "resist",
+                                    "weak"
+                                  ]
+                                },
+                                {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "$unset": {
+                                      "const": true
+                                    }
+                                  },
+                                  "required": [
+                                    "$unset"
+                                  ],
+                                  "type": "object"
+                                }
+                              ]
+                            },
+                            "water": {
+                              "anyOf": [
+                                {
+                                  "enum": [
+                                    "absorb",
+                                    "immune",
+                                    "normal",
+                                    "resist",
+                                    "weak"
+                                  ]
+                                },
+                                {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "$unset": {
+                                      "const": true
+                                    }
+                                  },
+                                  "required": [
+                                    "$unset"
+                                  ],
+                                  "type": "object"
+                                }
+                              ]
+                            }
+                          },
+                          "type": "object"
+                        },
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "$replace": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "fire": {
+                                  "enum": [
+                                    "absorb",
+                                    "immune",
+                                    "normal",
+                                    "resist",
+                                    "weak"
+                                  ]
+                                },
+                                "lightning": {
+                                  "enum": [
+                                    "absorb",
+                                    "immune",
+                                    "normal",
+                                    "resist",
+                                    "weak"
+                                  ]
+                                },
+                                "physical": {
+                                  "enum": [
+                                    "absorb",
+                                    "immune",
+                                    "normal",
+                                    "resist",
+                                    "weak"
+                                  ]
+                                },
+                                "shadow": {
+                                  "enum": [
+                                    "absorb",
+                                    "immune",
+                                    "normal",
+                                    "resist",
+                                    "weak"
+                                  ]
+                                },
+                                "water": {
+                                  "enum": [
+                                    "absorb",
+                                    "immune",
+                                    "normal",
+                                    "resist",
+                                    "weak"
+                                  ]
+                                }
+                              },
+                              "type": "object"
+                            }
+                          },
+                          "required": [
+                            "$replace"
+                          ],
+                          "type": "object"
+                        }
+                      ]
                     },
                     {
                       "additionalProperties": false,
@@ -416,6 +661,40 @@
                     }
                   ]
                 },
+                "status_immunities": {
+                  "anyOf": [
+                    {
+                      "items": {
+                        "enum": [
+                          "barrier",
+                          "blind",
+                          "chaos",
+                          "haste",
+                          "lock",
+                          "poison",
+                          "protect",
+                          "sleep",
+                          "slow",
+                          "stop"
+                        ]
+                      },
+                      "maxItems": 4294967295,
+                      "type": "array"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "$unset": {
+                          "const": true
+                        }
+                      },
+                      "required": [
+                        "$unset"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                },
                 "targets_all_allies": {
                   "anyOf": [
                     {
@@ -444,6 +723,24 @@
                 "$replace": {
                   "additionalProperties": false,
                   "properties": {
+                    "auto_statuses": {
+                      "items": {
+                        "enum": [
+                          "barrier",
+                          "blind",
+                          "chaos",
+                          "haste",
+                          "lock",
+                          "poison",
+                          "protect",
+                          "sleep",
+                          "slow",
+                          "stop"
+                        ]
+                      },
+                      "maxItems": 4294967295,
+                      "type": "array"
+                    },
                     "crit_rate": {
                       "maximum": 255,
                       "minimum": 0,
@@ -475,6 +772,57 @@
                     "description": {
                       "maxLength": 4294967295,
                       "type": "string"
+                    },
+                    "elemental_affinities": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "fire": {
+                          "enum": [
+                            "absorb",
+                            "immune",
+                            "normal",
+                            "resist",
+                            "weak"
+                          ]
+                        },
+                        "lightning": {
+                          "enum": [
+                            "absorb",
+                            "immune",
+                            "normal",
+                            "resist",
+                            "weak"
+                          ]
+                        },
+                        "physical": {
+                          "enum": [
+                            "absorb",
+                            "immune",
+                            "normal",
+                            "resist",
+                            "weak"
+                          ]
+                        },
+                        "shadow": {
+                          "enum": [
+                            "absorb",
+                            "immune",
+                            "normal",
+                            "resist",
+                            "weak"
+                          ]
+                        },
+                        "water": {
+                          "enum": [
+                            "absorb",
+                            "immune",
+                            "normal",
+                            "resist",
+                            "weak"
+                          ]
+                        }
+                      },
+                      "type": "object"
                     },
                     "equip_users": {
                       "items": {
@@ -564,6 +912,24 @@
                       "minimum": -32768,
                       "type": "integer"
                     },
+                    "status_immunities": {
+                      "items": {
+                        "enum": [
+                          "barrier",
+                          "blind",
+                          "chaos",
+                          "haste",
+                          "lock",
+                          "poison",
+                          "protect",
+                          "sleep",
+                          "slow",
+                          "stop"
+                        ]
+                      },
+                      "maxItems": 4294967295,
+                      "type": "array"
+                    },
                     "targets_all_allies": {
                       "type": "boolean"
                     }
@@ -591,6 +957,24 @@
             "^[a-z0-9_][a-z0-9_.]{0,63}$": {
               "additionalProperties": false,
               "properties": {
+                "auto_statuses": {
+                  "items": {
+                    "enum": [
+                      "barrier",
+                      "blind",
+                      "chaos",
+                      "haste",
+                      "lock",
+                      "poison",
+                      "protect",
+                      "sleep",
+                      "slow",
+                      "stop"
+                    ]
+                  },
+                  "maxItems": 4294967295,
+                  "type": "array"
+                },
                 "crit_rate": {
                   "maximum": 255,
                   "minimum": 0,
@@ -622,6 +1006,57 @@
                 "description": {
                   "maxLength": 4294967295,
                   "type": "string"
+                },
+                "elemental_affinities": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "fire": {
+                      "enum": [
+                        "absorb",
+                        "immune",
+                        "normal",
+                        "resist",
+                        "weak"
+                      ]
+                    },
+                    "lightning": {
+                      "enum": [
+                        "absorb",
+                        "immune",
+                        "normal",
+                        "resist",
+                        "weak"
+                      ]
+                    },
+                    "physical": {
+                      "enum": [
+                        "absorb",
+                        "immune",
+                        "normal",
+                        "resist",
+                        "weak"
+                      ]
+                    },
+                    "shadow": {
+                      "enum": [
+                        "absorb",
+                        "immune",
+                        "normal",
+                        "resist",
+                        "weak"
+                      ]
+                    },
+                    "water": {
+                      "enum": [
+                        "absorb",
+                        "immune",
+                        "normal",
+                        "resist",
+                        "weak"
+                      ]
+                    }
+                  },
+                  "type": "object"
                 },
                 "equip_users": {
                   "items": {
@@ -710,6 +1145,24 @@
                   "maximum": 32767,
                   "minimum": -32768,
                   "type": "integer"
+                },
+                "status_immunities": {
+                  "items": {
+                    "enum": [
+                      "barrier",
+                      "blind",
+                      "chaos",
+                      "haste",
+                      "lock",
+                      "poison",
+                      "protect",
+                      "sleep",
+                      "slow",
+                      "stop"
+                    ]
+                  },
+                  "maxItems": 4294967295,
+                  "type": "array"
                 },
                 "targets_all_allies": {
                   "type": "boolean"
@@ -745,6 +1198,24 @@
             "^[a-z0-9_][a-z0-9_.]{0,63}$": {
               "additionalProperties": false,
               "properties": {
+                "auto_statuses": {
+                  "items": {
+                    "enum": [
+                      "barrier",
+                      "blind",
+                      "chaos",
+                      "haste",
+                      "lock",
+                      "poison",
+                      "protect",
+                      "sleep",
+                      "slow",
+                      "stop"
+                    ]
+                  },
+                  "maxItems": 4294967295,
+                  "type": "array"
+                },
                 "crit_rate": {
                   "maximum": 255,
                   "minimum": 0,
@@ -776,6 +1247,57 @@
                 "description": {
                   "maxLength": 4294967295,
                   "type": "string"
+                },
+                "elemental_affinities": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "fire": {
+                      "enum": [
+                        "absorb",
+                        "immune",
+                        "normal",
+                        "resist",
+                        "weak"
+                      ]
+                    },
+                    "lightning": {
+                      "enum": [
+                        "absorb",
+                        "immune",
+                        "normal",
+                        "resist",
+                        "weak"
+                      ]
+                    },
+                    "physical": {
+                      "enum": [
+                        "absorb",
+                        "immune",
+                        "normal",
+                        "resist",
+                        "weak"
+                      ]
+                    },
+                    "shadow": {
+                      "enum": [
+                        "absorb",
+                        "immune",
+                        "normal",
+                        "resist",
+                        "weak"
+                      ]
+                    },
+                    "water": {
+                      "enum": [
+                        "absorb",
+                        "immune",
+                        "normal",
+                        "resist",
+                        "weak"
+                      ]
+                    }
+                  },
+                  "type": "object"
                 },
                 "equip_users": {
                   "items": {
@@ -864,6 +1386,24 @@
                   "maximum": 32767,
                   "minimum": -32768,
                   "type": "integer"
+                },
+                "status_immunities": {
+                  "items": {
+                    "enum": [
+                      "barrier",
+                      "blind",
+                      "chaos",
+                      "haste",
+                      "lock",
+                      "poison",
+                      "protect",
+                      "sleep",
+                      "slow",
+                      "stop"
+                    ]
+                  },
+                  "maxItems": 4294967295,
+                  "type": "array"
                 },
                 "targets_all_allies": {
                   "type": "boolean"

@@ -652,7 +652,7 @@ fn verify_tiered_battles(sim: &mut WorldSim, issues: &mut Vec<String>) -> (usize
                     won = true;
                     break;
                 }
-                BattleTickOutcome::FinishedDefeat => break,
+                BattleTickOutcome::FinishedDefeat | BattleTickOutcome::FinishedFled => break,
                 BattleTickOutcome::Ongoing => {}
             }
         }

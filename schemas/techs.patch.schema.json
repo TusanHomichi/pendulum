@@ -541,6 +541,25 @@
                     }
                   ]
                 },
+                "steals_item": {
+                  "anyOf": [
+                    {
+                      "type": "boolean"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "$unset": {
+                          "const": true
+                        }
+                      },
+                      "required": [
+                        "$unset"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                },
                 "targets_allies": {
                   "anyOf": [
                     {
@@ -758,6 +777,9 @@
                       "type": "array"
                     },
                     "revive": {
+                      "type": "boolean"
+                    },
+                    "steals_item": {
                       "type": "boolean"
                     },
                     "targets_allies": {
@@ -979,6 +1001,9 @@
                   "type": "array"
                 },
                 "revive": {
+                  "type": "boolean"
+                },
+                "steals_item": {
                   "type": "boolean"
                 },
                 "targets_allies": {
@@ -1207,6 +1232,9 @@
                   "type": "array"
                 },
                 "revive": {
+                  "type": "boolean"
+                },
+                "steals_item": {
                   "type": "boolean"
                 },
                 "targets_allies": {

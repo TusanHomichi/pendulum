@@ -480,13 +480,18 @@ impl FieldMenuState {
                     self.feedback = "No techniques learned yet.".to_string();
                     return false;
                 };
-                if sim.db().techs.get(&tech_id).is_some_and(|t| t.is_heal) {
+                if sim
+                    .db()
+                    .techs
+                    .get(&tech_id)
+                    .is_some_and(|t| t.is_heal || t.revive)
+                {
                     self.focus = MenuFocus::TechPickTarget {
                         caster_idx: hero_idx,
                         tech_id,
                         target_idx: 0,
                     };
-                    self.feedback = "Select an ally to heal.".to_string();
+                    self.feedback = "Select an ally to heal or revive.".to_string();
                 } else {
                     self.feedback = "Offensive techs can only be cast in battle.".to_string();
                 }

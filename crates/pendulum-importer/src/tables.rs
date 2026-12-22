@@ -159,6 +159,9 @@ pub fn extract_items(
                 item.price = u32::from(u16::from_le_bytes([eqp[1], eqp[2]]));
                 item.equip_users = decode_equip_users(eqp[3]);
                 apply_stat_bonus(rom, eqp[4], &mut item)?;
+                if a[2] == 0x01 {
+                    apply_armor_passive_effect(a[1], &mut item);
+                }
             }
             0x94..=0xBC => {
                 let acc = rom.slice(ACCESSORY_STATS_OFFSET + (idx - 0x94) * 4, 4)?;
@@ -166,8 +169,10 @@ pub fn extract_items(
                 item.kind = ItemKind::Accessory;
                 item.price = u32::from(u16::from_le_bytes([ap[1], ap[2]]));
                 item.equip_users = decode_equip_users(ap[3]);
-                if acc[1] == 0x40 {
-                    apply_stat_bonus(rom, acc[2], &mut item)?;
+                match acc[1] {
+                    0x40 => apply_stat_bonus(rom, acc[2], &mut item)?,
+                    0x80 => apply_accessory_passive_effect(acc[2], acc[3], &mut item),
+                    _ => {}
                 }
             }
             0xBD..=0xD6 => {
@@ -263,6 +268,7 @@ pub fn extract_techs(
                 revive: decoded.revive,
                 targets_allies: decoded.targets_allies,
                 is_magic: decoded.is_magic,
+                steals_item: decoded.steals_item,
                 hit_count: decoded.hit_count,
             },
         );
@@ -326,6 +332,7 @@ pub fn extract_enemies(rom: &RomImage) -> Result<BTreeMap<String, EnemyDef>, Imp
                 multipart_role: MultipartRole::Standard,
                 protected_while_parts_alive: false,
                 phase_transitions: Vec::new(),
+                can_flee: (stats[20] & 0x80) == 0,
             },
         );
     }
@@ -617,7 +624,106 @@ struct DecodedPlayerTech {
     revive: bool,
     targets_allies: bool,
     is_magic: bool,
+    steals_item: bool,
     hit_count: u8,
+}
+
+fn apply_armor_passive_effect(effect_id: u8, item: &mut ItemDef) {
+    match effect_id {
+        // Retail elemental resist vests/helms (50% damage).
+        0x1A | 0x2A => {
+            item.elemental_affinities
+                .insert(Element::Fire, ElementAffinity::Resist);
+        }
+        0x1B | 0x2B => {
+            item.elemental_affinities
+                .insert(Element::Water, ElementAffinity::Resist);
+        }
+        0x1C | 0x2C => {
+            item.elemental_affinities
+                .insert(Element::Shadow, ElementAffinity::Resist);
+        }
+        0x1D => {
+            item.elemental_affinities
+                .insert(Element::Lightning, ElementAffinity::Resist);
+        }
+        // Retail elemental absorb plates.
+        0x1F => {
+            item.elemental_affinities
+                .insert(Element::Fire, ElementAffinity::Absorb);
+        }
+        0x20 => {
+            item.elemental_affinities
+                .insert(Element::Water, ElementAffinity::Absorb);
+        }
+        0x21 => {
+            item.elemental_affinities
+                .insert(Element::Shadow, ElementAffinity::Absorb);
+        }
+        0x22 => {
+            item.elemental_affinities
+                .insert(Element::Lightning, ElementAffinity::Absorb);
+        }
+        // Full status-immunity armors/helms (e.g. Vigil Hat, Nova Armor, Prism Helm).
+        0x2D => {
+            for status in all_negative_statuses() {
+                push_unique(&mut item.status_immunities, status);
+            }
+        }
+        // Auto-Haste helm.
+        0x32 => {
+            push_unique(&mut item.auto_statuses, StatusEffect::Haste);
+        }
+        // Auto-Protect + Barrier armor/helm.
+        0x31 | 0x33 => {
+            push_unique(&mut item.auto_statuses, StatusEffect::Protect);
+            push_unique(&mut item.auto_statuses, StatusEffect::Barrier);
+        }
+        _ => {}
+    }
+}
+
+fn apply_accessory_passive_effect(kind: u8, mask: u8, item: &mut ItemDef) {
+    match kind {
+        0x05 if (mask & 0x80) != 0 => {
+            push_unique(&mut item.auto_statuses, StatusEffect::Haste);
+        }
+        0x06 => {
+            if mask == 0xFF {
+                for status in all_negative_statuses() {
+                    push_unique(&mut item.status_immunities, status);
+                }
+            } else {
+                for status in decode_status_mask(mask) {
+                    push_unique(&mut item.status_immunities, status);
+                }
+            }
+        }
+        0x08 if (mask & 0x40) != 0 => {
+            push_unique(&mut item.auto_statuses, StatusEffect::Barrier);
+        }
+        0x09 => {
+            if (mask & 0x80) != 0 {
+                push_unique(&mut item.auto_statuses, StatusEffect::Protect);
+            }
+            if (mask & 0x04) != 0 {
+                push_unique(&mut item.auto_statuses, StatusEffect::Barrier);
+            }
+            if (mask & 0x20) != 0 {
+                item.elemental_affinities
+                    .insert(Element::Fire, ElementAffinity::Resist);
+            }
+            if (mask & 0x02) != 0 {
+                item.elemental_affinities
+                    .insert(Element::Water, ElementAffinity::Resist);
+            }
+            if (mask & 0x08) != 0 {
+                item.elemental_affinities
+                    .insert(Element::Lightning, ElementAffinity::Resist);
+            }
+        }
+        _ => {}
+    }
 }
 
 fn decode_player_tech_effects(
@@ -631,6 +737,7 @@ fn decode_player_tech_effects(
     let mut targets_allies = matches!(targeting[0], 0x01 | 0x03 | 0x80 | 0x81);
     let mut revive = targeting[0] == 0x03;
     let mut is_heal = revive;
+    let mut steals_item = false;
     let mut power = 0u16;
     let mut hit_count = 1u8;
     let mut inflicts_status = Vec::new();
@@ -708,7 +815,9 @@ fn decode_player_tech_effects(
                 hit_count = hit_count.max(eff[1].max(1));
                 power = power.saturating_add(u16::from(eff[9]));
             }
-            0x06 => {}
+            0x06 => {
+                steals_item = true;
+            }
             _ => {
                 power = power.saturating_add(u16::from(eff[9]));
             }
@@ -729,6 +838,7 @@ fn decode_player_tech_effects(
         revive,
         targets_allies,
         is_magic,
+        steals_item,
         hit_count,
     })
 }

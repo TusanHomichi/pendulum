@@ -1,8 +1,26 @@
 {
   "$defs": {
+    "ElementAffinity": {
+      "description": "Target response to a combat element.",
+      "enum": [
+        "normal",
+        "weak",
+        "resist",
+        "immune",
+        "absorb"
+      ],
+      "type": "string"
+    },
     "ItemDef": {
       "description": "Inventory item definition (`data/items.json`).",
       "properties": {
+        "auto_statuses": {
+          "description": "Passive battle-start buffs granted while equipped (e.g. Haste, Protect, Barrier).",
+          "items": {
+            "$ref": "#/$defs/StatusEffect"
+          },
+          "type": "array"
+        },
         "crit_rate": {
           "default": 0,
           "format": "uint8",
@@ -27,6 +45,28 @@
         "description": {
           "default": "",
           "type": "string"
+        },
+        "elemental_affinities": {
+          "additionalProperties": false,
+          "description": "Passive elemental affinities granted while equipped (armor/helm/accessory).",
+          "properties": {
+            "fire": {
+              "$ref": "#/$defs/ElementAffinity"
+            },
+            "lightning": {
+              "$ref": "#/$defs/ElementAffinity"
+            },
+            "physical": {
+              "$ref": "#/$defs/ElementAffinity"
+            },
+            "shadow": {
+              "$ref": "#/$defs/ElementAffinity"
+            },
+            "water": {
+              "$ref": "#/$defs/ElementAffinity"
+            }
+          },
+          "type": "object"
         },
         "equip_users": {
           "default": [],
@@ -114,6 +154,13 @@
           "maximum": 32767,
           "minimum": -32768,
           "type": "integer"
+        },
+        "status_immunities": {
+          "description": "Passive status immunities granted while equipped.",
+          "items": {
+            "$ref": "#/$defs/StatusEffect"
+          },
+          "type": "array"
         },
         "targets_all_allies": {
           "default": false,

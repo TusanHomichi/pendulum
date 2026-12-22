@@ -127,6 +127,7 @@ impl BattleState {
             enemy.gold_reward = next_def.gold;
             enemy.tp_reward = next_def.tech_points;
             enemy.drop_item = next_def.drop_item.clone();
+            enemy.charm_item = next_def.charm_item.clone();
             enemy.tint = [255, 208, 76, 255];
             enemy.phase_index = enemy.phase_index.saturating_add(1);
             enemy.atb = 0;
@@ -210,6 +211,7 @@ impl BattleState {
                 gold_reward: add_def.gold,
                 tp_reward: add_def.tech_points,
                 drop_item: add_def.drop_item.clone(),
+                charm_item: add_def.charm_item.clone(),
                 statuses: BTreeMap::new(),
                 poison_tick_accum: 0,
                 elemental_affinities: add_def.elemental_affinities.clone(),
@@ -311,6 +313,7 @@ mod tests {
             multipart_role: MultipartRole::Standard,
             protected_while_parts_alive: false,
             phase_transitions: Vec::new(),
+            can_flee: true,
         }
     }
 

@@ -780,6 +780,7 @@ pub(crate) mod tests {
             multipart_role: Default::default(),
             protected_while_parts_alive: false,
             phase_transitions: Vec::new(),
+            can_flee: true,
         }
     }
 

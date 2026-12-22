@@ -202,6 +202,10 @@
           "default": false,
           "type": "boolean"
         },
+        "steals_item": {
+          "default": false,
+          "type": "boolean"
+        },
         "targets_allies": {
           "default": false,
           "type": "boolean"
