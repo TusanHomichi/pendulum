@@ -1,0 +1,85 @@
+{
+  "conary": "note v1",
+  "change": "3xes1nh5aq5s7v6q1heeafknnp",
+  "repo": {
+    "owner": "TusanHomichi",
+    "name": "pendulum"
+  },
+  "pr": 115,
+  "url": "https://github.com/TusanHomichi/pendulum/pull/115",
+  "summary": "core: add title, naming, continue, and game over front door",
+  "task": null,
+  "author": {
+    "kind": "person",
+    "login": "TusanHomichi",
+    "id": 41281403,
+    "session": null
+  },
+  "landing": {
+    "revision": "564a377120fc85ee162115c3227ab0b63d2a0506f1f2e6fd3cf2c54cdff3bc0f",
+    "before": "6716d7f6da89094b6847435a2e17c7777f42c430",
+    "after": "35cf77d721171ada56165f90d86b9ad0a1837ea9",
+    "by": {
+      "kind": "merge",
+      "login": "TusanHomichi",
+      "id": 41281403
+    },
+    "at": 1797969957000
+  },
+  "evidence": [
+    {
+      "kind": "ci",
+      "check": "attest / attest",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51156146747/job/157991756188"
+    },
+    {
+      "kind": "ci",
+      "check": "rust",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51156146747/job/157989448544"
+    },
+    {
+      "kind": "ci",
+      "check": "links",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51156146747/job/157989281362"
+    },
+    {
+      "kind": "ci",
+      "check": "changes",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51156146747/job/157989280563"
+    },
+    {
+      "kind": "ci",
+      "check": "house",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51156145166/job/157989088525"
+    },
+    {
+      "kind": "ci",
+      "check": "house/title (#115)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51156145166"
+    },
+    {
+      "kind": "ci",
+      "check": "house/file-size (#115)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51156145166"
+    },
+    {
+      "kind": "ci",
+      "check": "house/branch (#115)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51156145166"
+    },
+    {
+      "kind": "ci",
+      "check": "house/mention (#115)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51156145166"
+    }
+  ]
+}
