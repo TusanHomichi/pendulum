@@ -16,6 +16,7 @@ use crate::input_map::{GamepadInputState, cancel_just_pressed, confirm_just_pres
 use crate::launcher::{LauncherInputSet, LauncherState};
 use crate::menu_state::FieldMenuState;
 use crate::mod_manager::ModManagerState;
+use crate::session_ui::SessionState;
 use crate::settings_store::SettingsState;
 use crate::ui::DialogueRevealState;
 
@@ -230,6 +231,7 @@ pub(crate) fn capture_discrete_input(
     keys: Res<ButtonInput<KeyCode>>,
     gamepad: Option<Res<GamepadInputState>>,
     settings: Res<SettingsState>,
+    session: Option<Res<SessionState>>,
     launcher: Res<LauncherState>,
     mod_manager: Option<Res<ModManagerState>>,
     mut turbo: Option<ResMut<TurboState>>,
@@ -239,6 +241,7 @@ pub(crate) fn capture_discrete_input(
 ) {
     if menu.consume_world_input_lock()
         || mod_manager.as_ref().is_some_and(|m| m.blocks_other_input())
+        || session.as_ref().is_some_and(|s| s.blocks_world())
         || settings.menu_open
         || launcher.open
         || menu.open
@@ -277,6 +280,7 @@ fn step_simulation(
     keys: Res<ButtonInput<KeyCode>>,
     gamepad: Option<Res<GamepadInputState>>,
     settings: Res<SettingsState>,
+    session: Option<Res<SessionState>>,
     launcher: Res<LauncherState>,
     mod_manager: Option<Res<ModManagerState>>,
     turbo: Option<Res<TurboState>>,
@@ -294,6 +298,7 @@ fn step_simulation(
     }
 
     if settings.menu_open
+        || session.as_ref().is_some_and(|s| s.blocks_world())
         || launcher.open
         || mod_manager.as_ref().is_some_and(|m| m.open)
         || menu.open

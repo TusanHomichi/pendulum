@@ -9,6 +9,7 @@ use pendulum_importer::{ExportOptions, RomImage, export_base_pack};
 use crate::input_map::GamepadInputState;
 use crate::menu_state::FieldMenuState;
 use crate::mod_manager::ModManagerState;
+use crate::session_ui::SessionState;
 use crate::settings_store::SettingsState;
 use crate::world::{SimResource, mount_sim};
 
@@ -412,10 +413,12 @@ fn setup_launcher_ui(mut commands: Commands) {
         });
 }
 
+#[allow(clippy::too_many_arguments)]
 fn handle_launcher_input(
     keys: Res<ButtonInput<KeyCode>>,
     gamepad: Option<Res<GamepadInputState>>,
     mut settings: ResMut<SettingsState>,
+    mut session: Option<ResMut<SessionState>>,
     mut mod_manager: ResMut<ModManagerState>,
     mut launcher: ResMut<LauncherState>,
     mut sim_res: ResMut<SimResource>,
@@ -462,8 +465,15 @@ fn handle_launcher_input(
         match launcher.activate_selected() {
             Some(LauncherOutcome::LaunchRoot(dir)) => {
                 match mod_manager.launch_root(&dir, &mut sim_res, &mut settings, &mut menu) {
-                    Ok(None) => {}
+                    Ok(None) => {
+                        if let Some(session_state) = session.as_deref_mut() {
+                            session_state.front_door.return_to_title();
+                        }
+                    }
                     Ok(Some(err)) => {
+                        if let Some(session_state) = session.as_deref_mut() {
+                            session_state.front_door.return_to_title();
+                        }
                         launcher.status_message =
                             format!("Switched pack (session-only: settings not saved: {err}).");
                     }

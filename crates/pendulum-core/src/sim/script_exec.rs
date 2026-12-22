@@ -211,11 +211,7 @@ impl WorldSim {
     }
 
     fn character_display_name(&self, character_id: &str) -> String {
-        self.db
-            .characters
-            .get(character_id)
-            .map(|c| c.name.clone())
-            .unwrap_or_else(|| character_id.to_string())
+        self.character_name(character_id)
     }
 
     pub(super) fn resolve_dialogue_text(&self, raw: &str) -> String {
@@ -237,18 +233,7 @@ impl WorldSim {
             .get(2)
             .map(|id| self.character_display_name(id))
             .unwrap_or_else(|| leader.clone());
-        let vehicle = self
-            .current_map()
-            .mode7
-            .as_ref()
-            .and_then(|cfg| cfg.vehicle_name.clone())
-            .or_else(|| {
-                self.db
-                    .maps
-                    .values()
-                    .find_map(|m| m.mode7.as_ref()?.vehicle_name.clone())
-            })
-            .unwrap_or_else(|| "Craft".to_string());
+        let vehicle = self.vehicle_name();
         let era = self
             .current_era_def()
             .map(|e| {
@@ -274,17 +259,14 @@ impl WorldSim {
                 let token = format!("{{pc{idx}}}");
                 if out.contains(&token) {
                     let pc_key = format!("pc_{idx}");
-                    let replacement = self
-                        .db
-                        .characters
-                        .get(&pc_key)
-                        .map(|c| c.name.clone())
-                        .or_else(|| {
-                            self.party
-                                .get(idx)
-                                .map(|id| self.character_display_name(id))
-                        })
-                        .unwrap_or_else(|| format!("Companion {}", idx + 1));
+                    let replacement = if self.db.characters.contains_key(&pc_key) {
+                        self.character_display_name(&pc_key)
+                    } else {
+                        self.party
+                            .get(idx)
+                            .map(|id| self.character_display_name(id))
+                            .unwrap_or_else(|| format!("Companion {}", idx + 1))
+                    };
                     out = out.replace(&token, &replacement);
                 }
             }
@@ -788,7 +770,10 @@ impl WorldSim {
                         self.current_map(),
                         &self.db,
                     ) {
-                        Ok(battle) => {
+                        Ok(mut battle) => {
+                            for member in &mut battle.party {
+                                member.name = self.character_name(&member.def_id);
+                            }
                             self.pre_battle_music = self.active_music.clone();
                             self.active_music = Some("battle_theme".to_string());
                             self.active_battle = Some(battle);

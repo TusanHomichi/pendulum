@@ -390,6 +390,17 @@ const fn is_zero_pair_i32(value: &(i32, i32)) -> bool {
     value.0 == 0 && value.1 == 0
 }
 
+/// Snapshot captured when the party is defeated in battle, pausing world simulation
+/// until the player retries the area, loads a save slot, or returns to the title screen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GameOverState {
+    pub map_id: String,
+    pub map_name: String,
+    pub party_names: Vec<String>,
+    pub gold: u32,
+    pub tick: u64,
+}
+
 /// Portable save game payload keyed by string IDs and active pack list.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SaveData {
@@ -417,6 +428,10 @@ pub struct SaveData {
     pub party_vitals: BTreeMap<String, PartyVitals>,
     #[serde(default)]
     pub equipment: BTreeMap<String, EquipmentLoadout>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub custom_names: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vehicle_name_override: Option<String>,
     #[serde(default)]
     pub parked_vehicles: BTreeMap<String, (i32, i32)>,
     #[serde(default)]

@@ -9,6 +9,7 @@ mod ppu_png;
 pub mod save_store;
 pub mod scaffold;
 pub mod script;
+pub mod session;
 pub mod sim;
 pub mod tiled;
 pub mod validate;
@@ -52,11 +53,15 @@ pub use script::{
     ScriptChoiceOption, ScriptCondition, ScriptError, ScriptHandlerKind, ScriptOp, ScriptProgram,
     ScriptSpan, VarCompareOp,
 };
+pub use session::{
+    GameOverOption, LoadSlotReturn, MAX_CHARACTER_NAME_LEN, NamingState, SessionActionOutcome,
+    SessionFrontDoor, SessionPhase, TitleOption,
+};
 pub use sim::{
     ActiveChoice, ActiveDialogue, ActiveEnding, ActiveMinigame, ActiveMode7Race, ActiveShop,
     ActiveTimedReflex, ActorState, AppliedTileCopy, COPYABLE_LAYER_NAMES, CREDITS_TICKS_PER_LINE,
     CameraOverride, CharacterStatusView, Direction, EndingPhase, EquipmentLoadout, EquipmentSlot,
-    HotReloadRestore, HotReloadSnapshot, HotReloadTileEditPolicy, InputFrame,
+    GameOverState, HotReloadRestore, HotReloadSnapshot, HotReloadTileEditPolicy, InputFrame,
     MAX_SAVED_TILE_COPIES, MinigameResult, PartyFollower, PartyVitals, RacePhase, ReflexJudgment,
     ReflexPhase, RpgActionError, SaveData, ScreenEffectState, SimError, TileCopyError,
     WindHazardState, WindPhase, WorldSim, validate_tile_copy_op_for_map,

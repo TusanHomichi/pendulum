@@ -114,7 +114,7 @@ impl WorldSim {
 
         Some(CharacterStatusView {
             id: char_id.to_string(),
-            name: def.name.clone(),
+            name: self.character_name(char_id),
             level: vitals.level,
             hp: vitals.hp,
             max_hp: vitals.max_hp,
@@ -693,6 +693,8 @@ impl WorldSim {
             gold: self.gold,
             party_vitals: self.party_vitals.clone(),
             equipment: self.equipment.clone(),
+            custom_names: self.custom_names.clone(),
+            vehicle_name_override: self.vehicle_name_override.clone(),
             parked_vehicles: self.parked_vehicles.clone(),
             current_era: self.current_era.clone(),
             clear_count: self.clear_count,
@@ -812,6 +814,8 @@ impl WorldSim {
         // Saves made before full character initialization may omit future recruits.
         self.seed_missing_vitals();
         self.equipment = save.equipment.clone();
+        self.custom_names = save.custom_names.clone();
+        self.vehicle_name_override = save.vehicle_name_override.clone();
         for id in &self.roster.clone() {
             self.ensure_party_vitals(id);
             self.ensure_character_equipment(id);
@@ -822,6 +826,7 @@ impl WorldSim {
         self.active_choice_branches.clear();
         self.active_shop = None;
         self.active_battle = None;
+        self.active_game_over = None;
         self.pre_battle_music = None;
         self.active_minigame = None;
         self.pre_minigame_music = None;
@@ -878,23 +883,6 @@ impl WorldSim {
                 }
                 self.party_vitals.insert(member.def_id.clone(), updated);
             }
-        }
-    }
-
-    pub(super) fn apply_battle_defeat(&mut self, battle: &BattleState) {
-        self.active_shop = None;
-        for member in &battle.party {
-            if let Some(def) = self.db.characters.get(&member.def_id) {
-                let mut vitals = compute_party_vitals(def, self.party_vitals.get(&member.def_id));
-                vitals.hp = (vitals.max_hp / 2).max(1);
-                vitals.mp = vitals.mp.max(vitals.max_mp / 2);
-                self.party_vitals.insert(member.def_id.clone(), vitals);
-            }
-        }
-        let map_id = self.map_id.clone();
-        let fallback_music = self.pre_battle_music.take();
-        if self.enter_map(&map_id, None).is_err() || self.active_music.is_none() {
-            self.active_music = fallback_music;
         }
     }
 }
