@@ -1,7 +1,9 @@
 use std::collections::BTreeMap;
 use std::f32::consts::TAU;
 
-use crate::spc_file::SpcFile;
+use s_apu::SpcFile;
+
+use crate::apu::spc_file_to_bytes;
 
 const WAV_SAMPLE_RATE: u32 = 22_050;
 const DIR_ARAM_PAGE: u8 = 0x1E;
@@ -159,9 +161,9 @@ fn build_sequencer_spc(
         pc: 0x0200,
         sp: 0xEF,
         psw: 0x02,
-        title: title.to_string(),
         ..SpcFile::default()
     };
+    spc.set_title(title);
 
     for (idx, brr) in build_wave_brr_banks() {
         let brr_addr = BRR_BASE_ARAM + (idx as u16) * 0x10;
@@ -280,7 +282,7 @@ fn build_sequencer_spc(
 
     let code = asm.finish();
     spc.aram[0x0200..0x0200 + code.len()].copy_from_slice(&code);
-    spc.to_bytes()
+    spc_file_to_bytes(&spc)
 }
 
 /// Encodes a 16-bit mono PCM sample vector as a 22,050 Hz `.wav` file buffer.
@@ -518,11 +520,11 @@ mod tests {
         // Step 0 triggers at ~960 samples (30 ms Timer 0 tick). Render 1,200 frames to enter step 0.
         let mut buf = vec![0.0f32; 1_200 * 2];
         apu.render_stereo(&mut buf);
-        assert!(apu.cpu().dsp.voice_active(0));
-        assert!(apu.cpu().dsp.voice_active(1));
-        assert_eq!(apu.cpu().dsp.read_reg(0x5C), 0x00);
-        let v0_pitch_lo = apu.cpu().dsp.read_reg(0x02);
-        let v1_pitch_lo = apu.cpu().dsp.read_reg(0x12);
+        assert!(apu.dsp().voice_active(0));
+        assert!(apu.dsp().voice_active(1));
+        assert_eq!(apu.dsp().read_reg(0x5C), 0x00);
+        let v0_pitch_lo = apu.dsp().read_reg(0x02);
+        let v1_pitch_lo = apu.dsp().read_reg(0x12);
         assert_ne!(v0_pitch_lo, 0);
         assert_ne!(v1_pitch_lo, 0);
 
@@ -531,30 +533,33 @@ mod tests {
         let mut rest_buf = vec![0.0f32; 1_300 * 2];
         apu.render_stereo(&mut rest_buf);
         assert_eq!(
-            apu.cpu().dsp.read_reg(0x5C),
+            apu.dsp().read_reg(0x5C),
             0x03,
             "expected KOF bits for both resting voices"
         );
         assert_eq!(
-            apu.cpu().dsp.read_reg(0x02),
+            apu.dsp().read_reg(0x02),
             v0_pitch_lo,
             "rest step must not overwrite voice 0 low pitch byte"
         );
         assert_eq!(
-            apu.cpu().dsp.read_reg(0x12),
+            apu.dsp().read_reg(0x12),
             v1_pitch_lo,
             "rest step must not overwrite voice 1 low pitch byte"
         );
         assert!(
-            !apu.cpu().dsp.voice_active(0) && !apu.cpu().dsp.voice_active(1),
-            "both voices should finish releasing and go inactive during rest step"
+            apu.dsp().voice_env_mode(0) == s_apu::EnvelopeMode::Release
+                && apu.dsp().voice_env(0) == 0
+                && apu.dsp().voice_env_mode(1) == s_apu::EnvelopeMode::Release
+                && apu.dsp().voice_env(1) == 0,
+            "both voices should finish releasing to zero envelope during rest step"
         );
 
         // Step 2 re-triggers both voices cleanly after the rest (render 700 frames -> total 3,200).
         let mut resume_buf = vec![0.0f32; 700 * 2];
         apu.render_stereo(&mut resume_buf);
-        assert_eq!(apu.cpu().dsp.read_reg(0x5C), 0x00);
-        assert!(apu.cpu().dsp.voice_active(0));
-        assert!(apu.cpu().dsp.voice_active(1));
+        assert_eq!(apu.dsp().read_reg(0x5C), 0x00);
+        assert!(apu.dsp().voice_active(0));
+        assert!(apu.dsp().voice_active(1));
     }
 }

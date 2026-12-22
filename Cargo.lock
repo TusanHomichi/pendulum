@@ -4756,6 +4756,7 @@ dependencies = [
  "kit-audio",
  "pendulum-core",
  "pendulum-schema",
+ "s-apu",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -5307,6 +5308,12 @@ name = "rustversion"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
+
+[[package]]
+name = "s-apu"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "50618843f52c99d328669b123b8104ecc6651eff4d8f10a1841f03bddba90a1c"
 
 [[package]]
 name = "same-file"

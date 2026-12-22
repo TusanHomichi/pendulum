@@ -858,7 +858,11 @@ mod tests {
         fs::write(&wav_b, &wav_bytes).expect("write wav b");
 
         let spc_a = root.join("track_a.spc");
-        fs::write(&spc_a, pendulum_audio::SpcFile::default().to_bytes()).expect("write spc a");
+        fs::write(
+            &spc_a,
+            pendulum_audio::spc_file_to_bytes(&pendulum_audio::SpcFile::default()),
+        )
+        .expect("write spc a");
 
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, AssetPlugin::default()))
