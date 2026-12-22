@@ -4,7 +4,9 @@ use pendulum_schema::{DialogueEntry, MapSpawn};
 
 use crate::audio::SONG_COUNT;
 use crate::events::copies::TileCopySink;
-use crate::events::ops_decode::{decode_color_fade_stmt, emit_battle_op, emit_warp_op};
+use crate::events::ops_decode::{
+    decode_color_fade_stmt, emit_battle_op, emit_choice_op, emit_warp_op,
+};
 use crate::events::phase::{CondExpr, LeafStmt, StateKey, Stmt, push_conditional_stmt};
 use crate::events_mem::{
     decode_branch_opcode, decode_memory_mutation_stmt, is_local_memory_mutation_op, op_len,
@@ -450,64 +452,9 @@ pub(super) fn decompile_slice_with_stop(
                 }
             }
             0xC0 | 0xC3 | 0xC4 if ln >= 3 => {
-                if let Some(tbl) = state.str_table {
-                    let key = format!("dlg.{tbl:06x}.{:03}", ev[pos + 1]);
-                    if let Some(&entry) = ctx.valid_dialogue.get(key.as_str()) {
-                        let (opt0, opt1) = extract_choice_labels(entry, ev[pos + 2]);
-                        let next = pos + ln;
-                        if next + 5 <= end
-                            && ev[next] == 0x12
-                            && state.indent_depth + 2 < MAX_BRANCH_DEPTH
-                        {
-                            let val = ev[next + 2];
-                            let cmp_op = ev[next + 3] & 0x7F;
-                            let target = next + 4 + usize::from(ev[next + 4]);
-                            if (cmp_op == 0x00 || cmp_op == 0x01)
-                                && val <= 1
-                                && target >= next + 5
-                                && target <= end
-                            {
-                                let (then_stmts, else_stmts, after_branch) =
-                                    decompile_two_way_branch(
-                                        ctx,
-                                        next + 5,
-                                        target,
-                                        end,
-                                        state,
-                                        state.indent_depth + 2,
-                                    );
-                                if then_stmts.is_empty() && else_stmts.is_empty() {
-                                    out.push(Stmt::Leaf(LeafStmt::barrier(
-                                        format!("say(\"{key}\")"),
-                                        Vec::new(),
-                                        Vec::new(),
-                                    )));
-                                } else {
-                                    let then_is_opt0 = (val == 0 && cmp_op == 0x00)
-                                        || (val == 1 && cmp_op == 0x01);
-                                    let (opt0_body, opt1_body) = if then_is_opt0 {
-                                        (then_stmts, else_stmts)
-                                    } else {
-                                        (else_stmts, then_stmts)
-                                    };
-                                    out.push(Stmt::Choice {
-                                        dialogue_id: key,
-                                        opt0_label: opt0,
-                                        opt0_body,
-                                        opt1_label: opt1,
-                                        opt1_body,
-                                    });
-                                }
-                                pos = after_branch;
-                                continue;
-                            }
-                        }
-                        out.push(Stmt::Leaf(LeafStmt::barrier(
-                            format!("say(\"{key}\")"),
-                            Vec::new(),
-                            Vec::new(),
-                        )));
-                    }
+                if let Some(next_pos) = emit_choice_op(ctx, pos, ln, end, state, &mut out) {
+                    pos = next_pos;
+                    continue;
                 }
             }
             0xCA if ln >= 2 && ev[pos + 1] > 0 => {
@@ -547,13 +494,18 @@ pub(super) fn decompile_slice_with_stop(
                 }
             }
             0xC8 if ln >= 2 => {
-                let shop_id = format!("shop_{:02}", ev[pos + 1]);
-                if ctx.has_shop(&shop_id) {
-                    out.push(Stmt::Leaf(LeafStmt::barrier(
-                        format!("open_shop(\"{shop_id}\")"),
-                        vec![StateKey::Gold],
-                        vec![StateKey::Gold],
-                    )));
+                // Retail US v1.0 special-screen dispatch: 0x80..=0xBF selects shop (arg & 0x3F),
+                // whereas 0x00 = party switch, 0x40 = save menu, 0xC0..=0xC7 = naming prompts.
+                let arg = ev[pos + 1];
+                if (arg & 0xC0) == 0x80 {
+                    let shop_id = format!("shop_{:02}", arg & 0x3F);
+                    if ctx.has_shop(&shop_id) {
+                        out.push(Stmt::Leaf(LeafStmt::barrier(
+                            format!("open_shop(\"{shop_id}\")"),
+                            vec![StateKey::Gold],
+                            vec![StateKey::Gold],
+                        )));
+                    }
                 }
             }
             0xE8 if ln >= 2 => {
@@ -816,22 +768,11 @@ fn sanitize_script_string(raw: &str) -> String {
         .to_string()
 }
 
-fn extract_choice_labels(entry: &DialogueEntry, line_spec: u8) -> (String, String) {
-    let first = usize::from((line_spec >> 2) & 0x03);
-    let last = usize::from(line_spec & 0x03);
-    if first < last && last < entry.lines.len() {
-        let a = sanitize_script_string(&entry.lines[first]);
-        let b = sanitize_script_string(&entry.lines[first + 1]);
-        (
-            if a.is_empty() { "Yes".to_string() } else { a },
-            if b.is_empty() { "No".to_string() } else { b },
-        )
-    } else {
-        ("Yes".to_string(), "No".to_string())
-    }
+pub(crate) fn sanitize_choice_label(raw: &str) -> String {
+    sanitize_script_string(raw)
 }
 
-fn decompile_two_way_branch(
+pub(crate) fn decompile_two_way_branch(
     ctx: &DecompileCtx<'_>,
     branch_start: usize,
     target: usize,

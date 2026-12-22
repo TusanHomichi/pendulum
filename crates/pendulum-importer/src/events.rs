@@ -1325,8 +1325,9 @@ mod tests {
             0xC9, 0x01, // take_item("item_001", 1)
             0xCD, 0x90, 0x01, // give_gold(400)
             0xCC, 0x32, 0x00, // take_gold(50)
-            0xC8, 0x02, // open_shop("shop_02") (present in valid_shops -> kept)
-            0xC8, 0x09, // open_shop("shop_09") (missing from valid_shops -> skipped)
+            0xC8, 0x82, // open_shop("shop_02") (present in valid_shops -> kept)
+            0xC8, 0x89, // open_shop("shop_09") (missing from valid_shops -> skipped)
+            0xC8, 0x00, // party switch special screen -> must NOT open shop_00
             0xD3, 0x00, // set_party_leader("pc_0")
             0xD8, 0x04, 0x20, // start_battle using map enemy actor (enemy_004)
             0x97, 3, 4, // move_player(6, 8)
@@ -1379,7 +1380,7 @@ mod tests {
             make_empty_map("loc_001", 16, 16),
         ];
         let valid_items = BTreeSet::from(["item_001".to_string()]);
-        let valid_shops = BTreeSet::from(["shop_02".to_string()]);
+        let valid_shops = BTreeSet::from(["shop_00".to_string(), "shop_02".to_string()]);
         let valid_enemies = BTreeSet::from(["enemy_004".to_string()]);
         let valid_characters = BTreeSet::from(["pc_0".to_string()]);
         let ctx = EventContextTables {
@@ -1398,6 +1399,7 @@ mod tests {
         assert!(src.contains("take_gold(50)"), "{src}");
         assert!(src.contains("open_shop(\"shop_02\")"), "{src}");
         assert!(!src.contains("shop_09"), "{src}");
+        assert!(!src.contains("open_shop(\"shop_00\")"), "{src}");
         assert!(src.contains("set_party_leader(\"pc_0\")"), "{src}");
         assert!(
             src.contains("start_battle(\"enc_loc_000_04_20\", \"enemy_004\")"),
@@ -1532,6 +1534,7 @@ mod tests {
         let mut rom_bytes = vec![0u8; HIROM_4MB_SIZE];
         let loc0 = LOCATION_TABLE_OFFSET;
         rom_bytes[loc0 + 8..loc0 + 10].copy_from_slice(&0u16.to_le_bytes());
+        rom_bytes[loc0 + 10..loc0 + 14].copy_from_slice(&[0, 0, 7, 7]);
         // Unclamped ROM bounds cover 8x8 metatiles (16x16 tiles), while the map below is clamped
         // to 4x4 metatiles (8x8 tiles).
         rom_bytes[loc0 + 10..loc0 + 14].copy_from_slice(&[0, 0, 7, 7]);
@@ -1660,6 +1663,7 @@ mod tests {
         let mut rom_bytes = vec![0u8; HIROM_4MB_SIZE];
         let loc0 = LOCATION_TABLE_OFFSET;
         rom_bytes[loc0 + 8..loc0 + 10].copy_from_slice(&0u16.to_le_bytes());
+        rom_bytes[loc0 + 10..loc0 + 14].copy_from_slice(&[0, 0, 7, 7]);
         rom_bytes[loc0 + 10..loc0 + 14].copy_from_slice(&[0x80, 0, 0, 0]);
 
         let n_objs = 2u8;
@@ -2671,6 +2675,7 @@ mod tests {
         let mut rom_bytes = vec![0u8; HIROM_4MB_SIZE];
         let loc0 = LOCATION_TABLE_OFFSET;
         rom_bytes[loc0 + 8..loc0 + 10].copy_from_slice(&0u16.to_le_bytes());
+        rom_bytes[loc0 + 10..loc0 + 14].copy_from_slice(&[0, 0, 7, 7]);
         rom_bytes[loc0 + 10..loc0 + 14].copy_from_slice(&[4, 4, 11, 11]);
 
         let mut ev = vec![0u8; 1 + OBJ_SLOT_TABLE_BYTES];
@@ -2767,6 +2772,7 @@ mod tests {
         let mut rom_bytes = vec![0u8; HIROM_4MB_SIZE];
         let loc0 = LOCATION_TABLE_OFFSET;
         rom_bytes[loc0 + 8..loc0 + 10].copy_from_slice(&0u16.to_le_bytes());
+        rom_bytes[loc0 + 10..loc0 + 14].copy_from_slice(&[0, 0, 7, 7]);
         rom_bytes[loc0 + 10..loc0 + 14].copy_from_slice(&[4, 4, 11, 11]);
 
         let n_objs = 3u8;
@@ -2928,6 +2934,7 @@ mod tests {
         let mut rom_bytes = vec![0u8; HIROM_4MB_SIZE];
         let loc0 = LOCATION_TABLE_OFFSET;
         rom_bytes[loc0 + 8..loc0 + 10].copy_from_slice(&0u16.to_le_bytes());
+        rom_bytes[loc0 + 10..loc0 + 14].copy_from_slice(&[0, 0, 7, 7]);
         rom_bytes[loc0 + 10..loc0 + 14].copy_from_slice(&[4, 4, 11, 11]);
 
         let mut ev = vec![0u8; 1 + OBJ_SLOT_TABLE_BYTES];
@@ -3050,6 +3057,7 @@ mod tests {
         let mut rom_bytes = vec![0u8; HIROM_4MB_SIZE];
         let loc0 = LOCATION_TABLE_OFFSET;
         rom_bytes[loc0 + 8..loc0 + 10].copy_from_slice(&0u16.to_le_bytes());
+        rom_bytes[loc0 + 10..loc0 + 14].copy_from_slice(&[0, 0, 7, 7]);
         rom_bytes[loc0 + 10..loc0 + 14].copy_from_slice(&[4, 4, 11, 11]);
 
         let n_objs = 2u8;
@@ -3168,6 +3176,123 @@ mod tests {
             seen_sfx.iter().any(|s| s == "sfx_07"),
             "self-mutating branch deferred sfx must not be dropped:\n{src}"
         );
+    }
+
+    #[test]
+    fn decompiles_retail_op_1a_two_option_one_sided_and_multi_option_choices() {
+        let mut rom_bytes = vec![0u8; HIROM_4MB_SIZE];
+        let loc0 = LOCATION_TABLE_OFFSET;
+        rom_bytes[loc0 + 8..loc0 + 10].copy_from_slice(&0u16.to_le_bytes());
+        rom_bytes[loc0 + 10..loc0 + 14].copy_from_slice(&[0, 0, 7, 7]);
+
+        let n_objs = 3u8;
+        let code_base = 1 + usize::from(n_objs) * OBJ_SLOT_TABLE_BYTES;
+        let mut ev = vec![0u8; code_base];
+        ev[0] = n_objs;
+
+        let set_slot = |ev_buf: &mut [u8], obj: usize, slot: usize, abs_idx: usize| {
+            let rel = (abs_idx - 1) as u16;
+            let off = 1 + obj * OBJ_SLOT_TABLE_BYTES + slot * 2;
+            ev_buf[off..off + 2].copy_from_slice(&rel.to_le_bytes());
+        };
+
+        let o0_init = ev.len();
+        ev.extend_from_slice(&[0xB8, 0x00, 0x00, 0xF8, 0x00]);
+        let o0_idle = ev.len();
+        ev.push(0x00);
+
+        // obj_01: 1-sided Inn pattern (0xC0 0x00 0x06 -> lines 1..2; 0x1A 0x01 +5 -> take_gold(10) + heal_party)
+        let o1_init = ev.len();
+        ev.extend_from_slice(&[0x82, 0x03, 0x8B, 2, 1, 0x00]);
+        let o1_act = ev.len();
+        ev.extend_from_slice(&[
+            0xC0, 0x00, 0x06, // lines 1..=2
+            0x1A, 0x01, 0x05, // if choice == 1 (skip 4B body -> rel = 1 + 4 = 5)
+            0xCC, 0x0A, 0x00, // take_gold(10)
+            0xF8, // heal_party()
+            0x00,
+        ]);
+
+        // obj_02: 3-option chained 0x1A pattern (0xC3 0x01 0x02 -> lines 0..=2)
+        let o2_init = ev.len();
+        ev.extend_from_slice(&[0x82, 0x04, 0x8B, 4, 1, 0x00]);
+        let o2_act = ev.len();
+        ev.extend_from_slice(&[
+            0xC3, 0x01, 0x02, // lines 0..=2
+            0x1A, 0x00, 0x04, // if choice == 0 -> give_gold(10)
+            0xCD, 0x0A, 0x00, //
+            0x1A, 0x01, 0x04, // if choice == 1 -> give_gold(20)
+            0xCD, 0x14, 0x00, //
+            0x1A, 0x02, 0x02, // if choice == 2 -> heal_party()
+            0xF8, //
+            0x00,
+        ]);
+
+        set_slot(&mut ev, 0, 0, o0_init);
+        for slot in 1..16 {
+            set_slot(&mut ev, 0, slot, o0_idle);
+        }
+        set_slot(&mut ev, 1, 0, o1_init);
+        set_slot(&mut ev, 1, 1, o1_act);
+        for slot in 2..16 {
+            set_slot(&mut ev, 1, slot, o1_init);
+        }
+        set_slot(&mut ev, 2, 0, o2_init);
+        set_slot(&mut ev, 2, 1, o2_act);
+        for slot in 2..16 {
+            set_slot(&mut ev, 2, slot, o2_init);
+        }
+
+        let lz = wrap_lzss_literals(&ev);
+        rom_bytes[0x37_0000..0x37_0000 + lz.len()].copy_from_slice(&lz);
+        rom_bytes[EVENT_PTR_TABLE_OFFSET..EVENT_PTR_TABLE_OFFSET + 3]
+            .copy_from_slice(&[0x00, 0x00, 0xF7]);
+
+        let rom = RomImage::from_bytes(rom_bytes).expect("synthetic rom");
+        let mut dialogue_entries = BTreeMap::new();
+        dialogue_entries.insert(
+            "dlg.f80000.000".to_string(),
+            DialogueEntry {
+                speaker: None,
+                portrait: None,
+                lines: vec![
+                    "Rest for 10 GP?".to_string(),
+                    "Stay".to_string(),
+                    "Leave".to_string(),
+                ],
+            },
+        );
+        dialogue_entries.insert(
+            "dlg.f80000.001".to_string(),
+            DialogueEntry {
+                speaker: None,
+                portrait: None,
+                lines: vec![
+                    "Option Alpha".to_string(),
+                    "Option Beta".to_string(),
+                    "Option Gamma".to_string(),
+                ],
+            },
+        );
+        let dialogue_tables = BTreeMap::from([("bank_f80000".to_string(), dialogue_entries)]);
+        let mut maps = vec![make_empty_map("loc_000", 16, 16)];
+        let extracted = extract_location_events(&rom, &mut maps, &dialogue_tables)
+            .expect("extract retail 0x1A choices");
+        let src = &extracted.scripts[0].source;
+        ScriptProgram::parse(src).expect("generated retail choice script must parse cleanly");
+
+        assert!(src.contains("choice(\"dlg.f80000.000\")"), "{src}");
+        assert!(src.contains("option(\"Stay\")"), "{src}");
+        assert!(src.contains("option(\"Leave\")"), "{src}");
+        assert!(src.contains("take_gold(10)"), "{src}");
+        assert!(src.contains("heal_party()"), "{src}");
+
+        assert!(src.contains("choice(\"dlg.f80000.001\")"), "{src}");
+        assert!(src.contains("option(\"Option Alpha\")"), "{src}");
+        assert!(src.contains("option(\"Option Beta\")"), "{src}");
+        assert!(src.contains("option(\"Option Gamma\")"), "{src}");
+        assert!(src.contains("give_gold(10)"), "{src}");
+        assert!(src.contains("give_gold(20)"), "{src}");
     }
 
     mod paired;
