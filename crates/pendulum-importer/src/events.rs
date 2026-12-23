@@ -1,6 +1,7 @@
 pub(crate) mod controllers;
 pub(crate) mod copies;
 pub(crate) mod ops_decode;
+pub(crate) mod ops_ext;
 pub(crate) mod phase;
 
 use std::collections::{BTreeMap, BTreeSet};

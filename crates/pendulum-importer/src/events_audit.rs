@@ -194,35 +194,27 @@ impl EventAuditSummary {
 pub const fn is_decoded_event_opcode(opcode: u8) -> bool {
     matches!(
         opcode,
-        0x00 | 0x02..=0x07
-            | 0x0A..=0x0F
-            | 0x10..=0x26
-            | 0x2A..=0x2C
-            | 0x32
-            | 0x48..=0x4D
-            | 0x4F..=0x61
-            | 0x62..=0x6D
+        0x00 | 0x02..=0x26
+            | 0x27..=0x39
+            | 0x3B..=0x3C
+            | 0x3F..=0x44
+            | 0x47..=0x6D
             | 0x6F
             | 0x71..=0x73
             | 0x75..=0x77
             | 0x7A
-            | 0x7C..=0x7F
-            | 0x80..=0x84
-            | 0x87
-            | 0x89
-            | 0x8B..=0x8E
-            | 0x90..=0x92
+            | 0x7C..=0x84
+            | 0x87..=0x92
             | 0x94..=0x9A
             | 0x9C..=0xA1
-            | 0xA6..=0xAE
-            | 0xB0..=0xBD
+            | 0xA6..=0xBD
             | 0xC0..=0xC4
-            | 0xC8..=0xD4
-            | 0xD6..=0xDA
+            | 0xC7..=0xDA
             | 0xDC..=0xE8
             | 0xEA..=0xEE
             | 0xF0..=0xF4
-            | 0xF8
+            | 0xF8..=0xFA
+            | 0xFE..=0xFF
     )
 }
 
@@ -361,7 +353,9 @@ fn audit_fn_slice(
 fn jump_target(ev: &[u8], pos: usize, ln: usize, start: usize, end: usize) -> Option<usize> {
     let op = ev[pos];
     match op {
-        0x10 if ln == 2 => Some(pos + 1 + usize::from(ev[pos + 1])),
+        0x10 | 0x2D | 0x30 | 0x31 | 0x34..=0x39 | 0x3B | 0x3C | 0x3F..=0x44 if ln == 2 => {
+            Some(pos + 1 + usize::from(ev[pos + 1]))
+        }
         0x11 if ln == 2 => {
             let back = usize::from(ev[pos + 1]);
             (pos + 1 >= back && pos + 1 - back >= start).then(|| pos + 1 - back)
@@ -369,7 +363,9 @@ fn jump_target(ev: &[u8], pos: usize, ln: usize, start: usize, end: usize) -> Op
         0x12 | 0x14 | 0x15 | 0x16 if ln == 5 => Some(pos + 4 + usize::from(ev[pos + 4])),
         0x13 if ln == 6 => Some(pos + 5 + usize::from(ev[pos + 5])),
         0xCC if ln == 4 => Some(pos + 3 + usize::from(ev[pos + 3])),
-        0x18 | 0x1A | 0xCF | 0xD2 if ln == 3 => Some(pos + 2 + usize::from(ev[pos + 2])),
+        0x18 | 0x1A | 0x27 | 0x28 | 0xCF | 0xD2 if ln == 3 => {
+            Some(pos + 2 + usize::from(ev[pos + 2]))
+        }
         _ => None,
     }
     .filter(|&target| target >= start && target <= end)
@@ -476,5 +472,31 @@ mod tests {
                 .format_report_with_options(true)
                 .contains("special_screen_0xC8_args")
         );
+    }
+
+    #[test]
+    fn aligns_2byte_button_branches_and_counts_all_remaining_bank_c0_opcodes_decoded() {
+        let ev = [
+            0x30, 0x05, // 2B dash held -> pos+1+5 = pos+6 (0x41)
+            0x38, 0x03, // 2B left pressed -> pos+1+3 = pos+6 (0x41)
+            0x39, 0x01, // 2B right pressed -> pos+1+1 = pos+6 (0x41)
+            0x41, 0x05, // 2B cancel latched -> pos+1+5 = pos+12 (0xC7)
+            0x47, 0x04, // 2B frame delay
+            0x33, 0x02, // 2B sprite palette slot
+            0xC7, 0x08, // 2B give_item_var
+            0xD5, 0x04, 0x01, // 3B equip_item
+            0x08, // 1B collision off
+            0x09, // 1B collision on
+            0xFF, 0x82, // 2B portal effect
+            0x00, // 1B return
+        ];
+        let mut summary = EventAuditSummary::default();
+        audit_fn_slice(71, &ev, 0, ev.len(), &mut summary);
+        assert_eq!(summary.total_instructions, 12);
+        assert_eq!(summary.decoded_instructions, 12);
+        assert_eq!(summary.skipped_instructions, 0);
+        assert_eq!(summary.jump_targets_checked, 4);
+        assert_eq!(summary.jump_targets_aligned, 4);
+        assert_eq!(summary.jump_targets_misaligned, 0);
     }
 }

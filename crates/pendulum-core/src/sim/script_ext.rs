@@ -4,7 +4,8 @@ use crate::script::{ScriptHandlerKind, ScriptOp};
 use pendulum_schema::MapDef;
 
 use super::WorldSim;
-use super::types::{ActiveMove, Direction, MoveTarget, SUBPIXELS_PER_PIXEL};
+use super::rpg::add_inventory;
+use super::types::{ActiveMove, Direction, EquipmentSlot, MoveTarget, SUBPIXELS_PER_PIXEL};
 
 impl WorldSim {
     pub(super) fn blocking_actor_at(&self, x_subpx: i32, y_subpx: i32) -> Option<String> {
@@ -55,6 +56,24 @@ impl WorldSim {
         if let Some(actor_id) = target_actor {
             return self.enqueue_handler(script_id, ScriptHandlerKind::Activate, &actor_id);
         }
+
+        // Retail walk-on interactive triggers (e.g., End of Time warp pillars) poll Confirm
+        // (`0x31`) inside their `touch` handler while the player stands on them.
+        let underfoot_reach = tile_subpx * 2;
+        let underfoot_touch = self
+            .actors
+            .iter()
+            .find(|a| {
+                a.visible
+                    && !a.solid
+                    && (a.x_subpx - self.player_x_subpx).abs() <= underfoot_reach
+                    && (a.y_subpx - self.player_y_subpx).abs() <= underfoot_reach
+                    && self.has_handler(script_id, &ScriptHandlerKind::Touch, &a.id)
+            })
+            .map(|a| a.id.clone());
+        if let Some(actor_id) = underfoot_touch {
+            return self.enqueue_handler(script_id, ScriptHandlerKind::Touch, &actor_id);
+        }
         false
     }
 
@@ -104,6 +123,44 @@ impl WorldSim {
                 ahead > 0 && ahead <= reach && perp <= perp_reach
             })
             .map(|a| a.id.clone())
+    }
+
+    pub(super) fn is_actor_near_player(&self, actor_id: &str) -> bool {
+        let Some(actor) = self.actors.iter().find(|a| a.id == actor_id && a.visible) else {
+            return false;
+        };
+        let reach = 24 * SUBPIXELS_PER_PIXEL;
+        (actor.x_subpx - self.player_x_subpx).abs() <= reach
+            && (actor.y_subpx - self.player_y_subpx).abs() <= reach
+    }
+
+    pub(super) fn is_script_input_active(&self, btn: &str) -> bool {
+        let i = self.last_input;
+        match btn {
+            "confirm" => i.confirm_pressed,
+            "cancel" | "dash" => i.cancel_pressed,
+            "up" => i.move_y < 0,
+            "down" => i.move_y > 0,
+            "left" => i.move_x < 0,
+            "right" => i.move_x > 0,
+            "any" => i.confirm_pressed || i.cancel_pressed || i.move_x != 0 || i.move_y != 0,
+            _ => false,
+        }
+    }
+
+    pub(super) fn script_equip_item(&mut self, character_id: &str, item_id: &str) {
+        let Some(item_def) = self.db.items.get(item_id) else {
+            return;
+        };
+        let Some(slot) = EquipmentSlot::from_item_kind(item_def.kind) else {
+            return;
+        };
+        let loadout = self.equipment.entry(character_id.to_string()).or_default();
+        if let Some(prev) = loadout.get_mut(slot).replace(item_id.to_string())
+            && prev != item_id
+        {
+            add_inventory(&mut self.inventory, &prev, 1);
+        }
     }
 
     pub(super) fn script_facing_code(dir: Direction) -> u16 {
@@ -307,6 +364,23 @@ impl WorldSim {
                         speed_subpx: i32::from(speed_subpx.max(1)),
                     });
                     return true;
+                }
+                false
+            }
+            ScriptOp::SetActorPalette {
+                actor_id,
+                palette_slot,
+            } => {
+                if let Some(actor) = self.actors.iter_mut().find(|a| a.id == actor_id) {
+                    actor.palette_override = Some(palette_slot & 0x07);
+                }
+                false
+            }
+            ScriptOp::SetActorSpeedVar { actor_id, var_name } => {
+                let raw = self.var(&var_name);
+                let spd = raw.saturating_mul(8).clamp(8, 128);
+                if let Some(actor) = self.actors.iter_mut().find(|a| a.id == actor_id) {
+                    actor.speed_override_subpx = Some(spd);
                 }
                 false
             }
@@ -526,5 +600,69 @@ handler activate("hidden_switch") {
         sim.enter_map("fairground_plaza", None)
             .expect("enter fairground");
         assert_eq!(sim.var("rom_7f02_06"), 0);
+    }
+
+    #[test]
+    fn extended_conditions_give_item_var_equip_item_and_underfoot_confirm_work() {
+        let pack = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join("packs/sandbox");
+        let mut db = ContentStack::mount([&pack])
+            .expect("mount sandbox")
+            .load_database()
+            .expect("load sandbox");
+
+        let map = db.maps.get_mut("clockwork_square").expect("map");
+        let spawn = &map.spawns[0];
+        let (sx, sy) = (spawn.tile_x, spawn.tile_y);
+        map.actors.push(pendulum_schema::ActorSpawn {
+            id: "pillar_pad".to_string(),
+            name: "Pillar".to_string(),
+            sprite: "npc.villager".to_string(),
+            tile_x: sx,
+            tile_y: sy,
+            solid: false,
+            tint: [255, 255, 255, 255],
+        });
+        let script_id = map.script.clone().expect("script id");
+        let sword_id = db
+            .items
+            .iter()
+            .find(|(_, d)| d.kind == pendulum_schema::ItemKind::Weapon)
+            .map(|(k, _)| k.clone())
+            .expect("weapon item");
+        db.items
+            .insert("item_042".to_string(), db.items[&sword_id].clone());
+        let src = format!(
+            "handler touch(\"pillar_pad\") {{\n  if actor_active(\"pillar_pad\") {{\n    if actor_near(\"pillar_pad\") {{\n      if input_held(\"confirm\") {{\n        set_var(\"rom_7f02_04\", 42)\n        give_item_var(\"rom_7f02_04\")\n        equip_item(\"hero.traveler\", \"{sword_id}\")\n        set_actor_palette(\"pillar_pad\", 5)\n        set_actor_speed_var(\"pillar_pad\", \"rom_7f02_04\")\n        set_flag(\"pillar_confirmed\", true)\n      }}\n    }}\n  }}\n}}\n"
+        );
+        let parsed = crate::script::parse_with_diagnostics(&src, None)
+            .0
+            .expect("parse script");
+        db.scripts.insert(script_id, parsed);
+
+        let mut sim = WorldSim::new(db).expect("boot sim");
+        // Standing on the pad without pressing Confirm does not trigger the confirm-gated body.
+        sim.tick(InputFrame::default());
+        assert!(!sim.flag("pillar_confirmed"));
+
+        // Pressing Confirm while standing on the pad triggers the Touch handler with input_held.
+        sim.tick(InputFrame {
+            confirm_pressed: true,
+            ..InputFrame::default()
+        });
+        assert!(sim.flag("pillar_confirmed"));
+        assert_eq!(sim.item_count("item_042"), 1);
+        assert_eq!(
+            sim.equipment("hero.traveler").weapon.as_deref(),
+            Some(sword_id.as_str())
+        );
+        let pad = sim
+            .actors()
+            .iter()
+            .find(|a| a.id == "pillar_pad")
+            .expect("pillar_pad");
+        assert_eq!(pad.palette_override, Some(5));
+        assert_eq!(pad.speed_override_subpx, Some(128));
     }
 }

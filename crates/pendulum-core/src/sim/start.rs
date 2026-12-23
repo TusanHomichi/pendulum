@@ -94,6 +94,7 @@ impl WorldSim {
             suppressed_exit_ids: BTreeSet::new(),
             prev_move_x: 0,
             prev_move_y: 0,
+            last_input: super::types::InputFrame::default(),
             parked_vehicles: BTreeMap::new(),
             overworld_flight: None,
             wind_hazard: None,

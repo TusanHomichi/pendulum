@@ -243,6 +243,14 @@ fn check_op(
             | ScriptOp::CountItem { item_id, .. } => {
                 check_item(ctx, span_for(0), item_id, diags);
             }
+            ScriptOp::EquipItem {
+                character_id,
+                item_id,
+            } => {
+                check_character(ctx, span_for(0), character_id, diags);
+                check_item(ctx, span_for(1), item_id, diags);
+            }
+            ScriptOp::GiveItemVar { .. } => {}
             ScriptOp::AddParty { character_id }
             | ScriptOp::RemoveParty { character_id }
             | ScriptOp::SetPartyLeader { character_id }
@@ -289,6 +297,8 @@ fn check_op(
             | ScriptOp::SetActorPose { actor_id, .. }
             | ScriptOp::ResetActorAnim { actor_id }
             | ScriptOp::SetActorPriority { actor_id, .. }
+            | ScriptOp::SetActorPalette { actor_id, .. }
+            | ScriptOp::SetActorSpeedVar { actor_id, .. }
             | ScriptOp::FaceActorPlayer { actor_id }
             | ScriptOp::MoveActorVector { actor_id, .. }
             | ScriptOp::MoveActorToPlayer { actor_id, .. }
@@ -457,9 +467,14 @@ fn check_op(
                 ScriptCondition::Era(era_id) => {
                     check_era(ctx, span_for(0), era_id, diags);
                 }
+                ScriptCondition::ActorActive(actor_id) | ScriptCondition::ActorNear(actor_id) => {
+                    check_bound_actor(ctx, span_for(0), actor_id, diags);
+                }
                 ScriptCondition::Var { .. }
                 | ScriptCondition::VarCmp { .. }
-                | ScriptCondition::HasGold(_) => {}
+                | ScriptCondition::HasGold(_)
+                | ScriptCondition::InputHeld(_)
+                | ScriptCondition::InputPressed(_) => {}
             }
             for sub in then_ops {
                 check_op(ctx, handler, sub, diags);

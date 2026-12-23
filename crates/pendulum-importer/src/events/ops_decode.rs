@@ -660,27 +660,8 @@ pub(crate) fn emit_extended_event_op(
         0xEB if ln >= 3 && ev[pos + 2] == 0 => {
             out.push(Stmt::Leaf(LeafStmt::music("stop_music()".to_string())));
         }
-        // $C0:1E20 — Mode 7 / ending / credits special scenes (`0xFF <subop>`).
-        // 0x82 / 0x83 = Time Gate Mode 7 tunnel; 0x9F = Lavos Core ending trigger (`loc_479`);
-        // 0x02 / 0x60 = Credits roll start/finale (`loc_431`/`loc_433`).
-        0xFF if ln >= 2 => match ev[pos + 1] {
-            0x82 | 0x83 => {
-                out.push(Stmt::Leaf(LeafStmt::visual_timed(
-                    "portal_effect(45)".to_string(),
-                    45,
-                )));
-            }
-            0x02 | 0x60 | 0x9F => {
-                out.push(Stmt::Leaf(LeafStmt::barrier(
-                    "trigger_ending()".to_string(),
-                    Vec::new(),
-                    Vec::new(),
-                )));
-            }
-            _ => {}
-        },
-        // $C0:3002 (sync barrier), $C0:3C05 (explore mode), $C0:4876 (processing mode),
-        // $C0:6269/$C0:6282 (pause/resume obj), $C0:6295/$C0:62A4 (dynamic move collision flags).
-        _ => {}
+        // Delegate remaining Bank `$C0` opcodes (`0x08`, `0x09`, `0x29`, `0x2E`, `0x2F`, `0x33`,
+        // `0x47`, `0x4E`, `0x88`, `0x8A`, `0x8F`, `0xAF`, `0xC7`, `0xD5`, `0xF9`, `0xFA`, `0xFE`, `0xFF`).
+        _ => crate::events::ops_ext::emit_remaining_event_op(ctx, pos, ln, op, state, out),
     }
 }

@@ -287,6 +287,13 @@ impl WorldSim {
             }
             ScriptCondition::HasGold(amount) => self.gold >= *amount,
             ScriptCondition::Era(era_id) => self.current_era.as_deref() == Some(era_id.as_str()),
+            ScriptCondition::ActorActive(actor_id) => {
+                self.actors.iter().any(|a| a.id == *actor_id && a.visible)
+            }
+            ScriptCondition::ActorNear(actor_id) => self.is_actor_near_player(actor_id),
+            ScriptCondition::InputHeld(btn) | ScriptCondition::InputPressed(btn) => {
+                self.is_script_input_active(btn)
+            }
         }
     }
 
@@ -509,6 +516,19 @@ impl WorldSim {
                 ScriptOp::GiveItem { item_id, count } => {
                     add_inventory(&mut self.inventory, &item_id, count);
                 }
+                ScriptOp::GiveItemVar { var_name } => {
+                    let raw_id = self.var(&var_name);
+                    let item_id = format!("item_{raw_id:03}");
+                    if self.db.items.contains_key(&item_id) {
+                        add_inventory(&mut self.inventory, &item_id, 1);
+                    }
+                }
+                ScriptOp::EquipItem {
+                    character_id,
+                    item_id,
+                } => {
+                    self.script_equip_item(&character_id, &item_id);
+                }
                 ScriptOp::TakeItem { item_id, count } => {
                     decrement_inventory(&mut self.inventory, &item_id, count);
                 }
@@ -626,7 +646,9 @@ impl WorldSim {
                 | ScriptOp::MovePlayerVector { .. }
                 | ScriptOp::MoveActorToActor { .. }
                 | ScriptOp::MoveActorToPlayer { .. }
-                | ScriptOp::MoveActorVars { .. }) => {
+                | ScriptOp::MoveActorVars { .. }
+                | ScriptOp::SetActorPalette { .. }
+                | ScriptOp::SetActorSpeedVar { .. }) => {
                     if self.exec_extended_actor_op(op) {
                         return ScriptDrainOutcome::Yielded;
                     }

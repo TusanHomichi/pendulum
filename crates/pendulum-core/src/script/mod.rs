@@ -2,6 +2,7 @@ mod parser;
 mod stmt;
 #[cfg(test)]
 mod tests;
+mod tokens;
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -130,6 +131,10 @@ pub enum ScriptCondition {
     InParty(String),
     HasGold(u32),
     Era(String),
+    ActorActive(String),
+    ActorNear(String),
+    InputHeld(String),
+    InputPressed(String),
 }
 
 /// One selectable branch inside a `choice("dialogue_id") { ... }` block.
@@ -228,6 +233,13 @@ pub enum ScriptOp {
         item_id: String,
         count: u16,
     },
+    GiveItemVar {
+        var_name: String,
+    },
+    EquipItem {
+        character_id: String,
+        item_id: String,
+    },
     TakeItem {
         item_id: String,
         count: u16,
@@ -297,6 +309,14 @@ pub enum ScriptOp {
     SetActorPriority {
         actor_id: String,
         priority: u8,
+    },
+    SetActorPalette {
+        actor_id: String,
+        palette_slot: u8,
+    },
+    SetActorSpeedVar {
+        actor_id: String,
+        var_name: String,
     },
     FaceActorPlayer {
         actor_id: String,

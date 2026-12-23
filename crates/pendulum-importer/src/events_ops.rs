@@ -314,6 +314,13 @@ pub(super) fn decompile_slice_with_stop(
             continue;
         }
 
+        if let Some(next_pos) =
+            crate::events::ops_ext::try_decode_ext_branch(ctx, pos, ln, end, state, &mut out)
+        {
+            pos = next_pos;
+            continue;
+        }
+
         match op {
             0x02..=0x04
                 if ln >= 3

@@ -69,6 +69,18 @@ pub(crate) enum CondExpr {
     HasGold {
         amount: u16,
     },
+    ActorActive {
+        actor_id: String,
+    },
+    ActorNear {
+        actor_id: String,
+    },
+    InputHeld {
+        button: &'static str,
+    },
+    InputPressed {
+        button: &'static str,
+    },
     Not(Box<CondExpr>),
 }
 
@@ -97,6 +109,10 @@ impl CondExpr {
             Self::HasItem { item_id, .. } => format!("has_item(\"{item_id}\")"),
             Self::InParty { char_id } => format!("in_party(\"{char_id}\")"),
             Self::HasGold { amount } => format!("has_gold({amount})"),
+            Self::ActorActive { actor_id } => format!("actor_active(\"{actor_id}\")"),
+            Self::ActorNear { actor_id } => format!("actor_near(\"{actor_id}\")"),
+            Self::InputHeld { button } => format!("input_held(\"{button}\")"),
+            Self::InputPressed { button } => format!("input_pressed(\"{button}\")"),
             Self::Not(inner) => format!("not {}", inner.render()),
         }
     }
@@ -122,6 +138,10 @@ impl CondExpr {
             Self::HasGold { .. } => {
                 out.insert(StateKey::Gold);
             }
+            Self::ActorActive { .. }
+            | Self::ActorNear { .. }
+            | Self::InputHeld { .. }
+            | Self::InputPressed { .. } => {}
             Self::Not(inner) => inner.collect_reads(out),
         }
     }
@@ -137,7 +157,11 @@ impl CondExpr {
             | Self::VarCmp { .. }
             | Self::HasItem { .. }
             | Self::InParty { .. }
-            | Self::HasGold { .. } => {}
+            | Self::HasGold { .. }
+            | Self::ActorActive { .. }
+            | Self::ActorNear { .. }
+            | Self::InputHeld { .. }
+            | Self::InputPressed { .. } => {}
         }
     }
 }

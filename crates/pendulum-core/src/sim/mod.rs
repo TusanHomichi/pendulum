@@ -111,6 +111,7 @@ pub struct WorldSim {
     pub(super) suppressed_exit_ids: BTreeSet<String>,
     pub(super) prev_move_x: i8,
     pub(super) prev_move_y: i8,
+    pub(super) last_input: InputFrame,
     pub(super) parked_vehicles: BTreeMap<String, (i32, i32)>,
     pub(super) overworld_flight: Option<OverworldFlightState>,
     pub(super) wind_hazard: Option<WindHazardState>,
@@ -406,6 +407,7 @@ impl WorldSim {
         let prev_y = self.prev_move_y;
         self.prev_move_x = input.move_x;
         self.prev_move_y = input.move_y;
+        self.last_input = input;
 
         self.tick += 1;
         self.snapshot_prev_positions();

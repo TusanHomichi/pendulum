@@ -13,7 +13,17 @@ use super::{
 };
 
 const KNOWN_CONDITIONS: &[&str] = &[
-    "flag", "var", "var_cmp", "has_item", "in_party", "has_gold", "era",
+    "flag",
+    "var",
+    "var_cmp",
+    "has_item",
+    "in_party",
+    "has_gold",
+    "era",
+    "actor_active",
+    "actor_near",
+    "input_held",
+    "input_pressed",
 ];
 const KNOWN_VAR_OPS: &[&str] = &["==", "!=", "<", ">", "<=", ">=", "&", "|"];
 
@@ -528,6 +538,22 @@ fn parse_condition(
         "era" => {
             expect_argc(ctx, line, fn_name, &args, 1)?;
             ScriptCondition::Era(unquote(ctx, line, args[0])?)
+        }
+        "actor_active" => {
+            expect_argc(ctx, line, fn_name, &args, 1)?;
+            ScriptCondition::ActorActive(unquote(ctx, line, args[0])?)
+        }
+        "actor_near" => {
+            expect_argc(ctx, line, fn_name, &args, 1)?;
+            ScriptCondition::ActorNear(unquote(ctx, line, args[0])?)
+        }
+        "input_held" => {
+            expect_argc(ctx, line, fn_name, &args, 1)?;
+            ScriptCondition::InputHeld(unquote(ctx, line, args[0])?)
+        }
+        "input_pressed" => {
+            expect_argc(ctx, line, fn_name, &args, 1)?;
+            ScriptCondition::InputPressed(unquote(ctx, line, args[0])?)
         }
         _ => {
             let suggestion = suggest_closest(fn_name, KNOWN_CONDITIONS.iter().copied())
