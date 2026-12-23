@@ -340,6 +340,7 @@ pub fn extract_location_events_with_context(
                         indent_depth: 0,
                         branch_depth: 0,
                         scrolled: false,
+                        has_switch_reg: false,
                         call_depth: 0,
                         remaining_calls: &mut remaining_calls,
                         call_stack: &mut call_stack,
@@ -367,6 +368,7 @@ pub fn extract_location_events_with_context(
                         indent_depth: 0,
                         branch_depth: 0,
                         scrolled: false,
+                        has_switch_reg: false,
                         call_depth: 0,
                         remaining_calls: &mut remaining_calls,
                         call_stack: &mut call_stack,
@@ -508,6 +510,7 @@ pub fn extract_location_events_with_context(
                 indent_depth: 0,
                 branch_depth: 0,
                 scrolled: init_scrolled,
+                has_switch_reg: false,
                 call_depth: 0,
                 remaining_calls: &mut init_calls_left,
                 call_stack: &mut init_call_stack,
@@ -555,6 +558,7 @@ pub fn extract_location_events_with_context(
                 indent_depth: 0,
                 branch_depth: 0,
                 scrolled: false,
+                has_switch_reg: false,
                 call_depth: 0,
                 remaining_calls: &mut slot1_calls_left,
                 call_stack: &mut slot1_call_stack,
@@ -583,6 +587,7 @@ pub fn extract_location_events_with_context(
                 indent_depth: 0,
                 branch_depth: 0,
                 scrolled: init_scrolled,
+                has_switch_reg: false,
                 call_depth: 0,
                 remaining_calls: &mut init_calls_left,
                 call_stack: &mut init_call_stack,
@@ -3484,6 +3489,105 @@ mod tests {
         assert!(src.contains("set_actor_visible(\"obj_01\", true)"), "{src}");
         assert!(src.contains("move_actor(\"obj_01\", 4, 6, 256)"), "{src}");
         assert!(src.contains("set_var(\"rom_7f02_08\", 1)"), "{src}");
+    }
+
+    #[test]
+    fn decompiles_switch_19_1a_shorthand_waits_anims_cross_facing_and_dynamic_moves() {
+        let mut rom_bytes = vec![0u8; HIROM_4MB_SIZE];
+        let loc0 = LOCATION_TABLE_OFFSET;
+        rom_bytes[loc0 + 8..loc0 + 10].copy_from_slice(&0u16.to_le_bytes());
+        rom_bytes[loc0 + 10..loc0 + 14].copy_from_slice(&[0, 0, 7, 7]);
+
+        let n_objs = 3u8;
+        let code_base = 1 + usize::from(n_objs) * OBJ_SLOT_TABLE_BYTES;
+        let mut ev = vec![0u8; code_base];
+        ev[0] = n_objs;
+        let set_slot = |ev_buf: &mut [u8], obj: usize, slot: usize, abs_idx: usize| {
+            let rel = (abs_idx - 1) as u16;
+            let off = 1 + obj * OBJ_SLOT_TABLE_BYTES + slot * 2;
+            ev_buf[off..off + 2].copy_from_slice(&rel.to_le_bytes());
+        };
+
+        let o0_init = ev.len();
+        ev.extend_from_slice(&[0x00]);
+        let o1_init = ev.len();
+        ev.extend_from_slice(&[0x82, 0x03, 0x8B, 2, 2, 0x00]);
+        let o2_init = ev.len();
+        ev.extend_from_slice(&[0x82, 0x04, 0x8B, 4, 3, 0x00]);
+
+        let o1_act = ev.len();
+        ev.extend_from_slice(&[
+            0x19, 0x04, // copy_var("rom_7f0a80", "rom_7f02_04")
+            0x1A, 0x02, 0x02, // if var("rom_7f0a80", "==", 2) { 0xB3 } (rel=1+1=2)
+            0xB3, // play_actor_anim("obj_01", 0, true)
+            0xB4, // play_actor_anim("obj_01", 1, true)
+            0xB7, 0x05, 0x02, // play_actor_anim("obj_01", 5, false)
+            0xB9, 0xBA, 0xBC, 0xBD, // wait(4/8/16/32)
+            0x1E, 0x04, // face_actor("obj_02", "up")
+            0xA8, 0x04, // face_actor_actor("obj_01", "obj_02")
+            0x7A, 3, 4, 2, // move_actor("obj_01", 6, 8, 128)
+            0x8C, 0x06, 0x08, // move_actor_vars("obj_01", "rom_7f02_06", "rom_7f02_08", 256)
+            0x94, 0x04, // move_actor_to_actor("obj_01", "obj_02")
+            0x95, 0x00, // move_actor_to_player("obj_01")
+            0x7F, 0x0A, // random_var("rom_7f02_0a")
+            0x00,
+        ]);
+
+        for slot in 0..16 {
+            set_slot(&mut ev, 0, slot, o0_init);
+            set_slot(&mut ev, 1, slot, o1_init);
+            set_slot(&mut ev, 2, slot, o2_init);
+        }
+        set_slot(&mut ev, 1, 1, o1_act);
+
+        let lz = wrap_lzss_literals(&ev);
+        rom_bytes[0x37_0000..0x37_0000 + lz.len()].copy_from_slice(&lz);
+        rom_bytes[EVENT_PTR_TABLE_OFFSET..EVENT_PTR_TABLE_OFFSET + 3]
+            .copy_from_slice(&[0x00, 0x00, 0xF7]);
+
+        let rom = RomImage::from_bytes(rom_bytes).expect("synthetic rom");
+        let mut maps = vec![make_empty_map("loc_000", 16, 16)];
+        let extracted =
+            extract_location_events(&rom, &mut maps, &BTreeMap::new()).expect("extract ops");
+        let src = &extracted.scripts[0].source;
+        ScriptProgram::parse(src).expect("generated script parses");
+        assert!(
+            src.contains("copy_var(\"rom_7f0a80\", \"rom_7f02_04\")"),
+            "{src}"
+        );
+        assert!(src.contains("if var(\"rom_7f0a80\", \"==\", 2) {"), "{src}");
+        assert!(
+            src.contains("play_actor_anim(\"obj_01\", 0, true)"),
+            "{src}"
+        );
+        assert!(
+            src.contains("play_actor_anim(\"obj_01\", 1, true)"),
+            "{src}"
+        );
+        assert!(
+            src.contains("play_actor_anim(\"obj_01\", 5, false)"),
+            "{src}"
+        );
+        assert!(src.contains("wait(4)"), "{src}");
+        assert!(src.contains("wait(8)"), "{src}");
+        assert!(src.contains("wait(16)"), "{src}");
+        assert!(src.contains("wait(32)"), "{src}");
+        assert!(src.contains("face_actor(\"obj_02\", \"up\")"), "{src}");
+        assert!(
+            src.contains("face_actor_actor(\"obj_01\", \"obj_02\")"),
+            "{src}"
+        );
+        assert!(src.contains("move_actor(\"obj_01\", 6, 8, 128)"), "{src}");
+        assert!(
+            src.contains("move_actor_vars(\"obj_01\", \"rom_7f02_06\", \"rom_7f02_08\", 256)"),
+            "{src}"
+        );
+        assert!(
+            src.contains("move_actor_to_actor(\"obj_01\", \"obj_02\")"),
+            "{src}"
+        );
+        assert!(src.contains("move_actor_to_player(\"obj_01\")"), "{src}");
+        assert!(src.contains("random_var(\"rom_7f02_0a\")"), "{src}");
     }
 
     mod paired;

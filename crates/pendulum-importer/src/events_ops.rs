@@ -145,6 +145,8 @@ pub(crate) struct DecompileState<'a> {
     pub(crate) branch_depth: usize,
     /// An explicit scroll must hold on every incoming path.
     pub(crate) scrolled: bool,
+    /// Set once `0x19` populates `$7F0A80,X` so subsequent `0x1A` branches decode cleanly.
+    pub(crate) has_switch_reg: bool,
     pub(crate) call_depth: usize,
     pub(crate) remaining_calls: &'a mut usize,
     pub(crate) call_stack: &'a mut BTreeSet<(usize, usize)>,
@@ -427,9 +429,30 @@ pub(super) fn decompile_slice_with_stop(
                     continue;
                 }
             }
+            0x19 if ln >= 2 => {
+                let src_idx = ev[pos + 1];
+                let src = rom_local_var_name(src_idx);
+                state.has_switch_reg = true;
+                out.push(Stmt::Leaf(LeafStmt::sync_state(
+                    format!("copy_var(\"rom_7f0a80\", \"{src}\")"),
+                    vec![StateKey::RomLocal(src_idx)],
+                    vec![StateKey::RomGlobalByte(0x0A80)],
+                    None,
+                )));
+            }
             0x12..=0x16 | 0x18 | 0x1A => {
                 if let Some(br) = decode_branch_opcode(ev, pos, ln, end) {
-                    if let Some(cond) = br.cond {
+                    let cond = if op == 0x1A && state.has_switch_reg {
+                        Some(CondExpr::Var {
+                            name: "rom_7f0a80".to_string(),
+                            key: StateKey::RomGlobalByte(0x0A80),
+                            op: "==",
+                            value: u16::from(ev[pos + 1]),
+                        })
+                    } else {
+                        br.cond
+                    };
+                    if let Some(cond) = cond {
                         let (then_stmts, else_stmts, next_pos) = decompile_two_way_branch(
                             ctx,
                             br.body_start,
@@ -844,6 +867,7 @@ fn inline_object_call(
         indent_depth: state.indent_depth,
         branch_depth: 0,
         scrolled: state.scrolled,
+        has_switch_reg: state.has_switch_reg,
         call_depth: state.call_depth + 1,
         remaining_calls: &mut *state.remaining_calls,
         call_stack: &mut *state.call_stack,
@@ -888,6 +912,7 @@ pub(crate) fn decompile_two_way_branch(
         indent_depth: child_indent_depth,
         branch_depth: state.branch_depth + depth_delta,
         scrolled: state.scrolled,
+        has_switch_reg: state.has_switch_reg,
         call_depth: state.call_depth,
         remaining_calls: &mut *state.remaining_calls,
         call_stack: &mut *state.call_stack,
@@ -910,6 +935,7 @@ pub(crate) fn decompile_two_way_branch(
             indent_depth: child_indent_depth,
             branch_depth: state.branch_depth + depth_delta,
             scrolled: state.scrolled,
+            has_switch_reg: state.has_switch_reg,
             call_depth: state.call_depth,
             remaining_calls: &mut *state.remaining_calls,
             call_stack: &mut *state.call_stack,
