@@ -1,0 +1,85 @@
+{
+  "conary": "note v1",
+  "change": "6zw423ctz4kzmnjbff2xy4gf0k",
+  "repo": {
+    "owner": "TusanHomichi",
+    "name": "pendulum"
+  },
+  "pr": 128,
+  "url": "https://github.com/TusanHomichi/pendulum/pull/128",
+  "summary": "importer: achieve 100% Bank C0 event opcode decoding and jump alignment",
+  "task": null,
+  "author": {
+    "kind": "person",
+    "login": "TusanHomichi",
+    "id": 41281403,
+    "session": null
+  },
+  "landing": {
+    "revision": "e3bc2a7f6861af723332732c652999ef466d85a746e6edf8a2eeeb638788ce9f",
+    "before": "1e51323db9a0dc45183eb03cdb07a9096938df2e",
+    "after": "35ac972e191179f1d8969a0234419fcba6d6a6f8",
+    "by": {
+      "kind": "merge",
+      "login": "TusanHomichi",
+      "id": 41281403
+    },
+    "at": 1797993663000
+  },
+  "evidence": [
+    {
+      "kind": "ci",
+      "check": "attest / attest",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51229879803/job/158241686622"
+    },
+    {
+      "kind": "ci",
+      "check": "rust",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51229879803/job/158240414558"
+    },
+    {
+      "kind": "ci",
+      "check": "changes",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51229879803/job/158240310322"
+    },
+    {
+      "kind": "ci",
+      "check": "links",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51229879803/job/158240309438"
+    },
+    {
+      "kind": "ci",
+      "check": "house",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51229878993/job/158240306877"
+    },
+    {
+      "kind": "ci",
+      "check": "house/title (#128)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51229878993"
+    },
+    {
+      "kind": "ci",
+      "check": "house/file-size (#128)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51229878993"
+    },
+    {
+      "kind": "ci",
+      "check": "house/branch (#128)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51229878993"
+    },
+    {
+      "kind": "ci",
+      "check": "house/mention (#128)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51229878993"
+    }
+  ]
+}
