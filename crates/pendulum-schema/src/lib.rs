@@ -25,7 +25,7 @@ pub use map::{
     TILE_COPY_MASK_COLLISION, TileAnimationDef, TileAnimationFrame, TileCell, TileCopyConfig,
     TileCopyLayerPatch, TileCopyPatch, TileZone, WindHazardConfig,
 };
-pub use pack::{ModFile, PackManifest, PendulumExt};
+pub use pack::{PackManifest, PendulumExt};
 pub use palette::{PaletteCycle, PaletteDef, PaletteKeyframeAnim, Rgba8};
 pub use settings::{
     AspectMode, AudioSettings, AudioSource, ControllerGlyphs, FontStyle, FramePacing,
@@ -33,13 +33,14 @@ pub use settings::{
 };
 pub use sprite::{SpriteAnimDef, SpriteClip, SpriteFrame, SpriteHitbox};
 
-/// Returns `(filename, pretty_json)` pairs for every public JSON Schema: one
-/// `<doc>.schema.json` per root-pack file (the serde types' own schemas), one
-/// `<doc>.patch.schema.json` per overlay patch of it (the pack engine's
+/// Builds the [`kit_pack::schema::SchemaSet`] holding every public JSON Schema:
+/// one `<doc>.schema.json` per root-pack file (the serde types' own schemas),
+/// one `<doc>.patch.schema.json` per overlay patch of it (the pack engine's
 /// patch language over the same types), and `settings.schema.json` for the
 /// whole `settings.json` (reborn-kit's file around [`PlayerSettings`]).
-pub fn generated_schemas() -> Vec<(String, String)> {
-    let mut entries: Vec<(String, serde_json::Value)> = vec![
+pub fn schema_set() -> kit_pack::schema::SchemaSet {
+    let mut set = kit_pack::schema::SchemaSet::new();
+    for (name, schema) in [
         root::<MapDef>("map"),
         root::<PaletteDef>("palette"),
         root::<SpriteAnimDef>("sprite_anim"),
@@ -58,23 +59,22 @@ pub fn generated_schemas() -> Vec<(String, String)> {
         root::<BTreeMap<String, EndingDef>>("endings"),
         root::<BTreeMap<String, FlagDef>>("flags"),
         root::<DialogueTable>("dialogue"),
-    ];
+    ] {
+        set.insert(name, schema);
+    }
     let no_caps = BTreeSet::new();
     for (doc, spec) in &spec::pack_spec().docs {
-        entries.push((
+        set.insert(
             format!("{}.patch.schema.json", schema_stem(doc)),
             kit_pack::schema::patch_schema(spec, &no_caps),
-        ));
+        );
     }
-    entries
-        .into_iter()
-        .map(|(name, schema)| {
-            let mut text =
-                serde_json::to_string_pretty(&schema).expect("schema serialization cannot fail");
-            text.push('\n');
-            (name, text)
-        })
-        .collect()
+    set
+}
+
+/// Returns `(filename, pretty_json)` pairs for every public JSON Schema.
+pub fn generated_schemas() -> Vec<(String, String)> {
+    schema_set().render().into_iter().collect()
 }
 
 /// The schema file stem of a document (families are named per member).
@@ -105,35 +105,9 @@ mod tests {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../..")
             .join("schemas");
-        let generated = generated_schemas();
-        let mut committed: Vec<String> = std::fs::read_dir(&root)
-            .expect("schemas/ exists")
-            .map(|e| {
-                e.expect("list schemas/")
-                    .file_name()
-                    .to_string_lossy()
-                    .into_owned()
-            })
-            .collect();
-        committed.sort();
-        let mut expected_names: Vec<String> = generated.iter().map(|(n, _)| n.clone()).collect();
-        expected_names.sort();
-        assert_eq!(
-            committed, expected_names,
-            "schemas/ holds a stale or missing file; run `cargo run -p pendulum-schema --bin gen-schemas`"
-        );
-        for (filename, expected) in generated {
-            let path = root.join(&filename);
-            let actual = std::fs::read_to_string(&path).unwrap_or_else(|err| {
-                panic!(
-                    "missing schema {} ({err}); run `cargo run -p pendulum-schema --bin gen-schemas`",
-                    path.display()
-                )
-            });
-            assert_eq!(
-                actual, expected,
-                "schema {} is stale; run `cargo run -p pendulum-schema --bin gen-schemas`",
-                filename
+        if let Err(err) = schema_set().check(&root) {
+            panic!(
+                "schemas/ is out of date ({err:?}); run `cargo run -p pendulum-schema --bin gen-schemas`"
             );
         }
     }

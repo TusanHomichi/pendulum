@@ -11,8 +11,8 @@ use pendulum_client::offscreen::Offscreen;
 use pendulum_core::validate_packs;
 use pendulum_core::viewport::{SNES_LOGICAL_HEIGHT, SNES_LOGICAL_WIDTH};
 use pendulum_schema::{
-    BlendMode, CharacterDef, CharacterStats, MapDef, MapKind, MapLayer, MapSpawn, ModFile,
-    Mode7Config, PaletteDef, PendulumExt, Rgba8, SpawnAnchor, SpriteAnimDef, SpriteClip,
+    BlendMode, CharacterDef, CharacterStats, MapDef, MapKind, MapLayer, MapSpawn, Mode7Config,
+    PackManifest, PaletteDef, PendulumExt, Rgba8, SpawnAnchor, SpriteAnimDef, SpriteClip,
     SpriteFrame, TileCell,
 };
 
@@ -273,11 +273,16 @@ pub fn write_root_pack_skeleton(
     pal: &PaletteDef,
     tileset_indices: (u32, u32, Vec<u8>),
 ) {
-    let manifest = ModFile::new(id, id, "0.1.0", kind).with_game(PendulumExt {
-        entry_map: Some(map.id.clone()),
-        entry_spawn: Some("start".to_string()),
-    });
-    write_json(&root.join("mod.json"), &manifest);
+    let manifest = PackManifest::try_new(id, id, "0.1.0", kind)
+        .unwrap()
+        .with_game(PendulumExt {
+            entry_map: Some(map.id.clone()),
+            entry_spawn: Some("start".to_string()),
+        });
+    write_json(
+        &root.join("mod.json"),
+        &manifest.to_value_compact_game().unwrap(),
+    );
     write_json(&root.join("data/characters.json"), &default_characters());
     write_json(&root.join(format!("palettes/{}.json", pal.id)), pal);
     write_json(&root.join(format!("maps/{}.json", map.id)), &map);
@@ -293,11 +298,16 @@ pub fn write_root_pack_skeleton(
 }
 
 pub fn write_overlay_manifest(overlay_root: &Path, id: &str, name: &str, requires_root_id: &str) {
-    let mut manifest = ModFile::new(id, name, "0.1.0", PackKind::Overlay);
-    manifest
-        .requires
-        .insert(requires_root_id.to_string(), "*".to_string());
-    write_json(&overlay_root.join("mod.json"), &manifest);
+    let manifest = PackManifest::try_new(id, name, "0.1.0", PackKind::Overlay)
+        .unwrap()
+        .with_requires(
+            kit_pack::manifest::PackId::new(requires_root_id).unwrap(),
+            Default::default(),
+        );
+    write_json(
+        &overlay_root.join("mod.json"),
+        &manifest.to_value_compact_game().unwrap(),
+    );
 }
 
 pub fn write_solid_sprite(root: &Path, sprite_id: &str, rgb: [u8; 3]) {

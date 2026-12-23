@@ -3,9 +3,11 @@ pub mod external;
 pub mod live;
 pub mod sandbox_synth;
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 
+use kit_audio::pcm::linear_gain_percent;
 use pendulum_core::ContentStack;
 use pendulum_schema::{AudioSettings, AudioSource};
 use serde::Deserialize;
@@ -97,19 +99,70 @@ struct SfxBanksManifest {
     samples: Vec<SfxSampleEntry>,
 }
 
+/// Cached SFX manifest, bank payloads, and resolved lookups scoped to one
+/// mounted pack generation. Clear on pack reload.
+#[derive(Debug, Default)]
+pub struct SfxResolverCache {
+    manifest_loaded: bool,
+    manifest: Option<SfxBanksManifest>,
+    bank_bytes: BTreeMap<PathBuf, Option<Vec<u8>>>,
+    resolved: BTreeMap<(bool, String), Option<ResolvedSfx>>,
+}
+
+impl SfxResolverCache {
+    /// Drops all cached manifest, bank, and resolution entries (call on pack reload).
+    pub fn clear(&mut self) {
+        self.manifest_loaded = false;
+        self.manifest = None;
+        self.bank_bytes.clear();
+        self.resolved.clear();
+    }
+
+    /// Resolves `sfx_id` using cached manifest/bank/resolution entries so hot
+    /// SFX triggers avoid repeated filesystem reads and JSON parsing.
+    pub fn resolve(
+        &mut self,
+        stack: &ContentStack,
+        sfx_id: &str,
+        settings: &AudioSettings,
+    ) -> Option<ResolvedSfx> {
+        let key = (
+            matches!(settings.source, AudioSource::ModOverride),
+            sfx_id.to_owned(),
+        );
+        if let Some(cached) = self.resolved.get(&key) {
+            return cached.clone();
+        }
+        let result = resolve_sfx_with_cache(stack, sfx_id, settings.source, Some(self));
+        self.resolved.insert(key, result.clone());
+        result
+    }
+
+    fn manifest(&mut self, stack: &ContentStack) -> Option<&SfxBanksManifest> {
+        if !self.manifest_loaded {
+            self.manifest_loaded = true;
+            self.manifest = load_sfx_banks_manifest(stack);
+        }
+        self.manifest.as_ref()
+    }
+
+    fn bank_bytes(&mut self, path: &PathBuf) -> Option<&[u8]> {
+        self.bank_bytes
+            .entry(path.clone())
+            .or_insert_with(|| fs::read(path).ok())
+            .as_deref()
+    }
+}
+
 /// Resolves logical music/SFX IDs against mounted packs according to player settings.
 pub struct AudioRouter;
 
 impl AudioRouter {
     pub fn gains(settings: &AudioSettings) -> ChannelGains {
-        let master = f32::from(settings.master_volume.min(100)) / 100.0;
-        let music = master * (f32::from(settings.music_volume.min(100)) / 100.0);
-        let sfx = master * (f32::from(settings.sfx_volume.min(100)) / 100.0);
-        let ambient = master * (f32::from(settings.ambient_volume.min(100)) / 100.0);
         ChannelGains {
-            music,
-            sfx,
-            ambient,
+            music: linear_gain_percent(settings.master_volume, settings.music_volume),
+            sfx: linear_gain_percent(settings.master_volume, settings.sfx_volume),
+            ambient: linear_gain_percent(settings.master_volume, settings.ambient_volume),
         }
     }
 
@@ -134,18 +187,35 @@ impl AudioRouter {
         sfx_id: &str,
         settings: &AudioSettings,
     ) -> Option<ResolvedSfx> {
-        if !is_safe_audio_id(sfx_id) {
-            return None;
-        }
+        resolve_sfx_with_cache(stack, sfx_id, settings.source, None)
+    }
+}
 
-        let mut stems = Vec::with_capacity(2);
-        stems.push(sfx_id);
-        if let Some(stripped) = sfx_id.strip_prefix("sfx.")
-            && !stripped.is_empty()
-        {
-            stems.push(stripped);
-        }
+fn load_sfx_banks_manifest(stack: &ContentStack) -> Option<SfxBanksManifest> {
+    let manifest_path = stack.resolve_file("audio/sfx/sfx_banks.json")?;
+    let raw = fs::read_to_string(&manifest_path).ok()?;
+    serde_json::from_str(&raw).ok()
+}
 
+fn resolve_sfx_with_cache(
+    stack: &ContentStack,
+    sfx_id: &str,
+    source: AudioSource,
+    mut cache: Option<&mut SfxResolverCache>,
+) -> Option<ResolvedSfx> {
+    if !is_safe_audio_id(sfx_id) {
+        return None;
+    }
+
+    let mut stems = Vec::with_capacity(2);
+    stems.push(sfx_id);
+    if let Some(stripped) = sfx_id.strip_prefix("sfx.")
+        && !stripped.is_empty()
+    {
+        stems.push(stripped);
+    }
+
+    let resolve_external = || {
         let external_candidates: Vec<String> = stems
             .iter()
             .flat_map(|stem| {
@@ -154,23 +224,68 @@ impl AudioRouter {
                     .map(move |ext| format!("audio/sfx/{stem}.{ext}"))
             })
             .collect();
-        let external = stack
+        stack
             .resolve_latest(&external_candidates)
-            .map(ResolvedSfx::External);
-
+            .map(ResolvedSfx::External)
+    };
+    let resolve_spc = || {
         let spc_candidates: Vec<String> = stems
             .iter()
             .map(|stem| format!("audio/sfx/{stem}.spc"))
             .collect();
-        let spc = stack.resolve_latest(&spc_candidates).map(ResolvedSfx::Spc);
-
-        let spc_bank = resolve_spc_bank_sfx(stack, sfx_id);
-        let brr_bank = resolve_brr_bank_sfx(stack, sfx_id);
-
-        match settings.source {
-            AudioSource::AuthenticSpc => spc.or(spc_bank).or(brr_bank).or(external),
-            AudioSource::ModOverride => external.or(spc).or(spc_bank).or(brr_bank),
+        stack.resolve_latest(&spc_candidates).map(ResolvedSfx::Spc)
+    };
+    let mut resolve_bank = || -> Option<ResolvedSfx> {
+        if let Some(c) = cache.as_deref_mut() {
+            // Load manifest at most once; clone the small bank/sample metadata
+            // decision without re-reading or re-parsing `sfx_banks.json`.
+            let spc_plan = c
+                .manifest(stack)
+                .and_then(|m| plan_spc_bank_sfx(stack, m, sfx_id));
+            if let Some((driver_path, bank_path, bank_aram_addr, desired_id)) = spc_plan
+                && let Some(bank_bytes) = c.bank_bytes(&bank_path)
+                && usize::from(bank_aram_addr)
+                    .checked_add(bank_bytes.len())
+                    .is_some_and(|end| end <= 65_536)
+                && let Some(resolved_id) = select_populated_sfx_id(bank_bytes, desired_id)
+            {
+                return Some(ResolvedSfx::SpcBank {
+                    driver_path,
+                    bank_path,
+                    bank_aram_addr,
+                    sfx_id: resolved_id,
+                });
+            }
+            c.manifest(stack)
+                .and_then(|m| resolve_brr_bank_sfx_from_manifest(stack, m, sfx_id))
+        } else {
+            let manifest = load_sfx_banks_manifest(stack)?;
+            if let Some((driver_path, bank_path, bank_aram_addr, desired_id)) =
+                plan_spc_bank_sfx(stack, &manifest, sfx_id)
+                && let Ok(bank_bytes) = fs::read(&bank_path)
+                && usize::from(bank_aram_addr)
+                    .checked_add(bank_bytes.len())
+                    .is_some_and(|end| end <= 65_536)
+                && let Some(resolved_id) = select_populated_sfx_id(&bank_bytes, desired_id)
+            {
+                return Some(ResolvedSfx::SpcBank {
+                    driver_path,
+                    bank_path,
+                    bank_aram_addr,
+                    sfx_id: resolved_id,
+                });
+            }
+            resolve_brr_bank_sfx_from_manifest(stack, &manifest, sfx_id)
         }
+    };
+
+    match source {
+        AudioSource::AuthenticSpc => resolve_spc()
+            .or_else(&mut resolve_bank)
+            .or_else(resolve_external),
+        AudioSource::ModOverride => resolve_external()
+            .or_else(resolve_spc)
+            .or_else(&mut resolve_bank),
     }
 }
 
@@ -178,10 +293,11 @@ fn is_safe_audio_id(id: &str) -> bool {
     !id.is_empty() && !id.contains("..") && !id.contains('/') && !id.contains('\\')
 }
 
-fn resolve_spc_bank_sfx(stack: &ContentStack, sfx_id: &str) -> Option<ResolvedSfx> {
-    let manifest_path = stack.resolve_file("audio/sfx/sfx_banks.json")?;
-    let raw = fs::read_to_string(&manifest_path).ok()?;
-    let manifest: SfxBanksManifest = serde_json::from_str(&raw).ok()?;
+fn plan_spc_bank_sfx(
+    stack: &ContentStack,
+    manifest: &SfxBanksManifest,
+    sfx_id: &str,
+) -> Option<(PathBuf, PathBuf, u16, u8)> {
     let driver_file = manifest.driver_file.as_deref()?;
     if !is_safe_audio_id(driver_file) || manifest.banks.is_empty() {
         return None;
@@ -198,21 +314,7 @@ fn resolve_spc_bank_sfx(stack: &ContentStack, sfx_id: &str) -> Option<ResolvedSf
         return None;
     }
     let bank_path = stack.resolve_file(format!("audio/sfx/{}", bank_rec.file))?;
-    let bank_bytes = fs::read(&bank_path).ok()?;
-    if usize::from(bank_rec.aram_addr)
-        .checked_add(bank_bytes.len())
-        .is_none_or(|end| end > 65_536)
-    {
-        return None;
-    }
-    let resolved_id = select_populated_sfx_id(&bank_bytes, desired_id)?;
-
-    Some(ResolvedSfx::SpcBank {
-        driver_path,
-        bank_path,
-        bank_aram_addr: bank_rec.aram_addr,
-        sfx_id: resolved_id,
-    })
+    Some((driver_path, bank_path, bank_rec.aram_addr, desired_id))
 }
 
 fn sfx_bank_and_id(sfx_id: &str) -> (&'static str, u8) {
@@ -260,10 +362,11 @@ fn select_populated_sfx_id(bank_bytes: &[u8], desired: u8) -> Option<u8> {
     }
 }
 
-fn resolve_brr_bank_sfx(stack: &ContentStack, sfx_id: &str) -> Option<ResolvedSfx> {
-    let manifest_path = stack.resolve_file("audio/sfx/sfx_banks.json")?;
-    let raw = fs::read_to_string(&manifest_path).ok()?;
-    let manifest: SfxBanksManifest = serde_json::from_str(&raw).ok()?;
+fn resolve_brr_bank_sfx_from_manifest(
+    stack: &ContentStack,
+    manifest: &SfxBanksManifest,
+    sfx_id: &str,
+) -> Option<ResolvedSfx> {
     if !is_safe_audio_id(&manifest.samples_file) {
         return None;
     }
@@ -709,6 +812,33 @@ mod tests {
                 sfx_id: 0x05,
             })
         );
+
+        // SfxResolverCache caches manifest, bank bytes, and resolved lookups.
+        let mut cache = SfxResolverCache::default();
+        let first = cache.resolve(&stack, "sfx_1a", &spc_pref);
+        let second = cache.resolve(&stack, "sfx.attack", &spc_pref);
+        assert_eq!(first, AudioRouter::resolve_sfx(&stack, "sfx_1a", &spc_pref));
+        assert_eq!(
+            second,
+            AudioRouter::resolve_sfx(&stack, "sfx.attack", &spc_pref)
+        );
+        // Remove manifest; new SFX IDs still resolve from the cached manifest
+        // and cached bank bytes without re-reading or re-parsing JSON.
+        fs::remove_file(dir.join("audio/sfx/sfx_banks.json")).unwrap();
+        assert_eq!(
+            cache.resolve(&stack, "sfx.cursor", &spc_pref),
+            Some(ResolvedSfx::SpcBank {
+                driver_path: dir.join("audio/sfx/sfx_driver.spc"),
+                bank_path: dir.join("audio/sfx/sfx_bank_0.bin"),
+                bank_aram_addr: 0x2F00,
+                sfx_id: 0x00,
+            })
+        );
+        // Remove bank file too; previously resolved entries stay cached.
+        fs::remove_file(dir.join("audio/sfx/sfx_bank_0.bin")).unwrap();
+        assert_eq!(cache.resolve(&stack, "sfx_1a", &spc_pref), first);
+        cache.clear();
+        assert_eq!(cache.resolve(&stack, "sfx_1a", &spc_pref), None);
 
         let _ = fs::remove_dir_all(&dir);
     }

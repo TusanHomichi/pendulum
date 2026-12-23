@@ -13,9 +13,9 @@ pub use kit_bevy_shell::audio::{
 };
 use pendulum_audio::{
     AudioRouter, DSP_SAMPLE_RATE, ExternalMusicSource, LiveNspcHandle, LiveSendError, ResolvedSfx,
-    ResolvedTrack, StereoStream, decode_audio_file, live_nspc_stream, render_brr_sample_pcm,
-    render_spc_one_shot_pcm, render_spc_sfx_bank_pcm, silent_spc_stream, spc_stream,
-    supports_shared_nspc_sfx,
+    ResolvedTrack, SfxResolverCache, StereoStream, decode_audio_file, live_nspc_stream,
+    render_brr_sample_pcm, render_spc_one_shot_pcm, render_spc_sfx_bank_pcm, silent_spc_stream,
+    spc_stream, supports_shared_nspc_sfx,
 };
 use pendulum_schema::{AudioSettings, AudioSource};
 
@@ -92,6 +92,7 @@ struct AudioPlaybackState {
     last_ambient_gain: f32,
     last_sfx_gain: f32,
     sfx_pcm_cache: BTreeMap<ResolvedSfx, Option<Handle<PcmAudioAsset>>>,
+    sfx_resolver_cache: SfxResolverCache,
     brr_bank_cache: BTreeMap<String, Arc<[u8]>>,
 }
 
@@ -105,6 +106,7 @@ impl AudioPlaybackState {
         if self.rendered_pack_generation != pack_generation {
             self.rendered_pack_generation = pack_generation;
             self.sfx_pcm_cache.clear();
+            self.sfx_resolver_cache.clear();
             self.brr_bank_cache.clear();
             self.active_resolved = None;
             self.active_ambient = None;
@@ -499,7 +501,9 @@ fn drain_and_play_sfx(
     let queued = sim_res.sim.take_queued_sfx();
     for sfx_id in queued {
         let Some(resolved) =
-            AudioRouter::resolve_sfx(&sim_res.stack, &sfx_id, &settings.settings.audio)
+            state
+                .sfx_resolver_cache
+                .resolve(&sim_res.stack, &sfx_id, &settings.settings.audio)
         else {
             continue;
         };
@@ -851,7 +855,8 @@ mod tests {
         use kit_pack::manifest::{MANIFEST_FILE, PackKind};
         use pendulum_core::{ContentStack, WorldSim};
         use pendulum_schema::{
-            EraDef, MapDef, MapKind, MapSpawn, ModFile, PendulumExt, SpawnAnchor, WindHazardConfig,
+            EraDef, MapDef, MapKind, MapSpawn, PackManifest, PendulumExt, SpawnAnchor,
+            WindHazardConfig,
         };
 
         let nanos = std::time::SystemTime::now()
@@ -863,12 +868,12 @@ mod tests {
         fs::create_dir_all(root.join("data")).unwrap();
         fs::create_dir_all(root.join("audio/ambient")).unwrap();
 
-        let manifest = ModFile::new("amb_test", "Ambient Test", "0.1.0", PackKind::Base).with_game(
-            PendulumExt {
+        let manifest = PackManifest::try_new("amb_test", "Ambient Test", "0.1.0", PackKind::Base)
+            .unwrap()
+            .with_game(PendulumExt {
                 entry_map: Some("ridge".to_string()),
                 entry_spawn: Some("start".to_string()),
-            },
-        );
+            });
         fs::write(
             root.join(MANIFEST_FILE),
             serde_json::to_string_pretty(&manifest).unwrap(),

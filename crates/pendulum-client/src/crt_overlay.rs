@@ -465,8 +465,9 @@ mod tests {
         use std::path::Path;
 
         use kit_pack::PackKind;
+        use kit_pack::manifest::PackId;
         use pendulum_core::{FLIGHT_TRANSITION_TICKS, InputFrame};
-        use pendulum_schema::ModFile;
+        use pendulum_schema::PackManifest;
 
         use crate::mod_manager::PackDirs;
         use crate::world::mount_sim;
@@ -483,18 +484,19 @@ mod tests {
         fs::create_dir_all(overlay.join("patches/maps")).expect("create patches dir");
         fs::create_dir_all(overlay.join("assets/scripts")).expect("create scripts dir");
 
-        let mut manifest = ModFile::new(
+        let manifest = PackManifest::try_new(
             "crt_blank_overlay",
             "CRT Blank Overlay",
             "0.1.0",
             PackKind::Overlay,
-        );
-        manifest
-            .requires
-            .insert("sandbox".to_string(), "*".to_string());
+        )
+        .expect("overlay manifest")
+        .with_requires(PackId::new("sandbox").unwrap(), Default::default());
         fs::write(
             overlay.join("mod.json"),
-            serde_json::to_vec_pretty(&manifest).expect("serialize overlay manifest"),
+            manifest
+                .to_json_pretty_compact_game()
+                .expect("serialize overlay manifest"),
         )
         .expect("write overlay manifest");
         fs::write(

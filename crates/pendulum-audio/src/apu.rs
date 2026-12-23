@@ -1,6 +1,7 @@
 //! Thin adapter binding Pendulum's [`SpcSynthesizer`] contract onto the shared
 //! clean-room [`s_apu`] crate (`SnesApu`, `Spc700`, `Dsp`, `SpcFile`).
 
+use kit_audio::pcm::i16_stereo_to_f32;
 use s_apu::{
     Dsp, OutputFilter, ResampleMode, SPC_FILE_SIZE, SnesApu, Spc700, SpcError, SpcFile,
     decode_brr_into,
@@ -160,11 +161,10 @@ impl SpcSynthesizer for SpcApu {
         while offset < frames {
             let take = (frames - offset).min(CHUNK_FRAMES);
             self.inner.clock_native_samples(&mut chunk[..take]);
-            for (i, &[l, r]) in chunk[..take].iter().enumerate() {
-                let idx = (offset + i) * 2;
-                interleaved_out[idx] = f32::from(l) / 32_768.0;
-                interleaved_out[idx + 1] = f32::from(r) / 32_768.0;
-            }
+            i16_stereo_to_f32(
+                &chunk[..take],
+                &mut interleaved_out[offset * 2..(offset + take) * 2],
+            );
             offset += take;
         }
         if !interleaved_out.len().is_multiple_of(2)

@@ -28,7 +28,6 @@ mod ui;
 mod world;
 
 use bevy::prelude::*;
-use bevy::window::{MonitorSelection, PresentMode, WindowMode};
 use hot_reload::DevHotReloadState;
 use launcher::LauncherState;
 use menu_state::{FieldMenuState, ShopUiState};
@@ -108,16 +107,9 @@ pub fn run_windowed(
     field_menu.follow_packs(&boot.stack);
     let hot_reload_state = DevHotReloadState::new(dev);
 
-    let present_mode = if settings.settings.graphics.vsync {
-        PresentMode::AutoVsync
-    } else {
-        PresentMode::AutoNoVsync
-    };
-    let mode = if settings.settings.graphics.fullscreen {
-        WindowMode::BorderlessFullscreen(MonitorSelection::Current)
-    } else {
-        WindowMode::Windowed
-    };
+    let mut window_spec = kit_bevy_shell::window::WindowSpec::new("Pendulum", (1280, 720));
+    window_spec.fullscreen = settings.settings.graphics.fullscreen;
+    window_spec.vsync = settings.settings.graphics.vsync;
 
     let mut app = App::new();
     app.add_plugins(bevy::log::LogPlugin::default());
@@ -127,13 +119,7 @@ pub fn run_windowed(
             .build()
             .disable::<bevy::log::LogPlugin>()
             .set(WindowPlugin {
-                primary_window: Some(Window {
-                    title: "Pendulum".to_string(),
-                    resolution: (1280, 720).into(),
-                    present_mode,
-                    mode,
-                    ..default()
-                }),
+                primary_window: Some(window_spec.to_bevy_window()),
                 ..default()
             }),
     );

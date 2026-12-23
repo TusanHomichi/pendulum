@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 kit-diag.workspace = true
+kit-io.workspace = true
 kit-pack.workspace = true
 kit-tiled.workspace = true
 kit-viewport.workspace = true

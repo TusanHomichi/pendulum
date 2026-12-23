@@ -99,12 +99,8 @@ impl SaveStore {
             path: path.clone(),
             source,
         })?;
-        let tmp = path.with_extension("json.tmp");
-        fs::write(&tmp, json).map_err(|source| SaveStoreError::Io {
-            path: tmp.clone(),
-            source,
-        })?;
-        fs::rename(&tmp, &path).map_err(|source| SaveStoreError::Io { path, source })?;
+        kit_io::replace_atomic(&path, json.as_bytes())
+            .map_err(|source| SaveStoreError::Io { path, source })?;
         Ok(())
     }
 

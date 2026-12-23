@@ -82,8 +82,8 @@ pub fn render_brr_sample_pcm(
             sent_kof = true;
         }
         let [l, r] = dsp.step_sample(&mut aram);
-        samples.push(f32::from(l) / 32_768.0);
-        samples.push(f32::from(r) / 32_768.0);
+        samples.push(f32::from(l) * kit_audio::pcm::I16_INV_SCALE);
+        samples.push(f32::from(r) * kit_audio::pcm::I16_INV_SCALE);
 
         let active = dsp.voice_active(0);
         if active {
@@ -155,8 +155,8 @@ pub fn render_spc_sfx_bank_pcm(
             apu.cpu_mut().write_cpu_port(0, 0x00);
             acked = true;
         }
-        let lf = f32::from(l) / 32_768.0;
-        let rf = f32::from(r) / 32_768.0;
+        let lf = f32::from(l) * kit_audio::pcm::I16_INV_SCALE;
+        let rf = f32::from(r) * kit_audio::pcm::I16_INV_SCALE;
         samples.push(lf);
         samples.push(rf);
 
@@ -200,24 +200,11 @@ mod tests {
 
     #[test]
     fn decodes_wav_bytes_via_pure_rust_decoder() {
-        let mut wav_bytes = Vec::with_capacity(44 + 512 * 2);
-        let data_len = (512 * 2) as u32;
-        wav_bytes.extend_from_slice(b"RIFF");
-        wav_bytes.extend_from_slice(&(36 + data_len).to_le_bytes());
-        wav_bytes.extend_from_slice(b"WAVEfmt ");
-        wav_bytes.extend_from_slice(&16u32.to_le_bytes());
-        wav_bytes.extend_from_slice(&1u16.to_le_bytes());
-        wav_bytes.extend_from_slice(&1u16.to_le_bytes());
-        wav_bytes.extend_from_slice(&22_050u32.to_le_bytes());
-        wav_bytes.extend_from_slice(&(22_050u32 * 2).to_le_bytes());
-        wav_bytes.extend_from_slice(&2u16.to_le_bytes());
-        wav_bytes.extend_from_slice(&16u16.to_le_bytes());
-        wav_bytes.extend_from_slice(b"data");
-        wav_bytes.extend_from_slice(&data_len.to_le_bytes());
-        for i in 0..512 {
-            let s = ((i as f32 * 0.2).sin() * 12_000.0) as i16;
-            wav_bytes.extend_from_slice(&s.to_le_bytes());
-        }
+        let samples: Vec<i16> = (0..512)
+            .map(|i| ((i as f32 * 0.2).sin() * 12_000.0) as i16)
+            .collect();
+        let wav_bytes =
+            kit_audio::pcm::encode_wav_pcm16_mono(22_050, &samples).expect("encode wav");
 
         let decoded = decode_audio_bytes(&wav_bytes).expect("decode wav bytes");
         assert_eq!(decoded.channels(), 1);

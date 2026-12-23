@@ -400,7 +400,7 @@ fn sync_status_banner(
         .then_some(settings.settings.gameplay.turbo_multiplier.clamp(2, 4));
     text.0 = format_status_banner(
         &sim_res.sim,
-        hot_reload.as_ref().is_some_and(|h| h.enabled),
+        hot_reload.as_ref().is_some_and(|h| h.is_enabled()),
         turbo_mult,
         &settings.settings.input,
     );

@@ -390,17 +390,16 @@ impl LiveNspcSession {
             if !needs_step_loop {
                 let take = (frames - offset).min(CHUNK_FRAMES);
                 self.apu.clock_native_samples(&mut chunk[..take]);
-                for (i, &[l, r]) in chunk[..take].iter().enumerate() {
-                    let idx = (offset + i) * 2;
-                    interleaved_out[idx] = f32::from(l) / 32_768.0;
-                    interleaved_out[idx + 1] = f32::from(r) / 32_768.0;
-                }
+                kit_audio::pcm::i16_stereo_to_f32(
+                    &chunk[..take],
+                    &mut interleaved_out[offset * 2..(offset + take) * 2],
+                );
                 offset += take;
             } else {
                 let [l, r] = self.step_one_managed_frame();
                 let idx = offset * 2;
-                interleaved_out[idx] = f32::from(l) / 32_768.0;
-                interleaved_out[idx + 1] = f32::from(r) / 32_768.0;
+                interleaved_out[idx] = f32::from(l) * kit_audio::pcm::I16_INV_SCALE;
+                interleaved_out[idx + 1] = f32::from(r) * kit_audio::pcm::I16_INV_SCALE;
                 offset += 1;
             }
         }

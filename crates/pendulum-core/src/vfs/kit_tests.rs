@@ -471,7 +471,7 @@ fn two_folders_with_one_id_are_refused() {
     let plan = set.plan(None, &[]);
     assert_eq!(plan.status, PlanStatus::Blocked);
     assert!(
-        describe_plan(&plan).contains("pack id 'dup' is declared by"),
+        describe_plan(&plan).contains("declare the id `dup`"),
         "{plan:?}"
     );
 
@@ -485,7 +485,7 @@ fn two_folders_with_one_id_are_refused() {
     let _ = fs::remove_dir_all(&packs_dir);
     assert_eq!(plan.status, PlanStatus::Blocked);
     assert!(
-        describe_plan(&plan).contains("pack id 'sandbox' is declared by"),
+        describe_plan(&plan).contains("declare the id `sandbox`"),
         "{plan:?}"
     );
 }

@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 use bevy::prelude::Resource;
 use kit_pack::manifest::{PackId, PackKind};
-use kit_pack::resolver::{ModEntry, PlanStatus, ResolvedPlan};
+use kit_pack::resolver::{ModEntry, PlanStatus, ResolvedPlan, move_entry, set_enabled};
 use kit_settings::{KnownPack, MigrationContext, ModSettings};
 use pendulum_core::{
     ContentStack, DiagnosticSeverity, PackSet, ValidationReport, WorldSim, describe_adjustments,
@@ -468,12 +468,16 @@ impl ModManagerState {
     }
 
     pub fn toggle_selected(&mut self) {
-        let Some(entry) = self.draft.entries.get_mut(self.selected_row) else {
+        let Some((id, next_enabled)) = self
+            .draft
+            .entries
+            .get(self.selected_row)
+            .map(|e| (e.id.clone(), !e.enabled))
+        else {
             return;
         };
-        entry.enabled = !entry.enabled;
-        let state_label = if entry.enabled { "Enabled" } else { "Disabled" };
-        let id = entry.id.clone();
+        set_enabled(&mut self.draft.entries, &id, next_enabled);
+        let state_label = if next_enabled { "Enabled" } else { "Disabled" };
         self.rescan();
         self.dirty = true;
         self.last_error = None;
@@ -490,7 +494,8 @@ impl ModManagerState {
             return;
         }
         let target = target as usize;
-        self.draft.entries.swap(self.selected_row, target);
+        let id = self.draft.entries[self.selected_row].id.clone();
+        move_entry(&mut self.draft.entries, &id, target);
         self.selected_row = target;
         self.rescan();
         self.dirty = true;
@@ -668,7 +673,7 @@ mod tests {
 
     use kit_pack::manifest::MANIFEST_FILE;
     use kit_settings::SaveOutcome;
-    use pendulum_schema::{MapDef, MapKind, MapSpawn, ModFile, PendulumExt, SpawnAnchor};
+    use pendulum_schema::{MapDef, MapKind, MapSpawn, PackManifest, PendulumExt, SpawnAnchor};
 
     use super::*;
 
@@ -685,11 +690,10 @@ mod tests {
     /// A pack folder: roots get a one-room map; overlays a patch renaming it
     /// (content, so their saves are isolated).
     fn write_pack(dir: &Path, id: &str, kind: PackKind, requires: &[&str]) {
-        let mut manifest = ModFile::new(id, &format!("Pack {id}"), "0.1.0", kind);
-        manifest.requires = requires
-            .iter()
-            .map(|dep| ((*dep).to_string(), "*".to_string()))
-            .collect();
+        let mut manifest = PackManifest::try_new(id, format!("Pack {id}"), "0.1.0", kind).unwrap();
+        for dep in requires {
+            manifest = manifest.with_requires(PackId::new(dep).unwrap(), Default::default());
+        }
         if kind != PackKind::Overlay {
             manifest = manifest.with_game(PendulumExt {
                 entry_map: Some("room".to_string()),
@@ -699,7 +703,7 @@ mod tests {
         fs::create_dir_all(dir).unwrap();
         fs::write(
             dir.join(MANIFEST_FILE),
-            serde_json::to_string_pretty(&manifest).unwrap(),
+            manifest.to_json_pretty_compact_game().unwrap(),
         )
         .unwrap();
         if kind == PackKind::Overlay {
