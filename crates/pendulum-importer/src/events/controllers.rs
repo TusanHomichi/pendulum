@@ -1,0 +1,512 @@
+use std::collections::BTreeSet;
+
+use crate::events::phase::CondExpr;
+use crate::events_mem::{decode_branch_opcode, op_len, split_then_else_branch};
+use crate::events_ops::{LocInfo, fn_range, obj_slot};
+
+/// Coordinate-polling trigger extracted from a non-`obj_00` object's post-`0x00` loop
+/// (e.g., End of Time warp pillars in `loc_464`, doorway triggers in `loc_474`, and
+/// single-axis corridor triggers with a post-flashback `init` follow-up like `loc_120` `obj_17`).
+#[derive(Debug, Clone)]
+pub(crate) struct CoordPollTrigger {
+    pub(crate) tile_x: u16,
+    pub(crate) tile_y: u16,
+    pub(crate) pre_conds: Vec<CondExpr>,
+    pub(crate) body_start: usize,
+    pub(crate) body_end: usize,
+    /// Optional sibling `then` branch that runs directly on map entry (without coord polling)
+    /// when a return flag is already set (e.g., `loc_120` `obj_17` after `loc_108` flashback).
+    pub(crate) init_followup: Option<(Vec<CondExpr>, usize, usize)>,
+}
+
+/// Scans `obj_00` slot 0 for a `0x22 0x00 <vx> <vy>` (`get_player_pos`) poll and returns
+/// the local variable indices holding the player's metatile `(x, y)` coordinates.
+pub(crate) fn detect_player_coord_vars(ev: &[u8], fn_starts: &[usize]) -> Option<(u8, u8)> {
+    let f0 = obj_slot(ev, 0, 0);
+    let (start, end) = fn_range(ev, fn_starts, f0)?;
+    let mut pos = start;
+    while pos < end {
+        let op = ev[pos];
+        let ln = op_len(ev, pos, end).min(end - pos).max(1);
+        if op == 0x22 && ln >= 4 && ev[pos + 1] == 0x00 {
+            return Some((ev[pos + 2], ev[pos + 3]));
+        }
+        pos += ln;
+    }
+    None
+}
+
+/// Finds the first top-level `0x00` in `[start..end]` and returns the byte offset right after
+/// any consecutive `0x00` bytes.
+pub(crate) fn find_post_init_start(ev: &[u8], start: usize, end: usize) -> Option<usize> {
+    let mut pos = start;
+    while pos < end {
+        let op = ev[pos];
+        let ln = op_len(ev, pos, end).min(end - pos).max(1);
+        if op == 0x00 {
+            let mut post = pos + 1;
+            while post < end && ev[post] == 0x00 {
+                post += 1;
+            }
+            return (post < end).then_some(post);
+        }
+        pos += ln;
+    }
+    None
+}
+
+/// Returns `true` when `[start..end]` is a single unconditional exit/loop instruction
+/// (`0x00`, `0xB2`, or `0x11 <back>`) with no preceding side-effect statements.
+fn is_pure_exit_op(ev: &[u8], start: usize, end: usize) -> bool {
+    if start >= end {
+        return false;
+    }
+    let op = ev[start];
+    let ln = op_len(ev, start, end).min(end - start).max(1);
+    matches!(op, 0x00 | 0xB2 | 0x11) && start + ln == end
+}
+
+/// Returns `true` when `[start..end]` unconditionally exits the current handler via `0x00`,
+/// `0xB2`, or `0x11` (with no branching over it), enabling early-return `if not cond` folding.
+pub(crate) fn is_early_exit_slice(ev: &[u8], start: usize, end: usize) -> bool {
+    if start >= end {
+        return false;
+    }
+    let mut pos = start;
+    while pos < end {
+        let op = ev[pos];
+        let ln = op_len(ev, pos, end).min(end - pos).max(1);
+        if matches!(op, 0x00 | 0xB2 | 0x11) {
+            pos += ln;
+            return pos == end;
+        }
+        // Any conditional jump or unconditional jump inside the short slice makes it non-trivial.
+        if matches!(
+            op,
+            0x10 | 0x12..=0x16 | 0x18 | 0x1A | 0xCC | 0xCF | 0xD2 | 0xD7
+        ) {
+            return false;
+        }
+        pos += ln;
+    }
+    false
+}
+
+/// Returns `true` if `obj_00`'s post-`0x00` block starts with a startup cutscene guard or
+/// forced cutscene (`0xE3 0x00` explore-off).
+pub(crate) fn is_obj0_post_cutscene(ev: &[u8], post_start: usize, end: usize) -> bool {
+    let mut pos = post_start;
+    while pos < end {
+        let op = ev[pos];
+        let ln = op_len(ev, pos, end).min(end - pos).max(1);
+        if op == 0xB8 && ln >= 4 {
+            pos += ln;
+            continue;
+        }
+        if op == 0x87 && ln >= 2 {
+            pos += ln;
+            continue;
+        }
+        if matches!(op, 0x12..=0x16 | 0x18) {
+            return true;
+        }
+        if op == 0xE3 && ln >= 2 && ev[pos + 1] == 0x00 {
+            return true;
+        }
+        return false;
+    }
+    false
+}
+
+/// Returns `true` if a non-`obj_00` object's post-`0x00` block is a story-gated map-entry
+/// cutscene or boss sequence (such as `loc_120` `obj_16`, `loc_122` `obj_23`/`obj_24`,
+/// `loc_467` `obj_08`/`obj_10`, or `loc_475` `obj_08`), rather than an idle animation or
+/// coordinate-polling loop.
+///
+/// When `require_battle` is `true` (used for spawned enemy objects like `loc_467` `obj_10`
+/// and `loc_475` `obj_08`), the post-`0x00` block must contain a `0xD8` battle op.
+pub(crate) fn is_controller_post_cutscene(
+    ev: &[u8],
+    post_start: usize,
+    end: usize,
+    coord_vars: Option<(u8, u8)>,
+    require_battle: bool,
+) -> bool {
+    let mut pos = post_start;
+    let mut starts_valid = false;
+    while pos < end {
+        let op = ev[pos];
+        let ln = op_len(ev, pos, end).min(end - pos).max(1);
+        if (op == 0xB8 && ln >= 4) || (op == 0x87 && ln >= 2) {
+            pos += ln;
+            continue;
+        }
+        starts_valid = matches!(op, 0x16 | 0x18 | 0xCF | 0xD2)
+            || (op == 0xE3 && ln >= 2 && ev[pos + 1] == 0x00);
+        break;
+    }
+    if !starts_valid {
+        return false;
+    }
+
+    // Reject coordinate-polling loops and require at least one genuine cutscene/battle/story op.
+    let mut has_action = false;
+    let mut has_battle = false;
+    let mut scan = post_start;
+    while scan < end {
+        let op = ev[scan];
+        let ln = op_len(ev, scan, end).min(end - scan).max(1);
+        if op == 0x22 {
+            return false;
+        }
+        if op == 0x12
+            && ln >= 5
+            && let Some((vx, vy)) = coord_vars
+            && (ev[scan + 1] == vx || ev[scan + 1] == vy)
+        {
+            return false;
+        }
+        if op == 0xD8 {
+            has_battle = true;
+        }
+        if matches!(
+            op,
+            0x5A | 0xBB | 0xC0..=0xC4 | 0xD8 | 0xDC..=0xE2 | 0xE3 | 0xFF
+        ) {
+            has_action = true;
+        }
+        scan += ln;
+    }
+    has_action && (!require_battle || has_battle)
+}
+
+/// Extracts a walk-on tile trigger from a non-`obj_00` object's post-`0x00` coordinate-polling
+/// loop (such as the 9 End of Time warp pillars in `loc_464`, the Lavos interior doorway
+/// in `loc_474`, or single-axis corridor cutscenes with `0x8B` placement like `loc_120` `obj_17`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn extract_coord_poll_trigger(
+    ev: &[u8],
+    post_start: usize,
+    end: usize,
+    bounds: LocInfo,
+    coord_vars: (u8, u8),
+    fallback_pos: Option<(u16, u16)>,
+    valid_items: Option<&BTreeSet<String>>,
+    valid_characters: Option<&BTreeSet<String>>,
+) -> Option<CoordPollTrigger> {
+    let (vx, vy) = coord_vars;
+    let mut pos = post_start;
+    let mut pre_conds = Vec::new();
+    let mut init_followup: Option<(Vec<CondExpr>, usize, usize)> = None;
+    let mut found_x: Option<u8> = None;
+    let mut found_y: Option<u8> = None;
+    let mut x_max: Option<u8> = None;
+    let mut y_max: Option<u8> = None;
+    let mut body_end = end;
+
+    // Walk leading guards and coordinate comparisons until we have both X and Y.
+    for _ in 0..16 {
+        if pos >= body_end {
+            break;
+        }
+        let op = ev[pos];
+        let ln = op_len(ev, pos, body_end).min(body_end - pos).max(1);
+
+        if (op == 0x87 && ln >= 2) || (op == 0xB8 && ln >= 4) {
+            pos += ln;
+            continue;
+        }
+
+        // Coordinate test against `vx` or `vy`.
+        if op == 0x12 && ln >= 5 && (ev[pos + 1] == vx || ev[pos + 1] == vy) {
+            let var_idx = ev[pos + 1];
+            let imm = ev[pos + 2];
+            let cmp = ev[pos + 3] & 0x7F;
+            let target = pos + 4 + usize::from(ev[pos + 4]);
+            if target < pos + 5 || target > end {
+                return None;
+            }
+            // Exact equality (`==`) or tight range (`>=` / `<=`) guarding the body.
+            let is_x = var_idx == vx;
+            match cmp {
+                0x00 => {
+                    if is_x {
+                        found_x = Some(imm);
+                    } else {
+                        found_y = Some(imm);
+                    }
+                }
+                0x04 => {
+                    if is_x {
+                        found_x = Some(imm);
+                    } else {
+                        found_y = Some(imm);
+                    }
+                }
+                0x05 => {
+                    if is_x {
+                        x_max = Some(imm);
+                        found_x.get_or_insert(imm);
+                    } else {
+                        y_max = Some(imm);
+                        found_y.get_or_insert(imm);
+                    }
+                }
+                _ => return None,
+            }
+            body_end = body_end.min(target);
+            pos += ln;
+            continue;
+        }
+
+        // Once both X and Y have been matched, the remaining span up to `body_end` is the trigger body.
+        if found_x.is_some() && found_y.is_some() {
+            break;
+        }
+
+        // Leading busy-guard on a local var (`if local == 1 { 0x11 }` or `if local != 0 { 0x11 }`):
+        // skip it when its `then` body is purely a loop-back / early exit.
+        if op == 0x12 && ln >= 5 {
+            let target = pos + 4 + usize::from(ev[pos + 4]);
+            if target > pos + 5 && target <= end && is_early_exit_slice(ev, pos + 5, target) {
+                pos = target;
+                continue;
+            }
+            return None;
+        }
+
+        // Global story/flag/item/party pre-guard before the coordinate checks.
+        if matches!(op, 0x16 | 0x18 | 0xCF | 0xD2) {
+            let (body_start, target, cond) = match op {
+                0x16 | 0x18 => {
+                    let br = decode_branch_opcode(ev, pos, ln, end)?;
+                    (br.body_start, br.target, br.cond?)
+                }
+                0xCF if ln >= 3 => {
+                    let raw_id = ev[pos + 1];
+                    let item_id = format!("item_{raw_id:03}");
+                    if raw_id == 0 || valid_items.is_some_and(|s| !s.contains(&item_id)) {
+                        return None;
+                    }
+                    let target = pos + 2 + usize::from(ev[pos + 2]);
+                    (pos + 3, target, CondExpr::HasItem { item_id, raw_id })
+                }
+                0xD2 if ln >= 3 => {
+                    let pc = ev[pos + 1];
+                    let char_id = format!("pc_{pc}");
+                    if pc >= 7 || valid_characters.is_some_and(|s| !s.contains(&char_id)) {
+                        return None;
+                    }
+                    let target = pos + 2 + usize::from(ev[pos + 2]);
+                    (pos + 3, target, CondExpr::InParty { char_id })
+                }
+                _ => return None,
+            };
+            if target < body_start || target > end {
+                return None;
+            }
+            let (then_end, else_range, _) = split_then_else_branch(ev, body_start, target, end);
+            if is_pure_exit_op(ev, body_start, then_end) {
+                // `if cond { loop_back }` -> continue only when `not cond`.
+                pre_conds.push(cond.invert());
+                if let Some((es, ee)) = else_range {
+                    pos = es;
+                    body_end = body_end.min(ee);
+                } else {
+                    pos = target;
+                }
+                continue;
+            }
+            if let Some((es, ee)) = else_range {
+                if is_pure_exit_op(ev, es, ee) {
+                    // `if cond { <coord check + body> } else { 0xB2/0x11 }`.
+                    pre_conds.push(cond);
+                    body_end = body_end.min(then_end);
+                    pos = body_start;
+                    continue;
+                }
+                // `if cond { return_cutscene } else { <coord check + cutscene> }` (e.g., `loc_120` `obj_17`).
+                if slice_tests_coord_var(ev, es, ee, vx, vy) {
+                    if init_followup.is_none() && body_start < then_end {
+                        let mut followup_conds = pre_conds.clone();
+                        followup_conds.push(cond.clone());
+                        init_followup = Some((followup_conds, body_start, then_end));
+                    }
+                    pre_conds.push(cond.invert());
+                    pos = es;
+                    body_end = body_end.min(ee);
+                    continue;
+                }
+                return None;
+            }
+            // `if cond { <coord checks and body> }`.
+            pre_conds.push(cond);
+            body_end = body_end.min(target);
+            pos = body_start;
+            continue;
+        }
+
+        break;
+    }
+
+    let (tile_x, tile_y) = match (found_x, found_y) {
+        (Some(mx), Some(my)) => {
+            if let Some(xm) = x_max
+                && xm.saturating_sub(mx) > 2
+            {
+                return None;
+            }
+            if let Some(ym) = y_max
+                && ym.saturating_sub(my) > 2
+            {
+                return None;
+            }
+            bounds.metatile_to_tile(mx, my)?
+        }
+        (Some(mx), None) => {
+            let (_, fy) = fallback_pos?;
+            let (tx, _) = bounds.metatile_to_tile(mx, bounds.y0 as u8)?;
+            (tx, fy)
+        }
+        (None, Some(my)) => {
+            let (fx, _) = fallback_pos?;
+            let (_, ty) = bounds.metatile_to_tile(bounds.x0 as u8, my)?;
+            (fx, ty)
+        }
+        (None, None) => return None,
+    };
+    if pos >= body_end {
+        return None;
+    }
+
+    // Require an actual interactive effect (warp, battle, choice, dialogue, or story change)
+    // in the trigger body so pure ambient SFX/animation loops are never turned into triggers.
+    let mut has_effect = false;
+    let mut scan = pos;
+    while scan < body_end {
+        let op = ev[scan];
+        let ln = op_len(ev, scan, body_end).min(body_end - scan).max(1);
+        if matches!(
+            op,
+            0x5A | 0xBB | 0xC0..=0xC4 | 0xC8 | 0xD8 | 0xDC..=0xE2 | 0xFF
+        ) {
+            has_effect = true;
+            break;
+        }
+        scan += ln;
+    }
+    if !has_effect {
+        return None;
+    }
+
+    Some(CoordPollTrigger {
+        tile_x,
+        tile_y,
+        pre_conds,
+        body_start: pos,
+        body_end,
+        init_followup,
+    })
+}
+
+fn slice_tests_coord_var(ev: &[u8], start: usize, end: usize, vx: u8, vy: u8) -> bool {
+    let mut pos = start;
+    while pos < end {
+        let op = ev[pos];
+        let ln = op_len(ev, pos, end).min(end - pos).max(1);
+        if op == 0x12 && ln >= 5 && (ev[pos + 1] == vx || ev[pos + 1] == vy) {
+            return true;
+        }
+        pos += ln;
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_bounds() -> LocInfo {
+        LocInfo {
+            ev_id: 0,
+            x0: 0,
+            y0: 2,
+            x1: 63,
+            y1: 56,
+            width: 128,
+            height: 110,
+        }
+    }
+
+    #[test]
+    fn recognizes_obj0_e3_cutscenes_and_story_controller_blocks() {
+        let obj0_e3 = [0xE3, 0x00, 0xD8, 0x93, 0xE0, 0xFF, 0x9F];
+        assert!(is_obj0_post_cutscene(&obj0_e3, 0, obj0_e3.len()));
+
+        let story_ctrl = [0x18, 0x0F, 0x06, 0xE3, 0x00, 0x5A, 0x0F, 0xB2];
+        assert!(is_controller_post_cutscene(
+            &story_ctrl,
+            0,
+            story_ctrl.len(),
+            Some((0x09, 0x0A)),
+            false
+        ));
+        assert!(!is_controller_post_cutscene(
+            &story_ctrl,
+            0,
+            story_ctrl.len(),
+            Some((0x09, 0x0A)),
+            true
+        ));
+    }
+
+    #[test]
+    fn extracts_pillar_and_dual_mode_corridor_coord_triggers() {
+        let bounds = test_bounds();
+        // End-of-Time pillar pattern: `if story < 77 { loop }`, `if px == 13 && py == 10 { warp }`.
+        let pillar = [
+            0x18, 0x4D, 0x03, 0x11, 0x04, // if story < 77 { loop }
+            0x12, 0x09, 0x0D, 0x00, 0x0B, // if vx == 13
+            0x12, 0x0A, 0x0A, 0x00, 0x06, // if vy == 10
+            0xDD, 0xE3, 0x02, 0x18, 0x05, // warp
+            0x11, 0x15, // loop
+        ];
+        let trig = extract_coord_poll_trigger(
+            &pillar,
+            0,
+            pillar.len(),
+            bounds,
+            (0x09, 0x0A),
+            None,
+            None,
+            None,
+        )
+        .expect("pillar trigger");
+        assert_eq!((trig.tile_x, trig.tile_y), (26, 16));
+        assert_eq!(trig.pre_conds.len(), 1);
+        assert!(trig.init_followup.is_none());
+
+        // Dual-mode corridor trigger (`loc_120` `obj_17` pattern):
+        // `if flag(a9_b0) { story=18; b2 } else { if vy == 11 { warp } }`
+        let corridor = [
+            0x16, 0xA9, 0x01, 0x06, 0x06, // if flag a9_b0 (target = 4 + 6 = 10)
+            0x5A, 0x12, 0xB2, // then: set story=18; return
+            0x10, 0x0B, // jump else_end = 8 + 1 + 11 = 20
+            0x12, 0x0A, 0x0B, 0x00, 0x06, // else: if vy == 11 (target = 14 + 6 = 20)
+            0xE0, 0x6C, 0x02, 0x00, 0x00, // warp loc_108
+        ];
+        let trig = extract_coord_poll_trigger(
+            &corridor,
+            0,
+            corridor.len(),
+            bounds,
+            (0x09, 0x0A),
+            Some((74, 18)),
+            None,
+            None,
+        )
+        .expect("corridor trigger");
+        assert_eq!((trig.tile_x, trig.tile_y), (74, 18));
+        assert!(trig.init_followup.is_some());
+    }
+}

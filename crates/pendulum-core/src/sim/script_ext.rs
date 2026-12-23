@@ -1,11 +1,111 @@
 //! Extended script VM helpers for vector movement, coordinate queries, and RNG.
 
-use crate::script::ScriptOp;
+use crate::script::{ScriptHandlerKind, ScriptOp};
+use pendulum_schema::MapDef;
 
 use super::WorldSim;
 use super::types::{ActiveMove, Direction, MoveTarget, SUBPIXELS_PER_PIXEL};
 
 impl WorldSim {
+    pub(super) fn blocking_actor_at(&self, x_subpx: i32, y_subpx: i32) -> Option<String> {
+        let tile_subpx = i32::from(self.current_map().tile_size) * SUBPIXELS_PER_PIXEL;
+        let actor_radius = ((tile_subpx * 3) / 4) as u32;
+        self.actors
+            .iter()
+            .find(|actor| {
+                if !actor.visible || !actor.solid {
+                    return false;
+                }
+                let next_dx = actor.x_subpx.abs_diff(x_subpx);
+                let next_dy = actor.y_subpx.abs_diff(y_subpx);
+                if next_dx >= actor_radius || next_dy >= actor_radius {
+                    return false;
+                }
+                // Allow stepping away from a solid actor when a scripted cutscene leaves the
+                // player overlapping it (prevents permanent cutscene softlocks).
+                let cur_dx = actor.x_subpx.abs_diff(self.player_x_subpx);
+                let cur_dy = actor.y_subpx.abs_diff(self.player_y_subpx);
+                !(cur_dx < actor_radius
+                    && cur_dy < actor_radius
+                    && (next_dx > cur_dx || next_dy > cur_dy))
+            })
+            .map(|actor| actor.id.clone())
+    }
+
+    pub(super) fn try_activate_in_front(&mut self) -> bool {
+        let map = self.current_map().clone();
+        let tile_subpx = i32::from(map.tile_size) * SUBPIXELS_PER_PIXEL;
+        let (dx, dy) = self.facing.unit_delta();
+        let probe_x = self.player_x_subpx + dx * tile_subpx;
+        let probe_y = self.player_y_subpx + dy * tile_subpx;
+        let reach = tile_subpx;
+
+        let script_id = map.script.as_deref();
+        let target_actor = self
+            .actors
+            .iter()
+            .find(|a| {
+                a.visible
+                    && (a.x_subpx - probe_x).abs() <= reach
+                    && (a.y_subpx - probe_y).abs() <= reach
+                    && self.has_handler(script_id, &ScriptHandlerKind::Activate, &a.id)
+            })
+            .map(|a| a.id.clone());
+
+        if let Some(actor_id) = target_actor {
+            return self.enqueue_handler(script_id, ScriptHandlerKind::Activate, &actor_id);
+        }
+        false
+    }
+
+    /// Finds a visible non-solid `Touch` trigger sitting on a solid map tile within one
+    /// 16px metatile in front of the player (e.g., retail dynamic closed-door triggers like
+    /// `loc_120` `obj_09` that open via `copy_tiles`).
+    pub(super) fn find_facing_solid_door_trigger(
+        &self,
+        map: &MapDef,
+        script_id: Option<&str>,
+        tile_subpx: i32,
+    ) -> Option<String> {
+        let (fx, fy) = self.facing.unit_delta();
+        // A 16x16 closed-door metatile spans 2 tiles plus the player's collision half-box and
+        // one movement step (`~2.5` tiles from player center to the metatile's top-left 8px tile).
+        let reach = tile_subpx * 3;
+        let perp_reach = tile_subpx * 2;
+        let w = usize::from(map.width);
+        let h = usize::from(map.height);
+        self.actors
+            .iter()
+            .find(|a| {
+                if !a.visible
+                    || a.solid
+                    || !self.has_handler(script_id, &ScriptHandlerKind::Touch, &a.id)
+                {
+                    return false;
+                }
+                let atx = a.x_subpx.div_euclid(tile_subpx);
+                let aty = a.y_subpx.div_euclid(tile_subpx);
+                let on_solid_tile = atx >= 0
+                    && aty >= 0
+                    && (atx as usize) < w
+                    && (aty as usize) < h
+                    && map
+                        .collision
+                        .get(aty as usize * w + atx as usize)
+                        .copied()
+                        .unwrap_or(false);
+                if !on_solid_tile {
+                    return false;
+                }
+                let dx = a.x_subpx - self.player_x_subpx;
+                let dy = a.y_subpx - self.player_y_subpx;
+                let ahead = dx * fx + dy * fy;
+                let perp = (dx * fy - dy * fx).abs();
+                ahead > 0 && ahead <= reach && perp <= perp_reach
+            })
+            .map(|a| a.id.clone())
+    }
+
     pub(super) fn script_facing_code(dir: Direction) -> u16 {
         match dir {
             Direction::Up => 0,
@@ -27,16 +127,18 @@ impl WorldSim {
 
     pub(super) fn script_actor_tile_coords(&self, actor_id: &str) -> Option<(u16, u16)> {
         let actor = self.actors.iter().find(|a| a.id == actor_id)?;
-        let tile_subpx = i32::from(self.current_map().tile_size.max(1)) * SUBPIXELS_PER_PIXEL;
-        let tx = actor.x_subpx.div_euclid(tile_subpx).max(0) as u16;
-        let ty = actor.y_subpx.div_euclid(tile_subpx).max(0) as u16;
+        // Retail SNES Bank $C0 (`0x21`/`0x22`) queries 16x16 metatile coordinates; maps with
+        // `tile_size = 16` use 1:1 tiles, while `tile_size = 8` indoor maps use 16px metatiles.
+        let unit_subpx = i32::from(self.current_map().tile_size.max(16)) * SUBPIXELS_PER_PIXEL;
+        let tx = actor.x_subpx.div_euclid(unit_subpx).max(0) as u16;
+        let ty = actor.y_subpx.div_euclid(unit_subpx).max(0) as u16;
         Some((tx, ty))
     }
 
     pub(super) fn script_player_tile_coords(&self) -> (u16, u16) {
-        let tile_subpx = i32::from(self.current_map().tile_size.max(1)) * SUBPIXELS_PER_PIXEL;
-        let tx = self.player_x_subpx.div_euclid(tile_subpx).max(0) as u16;
-        let ty = self.player_y_subpx.div_euclid(tile_subpx).max(0) as u16;
+        let unit_subpx = i32::from(self.current_map().tile_size.max(16)) * SUBPIXELS_PER_PIXEL;
+        let tx = self.player_x_subpx.div_euclid(unit_subpx).max(0) as u16;
+        let ty = self.player_y_subpx.div_euclid(unit_subpx).max(0) as u16;
         (tx, ty)
     }
 
@@ -181,8 +283,16 @@ impl WorldSim {
             } => {
                 if self.actors.iter().any(|a| a.id == actor_id) {
                     let map = self.current_map();
-                    let tx = self.var(&x_var).min(map.width.saturating_sub(1));
-                    let ty = self.var(&y_var).min(map.height.saturating_sub(1));
+                    let unit_px = i32::from(map.tile_size.max(16));
+                    let scale = (unit_px / i32::from(map.tile_size.max(1))).max(1) as u16;
+                    let tx = self
+                        .var(&x_var)
+                        .saturating_mul(scale)
+                        .min(map.width.saturating_sub(1));
+                    let ty = self
+                        .var(&y_var)
+                        .saturating_mul(scale)
+                        .min(map.height.saturating_sub(1));
                     let tile_size = map.tile_size;
                     self.active_move = Some(ActiveMove {
                         target: MoveTarget::Actor(actor_id),
@@ -326,5 +436,95 @@ handler init("clockwork_square") {
             .expect("warden");
         assert!((warden.pos_px().0 - 6.5 * 16.0).abs() < 1.0);
         assert!((warden.pos_px().1 - 5.5 * 16.0).abs() < 1.0);
+    }
+
+    #[test]
+    fn map_load_clears_local_scratch_vars_and_co_located_activate_and_solid_door_work() {
+        let pack = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join("packs/sandbox");
+        let mut db = ContentStack::mount([&pack])
+            .expect("mount sandbox")
+            .load_database()
+            .expect("load sandbox");
+
+        // Place a non-activatable visual prop before a co-located activate trigger, and a
+        // non-solid touch door trigger sitting on a solid map wall tile.
+        let map = db
+            .maps
+            .get_mut("clockwork_square")
+            .expect("clockwork_square");
+        let w = usize::from(map.width);
+        // Wall tile at (12, 9) directly north of player spawn (12, 10) facing up.
+        map.collision[9 * w + 12] = true;
+        map.actors.push(pendulum_schema::ActorSpawn {
+            id: "door_trigger".to_string(),
+            name: "Door Trigger".to_string(),
+            sprite: "trigger".to_string(),
+            tile_x: 12,
+            tile_y: 9,
+            solid: false,
+            tint: [255, 255, 255, 128],
+        });
+        map.actors.push(pendulum_schema::ActorSpawn {
+            id: "prop_overlay".to_string(),
+            name: "Prop".to_string(),
+            sprite: "trigger".to_string(),
+            tile_x: 13,
+            tile_y: 10,
+            solid: true,
+            tint: [255, 255, 255, 255],
+        });
+        map.actors.push(pendulum_schema::ActorSpawn {
+            id: "hidden_switch".to_string(),
+            name: "Switch".to_string(),
+            sprite: "trigger".to_string(),
+            tile_x: 13,
+            tile_y: 10,
+            solid: false,
+            tint: [255, 255, 255, 128],
+        });
+
+        let src = r#"
+handler init("clockwork_square") {
+  set_var("rom_7f02_06", 7)
+}
+handler touch("door_trigger") {
+  set_flag("door_opened", true)
+}
+handler activate("hidden_switch") {
+  set_flag("switch_pulled", true)
+}
+"#;
+        let program = ScriptProgram::parse(src).expect("parse door & switch script");
+        db.scripts.insert("clockwork_square".to_string(), program);
+
+        let mut sim = WorldSim::new(db).expect("boot sim");
+        assert_eq!(sim.var("rom_7f02_06"), 7);
+
+        // Step north into the solid wall at (12, 9): fires `door_trigger` touch handler!
+        for _ in 0..8 {
+            sim.tick(InputFrame {
+                move_y: -1,
+                ..InputFrame::default()
+            });
+        }
+        assert!(sim.flag("door_opened"));
+
+        // Face east toward (13, 10) where `prop_overlay` precedes `hidden_switch`: Confirm activates `hidden_switch`!
+        sim.tick(InputFrame {
+            move_x: 1,
+            ..InputFrame::default()
+        });
+        sim.tick(InputFrame {
+            confirm_pressed: true,
+            ..InputFrame::default()
+        });
+        assert!(sim.flag("switch_pulled"));
+
+        // Entering another map clears `rom_7f02_*` local scratch RAM (`$C0:5684`).
+        sim.enter_map("fairground_plaza", None)
+            .expect("enter fairground");
+        assert_eq!(sim.var("rom_7f02_06"), 0);
     }
 }

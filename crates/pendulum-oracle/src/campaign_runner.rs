@@ -91,7 +91,8 @@ impl CampaignChaptersReport {
 /// Stateful pad-only controller wrapping [`WorldSimBackend`] and recording every raw [`InputFrame`].
 pub(crate) struct PadDriver {
     pub(crate) backend: WorldSimBackend,
-    packs: Vec<PathBuf>,
+    verify_a: WorldSimBackend,
+    verify_b: WorldSimBackend,
     pub(crate) recorded_inputs: Vec<InputFrame>,
     pub(crate) visited_maps: Vec<String>,
 }
@@ -102,12 +103,19 @@ impl PadDriver {
         let db = stack
             .load_database()
             .map_err(|e| format!("load database: {e}"))?;
-        let sim = WorldSim::new(db).map_err(|e| format!("boot WorldSim: {e}"))?;
+        let sim = WorldSim::new(db.clone()).map_err(|e| format!("boot WorldSim: {e}"))?;
         let start_map = sim.current_map().id.clone();
         let backend = WorldSimBackend::new(sim, SoftwareFrameCompositor::new(stack));
+        let stack_a = ContentStack::mount(packs).map_err(|e| format!("mount verify_a: {e}"))?;
+        let stack_b = ContentStack::mount(packs).map_err(|e| format!("mount verify_b: {e}"))?;
+        let sim_a = WorldSim::new(db.clone()).map_err(|e| format!("boot verify_a: {e}"))?;
+        let sim_b = WorldSim::new(db).map_err(|e| format!("boot verify_b: {e}"))?;
+        let verify_a = WorldSimBackend::new(sim_a, SoftwareFrameCompositor::new(stack_a));
+        let verify_b = WorldSimBackend::new(sim_b, SoftwareFrameCompositor::new(stack_b));
         Ok(Self {
             backend,
-            packs: packs.to_vec(),
+            verify_a,
+            verify_b,
             recorded_inputs: Vec::new(),
             visited_maps: vec![start_map],
         })
@@ -125,6 +133,17 @@ impl PadDriver {
 
     pub(crate) fn sim(&self) -> &WorldSim {
         self.backend.sim()
+    }
+
+    pub(crate) fn sim_mut(&mut self) -> &mut WorldSim {
+        self.backend.sim_mut()
+    }
+
+    pub(crate) fn record_current_map(&mut self) {
+        let cur = self.backend.sim().current_map().id.clone();
+        if self.visited_maps.last() != Some(&cur) {
+            self.visited_maps.push(cur);
+        }
     }
 
     pub(crate) fn player_tile(&self) -> (u16, u16) {
@@ -194,6 +213,7 @@ impl PadDriver {
         let start_map = self.sim().current_map().id.clone();
         let mut cached_path: Vec<(u16, u16)> = Vec::new();
         let mut path_idx: usize = 0;
+        let mut bfs_backoff: usize = 0;
 
         for tick in 0..max_ticks {
             if self.sim().current_map().id != start_map {
@@ -242,10 +262,19 @@ impl PadDriver {
                 || cur_tile.0.abs_diff(cached_path[path_idx].0)
                     + cur_tile.1.abs_diff(cached_path[path_idx].1)
                     > 1;
-            if need_replan {
-                cached_path = bfs_path(map, self.sim().actors(), cur_tile, (target_x, target_y))
-                    .unwrap_or_else(|| vec![(target_x, target_y)]);
-                path_idx = 0;
+            if need_replan && bfs_backoff == 0 {
+                if let Some(path) =
+                    bfs_path(map, self.sim().actors(), cur_tile, (target_x, target_y))
+                {
+                    cached_path = path;
+                    path_idx = 0;
+                } else {
+                    cached_path = vec![(target_x, target_y)];
+                    path_idx = 0;
+                    bfs_backoff = 30;
+                }
+            } else {
+                bfs_backoff = bfs_backoff.saturating_sub(1);
             }
             let next_tile = cached_path
                 .get(path_idx)
@@ -398,24 +427,44 @@ impl PadDriver {
         Ok(true)
     }
 
-    /// Fights an active battle to victory using pure pad Confirm pulses on ready turns.
+    /// Fights an active battle to victory using pure pad inputs (using AoE/offensive Techs
+    /// against multi-enemy formations when MP allows, and basic Attack otherwise).
     pub(crate) fn fight_active_battle(&mut self, max_ticks: usize) -> Result<bool, String> {
         for tick in 0..max_ticks {
             let Some(battle) = self.sim().active_battle() else {
                 return Ok(true);
             };
-            let confirm_pressed = match &battle.phase {
-                BattlePhase::Active => {
-                    matches!(
-                        battle.menu,
-                        Some(BattleMenuFocus::Command { .. } | BattleMenuFocus::TargetEnemy { .. })
-                    ) && tick % 2 == 0
-                }
-                BattlePhase::Victory { .. } => tick % 2 == 0,
+            let alive_enemies = battle.enemies.iter().filter(|e| e.hp > 0).count();
+            let wants_tech = alive_enemies >= 2
+                && battle.active_actor().is_some_and(|actor| {
+                    actor.techs.first().is_some_and(|tid| {
+                        self.sim().db().techs.get(tid).is_some_and(|t| {
+                            !t.targets_allies && !t.is_heal && actor.mp >= t.mp_cost
+                        })
+                    })
+                });
+            let (move_y, confirm_pressed) = match &battle.phase {
+                BattlePhase::Active => match battle.menu {
+                    Some(BattleMenuFocus::Command { selected }) => {
+                        if wants_tech && selected == 0 {
+                            (if tick % 2 == 0 { 1 } else { 0 }, false)
+                        } else {
+                            (0, tick % 2 == 0)
+                        }
+                    }
+                    Some(
+                        BattleMenuFocus::TechSelect { .. }
+                        | BattleMenuFocus::TargetEnemy { .. }
+                        | BattleMenuFocus::TargetAlly { .. },
+                    ) => (0, tick % 2 == 0),
+                    _ => (0, false),
+                },
+                BattlePhase::Victory { .. } => (0, tick % 2 == 0),
                 BattlePhase::Defeat => return Ok(false),
-                _ => false,
+                _ => (0, false),
             };
             self.step(InputFrame {
+                move_y,
                 confirm_pressed,
                 ..InputFrame::default()
             })?;
@@ -437,29 +486,24 @@ impl PadDriver {
             return Ok((false, self.backend.frame_sha256()));
         }
 
-        let base_db = self.sim().db();
-        let boot_restored = || -> Result<WorldSimBackend, String> {
-            let stack = ContentStack::mount(&self.packs)
-                .map_err(|e| format!("mount packs for save check: {e}"))?;
-            let mut restored_sim =
-                WorldSim::new(base_db.clone()).map_err(|e| format!("boot restored sim: {e}"))?;
-            restored_sim
-                .restore_save(&parsed)
-                .map_err(|e| format!("restore_save: {e}"))?;
-            let backend = WorldSimBackend::new(restored_sim, SoftwareFrameCompositor::new(stack));
-            Ok(backend)
-        };
-
-        let restored_a = boot_restored()?;
-        let restored_b = boot_restored()?;
-        let re_saved = restored_a.sim().to_save_data();
+        self.verify_a
+            .sim_mut()
+            .restore_save(&parsed)
+            .map_err(|e| format!("restore_save a: {e}"))?;
+        self.verify_a.refresh_video();
+        self.verify_b
+            .sim_mut()
+            .restore_save(&parsed)
+            .map_err(|e| format!("restore_save b: {e}"))?;
+        self.verify_b.refresh_video();
+        let re_saved = self.verify_a.sim().to_save_data();
         let save_fields_stable = re_saved == live_save;
 
         let live_sha = self.backend.frame_sha256();
-        let restored_sha_a = restored_a.frame_sha256();
-        let restored_sha_b = restored_b.frame_sha256();
+        let restored_sha_a = self.verify_a.frame_sha256();
+        let restored_sha_b = self.verify_b.frame_sha256();
         let live_nonblack = self.backend.frame_bytes().iter().any(|&b| b != 0);
-        let restored_nonblack = restored_a.frame_bytes().iter().any(|&b| b != 0);
+        let restored_nonblack = self.verify_a.frame_bytes().iter().any(|&b| b != 0);
         let ok = save_fields_stable
             && live_nonblack
             && restored_nonblack
