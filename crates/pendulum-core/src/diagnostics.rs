@@ -1,8 +1,11 @@
 use std::fmt::{self, Write as _};
 use std::path::PathBuf;
 
+use serde::Serialize;
+
 /// Diagnostic severity level reported by script parsing and pack validation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum DiagnosticSeverity {
     Error,
     Warning,
@@ -18,7 +21,7 @@ impl fmt::Display for DiagnosticSeverity {
 }
 
 /// Structured compiler or pack-validation diagnostic with optional source snippet.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Diagnostic {
     pub severity: DiagnosticSeverity,
     pub code: String,
@@ -161,10 +164,20 @@ impl fmt::Display for Diagnostic {
 }
 
 /// Aggregated validation output returned by pack and script validators.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct ValidationReport {
     pub pack_ids: Vec<String>,
     pub diagnostics: Vec<Diagnostic>,
+}
+
+#[derive(Serialize)]
+struct ValidationJsonEnvelope<'a> {
+    ok: bool,
+    strict: bool,
+    error_count: usize,
+    warning_count: usize,
+    pack_ids: &'a [String],
+    diagnostics: &'a [Diagnostic],
 }
 
 impl ValidationReport {
@@ -184,6 +197,23 @@ impl ValidationReport {
 
     pub fn is_ok(&self) -> bool {
         self.error_count() == 0
+    }
+
+    pub fn is_ok_strict(&self, strict: bool) -> bool {
+        self.error_count() == 0 && (!strict || self.warning_count() == 0)
+    }
+
+    /// Formats the validation report as machine-readable pretty JSON for editors and CI.
+    pub fn to_json_pretty(&self, strict: bool) -> String {
+        let envelope = ValidationJsonEnvelope {
+            ok: self.is_ok_strict(strict),
+            strict,
+            error_count: self.error_count(),
+            warning_count: self.warning_count(),
+            pack_ids: &self.pack_ids,
+            diagnostics: &self.diagnostics,
+        };
+        serde_json::to_string_pretty(&envelope).expect("ValidationReport serialization cannot fail")
     }
 
     pub fn format_human(&self) -> String {
@@ -323,5 +353,35 @@ mod tests {
         assert!(formatted.contains("12 |   say(\"café\", \"héro\")"));
         assert!(formatted.contains("|             ^^^^^^"));
         assert!(formatted.contains("help: did you mean `hero`?"));
+    }
+
+    #[test]
+    fn validation_report_to_json_pretty_includes_status_counts_and_diagnostics() {
+        let report = ValidationReport {
+            pack_ids: vec!["sandbox".to_string(), "my_addon".to_string()],
+            diagnostics: vec![
+                Diagnostic::warning("script.unknown_flag", "unknown flag 'typo'")
+                    .with_file("scripts/intro.script")
+                    .with_location(3, 5, 4, Some("  if flag(\"typo\") {".to_string()))
+                    .with_suggestion("did you mean `intro_done`?"),
+            ],
+        };
+        let lenient: serde_json::Value =
+            serde_json::from_str(&report.to_json_pretty(false)).expect("parse lenient json");
+        assert_eq!(lenient["ok"], true);
+        assert_eq!(lenient["strict"], false);
+        assert_eq!(lenient["error_count"], 0);
+        assert_eq!(lenient["warning_count"], 1);
+        assert_eq!(lenient["diagnostics"][0]["severity"], "warning");
+        assert_eq!(lenient["diagnostics"][0]["code"], "script.unknown_flag");
+        assert_eq!(
+            lenient["diagnostics"][0]["suggestion"],
+            "did you mean `intro_done`?"
+        );
+
+        let strict: serde_json::Value =
+            serde_json::from_str(&report.to_json_pretty(true)).expect("parse strict json");
+        assert_eq!(strict["ok"], false);
+        assert_eq!(strict["strict"], true);
     }
 }

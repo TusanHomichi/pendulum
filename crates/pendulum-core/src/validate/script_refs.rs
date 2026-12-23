@@ -35,6 +35,8 @@ pub(super) struct ValidationDb<'a> {
     pub(super) endings: &'a LoadedTable<'a, EndingDef>,
     pub(super) maps: &'a LoadedTable<'a, MapDef>,
     pub(super) known_flags: &'a BTreeSet<String>,
+    pub(super) sprites_ok: bool,
+    pub(super) known_sprites: &'a BTreeSet<String>,
 }
 
 pub(super) fn collect_set_flags_from_ops(ops: &[SpannedScriptOp], out: &mut BTreeSet<String>) {
@@ -60,17 +62,18 @@ pub(super) fn collect_set_flags_from_ops(ops: &[SpannedScriptOp], out: &mut BTre
                 | ScriptOp::XorVar { name, .. }
                 | ScriptOp::ShrVar { name, .. }
                 | ScriptOp::RandomVar { name }
+                | ScriptOp::CountItem { dst_var: name, .. }
                 | ScriptOp::GetActorFacing { dst: name, .. }
                 | ScriptOp::GetPlayerFacing { dst: name },
             ) => {
-                if let Some(hex_off) = name.strip_prefix("rom_7f")
-                    && hex_off.len() == 4
-                    && hex_off.bytes().all(|b| b.is_ascii_hexdigit())
-                {
-                    for bit in 0..8 {
-                        out.insert(format!("{name}_b{bit}"));
-                    }
-                }
+                insert_rom_byte_flag_bits(name, out);
+            }
+            SpannedOpKind::Leaf(
+                ScriptOp::GetActorPos { dst_x, dst_y, .. }
+                | ScriptOp::GetPlayerPos { dst_x, dst_y },
+            ) => {
+                insert_rom_byte_flag_bits(dst_x, out);
+                insert_rom_byte_flag_bits(dst_y, out);
             }
             SpannedOpKind::Leaf(_) => {}
             SpannedOpKind::If {
@@ -290,9 +293,15 @@ fn check_op(
                     diags,
                 );
             }
+            ScriptOp::SetActorSprite {
+                actor_id,
+                sprite_id,
+            } => {
+                check_bound_actor(ctx, span_for(0), actor_id, diags);
+                check_sprite(ctx, span_for(1), sprite_id, diags);
+            }
             ScriptOp::FaceActor { actor_id, .. }
             | ScriptOp::SetActorVisible { actor_id, .. }
-            | ScriptOp::SetActorSprite { actor_id, .. }
             | ScriptOp::SetActorSolid { actor_id, .. }
             | ScriptOp::PlayActorAnim { actor_id, .. }
             | ScriptOp::SetActorPose { actor_id, .. }
@@ -592,6 +601,37 @@ fn check_map_and_spawn(
             spawn_id,
             map.value.spawns.iter().map(|sp| sp.id.as_str()),
         ));
+    }
+}
+
+fn check_sprite(
+    ctx: &CheckCtx<'_>,
+    span: ScriptSpan,
+    sprite_id: &str,
+    diags: &mut Vec<Diagnostic>,
+) {
+    if ctx.db.sprites_ok && !ctx.db.known_sprites.contains(sprite_id) {
+        diags.push(ctx.error(
+            span,
+            "script.missing_sprite",
+            format!(
+                "script '{}' references missing sprite '{}'",
+                ctx.script_id, sprite_id
+            ),
+            sprite_id,
+            ctx.db.known_sprites.iter().map(String::as_str),
+        ));
+    }
+}
+
+fn insert_rom_byte_flag_bits(name: &str, out: &mut BTreeSet<String>) {
+    if let Some(hex_off) = name.strip_prefix("rom_7f")
+        && hex_off.len() == 4
+        && hex_off.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        for bit in 0..8 {
+            out.insert(format!("{name}_b{bit}"));
+        }
     }
 }
 

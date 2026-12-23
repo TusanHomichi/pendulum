@@ -903,3 +903,54 @@ fn parses_set_actor_sprite_command() {
         )
     );
 }
+
+#[test]
+fn unknown_input_condition_emits_diagnostic_with_suggestion() {
+    let (prog, diags) = ScriptProgram::parse_with_diagnostics(
+        r#"
+        handler init("room") {
+            if input_pressed("confrm") {
+                heal_party()
+            }
+        }
+    "#,
+        Some(Path::new("scripts/room.script")),
+    );
+    assert!(prog.is_none(), "unknown input must reject parse");
+    assert_eq!(diags.len(), 1);
+    assert_eq!(diags[0].code, "script.unknown_input");
+    assert_eq!(
+        diags[0].suggestion.as_deref(),
+        Some("did you mean `\"confirm\"`?")
+    );
+}
+
+#[test]
+fn every_known_script_command_condition_and_input_is_documented_in_modding_md() {
+    let modding_md = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/MODDING.md"),
+    )
+    .expect("read docs/MODDING.md");
+
+    for cmd in super::KNOWN_COMMANDS {
+        let needle = format!("`{cmd}(");
+        assert!(
+            modding_md.contains(&needle),
+            "script command `{cmd}` is missing from docs/MODDING.md (expected `{needle}`)"
+        );
+    }
+    for cond in super::KNOWN_CONDITIONS {
+        let needle = format!("`{cond}(");
+        assert!(
+            modding_md.contains(&needle),
+            "script condition `{cond}` is missing from docs/MODDING.md (expected `{needle}`)"
+        );
+    }
+    for input in super::KNOWN_SCRIPT_INPUTS {
+        let needle = format!("`\"{input}\"`");
+        assert!(
+            modding_md.contains(&needle),
+            "script input `{input}` is missing from docs/MODDING.md (expected `{needle}`)"
+        );
+    }
+}
