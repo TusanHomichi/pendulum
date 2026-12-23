@@ -1,0 +1,85 @@
+{
+  "conary": "note v1",
+  "change": "26p19z3z5pj6cdng9tdsr5k6ns",
+  "repo": {
+    "owner": "TusanHomichi",
+    "name": "pendulum"
+  },
+  "pr": 131,
+  "url": "https://github.com/TusanHomichi/pendulum/pull/131",
+  "summary": "oracle: pad-playtest Fated Hour side quests, Geno Dome, Black Omen, and all endings",
+  "task": null,
+  "author": {
+    "kind": "person",
+    "login": "TusanHomichi",
+    "id": 41281403,
+    "session": null
+  },
+  "landing": {
+    "revision": "fd99acc1e267b4d63c5d0713e5ef1c3341841add84a052f01c5e748c17937398",
+    "before": "c79af4b0574f29b564aef7731e70fc43bae8c4c7",
+    "after": "7806b8a228eef215ac4858612cf7903ecd42d222",
+    "by": {
+      "kind": "merge",
+      "login": "TusanHomichi",
+      "id": 41281403
+    },
+    "at": 1798004638000
+  },
+  "evidence": [
+    {
+      "kind": "ci",
+      "check": "attest / attest",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51258006040/job/158334757852"
+    },
+    {
+      "kind": "ci",
+      "check": "rust",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51258006040/job/158333126150"
+    },
+    {
+      "kind": "ci",
+      "check": "links",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51258006040/job/158333031089"
+    },
+    {
+      "kind": "ci",
+      "check": "changes",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51258006040/job/158333030763"
+    },
+    {
+      "kind": "ci",
+      "check": "house",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51258005441/job/158333028830"
+    },
+    {
+      "kind": "ci",
+      "check": "house/title (#131)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51258005441"
+    },
+    {
+      "kind": "ci",
+      "check": "house/file-size (#131)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51258005441"
+    },
+    {
+      "kind": "ci",
+      "check": "house/branch (#131)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51258005441"
+    },
+    {
+      "kind": "ci",
+      "check": "house/mention (#131)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51258005441"
+    }
+  ]
+}
