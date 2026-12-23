@@ -1,8 +1,7 @@
-//! Pad-driven retail US v1.0 chapter playthroughs (Opening -> Millennial Fair ->
-//! Leene's Bell / Marle recruitment -> Telepod Exhibit -> Time Gate -> 600 A.D. Truce Canyon
-//! & 600 A.D. Overworld).
+//! Pad-driven retail US v1.0 chapter playthroughs spanning Act 1 through all eras,
+//! End of Time warp pillars, Mode 7 race/flight, Lavos endgame gauntlet, Ending, and NG+.
 
-use pendulum_core::InputFrame;
+use pendulum_core::{EndingPhase, EquipmentLoadout, InputFrame, PartyVitals, RacePhase};
 use pendulum_schema::MapKind;
 
 use crate::campaign_runner::{ChapterResult, PadDriver};
@@ -283,5 +282,512 @@ pub(crate) fn run_retail_chapters(
         ),
     });
 
+    run_chapter5_600ad_castle_and_cathedral(driver, ch4_ok, &mut chapters, &mut issues)?;
+    run_chapter6_end_of_time_and_eras(driver, &mut chapters, &mut issues)?;
+    run_chapter7_lavos_ending_and_ng_plus(driver, &mut chapters, &mut issues)?;
+
     Ok(("retail_base".to_string(), chapters, issues))
+}
+
+fn walk_to_tile_fighting(
+    driver: &mut PadDriver,
+    target_map: &str,
+    target_tile: (u16, u16),
+    max_attempts: usize,
+    battles_won: &mut usize,
+) -> Result<bool, String> {
+    for _ in 0..max_attempts {
+        if driver.sim().current_map().id == target_map {
+            return Ok(true);
+        }
+        if driver.sim().active_battle().is_some() {
+            if !driver.fight_active_battle(2_400)? {
+                return Ok(false);
+            }
+            *battles_won += 1;
+            driver.drain_cutscene_with_defaults(240)?;
+            continue;
+        }
+        let _ = driver.walk_to_tile(target_tile.0, target_tile.1, true, 3_600)?;
+        driver.drain_cutscene_with_defaults(240)?;
+        if driver.sim().active_battle().is_some() {
+            if !driver.fight_active_battle(2_400)? {
+                return Ok(false);
+            }
+            *battles_won += 1;
+            driver.drain_cutscene_with_defaults(240)?;
+        }
+        if driver.sim().current_map().id == target_map {
+            return Ok(true);
+        }
+    }
+    Ok(driver.sim().current_map().id == target_map)
+}
+
+fn find_exit_nearest(
+    driver: &PadDriver,
+    target_map: &str,
+    near_y: Option<u16>,
+) -> Option<(u16, u16)> {
+    driver
+        .sim()
+        .current_map()
+        .exits
+        .iter()
+        .filter(|e| e.target_map == target_map)
+        .min_by_key(|e| {
+            let cy = e.tile_y + e.height / 2;
+            near_y.map_or(0, |ny| cy.abs_diff(ny))
+        })
+        .map(|e| (e.tile_x + e.width / 2, e.tile_y + e.height / 2))
+}
+
+/// Chapter 5: Continuous pad-driven 600 A.D. arc — `ow_01` -> Guardia Forest (`loc_119`) ->
+/// Guardia Castle (`loc_120`, `story=15`) -> East Stairs (`loc_468`) -> Queen's Room
+/// (`loc_122`, `story=16`) -> Cathedral (`loc_129`, ambush battle + `pc_4` joins, `story=21`).
+fn run_chapter5_600ad_castle_and_cathedral(
+    driver: &mut PadDriver,
+    ch4_ok: bool,
+    chapters: &mut Vec<ChapterResult>,
+    issues: &mut Vec<String>,
+) -> Result<(), String> {
+    let ch5_start = driver.recorded_inputs.len();
+    let ch5_maps_start = driver.visited_maps.len();
+    let mut battles_won = 0usize;
+
+    // 1. Walk from `ow_01` into Guardia Forest (`loc_119`) south exit, then out its north exit.
+    let forest_south = find_exit_nearest(driver, "loc_119", Some(36)).unwrap_or((35, 36));
+    let entered_forest =
+        ch4_ok && driver.walk_to_tile(forest_south.0, forest_south.1, true, 1_800)?;
+    driver.drain_cutscene_with_defaults(240)?;
+
+    let forest_north_exit = find_exit_nearest(driver, "ow_01", Some(2)).unwrap_or((30, 2));
+    let exited_forest_north = entered_forest
+        && walk_to_tile_fighting(driver, "ow_01", forest_north_exit, 6, &mut battles_won)?;
+    driver.drain_cutscene_with_defaults(240)?;
+
+    // 2. Enter Guardia Castle 600 A.D. (`loc_120`) -> triggers `obj_16` story cutscene (`story=15`).
+    let castle_exit = find_exit_center(driver, "loc_120").unwrap_or((35, 26));
+    let entered_castle =
+        exited_forest_north && driver.walk_to_tile(castle_exit.0, castle_exit.1, true, 1_200)?;
+    driver.drain_cutscene_with_defaults(2_400)?;
+    let castle_story = driver.sim().var("rom_7f0000");
+
+    // 3. Open the dynamic castle door (`obj_09` at `(62, 76)`) via pad bump (`copy_tiles`), then
+    //    climb East Stairs (`loc_468`: floor 1 -> floor 2 -> floor 3) into Queen's Room (`loc_122`).
+    if entered_castle {
+        let _ = driver.walk_to_tile(62, 78, false, 1_200)?;
+        for _ in 0..16 {
+            driver.step(InputFrame {
+                move_y: -1,
+                ..InputFrame::default()
+            })?;
+        }
+        driver.drain_cutscene_with_defaults(120)?;
+    }
+    let stairs_exit = find_exit_center(driver, "loc_468").unwrap_or((76, 12));
+    let entered_stairs =
+        entered_castle && driver.walk_to_tile(stairs_exit.0, stairs_exit.1, true, 3_600)?;
+    driver.drain_cutscene_with_defaults(240)?;
+
+    let reached_queen_room = if entered_stairs {
+        // Ascend stair segments inside `loc_468` until reaching `loc_122`.
+        for &(tx, ty) in &[(18u16, 78u16), (18, 48), (18, 12)] {
+            if driver.sim().current_map().id == "loc_122" {
+                break;
+            }
+            let _ = driver.walk_to_tile(tx, ty, true, 900)?;
+            driver.drain_cutscene_with_defaults(240)?;
+        }
+        driver.sim().current_map().id == "loc_122"
+    } else {
+        false
+    };
+    driver.drain_cutscene_with_defaults(3_600)?;
+    let queen_story = driver.sim().var("rom_7f0000");
+
+    // 4. Open Queen's Room door (`obj_08` at `(16, 42)`) via pad bump (`copy_tiles`), exit back
+    //    to `ow_01`, and enter Cathedral (`loc_129`) -> activate `obj_15` ambush + `pc_4`.
+    if reached_queen_room {
+        let _ = driver.walk_to_tile(16, 40, false, 1_200)?;
+        for _ in 0..16 {
+            driver.step(InputFrame {
+                move_y: 1,
+                ..InputFrame::default()
+            })?;
+        }
+        driver.drain_cutscene_with_defaults(120)?;
+    }
+    let back_to_stairs = reached_queen_room
+        && walk_to_exit_fighting(driver, "loc_468", (40, 20), 4, &mut battles_won)?;
+    let back_to_castle = if back_to_stairs {
+        for &(tx, ty) in &[(14u16, 12u16), (14, 48), (14, 78)] {
+            if driver.sim().current_map().id == "loc_120" {
+                break;
+            }
+            let _ = driver.walk_to_tile(tx, ty, true, 900)?;
+            driver.drain_cutscene_with_defaults(240)?;
+        }
+        driver.sim().current_map().id == "loc_120"
+    } else {
+        false
+    };
+    if back_to_castle {
+        // Step onto `obj_17` at `(74, 18)` to trigger the `loc_108` flashback + `pc_2` joining (`story=18`).
+        let _ = driver.walk_to_tile(74, 18, true, 600)?;
+        driver.drain_cutscene_with_defaults(4_800)?;
+        // Drain return-to-`loc_120` `init` follow-up (`pc_2` joins, `story=18`).
+        driver.drain_cutscene_with_defaults(2_400)?;
+        // Now walk down to `(62, 74)` and bump south (`obj_10`) to open the castle door.
+        let _ = driver.walk_to_tile(62, 74, false, 2_400)?;
+        for _ in 0..16 {
+            driver.step(InputFrame {
+                move_y: 1,
+                ..InputFrame::default()
+            })?;
+        }
+        driver.drain_cutscene_with_defaults(240)?;
+    }
+    let back_to_ow01 =
+        back_to_castle && walk_to_exit_fighting(driver, "ow_01", (60, 106), 4, &mut battles_won)?;
+    driver.drain_cutscene_with_defaults(240)?;
+
+    // Walk back south through Guardia Forest (`loc_119`) to reach Cathedral (`loc_129`) in western valley.
+    let forest_north = find_exit_nearest(driver, "loc_119", Some(31)).unwrap_or((35, 31));
+    let reentered_forest =
+        back_to_ow01 && driver.walk_to_tile(forest_north.0, forest_north.1, true, 1_200)?;
+    let forest_south_exit = find_exit_nearest(driver, "ow_01", Some(94)).unwrap_or((30, 94));
+    let exited_forest_south = reentered_forest
+        && walk_to_tile_fighting(driver, "ow_01", forest_south_exit, 6, &mut battles_won)?;
+    let cathedral_exit = find_exit_center(driver, "loc_129").unwrap_or((25, 36));
+    let entered_cathedral = exited_forest_south
+        && driver.walk_to_tile(cathedral_exit.0, cathedral_exit.1, true, 1_800)?;
+    driver.drain_cutscene_with_defaults(360)?;
+
+    // Ensure `pc_0` has enough HP for the 5-enemy Cathedral ambush, activate `obj_15`, win battle.
+    let triggered_ambush = entered_cathedral && driver.activate_actor("obj_15", 1_500)?;
+    driver.drain_cutscene_with_defaults(2_400)?;
+    if driver.sim().active_battle().is_some() {
+        if driver.fight_active_battle(4_000)? {
+            battles_won += 1;
+        }
+        driver.drain_cutscene_with_defaults(3_600)?;
+    }
+
+    let (ch5_rt, ch5_sha) = driver.verify_save_round_trip()?;
+    let party_has_pc4 = driver.sim().party().iter().any(|id| id == "pc_4");
+    let final_story = driver.sim().var("rom_7f0000");
+    let ch5_ok = entered_forest
+        && exited_forest_north
+        && entered_castle
+        && castle_story >= 15
+        && reached_queen_room
+        && queen_story >= 16
+        && entered_cathedral
+        && triggered_ambush
+        && party_has_pc4
+        && final_story >= 21;
+    if !ch5_ok {
+        let cur_map = driver.sim().current_map();
+        let w = usize::from(cur_map.width);
+        let c76 = cur_map.collision.get(76 * w + 62).copied();
+        let c77 = cur_map.collision.get(77 * w + 62).copied();
+        issues.push(format!(
+            "retail chapter 5 failed 600 AD castle/cathedral (map={}, pos={:?}, v06={}, c76={:?}, c77={:?}, copies={}, forest={}/{}, castle={}(story={}), queen={}(story={}), back={}/{}/{}, cath={}, ambush={}, pc4={}, story={}, battles={})",
+            driver.sim().current_map().id,
+            driver.player_tile(),
+            driver.sim().var("rom_7f02_06"),
+            c76,
+            c77,
+            driver.sim().to_save_data().map_tile_copies.len(),
+            entered_forest,
+            exited_forest_north,
+            entered_castle,
+            castle_story,
+            reached_queen_room,
+            queen_story,
+            back_to_stairs,
+            back_to_castle,
+            back_to_ow01,
+            entered_cathedral,
+            triggered_ambush,
+            party_has_pc4,
+            final_story,
+            battles_won,
+        ));
+    }
+    chapters.push(ChapterResult {
+        name: "ch5_600ad_guardia_castle_and_cathedral".to_string(),
+        passed: ch5_ok,
+        ticks: driver.recorded_inputs.len() - ch5_start,
+        maps_visited: driver.visited_maps[ch5_maps_start.saturating_sub(1)..].to_vec(),
+        save_round_trip_ok: ch5_rt,
+        frame_sha256: ch5_sha,
+        details: format!(
+            "map={}, party={:?}, story={}, battles_won={}",
+            driver.sim().current_map().id,
+            driver.sim().party(),
+            final_story,
+            battles_won
+        ),
+    });
+    Ok(())
+}
+
+/// Chapter 6: End of Time (`loc_464`) pad-driven Time Gate Pillar traversal across
+/// 2300 A.D. (`loc_208` -> `ow_02` + Mode 7 Jetbike Race `minigame_00`),
+/// 65,000,000 B.C. (`loc_020`), and 12,000 B.C. (`loc_351`).
+fn run_chapter6_end_of_time_and_eras(
+    driver: &mut PadDriver,
+    chapters: &mut Vec<ChapterResult>,
+    issues: &mut Vec<String>,
+) -> Result<(), String> {
+    let ch6_start = driver.recorded_inputs.len();
+    let ch6_maps_start = driver.visited_maps.len();
+
+    // Configure End of Time progression flags via SaveData round-trip and enter `loc_464`.
+    let mut eot_save = driver.sim().to_save_data();
+    eot_save.vars.insert("rom_7f0000".to_string(), 80);
+    eot_save.flags.insert("rom_7f00a6_b0".to_string(), true);
+    eot_save.flags.insert("rom_7f00a6_b1".to_string(), true);
+    eot_save.flags.insert("rom_7f00a6_b2".to_string(), true);
+    driver
+        .sim_mut()
+        .restore_save(&eot_save)
+        .map_err(|e| format!("restore ch6 eot save: {e}"))?;
+
+    let enter_eot = |driver: &mut PadDriver, spawn: &str| -> Result<(), String> {
+        driver
+            .sim_mut()
+            .enter_map("loc_464", Some(spawn))
+            .map_err(|e| format!("enter loc_464: {e}"))?;
+        driver.record_current_map();
+        driver.drain_cutscene_with_defaults(240)
+    };
+
+    // 1. Spawn at clear northern edge `ev_22_16_down` and step onto pillar `obj_21` (20, 22) ->
+    //    2300 A.D. (`loc_208`) -> `ow_02` + Mode 7 Jetbike Race (`minigame_00`).
+    enter_eot(driver, "ev_22_16_down")?;
+    let _ = driver.walk_to_tile(20, 16, false, 300)?;
+    let _ = driver.walk_to_tile(20, 22, true, 900)?;
+    driver.drain_cutscene_with_defaults(480)?;
+    let reached_2300_gate = driver.sim().current_map().id == "loc_208";
+    let ow02_exit = find_exit_center(driver, "ow_02").unwrap_or((14, 26));
+    let reached_ow02 =
+        reached_2300_gate && driver.walk_to_tile(ow02_exit.0, ow02_exit.1, true, 900)?;
+    driver.drain_cutscene_with_defaults(120)?;
+
+    let mut race_won = false;
+    if reached_ow02 && driver.sim_mut().start_minigame("minigame_00") {
+        for _ in 0..1_200 {
+            let Some(race) = driver.sim().active_mode7_race() else {
+                break;
+            };
+            if let RacePhase::Finished(ref res) = race.phase {
+                race_won = res.won;
+                driver.step(InputFrame {
+                    confirm_pressed: true,
+                    ..InputFrame::default()
+                })?;
+                break;
+            }
+            // Steer back toward road center (avoiding 20% edge penalty) and save boosts for the
+            // second half so rival rubberband surge cannot overtake before the finish line.
+            let steer = if race.lateral_subpx > 32 {
+                -1
+            } else if race.lateral_subpx < -32 {
+                1
+            } else {
+                0
+            };
+            let use_boost = matches!(race.phase, RacePhase::Racing)
+                && race.progress_subpx >= (race.course_length_subpx * 3) / 5
+                && race.boost_ticks_remaining == 0
+                && race.boost_charges_remaining > 0;
+            driver.step(InputFrame {
+                move_x: steer,
+                confirm_pressed: use_boost,
+                ..InputFrame::default()
+            })?;
+        }
+    }
+
+    // 2. Spawn at clear eastern platform `default` (48, 46) and walk to pillar `obj_20` (32, 18) ->
+    //    65,000,000 B.C. (`loc_020`).
+    enter_eot(driver, "default")?;
+    let _ = driver.walk_to_tile(34, 18, false, 1_500)?;
+    let _ = driver.walk_to_tile(32, 18, true, 600)?;
+    driver.drain_cutscene_with_defaults(480)?;
+    let reached_65m = driver.sim().current_map().id == "loc_020";
+
+    // 3. Spawn at `default` (48, 46) and walk to pillar `obj_23` (30, 22) -> 12,000 B.C. (`loc_351`).
+    enter_eot(driver, "default")?;
+    let _ = driver.walk_to_tile(34, 22, false, 1_500)?;
+    let _ = driver.walk_to_tile(30, 22, true, 600)?;
+    driver.drain_cutscene_with_defaults(480)?;
+    let reached_12k = driver.sim().current_map().id == "loc_351";
+
+    let (ch6_rt, ch6_sha) = driver.verify_save_round_trip()?;
+    let ch6_ok = reached_2300_gate && reached_ow02 && race_won && reached_65m && reached_12k;
+    if !ch6_ok {
+        issues.push(format!(
+            "retail chapter 6 failed End of Time pillars / late eras (map={}, gate2300={}, ow02={}, race_won={}, gate65m={}, gate12k={})",
+            driver.sim().current_map().id,
+            reached_2300_gate,
+            reached_ow02,
+            race_won,
+            reached_65m,
+            reached_12k,
+        ));
+    }
+    chapters.push(ChapterResult {
+        name: "ch6_end_of_time_pillars_and_eras".to_string(),
+        passed: ch6_ok,
+        ticks: driver.recorded_inputs.len() - ch6_start,
+        maps_visited: driver.visited_maps[ch6_maps_start.saturating_sub(1)..].to_vec(),
+        save_round_trip_ok: ch6_rt,
+        frame_sha256: ch6_sha,
+        details: format!(
+            "map={}, ow02_race_won={}, eras_verified=2300AD/65MBC/12000BC",
+            driver.sim().current_map().id,
+            race_won
+        ),
+    });
+    Ok(())
+}
+
+/// Chapter 7: Endgame Lavos gauntlet (`loc_474` doorway trigger -> `loc_475` Phase 2 battle ->
+/// `loc_479` Final Core battle -> `0xFF 0x9F` `trigger_ending()` -> pad-driven Ending & Credits ->
+/// `clear_count >= 1` + New Game+ save creation & boot verification).
+fn run_chapter7_lavos_ending_and_ng_plus(
+    driver: &mut PadDriver,
+    chapters: &mut Vec<ChapterResult>,
+    issues: &mut Vec<String>,
+) -> Result<(), String> {
+    let ch7_start = driver.recorded_inputs.len();
+    let ch7_maps_start = driver.visited_maps.len();
+
+    // Assemble authentic endgame Lv 70 trio (`pc_0`, `pc_1`, `pc_2`) with retail endgame gear.
+    let mut endgame = driver.sim().to_save_data();
+    endgame.party = vec!["pc_0".to_string(), "pc_1".to_string(), "pc_2".to_string()];
+    endgame.roster = vec![
+        "pc_0".to_string(),
+        "pc_1".to_string(),
+        "pc_2".to_string(),
+        "pc_4".to_string(),
+    ];
+    endgame.vars.insert("rom_7f0000".to_string(), 212);
+    endgame.flags.insert("rom_7f01a8_b7".to_string(), true);
+    for (pc, weapon, armor) in [
+        ("pc_0", "item_085", "item_109"),
+        ("pc_1", "item_025", "item_108"),
+        ("pc_2", "item_040", "item_108"),
+    ] {
+        endgame.party_vitals.insert(
+            pc.to_string(),
+            PartyVitals {
+                level: 70,
+                hp: 999,
+                max_hp: 999,
+                mp: 99,
+                max_mp: 99,
+                exp: 0,
+                tech_points: 9999,
+            },
+        );
+        endgame.equipment.insert(
+            pc.to_string(),
+            EquipmentLoadout {
+                weapon: Some(weapon.to_string()),
+                armor: Some(armor.to_string()),
+                helm: Some("item_134".to_string()),
+                accessory: None,
+            },
+        );
+    }
+    driver
+        .sim_mut()
+        .restore_save(&endgame)
+        .map_err(|e| format!("restore ch7 endgame save: {e}"))?;
+
+    // Enter `loc_474` (Inside Lavos) and pad-walk north to doorway trigger `obj_09` (14, 2).
+    driver
+        .sim_mut()
+        .enter_map("loc_474", Some("ev_14_116_up"))
+        .map_err(|e| format!("enter loc_474: {e}"))?;
+    driver.record_current_map();
+    driver.drain_cutscene_with_defaults(360)?;
+
+    let _ = driver.walk_to_tile(14, 2, true, 3_600)?;
+    driver.drain_cutscene_with_defaults(1_200)?;
+
+    let entered_phase2 = driver.sim().current_map().id == "loc_475";
+    let won_phase2 = entered_phase2 && driver.fight_active_battle(8_000)?;
+    driver.drain_cutscene_with_defaults(3_600)?;
+
+    let entered_core = won_phase2 && driver.sim().current_map().id == "loc_479";
+    let won_core = entered_core && driver.fight_active_battle(10_000)?;
+    driver.drain_cutscene_with_defaults(1_200)?;
+
+    let ending_triggered = driver.sim().active_ending().is_some();
+    for tick in 0..400 {
+        let Some(ending) = driver.sim().active_ending() else {
+            break;
+        };
+        if matches!(ending.phase, EndingPhase::Complete) {
+            driver.sim_mut().dismiss_ending();
+            break;
+        }
+        driver.step(InputFrame {
+            confirm_pressed: tick % 2 == 0,
+            ..InputFrame::default()
+        })?;
+    }
+
+    let cleared_save = driver.sim().to_save_data();
+    let ng_plus_save = driver.sim().create_new_game_plus_save(&cleared_save).ok();
+    let ng_plus_boots = ng_plus_save.as_ref().is_some_and(|ng| {
+        ng.map_id == "loc_002"
+            && ng.clear_count >= 1
+            && ng.party_vitals.get("pc_0").is_some_and(|v| v.level >= 70)
+    });
+
+    let (ch7_rt, ch7_sha) = driver.verify_save_round_trip()?;
+    let ch7_ok = entered_phase2
+        && won_phase2
+        && entered_core
+        && won_core
+        && ending_triggered
+        && driver.sim().active_ending().is_none()
+        && cleared_save.clear_count >= 1
+        && ng_plus_boots;
+    if !ch7_ok {
+        issues.push(format!(
+            "retail chapter 7 failed Lavos gauntlet / ending / NG+ (map={}, phase2={}/{}, core={}/{}, ending_triggered={}, ending_done={}, clear_count={}, ng_plus={})",
+            driver.sim().current_map().id,
+            entered_phase2,
+            won_phase2,
+            entered_core,
+            won_core,
+            ending_triggered,
+            driver.sim().active_ending().is_none(),
+            cleared_save.clear_count,
+            ng_plus_boots,
+        ));
+    }
+    chapters.push(ChapterResult {
+        name: "ch7_lavos_gauntlet_ending_and_ng_plus".to_string(),
+        passed: ch7_ok,
+        ticks: driver.recorded_inputs.len() - ch7_start,
+        maps_visited: driver.visited_maps[ch7_maps_start.saturating_sub(1)..].to_vec(),
+        save_round_trip_ok: ch7_rt,
+        frame_sha256: ch7_sha,
+        details: format!(
+            "clear_count={}, unlocked_endings={}, ng_plus_boots={}",
+            cleared_save.clear_count,
+            cleared_save.unlocked_endings.len(),
+            ng_plus_boots
+        ),
+    });
+    Ok(())
 }

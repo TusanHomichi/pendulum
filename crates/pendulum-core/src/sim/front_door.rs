@@ -154,6 +154,8 @@ impl WorldSim {
     }
 
     pub(super) fn apply_battle_victory(&mut self, battle: &BattleState, rewards: &BattleRewards) {
+        // Retail Bank $7F:01EC battle outcome byte (`0` = victory, non-zero = fled/defeat).
+        self.set_var_value("rom_7f01ec", 0);
         self.gold = self.gold.saturating_add(rewards.gold);
         for item_id in &rewards.items {
             let entry = self.inventory.entry(item_id.clone()).or_insert(0);
@@ -230,6 +232,7 @@ impl WorldSim {
     }
 
     pub(super) fn apply_battle_flee(&mut self, battle: &BattleState) {
+        self.set_var_value("rom_7f01ec", 1);
         for member in &battle.party {
             let Some(def) = self.db.characters.get(&member.def_id) else {
                 continue;

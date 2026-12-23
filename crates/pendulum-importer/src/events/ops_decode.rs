@@ -3,11 +3,12 @@ use std::collections::BTreeMap;
 use pendulum_schema::{DialogueEntry, MapSpawn, SpawnAnchor};
 
 use crate::campaign::OVERWORLD_MAP_COUNT;
-use crate::events::phase::{LeafStmt, StateKey, Stmt};
-use crate::events_mem::rom_local_var_name;
+use crate::events::controllers::is_early_exit_slice;
+use crate::events::phase::{CondExpr, LeafStmt, StateKey, Stmt, push_conditional_stmt};
+use crate::events_mem::{rom_local_var_name, split_then_else_branch};
 use crate::events_ops::{
-    ActorTarget, DecompileCtx, DecompileState, MAX_BRANCH_DEPTH, decompile_two_way_branch,
-    sanitize_choice_label,
+    ActorTarget, DecompileCtx, DecompileState, MAX_BRANCH_DEPTH, decompile_slice,
+    decompile_two_way_branch, sanitize_choice_label,
 };
 use crate::maps::{OVERWORLD_LOC_BASE, decode_exit_facing};
 
@@ -304,6 +305,46 @@ pub(crate) fn emit_choice_op(
         Vec::new(),
     )));
     Some(next)
+}
+
+/// Decodes a branch opcode (`0x12..=0x16`, `0x18`, `0x1A`), folding `if cond { 0xB2/0x00/0x11 } rest`
+/// early-exit guards into `if not cond { rest }` so post-`0x00` cutscenes respect exit guards.
+pub(crate) fn emit_branch_with_early_exit(
+    ctx: &DecompileCtx<'_>,
+    cond: CondExpr,
+    body_start: usize,
+    target: usize,
+    end: usize,
+    state: &mut DecompileState<'_>,
+    out: &mut Vec<Stmt>,
+) -> usize {
+    let (then_end, else_range, next_pos) = split_then_else_branch(ctx.ev, body_start, target, end);
+    let (then_stmts, mut else_stmts, after_branch) =
+        decompile_two_way_branch(ctx, body_start, target, end, state, state.indent_depth + 1);
+    if else_range.is_none() && is_early_exit_slice(ctx.ev, body_start, then_end) {
+        let mut rest_state = DecompileState {
+            root_obj_idx: state.root_obj_idx,
+            actor_target: state.actor_target,
+            move_speed_subpx: state.move_speed_subpx,
+            str_table: state.str_table,
+            indent_depth: state.indent_depth + 1,
+            branch_depth: state.branch_depth + 1,
+            scrolled: state.scrolled,
+            has_switch_reg: state.has_switch_reg,
+            call_depth: state.call_depth,
+            remaining_calls: &mut *state.remaining_calls,
+            call_stack: &mut *state.call_stack,
+            extra_spawns: state.extra_spawns.as_deref_mut(),
+            current_actor_enemy: state.current_actor_enemy,
+            in_map_load_slot: state.in_map_load_slot,
+            copies: state.copies.branch(),
+        };
+        else_stmts.extend(decompile_slice(ctx, next_pos, end, &mut rest_state));
+        push_conditional_stmt(out, cond, then_stmts, else_stmts);
+        return end;
+    }
+    push_conditional_stmt(out, cond, then_stmts, else_stmts);
+    after_branch
 }
 
 /// Decodes extended SNES Bank `$C0` event opcodes (animations, poses, sprite priority,
@@ -619,6 +660,25 @@ pub(crate) fn emit_extended_event_op(
         0xEB if ln >= 3 && ev[pos + 2] == 0 => {
             out.push(Stmt::Leaf(LeafStmt::music("stop_music()".to_string())));
         }
+        // $C0:1E20 — Mode 7 / ending / credits special scenes (`0xFF <subop>`).
+        // 0x82 / 0x83 = Time Gate Mode 7 tunnel; 0x9F = Lavos Core ending trigger (`loc_479`);
+        // 0x02 / 0x60 = Credits roll start/finale (`loc_431`/`loc_433`).
+        0xFF if ln >= 2 => match ev[pos + 1] {
+            0x82 | 0x83 => {
+                out.push(Stmt::Leaf(LeafStmt::visual_timed(
+                    "portal_effect(45)".to_string(),
+                    45,
+                )));
+            }
+            0x02 | 0x60 | 0x9F => {
+                out.push(Stmt::Leaf(LeafStmt::barrier(
+                    "trigger_ending()".to_string(),
+                    Vec::new(),
+                    Vec::new(),
+                )));
+            }
+            _ => {}
+        },
         // $C0:3002 (sync barrier), $C0:3C05 (explore mode), $C0:4876 (processing mode),
         // $C0:6269/$C0:6282 (pause/resume obj), $C0:6295/$C0:62A4 (dynamic move collision flags).
         _ => {}

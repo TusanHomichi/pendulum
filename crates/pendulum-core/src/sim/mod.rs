@@ -637,6 +637,9 @@ impl WorldSim {
         self.sync_overworld_flight_for_current_map();
         self.init_wind_hazard_for_current_map();
 
+        // Retail Bank $7F:0200..$7F:02FF (`rom_7f02_*`) is per-map local scratch RAM cleared
+        // on every room load (`$C0:5684`) before `init` runs.
+        self.vars.retain(|k, _| !k.starts_with("rom_7f02_"));
         let seed_story = self.drain_map_entry_handlers(map.script.as_deref(), &map.id, new_game);
         // New Game+ takes only the flags and variables from fresh startup.
         // The cleared save supplies the wallet, inventory and progression.
@@ -739,48 +742,6 @@ impl WorldSim {
         false
     }
 
-    fn blocking_actor_at(&self, x_subpx: i32, y_subpx: i32) -> Option<String> {
-        let tile_subpx = i32::from(self.current_map().tile_size) * SUBPIXELS_PER_PIXEL;
-        let actor_radius = (tile_subpx * 3) / 4;
-        self.actors
-            .iter()
-            .find(|actor| {
-                actor.visible
-                    && actor.solid
-                    && actor.x_subpx.abs_diff(x_subpx) < actor_radius as u32
-                    && actor.y_subpx.abs_diff(y_subpx) < actor_radius as u32
-            })
-            .map(|actor| actor.id.clone())
-    }
-
-    fn try_activate_in_front(&mut self) -> bool {
-        let map = self.current_map().clone();
-        let tile_subpx = i32::from(map.tile_size) * SUBPIXELS_PER_PIXEL;
-        let (dx, dy) = self.facing.unit_delta();
-        let probe_x = self.player_x_subpx + dx * tile_subpx;
-        let probe_y = self.player_y_subpx + dy * tile_subpx;
-        let reach = tile_subpx;
-
-        let target_actor = self
-            .actors
-            .iter()
-            .find(|a| {
-                a.visible
-                    && (a.x_subpx - probe_x).abs() <= reach
-                    && (a.y_subpx - probe_y).abs() <= reach
-            })
-            .map(|a| a.id.clone());
-
-        if let Some(actor_id) = target_actor {
-            return self.enqueue_handler(
-                map.script.as_deref(),
-                ScriptHandlerKind::Activate,
-                &actor_id,
-            );
-        }
-        false
-    }
-
     fn has_handler(&self, script_id: Option<&str>, kind: &ScriptHandlerKind, target: &str) -> bool {
         let Some(script_id) = script_id else {
             return false;
@@ -811,7 +772,8 @@ impl WorldSim {
             .map(|a| a.id.clone())
             .or_else(|| {
                 bumped_actor.filter(|id| self.has_handler(script_id, &ScriptHandlerKind::Touch, id))
-            });
+            })
+            .or_else(|| self.find_facing_solid_door_trigger(&map, script_id, tile_subpx));
 
         let Some(actor_id) = touched_id else {
             self.last_touched_actor = None;

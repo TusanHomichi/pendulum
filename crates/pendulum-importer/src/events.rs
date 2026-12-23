@@ -1,3 +1,4 @@
+pub(crate) mod controllers;
 pub(crate) mod copies;
 pub(crate) mod ops_decode;
 pub(crate) mod phase;
@@ -6,9 +7,14 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use pendulum_schema::{ActorSpawn, DialogueEntry, MapDef, MapKind, MapSpawn};
 
+use self::controllers::{
+    detect_player_coord_vars, extract_coord_poll_trigger, find_post_init_start,
+    is_controller_post_cutscene, is_obj0_post_cutscene,
+};
 use self::copies::TileCopySink;
 use self::phase::{
-    assemble_init_handler_audited, collect_referenced_flags, contains_copy_tiles, render_stmts,
+    Stmt, assemble_init_handler_audited, collect_referenced_flags, contains_copy_tiles,
+    render_stmts,
 };
 use crate::events_init::decompile_actor_init_setup;
 use crate::events_mem::op_len;
@@ -281,8 +287,12 @@ pub fn extract_location_events_with_context(
 
         let field_candidates = field_candidates(&probes, context.valid_enemies)
             .filter(|_| !has_dynamic_enemy(ev, &fn_starts, n_objs));
+        let coord_vars = detect_player_coord_vars(ev, &fn_starts);
         let mut handler_blocks: BTreeMap<(&'static str, String), Vec<String>> = BTreeMap::new();
         let mut spawned_obj_indices: Vec<(usize, String)> = Vec::new();
+        let mut coord_trigger_objs = BTreeSet::new();
+        let mut coord_init_followups: Vec<(usize, Vec<self::phase::CondExpr>, usize, usize)> =
+            Vec::new();
 
         let has_l3 = map.layers.iter().any(|l| l.name == "bg3");
         let mut map_tile_copy_reqs = MapTileCopyReqs::default();
@@ -316,15 +326,90 @@ pub fn extract_location_events_with_context(
                 if probe.is_pc && probe.npc_pc_id.is_none() {
                     continue;
                 }
-                let Some((tile_x, tile_y)) = probe.pos else {
-                    continue;
-                };
 
                 let f_init = obj_slot(ev, obj_idx, 0);
                 let f_act = obj_slot(ev, obj_idx, 1);
                 let f_touch = obj_slot(ev, obj_idx, 2);
-
                 let actor_id = format!("obj_{obj_idx:02}");
+
+                // Coordinate-polling trigger objects (e.g., End of Time warp pillars in `loc_464`
+                // and doorway triggers in `loc_474`) have no sprite and poll `obj_00`'s player coords.
+                if obj_idx > 0
+                    && probe.npc_id.is_none()
+                    && probe.enemy_id.is_none()
+                    && probe.npc_pc_id.is_none()
+                    && let Some(cv) = coord_vars
+                    && let Some((i_start, i_end)) = fn_range(ev, &fn_starts, f_init)
+                    && let Some(post_start) = find_post_init_start(ev, i_start, i_end)
+                    && let Some(trig) = extract_coord_poll_trigger(
+                        ev,
+                        post_start,
+                        i_end,
+                        bounds,
+                        cv,
+                        probe.pos,
+                        context.valid_items,
+                        context.valid_characters,
+                    )
+                {
+                    let mut remaining_calls = MAX_INLINED_CALLS_PER_HANDLER;
+                    let mut call_stack = BTreeSet::from([(obj_idx, i_start)]);
+                    let mut trig_state = DecompileState {
+                        root_obj_idx: Some(obj_idx),
+                        actor_target: ActorTarget::Actor(&actor_id),
+                        move_speed_subpx: None,
+                        str_table: default_str_table,
+                        indent_depth: trig.pre_conds.len(),
+                        branch_depth: trig.pre_conds.len(),
+                        scrolled: false,
+                        has_switch_reg: false,
+                        call_depth: 0,
+                        remaining_calls: &mut remaining_calls,
+                        call_stack: &mut call_stack,
+                        extra_spawns: Some(&mut extra_spawns),
+                        current_actor_enemy: None,
+                        in_map_load_slot: false,
+                        copies: TileCopySink::new(&mut map_tile_copy_reqs, &mut tile_copy_audit),
+                    };
+                    let mut body_stmts =
+                        decompile_slice(&ctx, trig.body_start, trig.body_end, &mut trig_state);
+                    for cond in trig.pre_conds.into_iter().rev() {
+                        if !body_stmts.is_empty() {
+                            body_stmts = vec![Stmt::If {
+                                cond,
+                                then_body: body_stmts,
+                                else_body: Vec::new(),
+                            }];
+                        }
+                    }
+                    let mut touch_body = Vec::new();
+                    collect_referenced_flags(&body_stmts, &mut referenced_flags);
+                    render_stmts(&body_stmts, 1, &mut touch_body);
+                    if !touch_body.is_empty() {
+                        map.actors.push(ActorSpawn {
+                            id: actor_id.clone(),
+                            name: format!("Trigger {obj_idx:02}"),
+                            sprite: "trigger".to_string(),
+                            tile_x: trig.tile_x,
+                            tile_y: trig.tile_y,
+                            solid: false,
+                            tint: [120, 210, 250, 120],
+                        });
+                        actor_spawns += 1;
+                        spawned_obj_indices.push((obj_idx, actor_id.clone()));
+                        coord_trigger_objs.insert(obj_idx);
+                        if let Some((f_conds, f_start, f_end)) = trig.init_followup {
+                            coord_init_followups.push((obj_idx, f_conds, f_start, f_end));
+                        }
+                        handler_blocks.insert(("touch", actor_id), touch_body);
+                        continue;
+                    }
+                }
+
+                let Some((tile_x, tile_y)) = probe.pos else {
+                    continue;
+                };
+
                 let actor_enemy = probe.enemy_id.map(|eid| format!("enemy_{eid:03}"));
                 let mut act_body = Vec::new();
                 if f_act != f_init
@@ -530,13 +615,7 @@ pub fn extract_location_events_with_context(
                 while post_start < end && ev[post_start] == 0x00 {
                     post_start += 1;
                 }
-                // Many retail maps (e.g. `loc_008`, `loc_439`) begin `obj_00`'s post-`0x00`
-                // block with `0xB8` (set string table) before their conditional startup guard.
-                let mut check_pos = post_start;
-                if check_pos + 4 <= end && ev[check_pos] == 0xB8 {
-                    check_pos += 4;
-                }
-                if check_pos < end && matches!(ev[check_pos], 0x12..=0x16 | 0x18) {
+                if post_start < end && is_obj0_post_cutscene(ev, post_start, end) {
                     post_cutscene = Some((post_start, end));
                 }
             }
@@ -599,6 +678,97 @@ pub fn extract_location_events_with_context(
             let (post_stmts, _) =
                 decompile_slice_with_stop(&init_ctx, post_start, end, &mut post_state);
             obj0_post = post_stmts;
+        }
+
+        // Companion map-entry follow-up branches from dual-mode corridor triggers (e.g.,
+        // `loc_120` `obj_17` recruiting `pc_2` and setting `story = 18` after `loc_108` flashback).
+        for (obj_idx, f_conds, f_start, f_end) in coord_init_followups {
+            let mut f_calls = MAX_INLINED_CALLS_PER_HANDLER;
+            let mut f_stack = BTreeSet::from([(obj_idx, f_start)]);
+            let mut f_state = DecompileState {
+                root_obj_idx: None,
+                actor_target: ActorTarget::None,
+                move_speed_subpx: None,
+                str_table: init_str_table,
+                indent_depth: f_conds.len(),
+                branch_depth: f_conds.len(),
+                scrolled: false,
+                has_switch_reg: false,
+                call_depth: 0,
+                remaining_calls: &mut f_calls,
+                call_stack: &mut f_stack,
+                extra_spawns: Some(&mut extra_spawns),
+                current_actor_enemy: None,
+                in_map_load_slot: false,
+                copies: TileCopySink::new(&mut map_tile_copy_reqs, &mut tile_copy_audit),
+            };
+            let mut f_stmts = decompile_slice(&init_ctx, f_start, f_end, &mut f_state);
+            for cond in f_conds.into_iter().rev() {
+                if !f_stmts.is_empty() {
+                    f_stmts = vec![Stmt::If {
+                        cond,
+                        then_body: f_stmts,
+                        else_body: Vec::new(),
+                    }];
+                }
+            }
+            obj0_post.extend(f_stmts);
+        }
+
+        // Non-`obj_00` invisible story controllers (e.g., `loc_120` `obj_16`, `loc_122` `obj_23`/
+        // `obj_24`, `loc_467` `obj_08`/`obj_09`) and boss-battle enemy controllers (e.g.,
+        // `loc_467` `obj_10` Lavos Shell, `loc_475` `obj_08` Lavos Body). Ordinary NPC actors are
+        // excluded because `obj_00` often removes them conditionally via `0x0A` before `0x00`.
+        for (obj_idx, probe_opt) in probes.iter().enumerate().skip(1) {
+            if coord_trigger_objs.contains(&obj_idx) {
+                continue;
+            }
+            let Some(probe) = probe_opt else {
+                continue;
+            };
+            if probe.is_pc || probe.npc_id.is_some() || probe.npc_pc_id.is_some() {
+                continue;
+            }
+            let require_battle = probe.enemy_id.is_some();
+            let f_init = obj_slot(ev, obj_idx, 0);
+            let Some((i_start, i_end)) = fn_range(ev, &fn_starts, f_init) else {
+                continue;
+            };
+            let Some(post_start) = find_post_init_start(ev, i_start, i_end) else {
+                continue;
+            };
+            if !is_controller_post_cutscene(ev, post_start, i_end, coord_vars, require_battle) {
+                continue;
+            }
+            let actor_id = format!("obj_{obj_idx:02}");
+            let is_spawned = guaranteed_actors.contains(&obj_idx);
+            let actor_enemy = probe.enemy_id.map(|eid| format!("enemy_{eid:03}"));
+            let mut ctrl_calls = MAX_INLINED_CALLS_PER_HANDLER;
+            let mut ctrl_stack = BTreeSet::from([(obj_idx, i_start)]);
+            let mut ctrl_state = DecompileState {
+                root_obj_idx: is_spawned.then_some(obj_idx),
+                actor_target: if is_spawned {
+                    ActorTarget::Actor(&actor_id)
+                } else {
+                    ActorTarget::None
+                },
+                move_speed_subpx: None,
+                str_table: init_str_table,
+                indent_depth: 0,
+                branch_depth: 0,
+                scrolled: false,
+                has_switch_reg: false,
+                call_depth: 0,
+                remaining_calls: &mut ctrl_calls,
+                call_stack: &mut ctrl_stack,
+                extra_spawns: Some(&mut extra_spawns),
+                current_actor_enemy: actor_enemy.as_deref(),
+                in_map_load_slot: false,
+                copies: TileCopySink::new(&mut map_tile_copy_reqs, &mut tile_copy_audit),
+            };
+            let (ctrl_stmts, _) =
+                decompile_slice_with_stop(&init_ctx, post_start, i_end, &mut ctrl_state);
+            obj0_post.extend(ctrl_stmts);
         }
 
         let init_stmts = assemble_init_handler_audited(

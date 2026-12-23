@@ -5,7 +5,8 @@ use pendulum_schema::{DialogueEntry, MapSpawn};
 use crate::audio::SONG_COUNT;
 use crate::events::copies::TileCopySink;
 use crate::events::ops_decode::{
-    decode_color_fade_stmt, emit_battle_op, emit_choice_op, emit_extended_event_op, emit_warp_op,
+    decode_color_fade_stmt, emit_battle_op, emit_branch_with_early_exit, emit_choice_op,
+    emit_extended_event_op, emit_warp_op,
 };
 use crate::events::phase::{CondExpr, LeafStmt, StateKey, Stmt, push_conditional_stmt};
 use crate::events_mem::{
@@ -440,6 +441,18 @@ pub(super) fn decompile_slice_with_stop(
                     None,
                 )));
             }
+            0x1C if ln >= 3 => {
+                let high = (ev[pos + 2] & 0x01) != 0;
+                let off = crate::events_mem::rom_global_offset(ev[pos + 1], high);
+                let src = crate::events_mem::rom_global_var_name(ev[pos + 1], high);
+                state.has_switch_reg = true;
+                out.push(Stmt::Leaf(LeafStmt::sync_state(
+                    format!("copy_var(\"rom_7f0a80\", \"{src}\")"),
+                    vec![StateKey::RomGlobalByte(off)],
+                    vec![StateKey::RomGlobalByte(0x0A80)],
+                    None,
+                )));
+            }
             0x12..=0x16 | 0x18 | 0x1A => {
                 if let Some(br) = decode_branch_opcode(ev, pos, ln, end) {
                     let cond = if op == 0x1A && state.has_switch_reg {
@@ -453,16 +466,15 @@ pub(super) fn decompile_slice_with_stop(
                         br.cond
                     };
                     if let Some(cond) = cond {
-                        let (then_stmts, else_stmts, next_pos) = decompile_two_way_branch(
+                        pos = emit_branch_with_early_exit(
                             ctx,
+                            cond,
                             br.body_start,
                             br.target,
                             end,
                             state,
-                            state.indent_depth + 1,
+                            &mut out,
                         );
-                        push_conditional_stmt(&mut out, cond, then_stmts, else_stmts);
-                        pos = next_pos;
                     } else {
                         state.copies.synced.clear();
                         pos = split_then_else_branch(ev, br.body_start, br.target, end).2;

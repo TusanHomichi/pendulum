@@ -2,6 +2,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use pendulum_schema::{DialogueEntry, DialogueTable};
 
+use crate::events::collect_fn_starts;
+use crate::events_mem::op_len;
 use crate::export::ImportError;
 use crate::lzss::decompress_lzss;
 use crate::rom::RomImage;
@@ -175,7 +177,7 @@ pub fn extract_dialogue_tables(
         event_ids.insert(ev_id);
     }
 
-    let mut discovered_tables: BTreeMap<u32, (usize, usize)> = BTreeMap::new();
+    let mut candidate_addrs: BTreeSet<u32> = BTreeSet::new();
     let rom_len = rom.bytes().len();
 
     for ev_id in event_ids {
@@ -199,25 +201,42 @@ pub fn extract_dialogue_tables(
             continue;
         }
 
-        let code_start = 1 + usize::from(ev[0]) * 32;
+        let n_objs = usize::from(ev[0]);
+        let code_start = 1 + n_objs * 32;
         if code_start >= ev.len() {
             continue;
         }
 
-        for j in code_start..ev.len().saturating_sub(3) {
-            if ev[j] != 0xB8 || !(0xC0..=0xFF).contains(&ev[j + 3]) {
-                continue;
+        let fn_starts = collect_fn_starts(&ev, n_objs);
+        if !fn_starts.is_empty() {
+            for (idx, &start) in fn_starts.iter().enumerate() {
+                let end = fn_starts.get(idx + 1).copied().unwrap_or(ev.len());
+                let mut pos = start;
+                while pos < end {
+                    let ln = op_len(&ev, pos, end).min(end - pos).max(1);
+                    if ev[pos] == 0xB8 && ln >= 4 && (0xC0..=0xFF).contains(&ev[pos + 3]) {
+                        let addr = u32::from(ev[pos + 1])
+                            | (u32::from(ev[pos + 2]) << 8)
+                            | (u32::from(ev[pos + 3]) << 16);
+                        candidate_addrs.insert(addr);
+                    }
+                    pos += ln;
+                }
             }
-            let addr =
-                u32::from(ev[j + 1]) | (u32::from(ev[j + 2]) << 8) | (u32::from(ev[j + 3]) << 16);
-            if discovered_tables.contains_key(&addr) {
-                continue;
-            }
-            if let Some(validated) = validate_dialogue_table(rom, addr) {
-                discovered_tables.insert(addr, validated);
+        } else {
+            for j in code_start..ev.len().saturating_sub(3) {
+                if ev[j] != 0xB8 || !(0xC0..=0xFF).contains(&ev[j + 3]) {
+                    continue;
+                }
+                let addr = u32::from(ev[j + 1])
+                    | (u32::from(ev[j + 2]) << 8)
+                    | (u32::from(ev[j + 3]) << 16);
+                candidate_addrs.insert(addr);
             }
         }
     }
+
+    let discovered_tables = resolve_dialogue_tables(rom, &candidate_addrs);
 
     let mut out = BTreeMap::new();
     for (addr, (file_off, count)) in discovered_tables {
@@ -250,23 +269,84 @@ pub fn extract_dialogue_tables(
     Ok(out)
 }
 
-fn validate_dialogue_table(rom: &RomImage, addr24: u32) -> Option<(usize, usize)> {
-    let f = RomImage::snes_to_file_offset(addr24)?;
-    let off16 = f & 0xFFFF;
-    let p0 = usize::from(rom.read_u16(f).ok()?);
-    if p0 <= off16 || p0 >= 0xFFF8 || !(p0 - off16).is_multiple_of(2) {
+/// Resolves pointer-table `(file_offset, entry_count)` spans for all discovered `0xB8`
+/// dialogue tables, including retail banks that pack multiple contiguous sub-tables before
+/// their shared compressed-string payload (e.g., `$F7:4900..$F7:5108`, `$F8:4650..$F8:4A50`).
+fn resolve_dialogue_tables(
+    rom: &RomImage,
+    candidates: &BTreeSet<u32>,
+) -> BTreeMap<u32, (usize, usize)> {
+    let mut by_bank: BTreeMap<u8, Vec<(u32, usize, usize, usize)>> = BTreeMap::new();
+    for &addr in candidates {
+        let Some(f) = RomImage::snes_to_file_offset(addr) else {
+            continue;
+        };
+        let off16 = f & 0xFFFF;
+        let Ok(p0) = rom.read_u16(f).map(usize::from) else {
+            continue;
+        };
+        if p0 <= off16 || p0 > 0xFFF8 {
+            continue;
+        }
+        let bank = ((addr >> 16) & 0xFF) as u8;
+        by_bank.entry(bank).or_default().push((addr, f, off16, p0));
+    }
+
+    let mut out = BTreeMap::new();
+    for mut entries in by_bank.into_values() {
+        entries.sort_by_key(|&(_, _, off16, _)| off16);
+        let mut i = 0;
+        while i < entries.len() {
+            // Group contiguous sub-tables whose header offsets lie before the first table's
+            // string payload start (`cluster_payload_start`).
+            let cluster_payload_start = entries[i].3;
+            let mut j = i + 1;
+            while j < entries.len() && entries[j].2 < cluster_payload_start {
+                j += 1;
+            }
+            let cluster = &entries[i..j];
+            for (k, &(addr, f, off16, p0)) in cluster.iter().enumerate() {
+                let end_off16 = cluster
+                    .get(k + 1)
+                    .map(|&(_, _, next_off, _)| next_off)
+                    .unwrap_or(cluster_payload_start)
+                    .min(cluster_payload_start);
+                if let Some(validated) =
+                    validate_dialogue_table_span(rom, f, off16, end_off16, p0, cluster.len() > 1)
+                {
+                    out.insert(addr, validated);
+                }
+            }
+            i = j;
+        }
+    }
+    out
+}
+
+fn validate_dialogue_table_span(
+    rom: &RomImage,
+    f: usize,
+    off16: usize,
+    end_off16: usize,
+    p0: usize,
+    is_subtable: bool,
+) -> Option<(usize, usize)> {
+    if end_off16 <= off16 || !(end_off16 - off16).is_multiple_of(2) {
         return None;
     }
 
-    let cnt = (p0 - off16) / 2;
-    if !(2..=512).contains(&cnt) {
+    let raw_cnt = (end_off16 - off16) / 2;
+    let max_cnt = if is_subtable { 256 } else { 512 };
+    let cnt = raw_cnt.min(max_cnt);
+    if cnt < 2 || raw_cnt > 512 {
         return None;
     }
 
+    let min_ptr = if is_subtable { end_off16 } else { p0 };
     let mut first_two = [0usize; 2];
     for idx in 0..cnt {
         let ptr = usize::from(rom.read_u16(f + idx * 2).ok()?);
-        if !(p0..=0xFFF8).contains(&ptr) {
+        if !(min_ptr..=0xFFF8).contains(&ptr) {
             return None;
         }
         if let Some(slot) = first_two.get_mut(idx) {
@@ -341,5 +421,40 @@ mod tests {
             decode_compressed_inline(&raw, &dict),
             "Hello {pc0}! Find the Hero!"
         );
+    }
+
+    #[test]
+    fn resolves_packed_multi_subtable_dialogue_banks_with_odd_payload_offsets() {
+        let mut raw = vec![0u8; crate::rom::HIROM_4MB_SIZE];
+        // Pack two sub-tables in bank $F7: table A at $F7:4900 (2 entries), table B at $F7:4904 (2 entries),
+        // with byte-packed compressed strings starting at $F7:4908 and an odd offset for table B[0].
+        let base = 0x37_0000usize;
+        let s0 = 0x4908usize;
+        let s1 = 0x490Dusize; // odd offset!
+        let s2 = 0x4913usize;
+        let s3 = 0x4918usize;
+        raw[base + 0x4900..base + 0x4904].copy_from_slice(&[
+            (s0 & 0xFF) as u8,
+            (s0 >> 8) as u8,
+            (s1 & 0xFF) as u8,
+            (s1 >> 8) as u8,
+        ]);
+        raw[base + 0x4904..base + 0x4908].copy_from_slice(&[
+            (s2 & 0xFF) as u8,
+            (s2 >> 8) as u8,
+            (s3 & 0xFF) as u8,
+            (s3 >> 8) as u8,
+        ]);
+        for (off, text) in [(s0, "East"), (s1, "North"), (s2, "West"), (s3, "South")] {
+            let mut enc = encode_ascii(text);
+            enc.push(0x00);
+            raw[base + off..base + off + enc.len()].copy_from_slice(&enc);
+        }
+
+        let rom = RomImage::from_bytes(raw).expect("synthetic rom");
+        let candidates = BTreeSet::from([0xF7_4900u32, 0xF7_4904u32]);
+        let resolved = resolve_dialogue_tables(&rom, &candidates);
+        assert_eq!(resolved.get(&0xF7_4900), Some(&(base + 0x4900, 2)));
+        assert_eq!(resolved.get(&0xF7_4904), Some(&(base + 0x4904, 2)));
     }
 }
