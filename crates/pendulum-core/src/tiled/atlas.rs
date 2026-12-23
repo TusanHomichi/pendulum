@@ -43,89 +43,20 @@ pub(super) fn encode_rgba_png(width: u32, height: u32, rgba: &[u8]) -> Result<Ve
             rgba.len()
         )));
     }
-    let raw_row_len = row_bytes.checked_add(1).ok_or_else(|| {
-        TiledError::InvalidMapDef("PNG filtered scanline size overflows usize".to_string())
-    })?;
-    let raw_len = raw_row_len.checked_mul(h).ok_or_else(|| {
-        TiledError::InvalidMapDef("PNG uncompressed image buffer overflows usize".to_string())
-    })?;
 
-    let mut raw = Vec::with_capacity(raw_len);
-    for row in 0..h {
-        raw.push(0); // Filter type 0 (None)
-        let start = row * row_bytes;
-        raw.extend_from_slice(&rgba[start..start + row_bytes]);
+    let mut out = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut out, width, height);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder
+            .write_header()
+            .map_err(|e| TiledError::InvalidMapDef(format!("PNG header error: {e}")))?;
+        writer
+            .write_image_data(rgba)
+            .map_err(|e| TiledError::InvalidMapDef(format!("PNG encode error: {e}")))?;
     }
-
-    let mut zlib = Vec::with_capacity(raw.len() + 64);
-    zlib.extend_from_slice(&[0x78, 0x01]); // Zlib CMF/FLG (valid FCHECK, 32K window)
-    if raw.is_empty() {
-        zlib.push(0x01);
-        zlib.extend_from_slice(&0u16.to_le_bytes());
-        zlib.extend_from_slice(&(!0u16).to_le_bytes());
-    } else {
-        let mut offset = 0usize;
-        while offset < raw.len() {
-            let chunk_len = (raw.len() - offset).min(u16::MAX as usize);
-            let is_last = offset + chunk_len == raw.len();
-            zlib.push(u8::from(is_last));
-            let len16 = chunk_len as u16;
-            zlib.extend_from_slice(&len16.to_le_bytes());
-            zlib.extend_from_slice(&(!len16).to_le_bytes());
-            zlib.extend_from_slice(&raw[offset..offset + chunk_len]);
-            offset += chunk_len;
-        }
-    }
-    zlib.extend_from_slice(&adler32(&raw).to_be_bytes());
-    if u32::try_from(zlib.len()).is_err() {
-        return Err(TiledError::InvalidMapDef(
-            "PNG IDAT payload exceeds u32 chunk length limit".to_string(),
-        ));
-    }
-
-    let mut out = Vec::with_capacity(zlib.len() + 64);
-    out.extend_from_slice(b"\x89PNG\r\n\x1a\n");
-
-    let mut ihdr = Vec::with_capacity(13);
-    ihdr.extend_from_slice(&width.to_be_bytes());
-    ihdr.extend_from_slice(&height.to_be_bytes());
-    ihdr.extend_from_slice(&[8, 6, 0, 0, 0]); // 8-bit RGBA, standard DEFLATE, no interlace
-    write_png_chunk(&mut out, *b"IHDR", &ihdr);
-    write_png_chunk(&mut out, *b"IDAT", &zlib);
-    write_png_chunk(&mut out, *b"IEND", &[]);
     Ok(out)
-}
-
-fn write_png_chunk(out: &mut Vec<u8>, chunk_type: [u8; 4], data: &[u8]) {
-    out.extend_from_slice(&(data.len() as u32).to_be_bytes());
-    out.extend_from_slice(&chunk_type);
-    out.extend_from_slice(data);
-    let mut crc = 0xFFFF_FFFFu32;
-    crc = crc32_update(crc, &chunk_type);
-    crc = crc32_update(crc, data);
-    out.extend_from_slice(&(crc ^ 0xFFFF_FFFF).to_be_bytes());
-}
-
-fn crc32_update(mut crc: u32, bytes: &[u8]) -> u32 {
-    for &b in bytes {
-        crc ^= u32::from(b);
-        for _ in 0..8 {
-            let mask = (crc & 1).wrapping_neg();
-            crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
-        }
-    }
-    crc
-}
-
-fn adler32(bytes: &[u8]) -> u32 {
-    const MOD_ADLER: u32 = 65_521;
-    let mut a = 1u32;
-    let mut b = 0u32;
-    for &byte in bytes {
-        a = (a + u32::from(byte)) % MOD_ADLER;
-        b = (b + a) % MOD_ADLER;
-    }
-    (b << 16) | a
 }
 
 fn fallback_tile_rgba(tile_id: u32) -> [u8; 4] {

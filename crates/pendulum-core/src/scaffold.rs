@@ -1,11 +1,12 @@
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use kit_pack::manifest::{MANIFEST_FILE, PackId, PackIdError, PackKind};
+use kit_pack::scaffold::{resolve_schema_root, vscode_schema_settings};
 use pendulum_schema::{
     ActorSpawn, BlendMode, CharacterDef, CharacterStats, DialogueEntry, EndingDef, FlagDef,
-    ItemDef, ItemKind, MapDef, MapKind, MapLayer, MapSpawn, ModFile, PaletteCycle, PaletteDef,
+    ItemDef, ItemKind, MapDef, MapKind, MapLayer, MapSpawn, PackManifest, PaletteCycle, PaletteDef,
     PendulumExt, Rgba8, SpawnAnchor, TechDef, TechKind,
 };
 use serde::Serialize;
@@ -137,59 +138,17 @@ pub fn scaffold_pack(dir: &Path, opts: &ScaffoldOptions) -> Result<ScaffoldOutco
 
 /// Derives a relative POSIX path (or fallback URL) to `schemas/*.schema.json` from `pack_dir`.
 fn resolve_default_schemas_path(pack_dir: &Path) -> String {
-    let Ok(canonical_dir) = fs::canonicalize(pack_dir) else {
-        return "../../schemas".to_string();
-    };
-    let cwd_canonical = std::env::current_dir()
-        .ok()
-        .and_then(|dir| fs::canonicalize(dir).ok());
-
-    let found_schemas = canonical_dir
-        .ancestors()
-        .chain(cwd_canonical.iter().flat_map(|dir| dir.ancestors()))
-        .map(|ancestor| ancestor.join("schemas"))
-        .find(|candidate| candidate.join("map.schema.json").is_file())
-        .and_then(|candidate| fs::canonicalize(candidate).ok());
-
-    match found_schemas {
-        Some(schemas_dir) => relative_posix_path(&canonical_dir, &schemas_dir),
-        None => "../../schemas".to_string(),
-    }
-}
-
-fn relative_posix_path(from: &Path, to: &Path) -> String {
-    let from_comps: Vec<_> = from.components().collect();
-    let to_comps: Vec<_> = to.components().collect();
-    let common = from_comps
-        .iter()
-        .zip(&to_comps)
-        .take_while(|(a, b)| a == b)
-        .count();
-    if common == 0 {
-        return to.to_string_lossy().replace('\\', "/");
-    }
-
-    let mut segments: Vec<String> = Vec::new();
-    for comp in &from_comps[common..] {
-        if matches!(comp, Component::Normal(_)) {
-            segments.push("..".to_string());
-        }
-    }
-    for comp in &to_comps[common..] {
-        if let Component::Normal(part) = comp {
-            segments.push(part.to_string_lossy().into_owned());
-        }
-    }
-    if segments.is_empty() {
-        ".".to_string()
-    } else {
-        segments.join("/")
-    }
+    resolve_schema_root(
+        pack_dir,
+        None,
+        &["schemas"],
+        "map.schema.json",
+        "../../schemas",
+    )
 }
 
 /// Renders `.vscode/settings.json` mapping pack file patterns to generated JSON Schemas.
 pub fn vscode_settings_json(schemas_rel_path: &str) -> String {
-    let base = schemas_rel_path.trim_end_matches(['/', '\\']);
     // Root packs hold documents at their pack paths; overlays hold patches
     // of the same documents under `patches/`.
     let mut documents: Vec<(&str, String)> = pendulum_schema::spec::TABLES
@@ -201,25 +160,16 @@ pub fn vscode_settings_json(schemas_rel_path: &str) -> String {
     for (doc, dir) in pendulum_schema::spec::FAMILIES {
         documents.push((doc, format!("/{dir}/*.json")));
     }
-    let mut entries: Vec<serde_json::Value> = Vec::new();
+    let mut mappings: Vec<(String, String)> = Vec::with_capacity(documents.len() * 2);
     for (doc, pattern) in &documents {
         let stem = pendulum_schema::schema_stem(doc);
-        entries.push(serde_json::json!({
-            "fileMatch": [pattern],
-            "url": format!("{base}/{stem}.schema.json")
-        }));
-        entries.push(serde_json::json!({
-            "fileMatch": [format!("/{}{pattern}", kit_pack::content::PATCHES_DIR)],
-            "url": format!("{base}/{stem}.patch.schema.json")
-        }));
+        mappings.push((format!("{stem}.schema.json"), pattern.clone()));
+        mappings.push((
+            format!("{stem}.patch.schema.json"),
+            format!("/{}{pattern}", kit_pack::content::PATCHES_DIR),
+        ));
     }
-
-    let doc = serde_json::json!({
-        "json.schemas": entries
-    });
-    let mut out = serde_json::to_string_pretty(&doc).expect("static json serialization succeeds");
-    out.push('\n');
-    out
+    vscode_schema_settings(schemas_rel_path, &mappings)
 }
 
 fn scaffold_total_conversion(
@@ -227,14 +177,19 @@ fn scaffold_total_conversion(
     opts: &ScaffoldOptions,
     written: &mut Vec<PathBuf>,
 ) -> Result<(), ScaffoldError> {
-    let mut manifest = ModFile::new(&opts.id, &opts.name, "0.1.0", PackKind::TotalConversion)
+    let manifest = PackManifest::try_new(&opts.id, &opts.name, "0.1.0", PackKind::TotalConversion)
+        .expect("opts.id was validated above")
+        .with_authors(vec![opts.author.clone()])
+        .with_description(format!("{} — Total Conversion campaign pack.", opts.name))
         .with_game(PendulumExt {
             entry_map: Some("opening_clearing".to_string()),
             entry_spawn: Some("start".to_string()),
         });
-    manifest.authors = vec![opts.author.clone()];
-    manifest.description = Some(format!("{} — Total Conversion campaign pack.", opts.name));
-    write_json(&dir.join(MANIFEST_FILE), &manifest, written)?;
+    write_json(
+        &dir.join(MANIFEST_FILE),
+        &manifest.to_value_compact_game()?,
+        written,
+    )?;
 
     let palette = PaletteDef {
         id: "starter_grove".to_string(),
@@ -646,16 +601,22 @@ fn scaffold_addon(
     dependency: &str,
     written: &mut Vec<PathBuf>,
 ) -> Result<(), ScaffoldError> {
-    let mut manifest = ModFile::new(&opts.id, &opts.name, "0.1.0", PackKind::Overlay);
-    manifest.authors = vec![opts.author.clone()];
-    manifest.description = Some(format!(
-        "{} — Addon mod extending '{dependency}'.",
-        opts.name
-    ));
-    manifest
-        .requires
-        .insert(dependency.to_string(), "*".to_string());
-    write_json(&dir.join(MANIFEST_FILE), &manifest, written)?;
+    let manifest = PackManifest::try_new(&opts.id, &opts.name, "0.1.0", PackKind::Overlay)
+        .expect("opts.id was validated above")
+        .with_authors(vec![opts.author.clone()])
+        .with_description(format!(
+            "{} — Addon mod extending '{dependency}'.",
+            opts.name
+        ))
+        .with_requires(
+            PackId::new(dependency).expect("dependency was validated above"),
+            Default::default(),
+        );
+    write_json(
+        &dir.join(MANIFEST_FILE),
+        &manifest.to_value_compact_game()?,
+        written,
+    )?;
 
     let key = key_segment(&opts.id);
     let mut items = BTreeMap::new();

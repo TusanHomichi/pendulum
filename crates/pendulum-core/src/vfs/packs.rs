@@ -9,7 +9,6 @@
 //! blocks the others), and [`describe_adjustments`] tells the player.
 
 use std::collections::BTreeSet;
-use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -19,8 +18,8 @@ use kit_pack::loader::{LoadOptions, load, load_checked};
 use kit_pack::manifest::{PackId, PackKind};
 use kit_pack::report::{KitPackError, KitPackErrorKind};
 use kit_pack::resolver::{
-    Adjustment, Candidate, InvalidPack, MissingProblem, ModEntry, ModInfo, PlanError, PlanStatus,
-    ResolveInput, ResolvedPlan, Strategy, resolve,
+    Candidate, InvalidPack, ModEntry, ModInfo, PlanStatus, ResolveInput, ResolvedPlan, Strategy,
+    resolve,
 };
 use kit_pack::source::DirectorySource;
 use pendulum_schema::PendulumExt;
@@ -374,168 +373,26 @@ fn ordered<'a>(
 /// A plan's problems in one message, with the one-click order when there is
 /// one.
 pub fn describe_plan(plan: &ResolvedPlan) -> String {
-    let mut out = String::from("load order refused:");
-    for error in &plan.errors {
-        let _ = match error {
-            PlanError::DuplicateId { id, sources } => {
-                write!(
-                    out,
-                    " pack id '{id}' is declared by {};",
-                    sources.join(", ")
-                )
-            }
-            PlanError::RootInMods { id, kind } => {
-                write!(
-                    out,
-                    " '{id}' is a second {kind:?} root (only one root loads);"
-                )
-            }
-            PlanError::NoRoot => write!(out, " no base, sandbox or total conversion pack to load;"),
-            PlanError::UnknownRoot { id } => {
-                write!(out, " the chosen root '{id}' is not installed;")
-            }
-            PlanError::MultipleTotalConversions { ids } => write!(
-                out,
-                " more than one total conversion is enabled ({});",
-                join(ids)
-            ),
-            PlanError::LoadBeforeRoot { id, root } => {
-                write!(out, " '{id}' asks to load before the root '{root}';")
-            }
-            PlanError::RuleCycle { edges } => write!(
-                out,
-                " the packs' rules form a cycle ({});",
-                edges
-                    .iter()
-                    .map(|e| format!("{} before {} ({:?})", e.from, e.to, e.kind))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ),
-            other => write!(out, " {other:?};"),
-        };
-    }
-    for missing in &plan.missing {
-        let why = match &missing.problem {
-            MissingProblem::Absent => "not installed".to_owned(),
-            MissingProblem::Disabled => "not active".to_owned(),
-            MissingProblem::Incompatible { found } => format!("found version {found}"),
-            MissingProblem::RootCannotRequire => "a root cannot require a pack".to_owned(),
-            MissingProblem::Invalid => "its mod.json fails to load".to_owned(),
-            other => format!("{other:?}"),
-        };
-        let _ = write!(
-            out,
-            " '{}' requires '{}' {} ({why});",
-            missing.dependent, missing.dependency, missing.range
-        );
-    }
-    for conflict in &plan.conflicts {
-        let _ = write!(
-            out,
-            " '{}' conflicts with '{}' {};",
-            conflict.declared_by, conflict.other, conflict.range
-        );
-    }
-    for cycle in &plan.violations {
-        let _ = write!(
-            out,
-            " the order breaks a rule ({});",
-            cycle
-                .iter()
-                .map(|e| format!("{} before {} ({:?})", e.from, e.to, e.kind))
-                .collect::<Vec<_>>()
-                .join(", ")
-        );
-    }
-    if let Some(suggestion) = &plan.suggestion {
-        let order: Vec<String> = suggestion
-            .entries
-            .iter()
-            .filter(|e| e.enabled)
-            .map(|e| e.id.to_string())
-            .collect();
-        let _ = write!(out, " suggested order: {}", order.join(", "));
-    }
-    out.trim_end_matches(';').to_owned()
+    plan.describe_plan()
 }
 
 /// Whether any scanned location or pack manifest failed to read due to an I/O
 /// error before its id could be determined, leaving saved entries unverified.
 pub fn has_unreadable_packs(plan: &ResolvedPlan) -> bool {
-    plan.invalid.iter().any(InvalidPack::is_unreadable)
+    plan.has_unreadable()
 }
 
-/// What the resolver changed in the player's saved list, for a notice:
-/// entries naming no pack (dropped, or kept when unreadable packs leave them
-/// unverified), packs found since (enabled, or left disabled for a total
-/// conversion), and folders or manifests it skipped because they failed to read
-/// or validate.
+/// What the resolver changed in the player's saved list, for a notice.
 pub fn describe_adjustments(plan: &ResolvedPlan) -> Option<String> {
-    let mut dropped = Vec::new();
-    let mut kept = Vec::new();
-    let mut added = Vec::new();
-    let mut added_disabled = Vec::new();
-    for adjustment in &plan.adjustments {
-        match adjustment {
-            Adjustment::UnverifiedEntryKept { id } => kept.push(id.clone()),
-            Adjustment::StaleEntryDropped { id } => dropped.push(id.clone()),
-            Adjustment::NewModEnabled { id } => added.push(id.clone()),
-            Adjustment::NewModDisabled { id } => added_disabled.push(id.clone()),
-            _ => {}
-        }
+    let mut note = plan.describe_adjustments()?;
+    if plan
+        .invalid
+        .iter()
+        .any(|p| matches!(*p.error.kind, KitPackErrorKind::LegacyManifest { .. }))
+    {
+        note.push_str(
+            " (re-import a base pack; convert a mod to mod.json as docs/MODDING.md describes)",
+        );
     }
-    let mut parts = Vec::new();
-    if !kept.is_empty() {
-        parts.push(format!(
-            "saved mod list entries ({}) were kept until unreadable packs can be read",
-            join(&kept)
-        ));
-    }
-    if !dropped.is_empty() {
-        parts.push(format!(
-            "mod list entries with no pack were dropped: {}",
-            join(&dropped)
-        ));
-    }
-    if !added.is_empty() {
-        parts.push(format!(
-            "new packs were found and enabled: {}",
-            join(&added)
-        ));
-    }
-    if !added_disabled.is_empty() {
-        parts.push(format!(
-            "new total conversions were found and left disabled (enabling one replaces the root): {}",
-            join(&added_disabled)
-        ));
-    }
-    parts.extend(plan.invalid.iter().map(describe_invalid));
-    (!parts.is_empty()).then(|| parts.join("; "))
-}
-
-/// Why a skipped folder or unreadable place does not load.
-fn describe_invalid(pack: &InvalidPack) -> String {
-    let source = &pack.source;
-    if matches!(*pack.error.kind, KitPackErrorKind::LegacyManifest { .. }) {
-        format!(
-            "{source} still uses the old pack.json layout and was skipped (re-import a base pack; convert a mod to mod.json as docs/MODDING.md describes)"
-        )
-    } else if pack.is_unreadable() {
-        format!(
-            "{source} could not be read and was skipped ({})",
-            pack.error
-        )
-    } else {
-        format!(
-            "{source} is not a valid pack and was skipped ({})",
-            pack.error
-        )
-    }
-}
-
-fn join(ids: &[PackId]) -> String {
-    ids.iter()
-        .map(ToString::to_string)
-        .collect::<Vec<_>>()
-        .join(", ")
+    Some(note)
 }

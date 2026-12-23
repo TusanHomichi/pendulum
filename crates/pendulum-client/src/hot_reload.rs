@@ -1,12 +1,9 @@
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use bevy::prelude::*;
-use kit_watch_notify::{DebouncedDirWatcher, WatchFilter};
+use kit_watch_notify::{DEFAULT_DEBOUNCE_WINDOW, DebouncedDirWatcher, WatchFilter};
 use pendulum_core::{WorldSim, validate_and_mount};
-
-/// Coalescing window for rapid editor write bursts (temp-write + rename).
-const DEBOUNCE_WINDOW: Duration = Duration::from_millis(120);
 
 use crate::launcher::{LauncherInputSet, LauncherState};
 use crate::menu_state::FieldMenuState;
@@ -57,8 +54,12 @@ impl DevHotReloadState {
             last_error: None,
             watched_generation: None,
             requested_dirs: Vec::new(),
-            watcher: DebouncedDirWatcher::new(DEBOUNCE_WINDOW),
+            watcher: DebouncedDirWatcher::new(DEFAULT_DEBOUNCE_WINDOW),
         }
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        self.enabled
     }
 
     /// Ensures the OS filesystem watcher tracks the currently mounted `pack_dirs`.
@@ -96,7 +97,7 @@ impl DevHotReloadState {
     }
 
     /// Drains OS events and returns `true` once a coalesced burst has settled
-    /// past [`DEBOUNCE_WINDOW`] and reloads are not blocked by an active overlay.
+    /// past [`DEFAULT_DEBOUNCE_WINDOW`] and reloads are not blocked by an active overlay.
     pub fn poll_debounced_reload(&mut self, now: Instant, overlay_blocking: bool) -> bool {
         let outcome = self.watcher.poll(now, &WatchFilter::DEFAULT);
         if !outcome.errors.is_empty() {
@@ -308,7 +309,7 @@ mod tests {
     use notify::event::{AccessKind, AccessMode, CreateKind, DataChange, MetadataKind, ModifyKind};
     use pendulum_core::sim::SUBPIXELS_PER_PIXEL;
     use pendulum_schema::{
-        DialogueEntry, MapDef, MapKind, MapSpawn, ModFile, PendulumExt, SpawnAnchor,
+        DialogueEntry, MapDef, MapKind, MapSpawn, PackManifest, PendulumExt, SpawnAnchor,
     };
 
     use crate::world::mount_sim;
@@ -328,8 +329,9 @@ mod tests {
     fn write_test_pack(dir: &Path, width: u16, height: u16, dialogue_line: &str) {
         fs::create_dir_all(dir.join("maps")).unwrap();
         fs::create_dir_all(dir.join("data/dialogue")).unwrap();
-        let manifest =
-            ModFile::new("hot_test", "Hot Test", "0.1.0", PackKind::Base).with_game(PendulumExt {
+        let manifest = PackManifest::try_new("hot_test", "Hot Test", "0.1.0", PackKind::Base)
+            .unwrap()
+            .with_game(PendulumExt {
                 entry_map: Some("room".to_string()),
                 entry_spawn: Some("start".to_string()),
             });
@@ -505,8 +507,9 @@ mod tests {
 
         // 4. Removing the current map gracefully resets to the entry map without error.
         fs::remove_file(root.join("maps/room.json")).unwrap();
-        let alt_manifest =
-            ModFile::new("hot_test", "Hot Test", "0.1.0", PackKind::Base).with_game(PendulumExt {
+        let alt_manifest = PackManifest::try_new("hot_test", "Hot Test", "0.1.0", PackKind::Base)
+            .unwrap()
+            .with_game(PendulumExt {
                 entry_map: Some("hall".to_string()),
                 entry_spawn: Some("start".to_string()),
             });
@@ -692,12 +695,12 @@ mod tests {
         let mut menu = FieldMenuState::new(root.join("saves"));
 
         let write_room = |collision: Vec<bool>, spawns: Vec<MapSpawn>, entry: &str| {
-            let manifest = ModFile::new("hot_test", "Hot Test", "0.1.0", PackKind::Base).with_game(
-                PendulumExt {
+            let manifest = PackManifest::try_new("hot_test", "Hot Test", "0.1.0", PackKind::Base)
+                .unwrap()
+                .with_game(PendulumExt {
                     entry_map: Some(entry.to_string()),
                     entry_spawn: Some("start".to_string()),
-                },
-            );
+                });
             fs::write(
                 root.join(MANIFEST_FILE),
                 serde_json::to_string_pretty(&manifest).unwrap(),

@@ -28,8 +28,6 @@ pub struct SettingsState {
     pub settings: PlayerSettings,
     pub mods: ModSettings,
     store: Store<PlayerSettings>,
-    /// A gap discovered only after the store opened, while resolving boot packs.
-    boot_lock: Option<Arc<LockReason>>,
     pub menu_open: bool,
     pub selected_row: usize,
     /// Changes not yet handed to the store.
@@ -69,7 +67,6 @@ impl SettingsState {
             settings: store.settings().game.clone(),
             mods: store.settings().mods.clone(),
             store,
-            boot_lock: None,
             menu_open: false,
             selected_row: 0,
             dirty: false,
@@ -110,14 +107,10 @@ impl SettingsState {
     /// The completed scan can still leave a legacy folder unresolved.
     /// Keep a more specific lock from the store if it already refused.
     pub(crate) fn keep_legacy_file(&mut self, reason: String) {
-        if matches!(self.store, Store::Writable(_)) {
-            self.boot_lock.get_or_insert_with(|| {
-                Arc::new(LockReason::IncompleteContext {
-                    reason,
-                    error: None,
-                })
-            });
-        }
+        self.store.lock(LockReason::IncompleteContext {
+            reason,
+            error: None,
+        });
     }
 
     /// Boot can discover more packs after opening the settings file. Only
@@ -127,31 +120,36 @@ impl SettingsState {
             return;
         }
         pendulum_schema::settings_migrate::include_disabled(&mut self.mods.entries, cx);
-        if matches!(self.store, Store::Writable(_))
-            && let Some(reason) = gap
-        {
-            self.boot_lock
-                .get_or_insert_with(|| Arc::new(LockReason::IncompleteDefaults { reason }));
+        if let Some(reason) = gap {
+            self.store.lock(LockReason::IncompleteDefaults { reason });
         }
     }
 
     /// What loading the file and resolving the startup list had to say.
     pub fn load_notice(&self) -> Option<String> {
         let prior = self.store.load_notice();
-        let Some(reason) = &self.boot_lock else {
-            return prior;
-        };
-        let lock = Notice::Locked(Arc::clone(reason));
-        Some(match prior {
-            Some(note) => format!("{lock}; {note}"),
-            None => lock.to_string(),
-        })
+        if let Store::Locked(locked) = &self.store
+            && !locked
+                .notices()
+                .iter()
+                .any(|n| matches!(n, Notice::Locked(_)))
+        {
+            let lock = Notice::Locked(Arc::new(locked.reason().clone()));
+            return Some(match prior {
+                Some(note) => format!("{lock}; {note}"),
+                None => lock.to_string(),
+            });
+        }
+        prior
     }
 
     /// Notice shown in the Settings overlay footer while saving is locked or
     /// failing, else the load notice.
     pub fn persistence_notice(&self) -> Option<String> {
-        self.store.status_note().or_else(|| self.load_notice())
+        if self.store.last_save_error().is_some() {
+            return self.store.status_note();
+        }
+        self.load_notice().or_else(|| self.store.status_note())
     }
 
     /// Hands pending changes to the store and writes them. When saving is
@@ -161,16 +159,12 @@ impl SettingsState {
         if !self.dirty {
             return SaveOutcome::Clean;
         }
-        let outcome = if let Some(reason) = &self.boot_lock {
-            SaveOutcome::Locked(Arc::clone(reason))
-        } else {
-            let (game, mods) = (self.settings.clone(), self.mods.clone());
-            self.store.edit(|file| {
-                file.game = game;
-                file.mods = mods;
-            });
-            self.store.save_if_dirty()
-        };
+        let (game, mods) = (self.settings.clone(), self.mods.clone());
+        self.store.edit(|file| {
+            file.game = game;
+            file.mods = mods;
+        });
+        let outcome = self.store.save_if_dirty();
         match &outcome {
             SaveOutcome::Saved | SaveOutcome::SavedWithWarning(_) => self.dirty = false,
             other => {
@@ -436,6 +430,29 @@ mod tests {
 
         assert_eq!(files_holding(&dir, damaged).len(), 1, "original bytes kept");
         assert_eq!(saved(&path)["game"]["audio"]["master_volume"], 10);
+    }
+
+    #[test]
+    fn a_late_boot_lock_preserves_prior_damaged_file_notice_in_footer() {
+        let dir = scratch_dir("damaged-then-locked");
+        let path = dir.join("settings.json");
+        let damaged = b"{\"version\": 1, \"input\": {\"confirm\": \"KeyZ\",}}";
+        std::fs::write(&path, damaged).unwrap();
+
+        let mut state = SettingsState::open(&path, &packs(), None);
+        let prior_notice = state.load_notice().expect("damaged file notice");
+        state.finish_initial_mods(&packs(), Some("packs dir unreadable".to_owned()));
+
+        let footer = state
+            .persistence_notice()
+            .expect("footer shows lock and damaged notice");
+        assert!(
+            footer.contains("packs dir unreadable") && footer.contains(&prior_notice),
+            "{footer}"
+        );
+        state.settings.audio.master_volume = 10;
+        state.dirty = true;
+        assert!(matches!(state.save_if_dirty(), SaveOutcome::Locked(_)));
     }
 
     #[test]

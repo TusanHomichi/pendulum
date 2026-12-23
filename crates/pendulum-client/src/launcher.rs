@@ -539,7 +539,7 @@ mod tests {
 
     use kit_pack::manifest::{MANIFEST_FILE, PackKind};
     use pendulum_importer::HIROM_4MB_SIZE;
-    use pendulum_schema::{MapDef, MapKind, MapSpawn, ModFile, PendulumExt, SpawnAnchor};
+    use pendulum_schema::{MapDef, MapKind, MapSpawn, PackManifest, PendulumExt, SpawnAnchor};
 
     use super::*;
 
@@ -560,8 +560,9 @@ mod tests {
         } else {
             PackKind::Base
         };
-        let manifest =
-            ModFile::new(id, &format!("Test {id}"), "0.1.0", kind).with_game(PendulumExt {
+        let manifest = PackManifest::try_new(id, format!("Test {id}"), "0.1.0", kind)
+            .unwrap()
+            .with_game(PendulumExt {
                 entry_map: Some("room".to_string()),
                 entry_spawn: Some("default".to_string()),
             });

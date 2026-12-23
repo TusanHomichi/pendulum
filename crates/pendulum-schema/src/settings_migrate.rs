@@ -11,7 +11,6 @@ use kit_diag::DecodeMode;
 use kit_pack::manifest::{PackId, PackKind};
 use kit_pack::resolver::ModEntry;
 use kit_settings::{Chain, GameSettings, MigrationContext, MigrationError, ModSettings, Settings};
-use schemars::generate::SchemaSettings;
 use serde::Deserialize;
 
 use crate::settings::{
@@ -136,12 +135,7 @@ impl GameSettings for PlayerSettings {
     /// embeds it below the file's root, where a `#/$defs/...` reference would
     /// resolve against the whole file.
     fn schema() -> serde_json::Value {
-        let mut schema = SchemaSettings::draft2020_12()
-            .with(|s| s.inline_subschemas = true)
-            .into_generator()
-            .into_root_schema_for::<Self>();
-        schema.remove("$schema");
-        schema.to_value()
+        kit_settings::inline_game_schema::<Self>()
     }
 }
 

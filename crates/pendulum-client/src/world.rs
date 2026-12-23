@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use bevy::camera::visibility::RenderLayers;
 use bevy::camera::{RenderTarget, ScalingMode, Viewport};
 use bevy::prelude::*;
-use bevy::window::{MonitorSelection, PresentMode, PrimaryWindow, WindowMode};
+use bevy::window::PrimaryWindow;
 use kit_bevy_host::DisplayOutputTarget;
 use pendulum_core::{
     BattleCombatant, BattleMenuFocus, BattleMode, CombatantSide, ContentStack, InputFrame,
@@ -746,22 +746,10 @@ fn sync_entities_and_camera(
 
     let mut window_phys = None;
     if let Ok(mut window) = window_q.single_mut() {
-        let target_mode = if settings.settings.graphics.fullscreen {
-            WindowMode::BorderlessFullscreen(MonitorSelection::Current)
-        } else {
-            WindowMode::Windowed
-        };
-        if window.mode != target_mode {
-            window.mode = target_mode;
-        }
-        let target_present = if settings.settings.graphics.vsync {
-            PresentMode::AutoVsync
-        } else {
-            PresentMode::AutoNoVsync
-        };
-        if window.present_mode != target_present {
-            window.present_mode = target_present;
-        }
+        let mut window_spec = kit_bevy_shell::window::WindowSpec::new("Pendulum", (1280, 720));
+        window_spec.fullscreen = settings.settings.graphics.fullscreen;
+        window_spec.vsync = settings.settings.graphics.vsync;
+        window_spec.apply_live(&mut window);
         window_phys = Some((
             window.physical_width().max(1),
             window.physical_height().max(1),

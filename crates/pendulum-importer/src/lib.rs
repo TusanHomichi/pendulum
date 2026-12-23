@@ -90,23 +90,23 @@ pub use ui_assets::{
 };
 
 use kit_pack::PackKind;
-use pendulum_schema::ModFile;
+use pendulum_schema::PackManifest;
 
 /// The `mod.json` of a locally extracted `base` content pack.
-pub fn base_pack_manifest(info: &RomInfo) -> ModFile {
-    let mut manifest = ModFile::new(
+pub fn base_pack_manifest(info: &RomInfo) -> PackManifest {
+    PackManifest::try_new(
         "base",
         "Extracted Base Campaign",
         env!("CARGO_PKG_VERSION"),
         PackKind::Base,
-    );
-    manifest.authors = vec!["User-Supplied ROM".to_string()];
-    manifest.description = Some(format!(
+    )
+    .expect("built-in base pack id and crate version are valid")
+    .with_authors(vec!["User-Supplied ROM".to_string()])
+    .with_description(format!(
         "Locally extracted base pack (ROM checksum 0x{:04X}, sha256 {}...).",
         info.rom_checksum,
         &info.sha256[..12.min(info.sha256.len())]
-    ));
-    manifest
+    ))
 }
 
 #[cfg(test)]
@@ -127,7 +127,7 @@ mod tests {
             is_known_us_v1: false,
         };
         let manifest = base_pack_manifest(&info);
-        assert_eq!(manifest.version, env!("CARGO_PKG_VERSION"));
+        assert_eq!(manifest.version.to_string(), env!("CARGO_PKG_VERSION"));
         let json = serde_json::to_string(&manifest).expect("serialize manifest");
         assert!(json.contains("\"id\":\"base\""));
         assert!(json.contains("\"kind\":\"base\""));

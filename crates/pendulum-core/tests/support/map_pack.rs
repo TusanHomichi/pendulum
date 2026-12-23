@@ -7,8 +7,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use kit_pack::manifest::{MANIFEST_FILE, PackKind};
 use pendulum_schema::{
-    BlendMode, MapDef, MapExit, MapKind, MapLayer, MapSpawn, ModFile, PendulumExt, SpawnAnchor,
-    TileCell,
+    BlendMode, MapDef, MapExit, MapKind, MapLayer, MapSpawn, PackManifest, PendulumExt,
+    SpawnAnchor, TileCell,
 };
 use serde_json::{Value, json};
 
@@ -102,8 +102,9 @@ pub(super) fn synth_map(id: &str, name: &str, width: u16, height: u16, seed: u16
 }
 
 pub(super) fn write_synth_base_pack(dir: &Path, map_count: usize) -> Vec<MapDef> {
-    let manifest =
-        ModFile::new("synth_base", "Synth Base", "0.1.0", PackKind::Base).with_game(PendulumExt {
+    let manifest = PackManifest::try_new("synth_base", "Synth Base", "0.1.0", PackKind::Base)
+        .expect("manifest")
+        .with_game(PendulumExt {
             entry_map: Some("room_00".to_owned()),
             entry_spawn: Some("start".to_owned()),
         });

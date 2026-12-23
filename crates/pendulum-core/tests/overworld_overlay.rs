@@ -13,8 +13,8 @@ use pendulum_core::{
 };
 use pendulum_schema::{
     BlendMode, LayerDriftClock, LayerOverlaySpec, LayerScrollOrigin, MapDef, MapKind, MapLayer,
-    MapSpawn, ModFile, PaletteDef, PaletteKeyframeAnim, PendulumExt, Rgba8, ShopDef, SpawnAnchor,
-    TileAnimationDef, TileAnimationFrame, TileCell,
+    MapSpawn, PackManifest, PaletteDef, PaletteKeyframeAnim, PendulumExt, Rgba8, ShopDef,
+    SpawnAnchor, TileAnimationDef, TileAnimationFrame, TileCell,
 };
 
 fn rgba(r: u8, g: u8, b: u8) -> Rgba8 {
@@ -930,12 +930,13 @@ fn test_7_unified_tick_boundary_validation_and_tiled_roundtrip() {
         ));
         fs::create_dir_all(dir.join("maps")).expect("create maps dir");
         fs::create_dir_all(dir.join("palettes")).expect("create palettes dir");
-        let manifest = ModFile::new(
+        let manifest = PackManifest::try_new(
             "bad_overlay",
             "Bad Overlay",
             "0.1.0",
             PackKind::TotalConversion,
         )
+        .expect("manifest")
         .with_game(PendulumExt {
             entry_map: Some(bad_map.id.clone()),
             entry_spawn: Some("spawn_a".to_owned()),

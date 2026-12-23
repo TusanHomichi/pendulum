@@ -1,6 +1,9 @@
-use std::fmt::{self, Write as _};
+use std::fmt;
 use std::path::{Path, PathBuf};
 
+use kit_diag::Severity;
+use kit_diag::suggest::closest_case_insensitive;
+use kit_diag::text::{TextSpan, render_text_diagnostic};
 use serde::{Serialize, Serializer};
 
 pub(crate) fn serialize_path_lossy<S: Serializer>(path: &Path, s: S) -> Result<S::Ok, S::Error> {
@@ -109,66 +112,28 @@ impl Diagnostic {
 
     /// Formats the diagnostic in compiler style with location, gutter snippet, carets, and help.
     pub fn format_human(&self) -> String {
-        let mut out = format!("{}[{}]: {}", self.severity, self.code, self.message);
-        if let Some(file) = &self.file {
-            match (self.line, self.column) {
-                (Some(line), Some(col)) => {
-                    let _ = write!(out, "\n  --> {}:{line}:{col}", file.display());
-                }
-                (Some(line), None) => {
-                    let _ = write!(out, "\n  --> {}:{line}", file.display());
-                }
-                (None, _) => {
-                    let _ = write!(out, "\n  --> {}", file.display());
-                }
-            }
-        } else if let Some(line) = self.line {
-            match self.column {
-                Some(col) => {
-                    let _ = write!(out, "\n  --> line {line}:{col}");
-                }
-                None => {
-                    let _ = write!(out, "\n  --> line {line}");
-                }
-            }
-        }
-
-        let mut rendered_gutter = None;
-        if let (Some(line), Some(src)) = (self.line, self.source_line.as_deref()) {
-            let clean_src = src.trim_end_matches('\r');
-            let line_str = line.to_string();
-            let gutter_w = line_str.len().max(1);
-            let _ = write!(out, "\n {:>gutter_w$} |", "");
-            let _ = write!(out, "\n {line_str:>gutter_w$} | {clean_src}");
-            if let Some(col) = self.column.filter(|&c| c >= 1) {
-                let target_offset = col - 1;
-                let mut prefix = String::new();
-                let mut taken = 0usize;
-                for ch in clean_src.chars().take(target_offset) {
-                    prefix.push(if ch == '\t' { '\t' } else { ' ' });
-                    taken += 1;
-                }
-                for _ in taken..target_offset {
-                    prefix.push(' ');
-                }
-                let carets = "^".repeat(self.span_len.max(1));
-                let _ = write!(out, "\n {:>gutter_w$} | {prefix}{carets}", "");
-            }
-            rendered_gutter = Some(gutter_w);
-        }
-
-        if let Some(help) = &self.suggestion {
-            match rendered_gutter {
-                Some(w) => {
-                    let _ = write!(out, "\n {:>w$} = help: {help}", "");
-                }
-                None => {
-                    let _ = write!(out, "\n  = help: {help}");
-                }
-            }
-        }
-
-        out
+        let severity = match self.severity {
+            DiagnosticSeverity::Error => Severity::Error,
+            DiagnosticSeverity::Warning => Severity::Warning,
+        };
+        let span = if self.file.is_some() || self.line.is_some() {
+            Some(TextSpan {
+                file: self.file.as_ref().map(|f| f.display().to_string()),
+                line: self.line,
+                column: self.column,
+                len: self.span_len.max(1),
+            })
+        } else {
+            None
+        };
+        render_text_diagnostic(
+            severity,
+            &self.code,
+            &self.message,
+            span.as_ref(),
+            self.source_line.as_deref(),
+            self.suggestion.as_deref(),
+        )
     }
 }
 
@@ -274,56 +239,7 @@ pub fn suggest_closest<'a, I>(needle: &str, candidates: I) -> Option<String>
 where
     I: IntoIterator<Item = &'a str>,
 {
-    if needle.is_empty() {
-        return None;
-    }
-    let needle_chars: Vec<char> = needle.chars().flat_map(char::to_lowercase).collect();
-    let needle_len = needle_chars.len();
-    let max_dist = match needle_len {
-        0 => return None,
-        1..=2 => 1,
-        3..=6 => 2,
-        _ => (needle_len / 3).clamp(2, 4),
-    };
-
-    let mut best: Option<(usize, &str)> = None;
-    let mut prev = Vec::new();
-    let mut curr = Vec::new();
-
-    for cand in candidates {
-        if cand.is_empty() || cand == needle {
-            continue;
-        }
-        let cand_chars: Vec<char> = cand.chars().flat_map(char::to_lowercase).collect();
-        if cand_chars.len().abs_diff(needle_len) > max_dist {
-            continue;
-        }
-        let dist = levenshtein(&needle_chars, &cand_chars, &mut prev, &mut curr);
-        if dist <= max_dist
-            && best.is_none_or(|(best_dist, best_str)| (dist, cand) < (best_dist, best_str))
-        {
-            best = Some((dist, cand));
-        }
-    }
-
-    best.map(|(_, s)| s.to_string())
-}
-
-fn levenshtein(a: &[char], b: &[char], prev: &mut Vec<usize>, curr: &mut Vec<usize>) -> usize {
-    prev.clear();
-    prev.extend(0..=b.len());
-    curr.resize(b.len() + 1, 0);
-
-    for (i, &ca) in a.iter().enumerate() {
-        curr[0] = i + 1;
-        for (j, &cb) in b.iter().enumerate() {
-            let cost = usize::from(ca != cb);
-            curr[j + 1] = (prev[j + 1] + 1).min(curr[j] + 1).min(prev[j] + cost);
-        }
-        std::mem::swap(prev, curr);
-    }
-
-    prev[b.len()]
+    closest_case_insensitive(needle, candidates).map(str::to_owned)
 }
 
 #[cfg(test)]

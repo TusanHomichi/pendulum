@@ -19,7 +19,7 @@ use pendulum_core::{
     ContentError, ContentStack, PackSet, WorldSim, validate_and_mount, validate_packs,
 };
 use pendulum_schema::spec::content_spec;
-use pendulum_schema::{MapDef, MapExit, ModFile, PendulumExt, WindHazardConfig};
+use pendulum_schema::{MapDef, MapExit, PackManifest, PendulumExt, WindHazardConfig};
 use serde_json::{Value, json};
 
 #[path = "support/map_pack.rs"]
@@ -436,8 +436,9 @@ fn compact_maps_hot_reload_preserves_state_and_rejects_broken_reload() {
 fn one_read_identity_and_incremental_reload_with_pendulum_content_spec() {
     let spec = content_spec();
     let root_src = Arc::new(CountingMutableSource::new("synth_root"));
-    let manifest =
-        ModFile::new("synth_base", "Synth Base", "0.1.0", PackKind::Base).with_game(PendulumExt {
+    let manifest = PackManifest::try_new("synth_base", "Synth Base", "0.1.0", PackKind::Base)
+        .expect("manifest")
+        .with_game(PendulumExt {
             entry_map: Some("room_00".to_owned()),
             entry_spawn: Some("start".to_owned()),
         });

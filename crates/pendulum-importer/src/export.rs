@@ -384,7 +384,13 @@ pub fn export_base_pack(
 
     let manifest = base_pack_manifest(rom.info()).with_game(entry);
 
-    write_json(&manifest_tmp, &manifest)?;
+    let manifest_val = manifest
+        .to_value_compact_game()
+        .map_err(|source| ImportError::Json {
+            path: manifest_tmp.clone(),
+            source,
+        })?;
+    write_json(&manifest_tmp, &manifest_val)?;
     fs::rename(&manifest_tmp, &manifest_path).map_err(|source| ImportError::Io {
         path: manifest_path,
         source,
