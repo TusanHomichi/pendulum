@@ -1,15 +1,17 @@
 use std::fs;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use clap::{Parser, Subcommand};
-use pendulum_core::{ContentStack, SaveData, WorldSim};
+use pendulum_core::{ContentStack, SaveData, WorldSim, validate_and_mount};
 use pendulum_importer::RomImage;
 use pendulum_oracle::{
     CheckpointSnapshot, CheckpointTolerance, DEFAULT_BOOT_MAX_STEPS, DEFAULT_FRAME_MAX_STEPS,
     SnesOracle, checkpoint_from_save_data, checkpoint_from_world_sim, compare_checkpoints,
     parse_sram_slot_checkpoint, parse_wram_checkpoint, run_builtin_self_test,
-    run_campaign_chapters, run_campaign_parity_self_test, verify_campaign_playthrough,
+    run_campaign_chapters, run_campaign_chapters_with_mounted, run_campaign_parity_self_test,
+    verify_campaign_playthrough, verify_campaign_playthrough_with_mounted,
 };
 
 #[derive(Debug, Parser)]
@@ -120,6 +122,15 @@ enum Command {
     },
     /// Verify an entire pack stack headlessly across all eras, maps, story milestones, battles, and SPC700 audio.
     VerifyCampaign {
+        /// Treat pack validation warnings as failures.
+        #[arg(long)]
+        strict: bool,
+        /// One or more pack directories mounted in load order (e.g. packs/base or packs/sandbox).
+        #[arg(required = true)]
+        packs: Vec<PathBuf>,
+    },
+    /// Mount a pack stack once and run validation, campaign sweep, and pad-driven chapters concurrently.
+    VerifyAll {
         /// Treat pack validation warnings as failures.
         #[arg(long)]
         strict: bool,
@@ -345,6 +356,35 @@ fn run(cli: Cli) -> Result<bool, Box<dyn std::error::Error>> {
             let report = verify_campaign_playthrough(&packs, strict)?;
             println!("{}", report.format_summary());
             Ok(report.is_clean())
+        }
+        Command::VerifyAll { strict, packs } => {
+            let (validation, mounted) = validate_and_mount(&packs);
+            let validation_errors = validation.error_count();
+            let validation_warnings = validation.warning_count();
+            let (stack, db) = mounted
+                .ok_or_else(|| validation.format_human())?
+                .into_parts()?;
+            let stack = Arc::new(stack);
+            let db_for_chapters = db.clone();
+            let (campaign_res, chapters_res) = std::thread::scope(|scope| {
+                let stack_ref = Arc::clone(&stack);
+                let ch_handle = scope
+                    .spawn(move || run_campaign_chapters_with_mounted(stack_ref, db_for_chapters));
+                let campaign_res = verify_campaign_playthrough_with_mounted(
+                    &stack,
+                    db,
+                    validation_errors,
+                    validation_warnings,
+                    strict,
+                );
+                let chapters_res = ch_handle.join().expect("run-chapters worker panicked");
+                (campaign_res, chapters_res)
+            });
+            let campaign = campaign_res?;
+            let chapters = chapters_res?;
+            println!("{}", campaign.format_summary());
+            println!("{}", chapters.format_summary());
+            Ok(campaign.is_clean() && chapters.is_clean())
         }
         Command::DumpCheckpoint {
             label,

@@ -9,13 +9,13 @@ use pendulum_core::script::{ScriptCondition, ScriptOp};
 use pendulum_core::{
     BattleMenuFocus, BattleMode, BattlePhase, BattleState, BattleTickOutcome, ContentStack,
     Direction, EquipmentLoadout, GameDatabase, InputFrame, Mode7Camera, PartyVitals,
-    PendingPartyAction, TileSheet, WorldSim, composite_mode7_ground_rgba_with_clocks,
+    PendingPartyAction, WorldSim, composite_mode7_ground_rgba_with_clocks,
     effective_character_stats, learned_single_techs, rasterize_map_planes_with_clocks,
     rasterize_mode7_frame, unlocked_combo_techs, validate_and_mount,
 };
 use pendulum_schema::AudioSettings;
 
-use crate::playthrough_tiles::load_tilesets_cached;
+use crate::playthrough_tiles::preload_all_tilesets_parallel;
 
 const VERIFY_MODE7_WIDTH: u32 = 128;
 const VERIFY_MODE7_HEIGHT: u32 = 112;
@@ -141,6 +141,28 @@ pub fn verify_campaign_playthrough(
     let (validation, mounted) = validate_and_mount(packs);
     let validation_errors = validation.error_count();
     let validation_warnings = validation.warning_count();
+    let (stack, db) = mounted
+        .ok_or_else(|| validation.format_human())?
+        .into_parts()
+        .map_err(|err| err.to_string())?;
+    verify_campaign_playthrough_with_mounted(
+        &stack,
+        db,
+        validation_errors,
+        validation_warnings,
+        strict,
+    )
+}
+
+/// Runs automated era-by-era headless verification using an already-mounted [`ContentStack`]
+/// and decoded [`GameDatabase`], avoiding redundant pack mounts.
+pub fn verify_campaign_playthrough_with_mounted(
+    stack: &ContentStack,
+    db: GameDatabase,
+    validation_errors: usize,
+    validation_warnings: usize,
+    strict: bool,
+) -> Result<CampaignPlaythroughReport, String> {
     let mut issues = Vec::new();
     if validation_errors > 0 || (strict && validation_warnings > 0) {
         issues.push(format!(
@@ -148,10 +170,6 @@ pub fn verify_campaign_playthrough(
         ));
     }
 
-    let (stack, db) = mounted
-        .ok_or_else(|| validation.format_human())?
-        .into_parts()
-        .map_err(|err| err.to_string())?;
     let pack_count = stack.packs().len();
     let total_maps = db.maps.len();
 
@@ -164,7 +182,7 @@ pub fn verify_campaign_playthrough(
     let entry_reachable = bfs_reachable(&graph, &sim.db().entry_map);
     let mut any_era_reachable = entry_reachable.clone();
 
-    let mut tileset_cache: BTreeMap<String, TileSheet> = BTreeMap::new();
+    let tilesets = preload_all_tilesets_parallel(stack, &sim.db().maps, &mut issues);
     let mut eras_out = Vec::new();
 
     let era_entries: Vec<(String, String)> = {
@@ -176,6 +194,7 @@ pub fn verify_campaign_playthrough(
             .collect()
     };
 
+    let mut era_mode7_jobs = Vec::new();
     for (era_id, ow_map_id) in era_entries {
         if let Err(err) = sim.enter_map(&ow_map_id, None) {
             issues.push(format!(
@@ -187,45 +206,12 @@ pub fn verify_campaign_playthrough(
             sim.tick(InputFrame::default());
         }
         let ow_map = sim.current_map().clone();
-        let mode7_non_blank_pixels = if let Some(cfg) = &ow_map.mode7 {
-            let needed = load_tilesets_cached(&stack, &ow_map, &mut tileset_cache, &mut issues);
-            let palette = ow_map
-                .palette
-                .as_deref()
-                .and_then(|id| sim.db().palettes.get(id));
-            let (gw, gh, ground_rgba) = composite_mode7_ground_rgba_with_clocks(
-                &ow_map,
-                palette,
-                sim.palette_tick_for(palette),
-                sim.tick_count(),
-                &needed,
-            );
-            let cam = Mode7Camera::from_craft(gw as f32 * 0.5, gh as f32 * 0.5, 0.0, 44.0, cfg);
-            let frame = rasterize_mode7_frame(
-                &ground_rgba,
-                gw,
-                gh,
-                VERIFY_MODE7_WIDTH,
-                VERIFY_MODE7_HEIGHT,
-                &cam,
-                cfg,
-            );
-            let lit = frame
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .filter(|px| px[0] > 0 || px[1] > 0 || px[2] > 0)
-                .count();
-            if lit == 0 {
-                issues.push(format!(
-                    "era '{era_id}' overworld '{ow_map_id}' Mode 7 blank"
-                ));
-            }
-            lit
-        } else {
-            0
-        };
-
+        let palette = ow_map
+            .palette
+            .as_deref()
+            .and_then(|id| sim.db().palettes.get(id));
+        let pal_tick = sim.palette_tick_for(palette);
+        let anim_tick = sim.tick_count();
         for exit in &ow_map.exits {
             if !sim.db().maps.contains_key(&exit.target_map) {
                 issues.push(format!(
@@ -238,19 +224,78 @@ pub fn verify_campaign_playthrough(
         for map_id in &reach {
             any_era_reachable.insert(map_id.clone());
         }
+        era_mode7_jobs.push((era_id, ow_map_id, ow_map, pal_tick, anim_tick, reach.len()));
+    }
+
+    let era_mode7_pixels: Vec<(usize, Option<String>)> = std::thread::scope(|scope| {
+        let db_ref = sim.db();
+        let tilesets_ref = &tilesets;
+        let handles: Vec<_> = era_mode7_jobs
+            .iter()
+            .map(|(era_id, ow_map_id, ow_map, pal_tick, anim_tick, _)| {
+                scope.spawn(move || {
+                    let Some(cfg) = &ow_map.mode7 else {
+                        return (0, None);
+                    };
+                    let palette = ow_map
+                        .palette
+                        .as_deref()
+                        .and_then(|id| db_ref.palettes.get(id));
+                    let (gw, gh, ground_rgba) = composite_mode7_ground_rgba_with_clocks(
+                        ow_map,
+                        palette,
+                        *pal_tick,
+                        *anim_tick,
+                        tilesets_ref,
+                    );
+                    let cam =
+                        Mode7Camera::from_craft(gw as f32 * 0.5, gh as f32 * 0.5, 0.0, 44.0, cfg);
+                    let frame = rasterize_mode7_frame(
+                        &ground_rgba,
+                        gw,
+                        gh,
+                        VERIFY_MODE7_WIDTH,
+                        VERIFY_MODE7_HEIGHT,
+                        &cam,
+                        cfg,
+                    );
+                    let lit = frame
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .filter(|px| px[0] > 0 || px[1] > 0 || px[2] > 0)
+                        .count();
+                    let issue = (lit == 0)
+                        .then(|| format!("era '{era_id}' overworld '{ow_map_id}' Mode 7 blank"));
+                    (lit, issue)
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| h.join().expect("era mode7 worker panicked"))
+            .collect()
+    });
+
+    for ((era_id, ow_map_id, ow_map, _, _, reachable_locations), (lit, issue)) in
+        era_mode7_jobs.into_iter().zip(era_mode7_pixels)
+    {
+        if let Some(err) = issue {
+            issues.push(err);
+        }
         eras_out.push(EraVerificationSummary {
             era_id,
             overworld_map: ow_map_id,
-            mode7_non_blank_pixels,
+            mode7_non_blank_pixels: lit,
             overworld_exits: ow_map.exits.len(),
-            reachable_locations: reach.len(),
+            reachable_locations,
         });
     }
 
     // Enter every map in the database, step ticks, and verify PPU rasterization on tiled maps.
     let all_map_ids: Vec<String> = sim.db().maps.keys().cloned().collect();
     let mut maps_entered_ok = 0usize;
-    let mut maps_ppu_rendered = 0usize;
+    let mut ppu_jobs = Vec::with_capacity(all_map_ids.len());
     for map_id in &all_map_ids {
         if let Err(err) = sim.enter_map(map_id, None) {
             issues.push(format!("enter_map('{map_id}') failed: {err}"));
@@ -262,33 +307,56 @@ pub fn verify_campaign_playthrough(
         maps_entered_ok += 1;
 
         let map = sim.current_map().clone();
-        let needed = load_tilesets_cached(&stack, &map, &mut tileset_cache, &mut issues);
         let palette = map
             .palette
             .as_deref()
             .and_then(|id| sim.db().palettes.get(id));
-        let planes = rasterize_map_planes_with_clocks(
-            &map,
-            palette,
-            sim.palette_tick_for(palette),
-            sim.tick_count(),
-            &needed,
-        );
-        let opaque: usize = planes
-            .iter()
-            .map(|p| {
-                p.pixels
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .filter(|px| px[3] > 0)
-                    .count()
-            })
-            .sum();
-        if opaque > 0 {
-            maps_ppu_rendered += 1;
-        }
+        let pal_tick = sim.palette_tick_for(palette);
+        let anim_tick = sim.tick_count();
+        ppu_jobs.push((map, pal_tick, anim_tick));
     }
+
+    let workers = std::thread::available_parallelism()
+        .map(std::num::NonZeroUsize::get)
+        .unwrap_or(1)
+        .min(ppu_jobs.len().max(1));
+    let chunk_size = ppu_jobs.len().div_ceil(workers).max(1);
+    let maps_ppu_rendered: usize = std::thread::scope(|scope| {
+        let db_ref = sim.db();
+        let tilesets_ref = &tilesets;
+        let handles: Vec<_> = ppu_jobs
+            .chunks(chunk_size)
+            .map(|chunk| {
+                scope.spawn(move || {
+                    let mut rendered = 0usize;
+                    for (map, pal_tick, anim_tick) in chunk {
+                        let palette = map
+                            .palette
+                            .as_deref()
+                            .and_then(|id| db_ref.palettes.get(id));
+                        let planes = rasterize_map_planes_with_clocks(
+                            map,
+                            palette,
+                            *pal_tick,
+                            *anim_tick,
+                            tilesets_ref,
+                        );
+                        let opaque = planes
+                            .iter()
+                            .any(|p| p.pixels.as_chunks::<4>().0.iter().any(|px| px[3] > 0));
+                        if opaque {
+                            rendered += 1;
+                        }
+                    }
+                    rendered
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| h.join().expect("map ppu worker panicked"))
+            .sum()
+    });
 
     // Sweep storyline milestones ($7F:0000) across story-gated maps to exercise conditional init & cutscenes.
     let story_maps: Vec<String> = sim
@@ -340,7 +408,7 @@ pub fn verify_campaign_playthrough(
         sfx_banks_verified,
         sfx_entries_verified,
         sfx_peak_abs,
-    ) = verify_audio_assets(&stack, sim.db(), &mut issues);
+    ) = verify_audio_assets(stack, sim.db(), &mut issues);
 
     // Verify full SaveData JSON roundtrip determinism.
     let save_roundtrip_ok = verify_save_roundtrip(&mut sim, &mut issues);
@@ -692,30 +760,44 @@ fn verify_audio_assets(
     let mut music_tracks_verified = 0usize;
     let mut music_peak_abs = 0.0f32;
 
-    // Sample up to 6 music tracks spanning early, middle, and late track IDs.
+    // Sample up to 6 music tracks spanning early, middle, and late track IDs, rendered in parallel.
     let paths: Vec<PathBuf> = stack
         .asset_files("audio/music", "spc")
         .into_values()
         .collect();
     let step = (paths.len() / 6).max(1);
-    for path in paths.into_iter().step_by(step).take(6) {
-        match fs::read(&path).and_then(|b| {
-            SpcApu::from_spc_bytes(&b).map_err(|e| std::io::Error::other(e.to_string()))
-        }) {
-            Ok(mut apu) => {
-                let mut pcm = vec![0.0f32; VERIFY_SPC_FRAMES * 2];
-                apu.render_stereo(&mut pcm);
-                if pcm.iter().any(|s| !s.is_finite()) {
-                    issues.push(format!("non-finite SPC sample in {}", path.display()));
-                    continue;
-                }
-                let peak = pcm.iter().fold(0.0f32, |m, &s| m.max(s.abs()));
-                if peak > 0.0 {
-                    music_tracks_verified += 1;
-                    music_peak_abs = music_peak_abs.max(peak);
-                }
+    let sampled_tracks: Vec<PathBuf> = paths.into_iter().step_by(step).take(6).collect();
+    let music_results: Vec<Result<f32, String>> = std::thread::scope(|scope| {
+        let handles: Vec<_> = sampled_tracks
+            .iter()
+            .map(|path| {
+                scope.spawn(move || {
+                    let bytes = fs::read(path)
+                        .map_err(|err| format!("failed to load SPC {}: {err}", path.display()))?;
+                    let mut apu = SpcApu::from_spc_bytes(&bytes)
+                        .map_err(|err| format!("failed to load SPC {}: {err}", path.display()))?;
+                    let mut pcm = vec![0.0f32; VERIFY_SPC_FRAMES * 2];
+                    apu.render_stereo(&mut pcm);
+                    if pcm.iter().any(|s| !s.is_finite()) {
+                        return Err(format!("non-finite SPC sample in {}", path.display()));
+                    }
+                    Ok(pcm.iter().fold(0.0f32, |m, &s| m.max(s.abs())))
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| h.join().expect("spc music worker panicked"))
+            .collect()
+    });
+    for res in music_results {
+        match res {
+            Ok(peak) if peak > 0.0 => {
+                music_tracks_verified += 1;
+                music_peak_abs = music_peak_abs.max(peak);
             }
-            Err(err) => issues.push(format!("failed to load SPC {}: {err}", path.display())),
+            Ok(_) => {}
+            Err(err) => issues.push(err),
         }
     }
 
@@ -739,36 +821,65 @@ fn verify_audio_assets(
         sfx_probes.push(script_sfx);
     }
 
-    for sfx_id in &sfx_probes {
-        let Some(ResolvedSfx::SpcBank {
-            driver_path,
-            bank_path,
-            bank_aram_addr,
-            sfx_id: id,
-        }) = AudioRouter::resolve_sfx(stack, sfx_id, &settings)
-        else {
-            continue;
-        };
-        let Ok(driver) = fs::read(&driver_path) else {
-            continue;
-        };
-        let Ok(bank) = fs::read(&bank_path) else {
-            continue;
-        };
-        match render_spc_sfx_bank_pcm(&driver, &bank, bank_aram_addr, id, VERIFY_SFX_FRAMES) {
-            Ok(pcm) => {
-                if pcm.samples().iter().any(|s| !s.is_finite()) {
-                    issues.push(format!("non-finite SFX sample for '{sfx_id}'"));
-                    continue;
-                }
-                let peak = pcm.samples().iter().fold(0.0f32, |m, &s| m.max(s.abs()));
-                if peak > 0.0 {
-                    sfx_banks_seen.insert(bank_path);
-                    sfx_entries_verified += 1;
-                    sfx_peak_abs = sfx_peak_abs.max(peak);
-                }
+    let resolved_sfx: Vec<(String, PathBuf, PathBuf, u16, u8)> = sfx_probes
+        .into_iter()
+        .filter_map(|sfx_id| {
+            let ResolvedSfx::SpcBank {
+                driver_path,
+                bank_path,
+                bank_aram_addr,
+                sfx_id: id,
+            } = AudioRouter::resolve_sfx(stack, &sfx_id, &settings)?
+            else {
+                return None;
+            };
+            Some((sfx_id, driver_path, bank_path, bank_aram_addr, id))
+        })
+        .collect();
+    let sfx_results: Vec<Option<Result<(PathBuf, f32), String>>> = std::thread::scope(|scope| {
+        let handles: Vec<_> = resolved_sfx
+            .iter()
+            .map(|(sfx_id, driver_path, bank_path, bank_aram_addr, id)| {
+                scope.spawn(move || {
+                    let Ok(driver) = fs::read(driver_path) else {
+                        return None;
+                    };
+                    let Ok(bank) = fs::read(bank_path) else {
+                        return None;
+                    };
+                    let res = render_spc_sfx_bank_pcm(
+                        &driver,
+                        &bank,
+                        *bank_aram_addr,
+                        *id,
+                        VERIFY_SFX_FRAMES,
+                    )
+                    .map_err(|err| format!("failed to render SFX '{sfx_id}': {err}"))
+                    .and_then(|pcm| {
+                        if pcm.samples().iter().any(|s| !s.is_finite()) {
+                            return Err(format!("non-finite SFX sample for '{sfx_id}'"));
+                        }
+                        let peak = pcm.samples().iter().fold(0.0f32, |m, &s| m.max(s.abs()));
+                        Ok((bank_path.clone(), peak))
+                    });
+                    Some(res)
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| h.join().expect("spc sfx worker panicked"))
+            .collect()
+    });
+    for res in sfx_results.into_iter().flatten() {
+        match res {
+            Ok((bank_path, peak)) if peak > 0.0 => {
+                sfx_banks_seen.insert(bank_path);
+                sfx_entries_verified += 1;
+                sfx_peak_abs = sfx_peak_abs.max(peak);
             }
-            Err(err) => issues.push(format!("failed to render SFX '{sfx_id}': {err}")),
+            Ok(_) => {}
+            Err(err) => issues.push(err),
         }
     }
 

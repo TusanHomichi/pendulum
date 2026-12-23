@@ -202,8 +202,27 @@ fn the_same_display_and_live_state_survive_another_boot_and_extra_readbacks() {
     let receipt = |name: &str| serde_json::from_slice::<Value>(&read(name, "client.json")).unwrap();
     let executable = fs::File::open(env!("CARGO_BIN_EXE_pendulum-readback")).unwrap();
     let binary_sha256 = kit_oracle::sha256_reader(executable).unwrap();
-    for (name, pad, banner) in [
-        ("first", 4, true),
+
+    // Prepare the independent routed capture up front so all 9 subprocesses can execute
+    // concurrently across worker threads (bounded so Lavapipe never thrashes on small runners).
+    let updates = [3_usize, 30, 31, 31, 33, 34];
+    let mut routed_cmd = dir.command("routed", &pack, 512, false);
+    let route = json!({
+        "version":1, "tape_sha256":kit_oracle::sha256(&fs::read(dir.0.join("routed.input.json")).unwrap()),
+        "runs":[{"frames":30,"pad":16},{"frames":1,"pad":4},{"frames":3,"pad":0}],
+        "updates":updates,
+    });
+    let route_path = dir.0.join("route.json");
+    let route_bytes = serde_json::to_vec(&route).unwrap();
+    fs::write(&route_path, &route_bytes).unwrap();
+    routed_cmd
+        .env_remove("DISPLAY")
+        .env_remove("WAYLAND_DISPLAY")
+        .arg("--route")
+        .arg(&route_path);
+
+    let entry_specs = [
+        ("first", 4_u16, true),
         ("again", 4, true),
         ("dense", 4, true),
         ("neutral", 0, true),
@@ -211,21 +230,61 @@ fn the_same_display_and_live_state_survive_another_boot_and_extra_readbacks() {
         ("clean_neutral", 0, false),
         ("clean_menu", 4, false),
         ("clean_settings", 256, false),
-    ] {
-        let mut cmd = dir.command(name, &pack, pad, name == "dense");
-        cmd.env_remove("DISPLAY").env_remove("WAYLAND_DISPLAY");
-        if !banner {
-            cmd.arg("--hide-status-banner");
-        }
-        if matches!(name, "again" | "clean_menu") {
-            cmd.env("LP_NUM_THREADS", "1");
-        }
-        let result = cmd.output().unwrap();
-        assert!(
-            result.status.success(),
-            "{}",
-            String::from_utf8_lossy(&result.stderr)
-        );
+    ];
+    let mut jobs: Vec<(&str, Command)> = entry_specs
+        .iter()
+        .map(|&(name, pad, banner)| {
+            let mut cmd = dir.command(name, &pack, pad, name == "dense");
+            cmd.env_remove("DISPLAY").env_remove("WAYLAND_DISPLAY");
+            if !banner {
+                cmd.arg("--hide-status-banner");
+            }
+            if matches!(name, "again" | "clean_menu") {
+                cmd.env("LP_NUM_THREADS", "1");
+            }
+            (name, cmd)
+        })
+        .collect();
+    jobs.push(("routed", routed_cmd));
+
+    let concurrency = std::thread::available_parallelism()
+        .map(std::num::NonZeroUsize::get)
+        .unwrap_or(1)
+        .clamp(1, 4);
+    let queue = std::sync::Mutex::new(jobs.into_iter());
+    let failures: Vec<(String, String)> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..concurrency)
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut errs = Vec::new();
+                    loop {
+                        let next = queue.lock().unwrap().next();
+                        let Some((name, mut cmd)) = next else {
+                            break;
+                        };
+                        let result = cmd.output().unwrap();
+                        if !result.status.success() {
+                            errs.push((
+                                name.to_string(),
+                                String::from_utf8_lossy(&result.stderr).into_owned(),
+                            ));
+                        }
+                    }
+                    errs
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .flat_map(|h| h.join().expect("readback worker panicked"))
+            .collect()
+    });
+    assert!(
+        failures.is_empty(),
+        "pendulum-readback failed: {failures:?}"
+    );
+
+    for (name, _, banner) in entry_specs {
         let manifest = receipt(name);
         assert_eq!(manifest["producer"]["binary_sha256"], binary_sha256);
         assert_eq!(manifest["producer"]["backend"], "Vulkan");
@@ -278,33 +337,11 @@ fn the_same_display_and_live_state_survive_another_boot_and_extra_readbacks() {
     // reference's Select is unsupported by this client and must not leak
     // into the new run. Every image and state comes from the same Bevy
     // path as the dense entry capture above.
-    let mut cmd = dir.command("routed", &pack, 512, false);
-    let updates = [3_usize, 30, 31, 31, 33, 34];
-    let route = json!({
-        "version":1, "tape_sha256":kit_oracle::sha256(&fs::read(dir.0.join("routed.input.json")).unwrap()),
-        "runs":[{"frames":30,"pad":16},{"frames":1,"pad":4},{"frames":3,"pad":0}],
-        "updates":updates,
-    });
-    let path = dir.0.join("route.json");
-    let bytes = serde_json::to_vec(&route).unwrap();
-    fs::write(&path, &bytes).unwrap();
-    let result = cmd
-        .env_remove("DISPLAY")
-        .env_remove("WAYLAND_DISPLAY")
-        .arg("--route")
-        .arg(&path)
-        .output()
-        .unwrap();
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
     let routed = receipt("routed");
     assert_eq!(routed["clock"]["native_route"]["updates"], json!(updates));
     assert_eq!(
         routed["clock"]["native_route"]["route_sha256"],
-        kit_oracle::sha256(&bytes)
+        kit_oracle::sha256(&route_bytes)
     );
     for (point, update) in updates.into_iter().enumerate() {
         let sample = &routed["samples"][point];

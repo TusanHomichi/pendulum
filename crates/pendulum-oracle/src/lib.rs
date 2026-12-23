@@ -27,7 +27,10 @@ pub use campaign_parity::{
     default_boss_phase_cases, extended_battle_math_cases, run_boss_phase_parity,
     run_campaign_parity_self_test,
 };
-pub use campaign_runner::{CampaignChaptersReport, ChapterResult, run_campaign_chapters};
+pub use campaign_runner::{
+    CampaignChaptersReport, ChapterResult, run_campaign_chapters,
+    run_campaign_chapters_with_mounted,
+};
 pub use campaign_systems_parity::{
     EndingResolutionCase, EnemyAiParityCase, build_ending_parity_test_rom,
     build_enemy_ai_parity_test_rom, default_ending_resolution_cases, default_enemy_ai_parity_cases,
@@ -59,6 +62,7 @@ pub use parity::{
 };
 pub use playthrough::{
     CampaignPlaythroughReport, EraVerificationSummary, verify_campaign_playthrough,
+    verify_campaign_playthrough_with_mounted,
 };
 pub use synth::{
     battle_math_memory_map, build_battle_math_test_rom, build_parity_world_sim,
