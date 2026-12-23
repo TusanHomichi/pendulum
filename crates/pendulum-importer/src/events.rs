@@ -10,7 +10,7 @@ use pendulum_schema::{ActorSpawn, DialogueEntry, MapDef, MapKind, MapSpawn};
 
 use self::controllers::{
     detect_player_coord_vars, extract_coord_poll_triggers, find_post_init_start,
-    is_controller_post_cutscene, is_obj0_post_cutscene,
+    is_controller_post_cutscene, is_obj0_post_cutscene, snap_to_nearest_walkable,
 };
 use self::copies::TileCopySink;
 use self::phase::{
@@ -399,12 +399,14 @@ pub fn extract_location_events_with_context(
                         collect_referenced_flags(&body_stmts, &mut referenced_flags);
                         render_stmts(&body_stmts, 1, &mut touch_body);
                         if !touch_body.is_empty() {
+                            let (trig_x, trig_y) =
+                                snap_to_nearest_walkable(map, trig.tile_x, trig.tile_y);
                             map.actors.push(ActorSpawn {
                                 id: trig_actor_id.clone(),
                                 name: format!("Trigger {obj_idx:02}"),
                                 sprite: "trigger".to_string(),
-                                tile_x: trig.tile_x,
-                                tile_y: trig.tile_y,
+                                tile_x: trig_x,
+                                tile_y: trig_y,
                                 solid: false,
                                 tint: [120, 210, 250, 120],
                             });
@@ -3838,6 +3840,79 @@ mod tests {
             "{src}"
         );
         assert!(src.contains("set_flag(\"rom_7f00f3_b5\", true)"), "{src}");
+    }
+
+    #[test]
+    fn local_var_spin_wait_does_not_swallow_post_wait_battle() {
+        let mut rom_bytes = vec![0u8; crate::HIROM_4MB_SIZE];
+        let loc0 = LOCATION_TABLE_OFFSET;
+        rom_bytes[loc0 + 8..loc0 + 10].copy_from_slice(&0u16.to_le_bytes());
+        rom_bytes[loc0 + 10..loc0 + 14].copy_from_slice(&[0, 0, 7, 7]);
+
+        let n_objs = 3usize;
+        let mut ev = vec![0u8; 1 + n_objs * OBJ_SLOT_TABLE_BYTES];
+        ev[0] = n_objs as u8;
+        let set_slot = |ev_buf: &mut [u8], obj: usize, slot: usize, abs_idx: usize| {
+            let rel = (abs_idx - 1) as u16;
+            let off = 1 + obj * OBJ_SLOT_TABLE_BYTES + slot * 2;
+            ev_buf[off..off + 2].copy_from_slice(&rel.to_le_bytes());
+        };
+
+        // obj_00: map init calls obj_01 slot 2 (Black Omen Queen Zeal `loc_107` pattern).
+        let o0_init = ev.len();
+        ev.extend_from_slice(&[0x02, 0x02, 0x02, 0x00]); // call obj_01 slot 2
+
+        // obj_01: slot 2 spin-waits on local scratch `rom_7f02_0b == 0` with backward `0x11`,
+        // then starts a boss battle and sets a completion flag.
+        let o1_init = ev.len();
+        ev.extend_from_slice(&[0x00]);
+        let o1_slot2 = ev.len();
+        // `12 0B 00 00 04`: if local[0x0B] == 0, else skip 4 bytes (`AD 04 11 08`) -> target = pos+4+4 = pos+8
+        // `AD 04`: wait(4)
+        // `11 08`: backward loop to `12 0B ...`
+        // `D8 93 C0`: start_battle
+        // `65 83 F6`: set_flag("rom_7f01f6_b3", true)
+        // `00`: return
+        ev.extend_from_slice(&[
+            0x12, 0x0B, 0x00, 0x00, 0x04, // if rom_7f02_0b == 0
+            0xAD, 0x04, // wait(4)
+            0x11, 0x08, // spin-wait backward jump
+            0xD8, 0x93, 0xC0, // start_battle
+            0x65, 0x83, 0xF6, // set_flag("rom_7f01f6_b3", true)
+            0x00,
+        ]);
+
+        // obj_02: boss enemy_176 present on map.
+        let o2_init = ev.len();
+        ev.extend_from_slice(&[0x83, 176, 0x00, 0x8B, 4, 2, 0x00]);
+
+        for slot in 0..16 {
+            set_slot(&mut ev, 0, slot, o0_init);
+            set_slot(&mut ev, 1, slot, o1_init);
+            set_slot(&mut ev, 2, slot, o2_init);
+        }
+        set_slot(&mut ev, 1, 2, o1_slot2);
+
+        let lz = wrap_lzss_literals(&ev);
+        rom_bytes[0x37_0000..0x37_0000 + lz.len()].copy_from_slice(&lz);
+        rom_bytes[EVENT_PTR_TABLE_OFFSET..EVENT_PTR_TABLE_OFFSET + 3]
+            .copy_from_slice(&[0x00, 0x00, 0xF7]);
+
+        let rom = RomImage::from_bytes(rom_bytes).expect("synthetic rom");
+        let mut maps = vec![make_empty_map("loc_000", 16, 16)];
+        let extracted = extract_location_events(&rom, &mut maps, &BTreeMap::new())
+            .expect("extract local spin-wait");
+        let src = &extracted.scripts[0].source;
+        ScriptProgram::parse(src).expect("generated script parses");
+        assert!(
+            src.contains("start_battle(\"enc_loc_000_93_c0\", \"enemy_176\")"),
+            "{src}"
+        );
+        assert!(src.contains("set_flag(\"rom_7f01f6_b3\", true)"), "{src}");
+        assert!(
+            !src.contains("} else {\n        start_battle"),
+            "post-spin-wait battle must not be trapped inside an unreachable else branch:\n{src}"
+        );
     }
 
     mod paired;

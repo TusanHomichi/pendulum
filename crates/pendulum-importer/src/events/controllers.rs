@@ -1,5 +1,7 @@
 use std::collections::BTreeSet;
 
+use pendulum_schema::MapDef;
+
 use crate::events::phase::CondExpr;
 use crate::events_mem::{decode_branch_opcode, op_len, split_then_else_branch};
 use crate::events_ops::{LocInfo, fn_range, obj_slot};
@@ -17,6 +19,48 @@ pub(crate) struct CoordPollTrigger {
     /// Optional sibling `then` branch that runs directly on map entry (without coord polling)
     /// when a return flag is already set (e.g., `loc_120` `obj_17` after `loc_108` flashback).
     pub(crate) init_followup: Option<(Vec<CondExpr>, usize, usize)>,
+}
+
+/// If `(tx, ty)` lies on a solid collision cell (e.g., Giant's Claw `loc_197` Rust Tyrano's
+/// skull at `(14, 62)` where `< 32` stops inside the solid boss silhouette), snaps to the
+/// closest walkable tile within radius 6 so the player can step onto the trigger.
+pub(crate) fn snap_to_nearest_walkable(map: &MapDef, tx: u16, ty: u16) -> (u16, u16) {
+    let w = usize::from(map.width);
+    let h = usize::from(map.height);
+    let is_free = |x: i32, y: i32| -> bool {
+        if x < 0 || y < 0 || x >= w as i32 || y >= h as i32 {
+            return false;
+        }
+        !map.collision
+            .get((y as usize) * w + (x as usize))
+            .copied()
+            .unwrap_or(true)
+    };
+    let ix = i32::from(tx);
+    let iy = i32::from(ty);
+    if is_free(ix, iy) {
+        return (tx, ty);
+    }
+    for radius in 1..=6i32 {
+        // Check cardinal directions first (south, north, west, east) before diagonals.
+        for (dx, dy) in [(0, radius), (0, -radius), (-radius, 0), (radius, 0)] {
+            if is_free(ix + dx, iy + dy) {
+                return ((ix + dx) as u16, (iy + dy) as u16);
+            }
+        }
+        for dy in -radius..=radius {
+            let rem = radius - dy.abs();
+            if rem == 0 {
+                continue;
+            }
+            for dx in [-rem, rem] {
+                if is_free(ix + dx, iy + dy) {
+                    return ((ix + dx) as u16, (iy + dy) as u16);
+                }
+            }
+        }
+    }
+    (tx, ty)
 }
 
 /// Scans `[start..end]` for a `0x22 0x00 <vx> <vy>` (`get_player_pos`) poll and returns
@@ -79,6 +123,16 @@ fn is_pure_exit_op(ev: &[u8], start: usize, end: usize) -> bool {
 /// Returns `true` when `[start..end]` unconditionally exits the current handler via `0x00`,
 /// `0xB2`, or `0x11` (with no branching over it), enabling early-return `if not cond` folding.
 pub(crate) fn is_early_exit_slice(ev: &[u8], start: usize, end: usize) -> bool {
+    is_early_exit_slice_inner(ev, start, end, true)
+}
+
+/// Returns `true` when `[start..end]` unconditionally returns (`0x00` or `0xB2`, excluding
+/// backward spin-wait loops `0x11` on local vars like `loc_107` Queen Zeal's `rom_7f02_0b` wait).
+pub(crate) fn is_early_return_slice(ev: &[u8], start: usize, end: usize) -> bool {
+    is_early_exit_slice_inner(ev, start, end, false)
+}
+
+fn is_early_exit_slice_inner(ev: &[u8], start: usize, end: usize, allow_loop_back: bool) -> bool {
     if start >= end {
         return false;
     }
@@ -86,14 +140,14 @@ pub(crate) fn is_early_exit_slice(ev: &[u8], start: usize, end: usize) -> bool {
     while pos < end {
         let op = ev[pos];
         let ln = op_len(ev, pos, end).min(end - pos).max(1);
-        if matches!(op, 0x00 | 0xB2 | 0x11) {
+        if matches!(op, 0x00 | 0xB2) || (allow_loop_back && op == 0x11) {
             pos += ln;
             return pos == end;
         }
         // Any conditional jump or unconditional jump inside the short slice makes it non-trivial.
         if matches!(
             op,
-            0x10 | 0x12..=0x16 | 0x18 | 0x1A | 0xCC | 0xCF | 0xD2 | 0xD7
+            0x10 | 0x11 | 0x12..=0x16 | 0x18 | 0x1A | 0xCC | 0xCF | 0xD2 | 0xD7
         ) {
             return false;
         }
@@ -339,10 +393,8 @@ fn extract_one_coord_poll_trigger(
                     let hi = imm.saturating_sub(1);
                     if is_x {
                         x_max = Some(hi);
-                        found_x.get_or_insert(hi);
                     } else {
                         y_max = Some(hi);
-                        found_y.get_or_insert(hi);
                     }
                 }
                 0x04 => {
@@ -355,10 +407,8 @@ fn extract_one_coord_poll_trigger(
                 0x05 => {
                     if is_x {
                         x_max = Some(imm);
-                        found_x.get_or_insert(imm);
                     } else {
                         y_max = Some(imm);
-                        found_y.get_or_insert(imm);
                     }
                 }
                 _ => return None,
@@ -371,9 +421,9 @@ fn extract_one_coord_poll_trigger(
             continue;
         }
 
-        // Once both X and Y have been matched, check if there is one more tight range bound
+        // Once both X and Y have been constrained, check if there is one more tight range bound
         // on the same axis, otherwise stop so the remaining span is the trigger body.
-        if found_x.is_some() && found_y.is_some() {
+        if (found_x.is_some() || x_max.is_some()) && (found_y.is_some() || y_max.is_some()) {
             break;
         }
 
@@ -471,28 +521,48 @@ fn extract_one_coord_poll_trigger(
         break;
     }
 
+    // Handle inverted loop-exit jump (`if x < X { if y < Y { 0x10 <skip_loop> } } 0x11 <back>; <body>`)
+    // used by Geno Dome Mother Brain (`loc_268` `obj_30`).
+    if pos + 2 == body_end
+        && ev[pos] == 0x10
+        && let Some(jump_target) = (pos + 1).checked_add(usize::from(ev[pos + 1]))
+        && jump_target > body_end
+        && jump_target < end
+        && is_pure_exit_op(ev, body_end, jump_target)
+    {
+        pos = jump_target;
+        body_end = end;
+        outer_next = end;
+    }
+
     let body_hint_meta = find_body_player_metatile_hint(ev, pos, body_end);
-    let (tile_x, tile_y) = match (found_x, found_y) {
+    let resolve_axis = |lo: Option<u8>, hi: Option<u8>| -> Option<u8> {
+        match (lo, hi) {
+            (Some(a), Some(b)) if b >= a => (b - a <= 8).then_some(a + (b - a) / 2),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            _ => None,
+        }
+    };
+    let eff_x = resolve_axis(found_x, x_max);
+    let eff_y = resolve_axis(found_y, y_max);
+    let (tile_x, tile_y) = match (eff_x, eff_y) {
         (Some(mx), Some(my)) => {
-            let final_x = match x_max {
-                Some(xm) if xm >= mx => {
-                    if xm.saturating_sub(mx) > 8 {
-                        return None;
-                    }
-                    mx + (xm - mx) / 2
-                }
-                _ => mx,
-            };
-            let final_y = match y_max {
-                Some(ym) if ym >= my => {
-                    if ym.saturating_sub(my) > 8 {
-                        return None;
-                    }
-                    my + (ym - my) / 2
-                }
-                _ => my,
-            };
-            bounds.metatile_to_tile(final_x, final_y)?
+            let (mut tx, ty) = bounds.metatile_to_tile(mx, my)?;
+            // For an NPC-backed two-sided `<` room box (`vx < X && vy < Y`, e.g. Geno Dome
+            // Mother Brain `loc_268` `obj_30`), keep `y` on the doorway entry threshold `y_max`
+            // while centering `x` on the NPC's own spawn so the trigger sits in the doorway
+            // rather than the outer wall corner.
+            if found_x.is_none()
+                && x_max.is_some()
+                && found_y.is_none()
+                && y_max.is_some()
+                && let Some((fx, _)) = fallback_pos
+                && fx <= tx
+            {
+                tx = fx;
+            }
+            (tx, ty)
         }
         (Some(mx), None) => {
             let (tx, _) = bounds.metatile_to_tile(mx, bounds.y0 as u8)?;
@@ -693,5 +763,70 @@ mod tests {
         );
         assert_eq!(trigs.len(), 1);
         assert_eq!((trigs[0].tile_x, trigs[0].tile_y), (14, 22));
+
+        // Inverted loop-exit jump (`loc_268` Geno Dome Mother Brain `obj_30` pattern):
+        // `if vx < 16 { if vy < 14 { goto body } } loop_back; body: move_player(10, 10) + battle`.
+        let inverted_boss = [
+            0x12, 0x07, 0x10, 0x03, 0x08, // if vx < 16 else +8 -> idx 12 (`11 0d`)
+            0x12, 0x08, 0x0E, 0x03, 0x03, // if vy < 14 else +3 -> idx 12 (`11 0d`)
+            0x10, 0x03, // jump over `11 0d` to idx 14 (`0xD9`)
+            0x11, 0x0D, // loop back
+            0xD9, 0x0A, 0x0A, 0x09, 0x0B, 0x0B, 0x0B, // move party to metatile (10, 10)
+            0xD8, 0x82, 0xC0, // start_battle
+        ];
+        let trigs = extract_coord_poll_triggers(
+            &inverted_boss,
+            0,
+            inverted_boss.len(),
+            bounds,
+            Some((0x07, 0x08)),
+            Some((19, 19)),
+            None,
+            None,
+        );
+        assert_eq!(trigs.len(), 1);
+        // X centered on NPC fallback_pos 19, Y on doorway threshold (14 - 1 = 13) -> tile 22.
+        assert_eq!((trigs[0].tile_x, trigs[0].tile_y), (19, 22));
+    }
+
+    #[test]
+    fn snaps_solid_trigger_to_nearest_walkable_floor_tile() {
+        let mut collision = vec![false; 12 * 12];
+        // Solid boss footprint spanning x=2..=7, y=2..=5; walkable floor starts at y=6.
+        for y in 2..=5 {
+            for x in 2..=7 {
+                collision[y * 12 + x] = true;
+            }
+        }
+        let map = MapDef {
+            id: "loc_197".to_string(),
+            name: "loc_197".to_string(),
+            width: 12,
+            height: 12,
+            tile_size: 8,
+            bottom_blank_rows: 0,
+            kind: pendulum_schema::MapKind::Interior,
+            era: None,
+            mode7: None,
+            wind_hazard: None,
+            hdma: None,
+            tileset: None,
+            palette: None,
+            music: None,
+            script: None,
+            tile_animations: Vec::new(),
+            tile_copy: None,
+            layers: Vec::new(),
+            collision,
+            spawns: Vec::new(),
+            exits: Vec::new(),
+            actors: Vec::new(),
+        };
+        // Already walkable stays put.
+        assert_eq!(snap_to_nearest_walkable(&map, 4, 6), (4, 6));
+        // Inside solid boss geometry at (4, 4) snaps to nearest cardinal walkable floor (4, 6).
+        assert_eq!(snap_to_nearest_walkable(&map, 4, 4), (4, 6));
+        // Closer to the top edge (4, 2) snaps to (4, 1).
+        assert_eq!(snap_to_nearest_walkable(&map, 4, 2), (4, 1));
     }
 }

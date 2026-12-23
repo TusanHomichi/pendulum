@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use pendulum_schema::{DialogueEntry, MapSpawn, SpawnAnchor};
 
 use crate::campaign::OVERWORLD_MAP_COUNT;
-use crate::events::controllers::is_early_exit_slice;
+use crate::events::controllers::{is_early_exit_slice, is_early_return_slice};
 use crate::events::phase::{CondExpr, LeafStmt, StateKey, Stmt, push_conditional_stmt};
 use crate::events_mem::{rom_local_var_name, split_then_else_branch};
 use crate::events_ops::{
@@ -321,7 +321,22 @@ pub(crate) fn emit_branch_with_early_exit(
     let (then_end, else_range, next_pos) = split_then_else_branch(ctx.ev, body_start, target, end);
     let (then_stmts, mut else_stmts, after_branch) =
         decompile_two_way_branch(ctx, body_start, target, end, state, state.indent_depth + 1);
-    if else_range.is_none() && is_early_exit_slice(ctx.ev, body_start, then_end) {
+    let is_local_var_cond = matches!(
+        &cond,
+        CondExpr::Var {
+            key: StateKey::RomLocal(_),
+            ..
+        } | CondExpr::VarCmp {
+            lhs_key: StateKey::RomLocal(_),
+            ..
+        }
+    );
+    let early_exit = if is_local_var_cond {
+        is_early_return_slice(ctx.ev, body_start, then_end)
+    } else {
+        is_early_exit_slice(ctx.ev, body_start, then_end)
+    };
+    if else_range.is_none() && early_exit {
         let mut rest_state = DecompileState {
             root_obj_idx: state.root_obj_idx,
             actor_target: state.actor_target,

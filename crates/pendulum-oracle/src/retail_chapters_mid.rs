@@ -40,6 +40,19 @@ pub(crate) fn configure_chapter_party(
     }
     for &(flag, val) in flags {
         save.flags.insert(flag.to_string(), val);
+        // Keep synced byte var `rom_7fXXXX` bit `N` aligned when clearing/setting `rom_7fXXXX_bN`
+        // so `restore_save` never resurrects stale bits from earlier chapters.
+        if let Some((var_name, bit_str)) = flag.rsplit_once("_b")
+            && let Ok(bit) = bit_str.parse::<u8>()
+            && bit < 8
+            && let Some(v) = save.vars.get_mut(var_name)
+        {
+            if val {
+                *v |= 1u16 << bit;
+            } else {
+                *v &= !(1u16 << bit);
+            }
+        }
     }
     // Stock standard era-appropriate shop consumables so pad-driven boss fights can heal/revive.
     let consumables: &[(&str, u16)] = if level >= 30 {
