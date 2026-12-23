@@ -1,0 +1,85 @@
+{
+  "conary": "note v1",
+  "change": "6bwnck9t4dfa14myxb35ysh923",
+  "repo": {
+    "owner": "TusanHomichi",
+    "name": "pendulum"
+  },
+  "pr": 135,
+  "url": "https://github.com/TusanHomichi/pendulum/pull/135",
+  "summary": "client: add end-to-end software Vulkan GPU mode soak test",
+  "task": null,
+  "author": {
+    "kind": "person",
+    "login": "TusanHomichi",
+    "id": 41281403,
+    "session": null
+  },
+  "landing": {
+    "revision": "3177d5a18725a9c94159b99df54f703c54f6baabfce6f7926f2a21444e756490",
+    "before": "24c639ccf3a38cd2b6d7f0a9969798f365afe73c",
+    "after": "76f895450c41e99267deac2d5df70dc3125ef2a4",
+    "by": {
+      "kind": "merge",
+      "login": "TusanHomichi",
+      "id": 41281403
+    },
+    "at": 1798009730000
+  },
+  "evidence": [
+    {
+      "kind": "ci",
+      "check": "attest / attest",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51272027632/job/158381097238"
+    },
+    {
+      "kind": "ci",
+      "check": "rust",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51272027632/job/158378968774"
+    },
+    {
+      "kind": "ci",
+      "check": "changes",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51272027632/job/158378865237"
+    },
+    {
+      "kind": "ci",
+      "check": "links",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51272027632/job/158378864888"
+    },
+    {
+      "kind": "ci",
+      "check": "house",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51272026609/job/158378862679"
+    },
+    {
+      "kind": "ci",
+      "check": "house/title (#135)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51272026609"
+    },
+    {
+      "kind": "ci",
+      "check": "house/file-size (#135)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51272026609"
+    },
+    {
+      "kind": "ci",
+      "check": "house/branch (#135)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51272026609"
+    },
+    {
+      "kind": "ci",
+      "check": "house/mention (#135)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51272026609"
+    }
+  ]
+}
