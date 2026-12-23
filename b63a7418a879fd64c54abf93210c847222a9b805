@@ -1,0 +1,85 @@
+{
+  "conary": "note v1",
+  "change": "48cwa84wyzd0mrs9mxjr0bkz0d",
+  "repo": {
+    "owner": "TusanHomichi",
+    "name": "pendulum"
+  },
+  "pr": 129,
+  "url": "https://github.com/TusanHomichi/pendulum/pull/129",
+  "summary": "oracle: pad-playtest Cathedral Yakra, Dragon Tank, 2300 AD, Spekkio, Heckran, and Zenan Bridge",
+  "task": null,
+  "author": {
+    "kind": "person",
+    "login": "TusanHomichi",
+    "id": 41281403,
+    "session": null
+  },
+  "landing": {
+    "revision": "41e7b78ababca337031389b4e9f892ac6856a165ad85c6a3e5da08ce719ae10b",
+    "before": "35ac972e191179f1d8969a0234419fcba6d6a6f8",
+    "after": "b63a7418a879fd64c54abf93210c847222a9b805",
+    "by": {
+      "kind": "merge",
+      "login": "TusanHomichi",
+      "id": 41281403
+    },
+    "at": 1797996429000
+  },
+  "evidence": [
+    {
+      "kind": "ci",
+      "check": "changes",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51236952770/job/158263777155"
+    },
+    {
+      "kind": "ci",
+      "check": "links",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51236952770/job/158263776589"
+    },
+    {
+      "kind": "ci",
+      "check": "house",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51236952301/job/158263773979"
+    },
+    {
+      "kind": "ci",
+      "check": "house/title (#129)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51236952301"
+    },
+    {
+      "kind": "ci",
+      "check": "house/file-size (#129)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51236952301"
+    },
+    {
+      "kind": "ci",
+      "check": "house/branch (#129)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51236952301"
+    },
+    {
+      "kind": "ci",
+      "check": "house/mention (#129)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51236952301"
+    },
+    {
+      "kind": "ci",
+      "check": "attest / attest",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51236952770/job/158265534689"
+    },
+    {
+      "kind": "ci",
+      "check": "rust",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51236952770/job/158263897494"
+    }
+  ]
+}
