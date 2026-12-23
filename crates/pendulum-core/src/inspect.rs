@@ -4,6 +4,7 @@
 //! reported load order, save-slot isolation, provenance, and validation counts
 //! always match what the game boots.
 
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -12,7 +13,7 @@ use kit_pack::manifest::PackKind;
 use kit_pack::saves::{SaveCause, SaveScope};
 use serde::Serialize;
 
-use crate::diagnostics::ValidationReport;
+use crate::diagnostics::{ValidationReport, serialize_path_lossy};
 use crate::validate::validate_and_mount;
 use crate::vfs::{ContentStack, GameDatabase};
 
@@ -38,10 +39,12 @@ pub struct LayerInspection {
     pub name: String,
     pub version: String,
     pub kind: String,
+    #[serde(serialize_with = "serialize_path_lossy")]
     pub root: PathBuf,
     pub authors: Vec<String>,
     pub patched_documents: Vec<String>,
     pub added_documents: Vec<String>,
+    pub added_assets: Vec<String>,
     pub asset_overrides: Vec<String>,
     pub extra_files: Vec<String>,
 }
@@ -50,6 +53,7 @@ pub struct LayerInspection {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SaveIsolationSummary {
     pub scope: String,
+    #[serde(serialize_with = "serialize_path_lossy")]
     pub save_dir: PathBuf,
     pub art_only_packs: Vec<String>,
     pub content_affecting_packs: Vec<SaveAffectingPack>,
@@ -132,6 +136,7 @@ fn build_inspection(
     db: Option<&GameDatabase>,
     report: &ValidationReport,
 ) -> PackStackInspection {
+    let mut seen_assets: BTreeSet<String> = BTreeSet::new();
     let packs: Vec<LayerInspection> = stack
         .packs()
         .iter()
@@ -139,6 +144,7 @@ fn build_inspection(
         .map(|(layer, mounted)| {
             let mut patched_documents = Vec::new();
             let mut added_documents = Vec::new();
+            let mut added_assets = Vec::new();
             let mut asset_overrides = Vec::new();
             let mut extra_files = Vec::new();
             if let Some(pack_files) = stack.content().packs.get(layer) {
@@ -146,8 +152,16 @@ fn build_inspection(
                     match file.role {
                         FileRole::Patch => patched_documents.push(file.target.as_str().to_string()),
                         FileRole::Added => added_documents.push(file.target.as_str().to_string()),
-                        FileRole::Asset if layer > 0 => {
-                            asset_overrides.push(file.target.as_str().to_string());
+                        FileRole::Asset => {
+                            let target = file.target.as_str().to_string();
+                            if layer > 0 {
+                                if seen_assets.contains(&target) {
+                                    asset_overrides.push(target.clone());
+                                } else {
+                                    added_assets.push(target.clone());
+                                }
+                            }
+                            seen_assets.insert(target);
                         }
                         FileRole::Extra => extra_files.push(file.target.as_str().to_string()),
                         _ => {}
@@ -156,6 +170,7 @@ fn build_inspection(
             }
             patched_documents.sort();
             added_documents.sort();
+            added_assets.sort();
             asset_overrides.sort();
             extra_files.sort();
             LayerInspection {
@@ -168,6 +183,7 @@ fn build_inspection(
                 authors: mounted.manifest.authors.clone(),
                 patched_documents,
                 added_documents,
+                added_assets,
                 asset_overrides,
                 extra_files,
             }
@@ -249,8 +265,11 @@ impl PackStackInspection {
             if !layer.added_documents.is_empty() {
                 let _ = writeln!(out, "      added:   {}", layer.added_documents.join(", "));
             }
+            if !layer.added_assets.is_empty() {
+                let _ = writeln!(out, "      +assets: {}", layer.added_assets.join(", "));
+            }
             if !layer.asset_overrides.is_empty() {
-                let _ = writeln!(out, "      assets:  {}", layer.asset_overrides.join(", "));
+                let _ = writeln!(out, "      ~assets: {}", layer.asset_overrides.join(", "));
             }
             if !layer.extra_files.is_empty() {
                 let _ = writeln!(out, "      extras:  {}", layer.extra_files.join(", "));
@@ -382,5 +401,118 @@ mod tests {
             serde_json::from_str(&layered.to_json_pretty()).expect("parse inspection json");
         assert_eq!(json["packs"][1]["id"], "inspect_addon");
         assert_eq!(json["validation_errors"], 0);
+    }
+
+    #[test]
+    fn inspect_separates_added_assets_from_asset_overrides() {
+        let sandbox = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packs/sandbox");
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock after epoch")
+            .as_nanos();
+        let addon_dir = std::env::temp_dir().join(format!(
+            "pendulum-inspect-assets-{}-{nanos}",
+            std::process::id()
+        ));
+        scaffold_pack(
+            &addon_dir,
+            &ScaffoldOptions {
+                id: "asset_split_addon".to_string(),
+                name: "Asset Split Addon".to_string(),
+                author: "Tester".to_string(),
+                total_conversion: false,
+                dependency: Some("sandbox".to_string()),
+                schemas_rel_path: None,
+            },
+        )
+        .expect("scaffold overlay addon");
+        // Override an existing sandbox asset (`audio/sfx/cursor.wav`) and add a brand-new asset.
+        let sfx_dir = addon_dir.join("assets/audio/sfx");
+        fs::create_dir_all(&sfx_dir).expect("create assets/audio/sfx");
+        fs::copy(
+            sandbox.join("audio/sfx/cursor.wav"),
+            sfx_dir.join("cursor.wav"),
+        )
+        .expect("copy cursor override");
+        fs::copy(
+            sandbox.join("audio/sfx/cursor.wav"),
+            sfx_dir.join("brand_new_chime.wav"),
+        )
+        .expect("copy brand new asset");
+
+        let (layered, _report) =
+            inspect_packs([&sandbox, &addon_dir]).expect("inspect sandbox + asset overlay");
+        let _ = fs::remove_dir_all(&addon_dir);
+
+        let overlay = &layered.packs[1];
+        assert!(
+            overlay
+                .asset_overrides
+                .iter()
+                .any(|a| a == "audio/sfx/cursor.wav"),
+            "expected audio/sfx/cursor.wav in asset_overrides: {overlay:?}"
+        );
+        assert!(
+            !overlay
+                .added_assets
+                .iter()
+                .any(|a| a == "audio/sfx/cursor.wav"),
+            "overridden asset must not appear in added_assets: {overlay:?}"
+        );
+        assert!(
+            overlay
+                .added_assets
+                .iter()
+                .any(|a| a == "audio/sfx/brand_new_chime.wav"),
+            "expected audio/sfx/brand_new_chime.wav in added_assets: {overlay:?}"
+        );
+        assert!(
+            !overlay
+                .asset_overrides
+                .iter()
+                .any(|a| a == "audio/sfx/brand_new_chime.wav"),
+            "new asset must not appear in asset_overrides: {overlay:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn inspection_to_json_pretty_handles_non_utf8_unix_paths_without_panicking() {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::OsStringExt;
+
+        let weird = PathBuf::from(OsString::from_vec(vec![b'p', b'a', 0xFF, b'k']));
+        let inspection = PackStackInspection {
+            packs: vec![LayerInspection {
+                layer: 0,
+                id: "sandbox".to_string(),
+                name: "Sandbox".to_string(),
+                version: "0.1.0".to_string(),
+                kind: "sandbox".to_string(),
+                root: weird.clone(),
+                authors: Vec::new(),
+                patched_documents: Vec::new(),
+                added_documents: Vec::new(),
+                added_assets: Vec::new(),
+                asset_overrides: Vec::new(),
+                extra_files: Vec::new(),
+            }],
+            entry_map: None,
+            entry_spawn: None,
+            save_isolation: SaveIsolationSummary {
+                scope: "vanilla".to_string(),
+                save_dir: weird,
+                art_only_packs: Vec::new(),
+                content_affecting_packs: Vec::new(),
+            },
+            counts: None,
+            total_assets: 0,
+            validation_errors: 0,
+            validation_warnings: 0,
+        };
+        let parsed: serde_json::Value =
+            serde_json::from_str(&inspection.to_json_pretty()).expect("valid json");
+        assert!(parsed["packs"][0]["root"].as_str().is_some());
+        assert!(parsed["save_isolation"]["save_dir"].as_str().is_some());
     }
 }

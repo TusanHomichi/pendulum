@@ -291,9 +291,8 @@ impl WorldSim {
                 self.actors.iter().any(|a| a.id == *actor_id && a.visible)
             }
             ScriptCondition::ActorNear(actor_id) => self.is_actor_near_player(actor_id),
-            ScriptCondition::InputHeld(btn) | ScriptCondition::InputPressed(btn) => {
-                self.is_script_input_active(btn)
-            }
+            ScriptCondition::InputHeld(btn) => self.is_script_input_held(btn),
+            ScriptCondition::InputPressed(btn) => self.is_script_input_pressed(btn),
         }
     }
 

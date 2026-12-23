@@ -51,7 +51,12 @@ pub fn supports_shared_nspc_sfx(
     }
 
     let start = usize::from(bank_aram_addr);
-    let end = start.saturating_add(bank_len).min(song_aram.len());
+    let Some(end) = start
+        .checked_add(bank_len)
+        .filter(|&e| e <= song_aram.len())
+    else {
+        return false;
+    };
     song_aram[start..end] == driver_aram[start..end]
 }
 
@@ -88,6 +93,7 @@ pub struct LiveNspcStats {
     pub sfx_sent: u64,
     pub sfx_acked: u64,
     pub sfx_timed_out: u64,
+    pub sfx_rejected: u64,
     pub shared_voice_sfx: u64,
     pub active_voice_mask: u8,
 }
@@ -131,6 +137,8 @@ pub struct LiveNspcSession {
     mode: SessionMode,
     cpuio: CpuIoState,
     pending_sfx: VecDeque<PendingBankSfx>,
+    active_music_spc: Option<Vec<u8>>,
+    active_driver_hash: Option<u64>,
     stats: LiveNspcStats,
     shared_sfx_flag: Arc<AtomicBool>,
 }
@@ -153,6 +161,8 @@ impl LiveNspcSession {
             mode: SessionMode::Idle,
             cpuio: CpuIoState::Idle,
             pending_sfx: VecDeque::new(),
+            active_music_spc: None,
+            active_driver_hash: None,
             stats: LiveNspcStats::default(),
             shared_sfx_flag,
         }
@@ -214,6 +224,8 @@ impl LiveNspcSession {
         self.apu.load_spc(spc_bytes)?;
         self.cpuio = CpuIoState::Idle;
         self.pending_sfx.clear();
+        self.active_music_spc = Some(spc_bytes.to_vec());
+        self.active_driver_hash = driver_spc.map(fnv1a64);
         self.stats.music_loads += 1;
 
         let supports_shared = driver_spc.is_some_and(|drv| {
@@ -245,6 +257,8 @@ impl LiveNspcSession {
         self.mode = SessionMode::Idle;
         self.cpuio = CpuIoState::Idle;
         self.pending_sfx.clear();
+        self.active_music_spc = None;
+        self.active_driver_hash = None;
         self.shared_sfx_flag.store(true, Ordering::Release);
         self.stats.active_voice_mask = 0;
     }
@@ -270,20 +284,69 @@ impl LiveNspcSession {
         volume: u8,
     ) -> Result<(), SpcError> {
         if matches!(self.mode, SessionMode::MusicOnly) {
+            self.stats.sfx_rejected += 1;
             return Ok(());
         }
 
-        if matches!(self.mode, SessionMode::Idle) {
-            self.apu.load_spc(&driver_spc)?;
-            self.cpuio = CpuIoState::Idle;
-            self.stats.driver_boots += 1;
-            self.mode = SessionMode::SharedNspc {
+        // Reject banks whose actual destination + length exceed 64 KiB ARAM rather than
+        // silently truncating or corrupting neighboring memory.
+        if usize::from(bank_aram_addr)
+            .checked_add(bank_bytes.len())
+            .is_none_or(|end| end > 65_536)
+        {
+            self.stats.sfx_rejected += 1;
+            return Ok(());
+        }
+
+        let driver_hash = fnv1a64(&driver_spc);
+        match self.mode {
+            SessionMode::Idle => {
+                self.apu.load_spc(&driver_spc)?;
+                self.cpuio = CpuIoState::Idle;
+                self.active_driver_hash = Some(driver_hash);
+                self.stats.driver_boots += 1;
+                self.mode = SessionMode::SharedNspc {
+                    playing_music: false,
+                    mounted_bank_addr: 0,
+                    mounted_bank_hash: 0,
+                    boot_frames_left: DRIVER_BOOT_FRAMES,
+                };
+                self.shared_sfx_flag.store(true, Ordering::Release);
+            }
+            SessionMode::SharedNspc {
+                playing_music: true,
+                ..
+            } => {
+                // Validate the actual queued driver identity, destination address, and full
+                // bank byte range against the currently playing music snapshot.
+                let compatible = self.active_music_spc.as_deref().is_some_and(|song| {
+                    supports_shared_nspc_sfx(song, &driver_spc, bank_aram_addr, bank_bytes.len())
+                });
+                if !compatible {
+                    self.stats.sfx_rejected += 1;
+                    return Ok(());
+                }
+            }
+            SessionMode::SharedNspc {
                 playing_music: false,
-                mounted_bank_addr: 0,
-                mounted_bank_hash: 0,
-                boot_frames_left: DRIVER_BOOT_FRAMES,
-            };
-            self.shared_sfx_flag.store(true, Ordering::Release);
+                ..
+            } => {
+                // Idle SFX driver switched to a different driver binary: reboot cleanly.
+                if self.active_driver_hash != Some(driver_hash) {
+                    self.apu.load_spc(&driver_spc)?;
+                    self.cpuio = CpuIoState::Idle;
+                    self.pending_sfx.clear();
+                    self.active_driver_hash = Some(driver_hash);
+                    self.stats.driver_boots += 1;
+                    self.mode = SessionMode::SharedNspc {
+                        playing_music: false,
+                        mounted_bank_addr: 0,
+                        mounted_bank_hash: 0,
+                        boot_frames_left: DRIVER_BOOT_FRAMES,
+                    };
+                }
+            }
+            SessionMode::MusicOnly => unreachable!(),
         }
 
         if self.pending_sfx.len() >= MAX_PENDING_SFX {
@@ -421,13 +484,18 @@ impl LiveNspcSession {
             return;
         };
 
+        let dst = usize::from(sfx.bank_aram_addr);
+        let Some(end) = dst
+            .checked_add(sfx.bank_bytes.len())
+            .filter(|&e| e <= 65_536)
+        else {
+            self.stats.sfx_rejected += 1;
+            return;
+        };
         let _ = &sfx.driver_spc;
         let bank_hash = fnv1a64(&sfx.bank_bytes);
         if *mounted_bank_addr != sfx.bank_aram_addr || *mounted_bank_hash != bank_hash {
-            let dst = usize::from(sfx.bank_aram_addr);
-            let copy_len = sfx.bank_bytes.len().min(65_536usize.saturating_sub(dst));
-            self.apu.cpu_mut().aram[dst..dst + copy_len]
-                .copy_from_slice(&sfx.bank_bytes[..copy_len]);
+            self.apu.cpu_mut().aram[dst..end].copy_from_slice(&sfx.bank_bytes);
             *mounted_bank_addr = sfx.bank_aram_addr;
             *mounted_bank_hash = bank_hash;
             self.stats.bank_mounts += 1;
@@ -834,5 +902,91 @@ mod tests {
             .expect("LiveNspcSession::render_stereo must be block-size invariant");
         let metrics = kit_audio::verify::analyze_stereo_pcm(&rendered).expect("stereo frames");
         assert!(metrics.is_audible(0.05));
+    }
+
+    #[test]
+    fn play_bank_sfx_rejects_oversized_overlapping_or_mismatched_driver_banks_and_reboots_idle_driver()
+     {
+        let driver_a: Arc<[u8]> = build_clean_room_driver_spc(false).into();
+        let mut song = build_clean_room_driver_spc(true);
+        // Mark custom address $5000 as belonging to song sequence data so $5000 overlaps song,
+        // while default $2F00..$4700 stays clean and shared mode enables on load_music.
+        song[0x0100 + 0x5000] ^= 0x5A;
+        let song: Arc<[u8]> = song.into();
+
+        let mut driver_b_vec = build_clean_room_driver_spc(false);
+        driver_b_vec[0x0100 + DRIVER_SIGNATURE_START] ^= 0xFF;
+        let driver_b: Arc<[u8]> = driver_b_vec.into();
+
+        let mut session = LiveNspcSession::new();
+        session
+            .apply(LiveNspcCommand::LoadMusic {
+                spc_bytes: Arc::clone(&song),
+                driver_spc: Some(Arc::clone(&driver_a)),
+            })
+            .unwrap();
+        assert!(session.accepts_shared_bank_sfx());
+
+        // 1. Reject bank exceeding 64 KiB ARAM bounds (would previously silently truncate).
+        let huge_bank: Arc<[u8]> = vec![0xAA; 0x200].into();
+        session
+            .play_bank_sfx(Arc::clone(&driver_a), huge_bank, 0xFF00, 1, 0x80, 0x7F)
+            .unwrap();
+        assert_eq!(session.stats().sfx_rejected, 1);
+        assert_eq!(session.stats().sfx_queued, 0);
+
+        // 2. Reject bank at custom address overlapping active music ARAM ($5000).
+        let custom_bank: Arc<[u8]> = vec![0xBB; 32].into();
+        session
+            .play_bank_sfx(
+                Arc::clone(&driver_a),
+                Arc::clone(&custom_bank),
+                0x5000,
+                1,
+                0x80,
+                0x7F,
+            )
+            .unwrap();
+        assert_eq!(session.stats().sfx_rejected, 2);
+        assert_eq!(session.stats().sfx_queued, 0);
+
+        // 3. Reject SFX with mismatched driver identity while music is active.
+        session
+            .play_bank_sfx(
+                Arc::clone(&driver_b),
+                Arc::clone(&custom_bank),
+                DEFAULT_SFX_BANK_ARAM,
+                1,
+                0x80,
+                0x7F,
+            )
+            .unwrap();
+        assert_eq!(session.stats().sfx_rejected, 3);
+        assert_eq!(session.stats().sfx_queued, 0);
+
+        // 4. In idle mode, switching driver identity reboots the APU for the new driver.
+        session.stop_music();
+        session
+            .play_bank_sfx(
+                Arc::clone(&driver_a),
+                Arc::clone(&custom_bank),
+                DEFAULT_SFX_BANK_ARAM,
+                1,
+                0x80,
+                0x7F,
+            )
+            .unwrap();
+        assert_eq!(session.stats().driver_boots, 1);
+        session
+            .play_bank_sfx(
+                Arc::clone(&driver_b),
+                custom_bank,
+                DEFAULT_SFX_BANK_ARAM,
+                1,
+                0x80,
+                0x7F,
+            )
+            .unwrap();
+        assert_eq!(session.stats().driver_boots, 2);
     }
 }

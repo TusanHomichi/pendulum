@@ -334,8 +334,7 @@ mod tests {
             sim.tick(InputFrame {
                 move_x,
                 move_y,
-                confirm_pressed: false,
-                cancel_pressed: false,
+                ..InputFrame::default()
             });
         }
     }

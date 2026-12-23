@@ -199,6 +199,12 @@ fn resolve_spc_bank_sfx(stack: &ContentStack, sfx_id: &str) -> Option<ResolvedSf
     }
     let bank_path = stack.resolve_file(format!("audio/sfx/{}", bank_rec.file))?;
     let bank_bytes = fs::read(&bank_path).ok()?;
+    if usize::from(bank_rec.aram_addr)
+        .checked_add(bank_bytes.len())
+        .is_none_or(|end| end > 65_536)
+    {
+        return None;
+    }
     let resolved_id = select_populated_sfx_id(&bank_bytes, desired_id)?;
 
     Some(ResolvedSfx::SpcBank {

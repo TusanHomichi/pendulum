@@ -524,21 +524,13 @@ fn drain_and_play_sfx(
                 .as_ref()
                 .is_none_or(LiveNspcHandle::accepts_shared_bank_sfx);
             if can_use_live
+                && let Some((sink_gain, hw_vol)) =
+                    live_nspc_sfx_routing(state.live_nspc_playing_music, gains.music, target_gain)
                 && let (Some(driver), Some(bank)) = (
                     read_cached_audio_blob(driver_path, &mut state.brr_bank_cache),
                     read_cached_audio_blob(bank_path, &mut state.brr_bank_cache),
                 )
             {
-                let sink_gain = if state.live_nspc_playing_music {
-                    gains.music
-                } else {
-                    target_gain
-                };
-                let hw_vol = if state.live_nspc_playing_music && gains.music > 1e-4 {
-                    ((target_gain / gains.music).clamp(0.0, 1.0) * 127.0).round() as u8
-                } else {
-                    0x7F
-                };
                 // If a music transition is pending or the bounded live ring is
                 // saturated (e.g. headless/no-device playback), drop this
                 // transient SFX instead of bypassing ordering or spawning
@@ -583,6 +575,30 @@ fn drain_and_play_sfx(
             }
         }
     }
+}
+
+/// Computes `(sink_gain, hw_vol)` when an N-SPC bank SFX can share the live APU without
+/// distorting either channel's requested gain.
+///
+/// Returns `None` when music is actively playing at a lower gain than `target_gain` (or muted),
+/// signaling the caller to route the SFX through the dedicated `PcmAudioAsset` sink so SFX
+/// plays at its full requested `target_gain` while music stays at `music_gain`.
+fn live_nspc_sfx_routing(
+    live_playing_music: bool,
+    music_gain: f32,
+    target_gain: f32,
+) -> Option<(f32, u8)> {
+    if target_gain <= 0.0 {
+        return None;
+    }
+    if !live_playing_music {
+        return Some((target_gain, 0x7F));
+    }
+    if music_gain <= 1e-4 || target_gain > music_gain + 1e-4 {
+        return None;
+    }
+    let hw_vol = ((target_gain / music_gain).clamp(0.0, 1.0) * 127.0).round() as u8;
+    Some((music_gain, hw_vol))
 }
 
 fn load_spc_music(
@@ -1099,5 +1115,17 @@ mod tests {
         }
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn live_nspc_sfx_routing_decouples_when_sfx_exceeds_music_gain() {
+        // Music quieter than SFX (or muted): bypass shared live APU so SFX is never clamped.
+        assert_eq!(live_nspc_sfx_routing(true, 0.0, 1.0), None);
+        assert_eq!(live_nspc_sfx_routing(true, 0.2, 0.8), None);
+        // Music louder than or equal to SFX: share live APU with exact relative hardware volume.
+        assert_eq!(live_nspc_sfx_routing(true, 1.0, 0.5), Some((1.0, 64)));
+        assert_eq!(live_nspc_sfx_routing(true, 0.8, 0.8), Some((0.8, 127)));
+        // Idle (no music playing): use live APU directly at target SFX gain.
+        assert_eq!(live_nspc_sfx_routing(false, 0.0, 0.7), Some((0.7, 127)));
     }
 }

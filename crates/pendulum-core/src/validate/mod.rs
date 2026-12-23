@@ -401,7 +401,6 @@ pub(crate) fn validate_rules(
     }
 
     let mut known_sprites: BTreeSet<String> = sprite_anims.entries.keys().cloned().collect();
-    known_sprites.extend(stack.asset_files("sprites", "png").into_keys());
     known_sprites.insert("trigger".to_string());
 
     let bound_by_script = build_bound_script_context(&maps);

@@ -95,6 +95,7 @@ mod tests {
             move_y: -1,
             confirm_pressed: true,
             cancel_pressed: false,
+            ..InputFrame::default()
         });
         assert_eq!(joy, JOY_RIGHT | JOY_UP | JOY_A);
     }

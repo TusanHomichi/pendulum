@@ -138,16 +138,121 @@ impl WorldSim {
             && (actor.y_subpx - self.player_y_subpx).abs() <= reach
     }
 
-    pub(super) fn is_script_input_active(&self, btn: &str) -> bool {
+    pub(super) fn check_map_exits(&mut self, allow_suppressed: bool) {
+        let map = self.current_map();
+        let tile_subpx = i32::from(map.tile_size) * SUBPIXELS_PER_PIXEL;
+        let tx = (self.player_x_subpx / tile_subpx).max(0) as u16;
+        let ty = (self.player_y_subpx / tile_subpx).max(0) as u16;
+
+        let overlapping: Vec<_> = map
+            .exits
+            .iter()
+            .filter(|exit| {
+                tx >= exit.tile_x
+                    && tx < exit.tile_x.saturating_add(exit.width)
+                    && ty >= exit.tile_y
+                    && ty < exit.tile_y.saturating_add(exit.height)
+            })
+            .cloned()
+            .collect();
+
+        if overlapping.is_empty() {
+            self.suppressed_exit_ids.clear();
+            self.latched_doorway_guards.clear();
+            return;
+        }
+
+        if let Some(exit) = overlapping
+            .iter()
+            .find(|exit| allow_suppressed || !self.suppressed_exit_ids.contains(&exit.id))
+            .cloned()
+        {
+            // Doorway boss/story triggers (e.g., Arris Dome Guardian `loc_219` `obj_08`/`obj_09`)
+            // sit inside the exit rectangle; latch each fired guard until the player leaves the
+            // exit region so `try_touch_contact` cannot clear the latch and retrigger every tick.
+            let script_id = self.current_map().script.clone();
+            let guard_trigger = self
+                .actors
+                .iter()
+                .find(|a| {
+                    if !a.visible || a.solid || self.latched_doorway_guards.contains(&a.id) {
+                        return false;
+                    }
+                    let ax = (a.x_subpx / tile_subpx).max(0) as u16;
+                    let ay = (a.y_subpx / tile_subpx).max(0) as u16;
+                    ax >= exit.tile_x
+                        && ax < exit.tile_x.saturating_add(exit.width)
+                        && ay >= exit.tile_y
+                        && ay < exit.tile_y.saturating_add(exit.height)
+                        && self.has_handler(
+                            script_id.as_deref(),
+                            &crate::script::ScriptHandlerKind::Touch,
+                            &a.id,
+                        )
+                })
+                .map(|a| a.id.clone());
+            if let Some(actor_id) = guard_trigger {
+                self.latched_doorway_guards.insert(actor_id.clone());
+                self.last_touched_actor = Some(actor_id.clone());
+                if self.enqueue_handler(
+                    script_id.as_deref(),
+                    crate::script::ScriptHandlerKind::Touch,
+                    &actor_id,
+                ) {
+                    self.drain_script_queue();
+                    return;
+                }
+            }
+            self.suppressed_exit_ids.clear();
+            self.latched_doorway_guards.clear();
+            let _ = self.enter_map(&exit.target_map, Some(&exit.target_spawn));
+        }
+    }
+
+    pub(super) fn is_script_input_held(&self, btn: &str) -> bool {
         let i = self.last_input;
         match btn {
-            "confirm" => i.confirm_pressed,
-            "cancel" | "dash" => i.cancel_pressed,
+            "confirm" => i.confirm_held || i.confirm_pressed,
+            "cancel" => i.cancel_held || i.cancel_pressed,
+            "dash" => i.dash_held || i.dash_pressed,
             "up" => i.move_y < 0,
             "down" => i.move_y > 0,
             "left" => i.move_x < 0,
             "right" => i.move_x > 0,
-            "any" => i.confirm_pressed || i.cancel_pressed || i.move_x != 0 || i.move_y != 0,
+            "any" => {
+                i.confirm_held
+                    || i.confirm_pressed
+                    || i.cancel_held
+                    || i.cancel_pressed
+                    || i.dash_held
+                    || i.dash_pressed
+                    || i.move_x != 0
+                    || i.move_y != 0
+            }
+            _ => false,
+        }
+    }
+
+    pub(super) fn is_script_input_pressed(&self, btn: &str) -> bool {
+        let i = self.last_input;
+        let p = self.prev_input;
+        let confirm =
+            i.confirm_pressed || (i.confirm_held && !p.confirm_held && !p.confirm_pressed);
+        let cancel = i.cancel_pressed || (i.cancel_held && !p.cancel_held && !p.cancel_pressed);
+        let dash = i.dash_pressed || (i.dash_held && !p.dash_held && !p.dash_pressed);
+        let up = i.move_y < 0 && p.move_y >= 0;
+        let down = i.move_y > 0 && p.move_y <= 0;
+        let left = i.move_x < 0 && p.move_x >= 0;
+        let right = i.move_x > 0 && p.move_x <= 0;
+        match btn {
+            "confirm" => confirm,
+            "cancel" => cancel,
+            "dash" => dash,
+            "up" => up,
+            "down" => down,
+            "left" => left,
+            "right" => right,
+            "any" => confirm || cancel || dash || up || down || left || right,
             _ => false,
         }
     }
@@ -732,5 +837,132 @@ handler activate("hidden_switch") {
             .expect("pillar_pad");
         assert_eq!(pad.palette_override, Some(5));
         assert_eq!(pad.speed_override_subpx, Some(128));
+    }
+
+    #[test]
+    fn doorway_guard_latches_until_player_exits_and_does_not_retrigger_every_tick() {
+        let pack = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join("packs/sandbox");
+        let mut db = ContentStack::mount([&pack])
+            .expect("mount sandbox")
+            .load_database()
+            .expect("load sandbox");
+
+        let map = db.maps.get_mut("clockwork_square").expect("map");
+        let spawn = map.spawns[0].clone();
+        // Place a 3-tile wide exit right below spawn and a doorway guard actor at the far right
+        // tile of that exit so the player overlaps the exit without overlapping the actor's
+        // personal `touch_radius`.
+        let exit_y = spawn.tile_y + 1;
+        let exit_x = spawn.tile_x;
+        map.exits.push(pendulum_schema::MapExit {
+            id: "guarded_exit".to_string(),
+            tile_x: exit_x,
+            tile_y: exit_y,
+            width: 3,
+            height: 1,
+            target_map: "fairground_plaza".to_string(),
+            target_spawn: "from_square".to_string(),
+        });
+        map.actors.push(pendulum_schema::ActorSpawn {
+            id: "door_guard".to_string(),
+            name: "Door Guard".to_string(),
+            sprite: "trigger".to_string(),
+            tile_x: exit_x + 2,
+            tile_y: exit_y,
+            solid: false,
+            tint: [0, 0, 0, 0],
+        });
+        let script_id = map.script.clone().expect("script id");
+        let parsed = crate::script::parse_with_diagnostics(
+            r#"handler touch("door_guard") {
+  add_var("guard_fires", 1)
+}
+"#,
+            None,
+        )
+        .0
+        .expect("parse script");
+        db.scripts.insert(script_id, parsed);
+
+        let mut sim = WorldSim::new(db).expect("boot sim");
+        // Walk south into the guarded exit rectangle.
+        let mut left_map = false;
+        for _ in 0..30 {
+            sim.tick(InputFrame {
+                move_y: 1,
+                ..InputFrame::default()
+            });
+            if sim.current_map().id == "fairground_plaza" {
+                left_map = true;
+                break;
+            }
+        }
+        assert!(
+            left_map,
+            "player must pass through exit after doorway guard fires once"
+        );
+        assert_eq!(
+            sim.var("guard_fires"),
+            1,
+            "doorway guard must latch and fire exactly once instead of retriggering every tick"
+        );
+    }
+
+    #[test]
+    fn input_held_vs_pressed_tracks_rising_edges_and_separates_dash_from_cancel() {
+        let pack = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join("packs/sandbox");
+        let db = ContentStack::mount([&pack])
+            .expect("mount sandbox")
+            .load_database()
+            .expect("load sandbox");
+        let mut sim = WorldSim::new(db).expect("boot sim");
+
+        // Tick 1: press and hold Up -> both held and pressed fire.
+        sim.tick(InputFrame {
+            move_y: -1,
+            ..InputFrame::default()
+        });
+        assert!(sim.is_script_input_held("up"));
+        assert!(sim.is_script_input_pressed("up"));
+
+        // Tick 2: continue holding Up -> held stays true, pressed becomes false (no repeat).
+        sim.tick(InputFrame {
+            move_y: -1,
+            ..InputFrame::default()
+        });
+        assert!(sim.is_script_input_held("up"));
+        assert!(!sim.is_script_input_pressed("up"));
+
+        // Cancel must not alias dash; dash responds only to dash fields.
+        sim.tick(InputFrame {
+            cancel_pressed: true,
+            cancel_held: true,
+            ..InputFrame::default()
+        });
+        assert!(sim.is_script_input_pressed("cancel"));
+        assert!(sim.is_script_input_held("cancel"));
+        assert!(!sim.is_script_input_pressed("dash"));
+        assert!(!sim.is_script_input_held("dash"));
+
+        sim.tick(InputFrame {
+            dash_pressed: true,
+            dash_held: true,
+            ..InputFrame::default()
+        });
+        assert!(sim.is_script_input_pressed("dash"));
+        assert!(sim.is_script_input_held("dash"));
+        assert!(!sim.is_script_input_pressed("cancel"));
+
+        // Held dash on next tick without dash_pressed stays held, not pressed.
+        sim.tick(InputFrame {
+            dash_held: true,
+            ..InputFrame::default()
+        });
+        assert!(sim.is_script_input_held("dash"));
+        assert!(!sim.is_script_input_pressed("dash"));
     }
 }

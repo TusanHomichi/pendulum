@@ -62,6 +62,66 @@ fn count_diff_pixels(a: &[u8], b: &[u8]) -> usize {
         .count()
 }
 
+fn count_diff_pixels_in_rect(
+    a: &[u8],
+    b: &[u8],
+    x_start: usize,
+    y_start: usize,
+    x_end: usize,
+    y_end: usize,
+) -> usize {
+    assert_eq!(a.len(), W * H * 3);
+    assert_eq!(b.len(), W * H * 3);
+    let mut diff = 0usize;
+    for y in y_start..y_end.min(H) {
+        for x in x_start..x_end.min(W) {
+            let off = (y * W + x) * 3;
+            if a[off..off + 3] != b[off..off + 3] {
+                diff += 1;
+            }
+        }
+    }
+    diff
+}
+
+fn count_nonblack_in_rect(
+    rgb: &[u8],
+    x_start: usize,
+    y_start: usize,
+    x_end: usize,
+    y_end: usize,
+) -> usize {
+    assert_eq!(rgb.len(), W * H * 3);
+    let mut lit = 0usize;
+    for y in y_start..y_end.min(H) {
+        for x in x_start..x_end.min(W) {
+            let off = (y * W + x) * 3;
+            if rgb[off] > 0 || rgb[off + 1] > 0 || rgb[off + 2] > 0 {
+                lit += 1;
+            }
+        }
+    }
+    lit
+}
+
+fn count_distinct_colors_in_rect(
+    rgb: &[u8],
+    x_start: usize,
+    y_start: usize,
+    x_end: usize,
+    y_end: usize,
+) -> usize {
+    assert_eq!(rgb.len(), W * H * 3);
+    let mut colors = std::collections::BTreeSet::new();
+    for y in y_start..y_end.min(H) {
+        for x in x_start..x_end.min(W) {
+            let off = (y * W + x) * 3;
+            colors.insert([rgb[off], rgb[off + 1], rgb[off + 2]]);
+        }
+    }
+    colors.len()
+}
+
 fn count_nonblack_in_rows(rgb: &[u8], y_start: usize, y_end: usize) -> usize {
     assert_eq!(rgb.len(), W * H * 3);
     let mut lit = 0usize;
@@ -269,6 +329,14 @@ fn offscreen_sandbox_full_client_mode_soak_dialogue_battle_mode7_and_ending() {
         count_diff_pixels(&pre_dialogue_rgb, &dialogue_rgb) > 2_000,
         "SNES dialogue chrome should visibly change pixels over the field"
     );
+    assert!(
+        count_diff_pixels_in_rect(&pre_dialogue_rgb, &dialogue_rgb, 8, 148, W - 8, H - 4) > 1_500,
+        "SNES dialogue window must visibly render inside the bottom dialog box region"
+    );
+    assert!(
+        count_distinct_colors_in_rect(&dialogue_rgb, 8, 148, W - 8, H - 4) >= 4,
+        "SNES dialogue window should draw border chrome, background, and revealed text glyphs"
+    );
     // Dismiss clockmaker dialogue completely.
     for _ in 0..40 {
         if client.sim().active_dialogue().is_none() && !client.sim().is_script_busy() {
@@ -415,6 +483,24 @@ fn offscreen_sandbox_full_client_mode_soak_dialogue_battle_mode7_and_ending() {
     assert!(
         count_nonblack_in_rows(&battle_rgb, 160, H) > 2_000,
         "bottom SNES battle HUD panel should render non-black pixels"
+    );
+    // Localized Battle HUD assertions: left command menu, right HP/MP/ATB status gauges,
+    // and visible combatant field above the HUD.
+    assert!(
+        count_nonblack_in_rect(&battle_rgb, 4, 160, W / 2, H - 2) > 800,
+        "left battle command panel should render visibly"
+    );
+    assert!(
+        count_nonblack_in_rect(&battle_rgb, W / 2, 160, W - 4, H - 2) > 800,
+        "right battle HP/MP/ATB status gauge panel should render visibly"
+    );
+    assert!(
+        count_distinct_colors_in_rect(&battle_rgb, W / 2, 160, W - 4, H - 2) >= 5,
+        "battle status panel should render distinct chrome, text, and HP/MP/ATB gauge colors"
+    );
+    assert!(
+        count_nonblack_in_rect(&battle_rgb, 16, 40, W - 16, 156) > 4_000,
+        "battle arena above HUD should render combatants and terrain"
     );
     // Fight to victory via Confirm pulses.
     for _ in 0..900 {
