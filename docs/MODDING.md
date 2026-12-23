@@ -27,11 +27,19 @@ cargo run -p pendulum-client -- new-pack packs/my_addon \
   --dependency sandbox
 ```
 
-Validate one or more packs in load order (and optionally fail on warnings with `--strict`):
+Validate one or more packs in load order (fail on warnings with `--strict`, or emit structured JSON with `--json`):
 
 ```sh
 cargo run -p pendulum-client -- validate packs/template
 cargo run -p pendulum-client -- validate packs/sandbox packs/my_addon --strict
+cargo run -p pendulum-client -- validate packs/sandbox packs/my_addon --json
+```
+
+Inspect a composed pack stack (resolved load order, overlay patches and asset overrides, save-slot isolation scope, and composed database counts):
+
+```sh
+cargo run -p pendulum-client -- inspect packs/sandbox packs/my_addon
+cargo run -p pendulum-client -- inspect packs/sandbox packs/my_addon --json
 ```
 
 Boot Pendulum with your pack mounted:
@@ -244,7 +252,7 @@ cargo run -p pendulum-schema --bin gen-schemas
 
 ---
 
-## 7. Multi-Error Pack Validation & Diagnostics
+## 7. Multi-Error Pack Validation, JSON Diagnostics & Stack Inspection
 
 `pendulum validate` checks JSON syntax, `.script` syntax, pack dependencies, entry points, database cross-references, map geometry, Mode 7 / HDMA / wind hazard bounds, and script-to-data links across the entire stack—collecting all diagnostics in one pass with source snippets and closest-match suggestions:
 
@@ -257,7 +265,9 @@ error[script.unknown_command]: unknown script command `sayy`
    = help: did you mean `say`?
 ```
 
-Undocumented flags tested in `if flag(...)` without a matching entry in `data/flags.json`, `set_flag(...)`, era `unlock_flag`, wind hazard `calm_flag`, or minigame `win_flag`/`result_flag` emit `script.unknown_flag` warnings, and unknown actors on bound maps emit `script.unknown_actor` warnings.
+- Pass `--json` to `pendulum validate` to emit a structured JSON envelope (`ok`, `strict`, `error_count`, `warning_count`, `pack_ids`, `diagnostics`) for editor integrations and CI checks.
+- Run `pendulum inspect <packs...> [--json]` to print the resolved mount order, per-overlay patched/added documents and asset overrides, whether saves stay in `saves/` or isolate to `saves/mods/<slug>` (and which files caused isolation), entry point, and effective database counts.
+- Undocumented flags tested in `if flag(...)` without a matching entry in `data/flags.json`, `set_flag(...)`, era `unlock_flag`, wind hazard `calm_flag`, or minigame `win_flag`/`result_flag` emit `script.unknown_flag` warnings, unknown actors on bound maps emit `script.unknown_actor` warnings, unknown sprite IDs in `set_actor_sprite(...)` emit `script.missing_sprite` errors (the built-in `"trigger"` sprite is always allowed), and unknown button names in `input_held(...)` / `input_pressed(...)` emit `script.unknown_input` errors.
 
 ---
 
@@ -326,20 +336,25 @@ events with a saved flag.
   - `in_party("character_id")`
   - `has_gold(amount)`
   - `era("era_id")`
+  - `actor_active("actor_id")` — true when the actor exists on the current map and is visible
+  - `actor_near("actor_id")` — true when the actor is adjacent to the player
+  - `input_held("button")` / `input_pressed("button")` — `"button"` must be one of `"confirm"`, `"cancel"`, `"dash"`, `"up"`, `"down"`, `"left"`, `"right"`, or `"any"`
 - `choice("dialogue_id") { option("Label") { ... } ... }` (`2..=8` options)
 
 ### Commands
 
 | Category | Commands |
 | --- | --- |
-| **Dialogue, Flags & Vars** | `say("dialogue_id")`, `set_flag("flag_id", true\|false)`, `set_var("var_id", value)`, `add_var("var_id", delta)`, `sub_var("var_id", delta)`, `copy_var("dst_var", "src_var")`, `set_bits("var_id", mask)`, `clear_bits("var_id", mask)` |
-| **Inventory & Gold** | `give_item("item_id", count)`, `take_item("item_id", count)`, `give_gold(amount)`, `take_gold(amount)` |
-| **Party & Healing** | `add_party("character_id")`, `remove_party("character_id")`, `set_party_leader("character_id")`, `heal_party()` |
-| **Movement & Actors** | `move_actor("actor_id", x, y[, speed_subpx])`, `move_player(x, y[, speed_subpx])`, `face_actor("actor_id", "up\|down\|left\|right")`, `face_player("up\|down\|left\|right")`, `set_actor_visible("actor_id", true\|false)` |
-| **Map edits** | `copy_tiles(src_x, src_y, width, height, dst_x, dst_y, mask)` |
+| **Dialogue, Flags & Vars** | `say("dialogue_id")`, `choice("dialogue_id")`, `set_flag("flag_id", true\|false)`, `set_var("var_id", value)`, `add_var("var_id", delta)`, `sub_var("var_id", delta)`, `copy_var("dst_var", "src_var")`, `set_bits("var_id", mask)`, `clear_bits("var_id", mask)`, `add_var_var("dst_var", "src_var")`, `sub_var_var("dst_var", "src_var")`, `and_var("var_id", mask)`, `xor_var("var_id", mask)`, `shr_var("var_id", shift)`, `random_var("var_id")` |
+| **Spatial Queries** | `get_actor_pos("actor_id", "dst_x_var", "dst_y_var")`, `get_player_pos("dst_x_var", "dst_y_var")`, `get_actor_facing("actor_id", "dst_var")`, `get_player_facing("dst_var")` |
+| **Inventory, Gear & Gold** | `give_item("item_id", count)`, `give_item_var("var_name")`, `equip_item("character_id", "item_id")`, `take_item("item_id", count)`, `count_item("item_id", "dst_var")`, `give_gold(amount)`, `take_gold(amount)` |
+| **Party & Healing** | `add_party("character_id")`, `remove_party("character_id")`, `set_party_leader("character_id")`, `heal_party()`, `regroup_party()` |
+| **Movement & Facing** | `move_actor("actor_id", x, y[, speed_subpx])`, `move_player(x, y[, speed_subpx])`, `move_actor_vector("actor_id", angle, steps[, speed_subpx])`, `move_player_vector(angle, steps[, speed_subpx])`, `move_actor_to_actor("actor_id", "target_actor_id"[, speed_subpx])`, `move_actor_to_player("actor_id"[, speed_subpx])`, `move_actor_vars("actor_id", "x_var", "y_var"[, speed_subpx])`, `face_actor("actor_id", "up\|down\|left\|right")`, `face_player("up\|down\|left\|right")`, `face_actor_player("actor_id")`, `face_actor_actor("actor_id", "target_actor_id")` |
+| **Actor Presentation** | `set_actor_visible("actor_id", true\|false)`, `set_actor_sprite("actor_id", "sprite_id")`, `set_actor_solid("actor_id", true\|false)`, `play_actor_anim("actor_id", anim_id, looping)`, `set_actor_pose("actor_id", pose_id)`, `reset_actor_anim("actor_id")`, `set_actor_priority("actor_id", priority)`, `set_actor_palette("actor_id", palette_slot)`, `set_actor_speed_var("actor_id", "var_name")` |
+| **Map Edits** | `copy_tiles(src_x, src_y, width, height, dst_x, dst_y, mask)` |
 | **Camera & FX** | `camera_pan(x, y, ticks)`, `camera_scroll(x, y, ticks)`, `camera_reset(ticks)`, `fade_screen(alpha_pct, ticks[, r, g, b])`, `screen_shake(intensity_px, ticks)`, `portal_effect(ticks)`, `wait(ticks)` |
 | **Audio** | `play_music("track_id")`, `stop_music()`, `play_sfx("sfx_id")` |
-| **Maps, Encounters & Endings** | `warp("map_id", "spawn_id")`, `set_era("era_id")`, `travel_era("era_id"[, "spawn_id"])`, `start_battle("encounter_id", "enemy_1"[, ...])`, `start_field_battle("encounter_id", "actor", "enemy", slot[, ...])`, `start_minigame("minigame_id")`, `open_shop("shop_id")`, `board_vehicle()`, `trigger_ending(["ending_id"])` |
+| **Maps, Encounters, Screens & Endings** | `warp("map_id", "spawn_id")`, `set_era("era_id")`, `travel_era("era_id"[, "spawn_id"])`, `start_battle("encounter_id", "enemy_1"[, ...])`, `start_field_battle("encounter_id", "actor", "enemy", slot[, ...])`, `start_minigame("minigame_id")`, `open_shop("shop_id")`, `open_party_switch()`, `open_save_menu()`, `rename_character("character_id")`, `rename_vehicle()`, `board_vehicle()`, `trigger_ending(["ending_id"])` |
 
 Use `copy_tiles(1, 2, 3, 1, 6, 4, 9)` to copy a three-cell row
 from (1, 2) to (6, 4) on both `bg1` and the collision grid. Add the

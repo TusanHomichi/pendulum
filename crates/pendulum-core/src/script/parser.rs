@@ -12,7 +12,7 @@ use super::{
     SpannedHandlerTarget, SpannedOpKind, SpannedScriptOp, VarCompareOp,
 };
 
-const KNOWN_CONDITIONS: &[&str] = &[
+pub(crate) const KNOWN_CONDITIONS: &[&str] = &[
     "flag",
     "var",
     "var_cmp",
@@ -24,6 +24,9 @@ const KNOWN_CONDITIONS: &[&str] = &[
     "actor_near",
     "input_held",
     "input_pressed",
+];
+pub(crate) const KNOWN_SCRIPT_INPUTS: &[&str] = &[
+    "confirm", "cancel", "dash", "up", "down", "left", "right", "any",
 ];
 const KNOWN_VAR_OPS: &[&str] = &["==", "!=", "<", ">", "<=", ">=", "&", "|"];
 
@@ -547,13 +550,28 @@ fn parse_condition(
             expect_argc(ctx, line, fn_name, &args, 1)?;
             ScriptCondition::ActorNear(unquote(ctx, line, args[0])?)
         }
-        "input_held" => {
+        "input_held" | "input_pressed" => {
             expect_argc(ctx, line, fn_name, &args, 1)?;
-            ScriptCondition::InputHeld(unquote(ctx, line, args[0])?)
-        }
-        "input_pressed" => {
-            expect_argc(ctx, line, fn_name, &args, 1)?;
-            ScriptCondition::InputPressed(unquote(ctx, line, args[0])?)
+            let btn = unquote(ctx, line, args[0])?;
+            if !KNOWN_SCRIPT_INPUTS.contains(&btn.as_str()) {
+                let suggestion = suggest_closest(&btn, KNOWN_SCRIPT_INPUTS.iter().copied())
+                    .map(|m| format!("did you mean `\"{m}\"`?"));
+                ctx.push_error(
+                    "script.unknown_input",
+                    slice_span(line, args[0]),
+                    line.raw,
+                    format!(
+                        "unsupported input `{btn}` in `{fn_name}`; expected one of `confirm`, `cancel`, `dash`, `up`, `down`, `left`, `right`, or `any`"
+                    ),
+                    suggestion,
+                );
+                return None;
+            }
+            if fn_name == "input_held" {
+                ScriptCondition::InputHeld(btn)
+            } else {
+                ScriptCondition::InputPressed(btn)
+            }
         }
         _ => {
             let suggestion = suggest_closest(fn_name, KNOWN_CONDITIONS.iter().copied())
@@ -563,7 +581,7 @@ fn parse_condition(
                 slice_span(line, fn_name),
                 line.raw,
                 format!(
-                    "unsupported `if` condition `{fn_name}`; expected `flag`, `var`, `var_cmp`, `has_item`, `in_party`, `has_gold`, or `era`"
+                    "unsupported `if` condition `{fn_name}`; expected `flag`, `var`, `var_cmp`, `has_item`, `in_party`, `has_gold`, `era`, `actor_active`, `actor_near`, `input_held`, or `input_pressed`"
                 ),
                 suggestion,
             );

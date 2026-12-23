@@ -2,6 +2,7 @@ pub mod battle;
 pub mod diagnostics;
 pub mod frame;
 pub mod hdma;
+pub mod inspect;
 pub mod mode7;
 pub mod ppu;
 mod ppu_gpu;
@@ -29,6 +30,10 @@ pub use battle::{
 pub use diagnostics::{Diagnostic, DiagnosticSeverity, ValidationReport, suggest_closest};
 pub use frame::{FRAME_HEIGHT, FRAME_RGB24_LEN, FRAME_WIDTH, SoftwareFrameCompositor};
 pub use hdma::{HdmaScanlineSample, SNES_SCANLINES, evaluate_hdma_scanline, sample_hdma_table};
+pub use inspect::{
+    DatabaseCounts, LayerInspection, PackStackInspection, SaveAffectingPack, SaveIsolationSummary,
+    inspect_packs,
+};
 pub use mode7::{
     FLIGHT_TRANSITION_TICKS, FlightPhase, MODE7_CRAFT_SCREEN_V, Mode7Camera, OverworldFlightState,
     composite_mode7_ground_rgba, composite_mode7_ground_rgba_with_clocks, mode7_project_world,

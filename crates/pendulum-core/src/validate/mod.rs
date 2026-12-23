@@ -61,6 +61,13 @@ impl ValidatedMount {
     pub fn into_parts(self) -> Result<(ContentStack, GameDatabase), ContentError> {
         Ok((self.stack, self.database?))
     }
+
+    /// Consumes this mount into the mounted [`ContentStack`] and the raw
+    /// database assembly result, preserving the composed stack even when a
+    /// game-rule check failed.
+    pub fn into_stack_and_database(self) -> (ContentStack, Result<GameDatabase, ContentError>) {
+        (self.stack, self.database)
+    }
 }
 
 pub(super) struct PackInput<'a> {
@@ -393,6 +400,10 @@ pub(crate) fn validate_rules(
         }
     }
 
+    let mut known_sprites: BTreeSet<String> = sprite_anims.entries.keys().cloned().collect();
+    known_sprites.extend(stack.asset_files("sprites", "png").into_keys());
+    known_sprites.insert("trigger".to_string());
+
     let bound_by_script = build_bound_script_context(&maps);
     let db = ValidationDb {
         dialogue: &dialogue,
@@ -405,6 +416,8 @@ pub(crate) fn validate_rules(
         endings: &endings,
         maps: &maps,
         known_flags: &known_flags,
+        sprites_ok: sprite_anims.ok,
+        known_sprites: &known_sprites,
     };
     for (script_id, parsed) in &scripts {
         let ast = ScriptFileAst {

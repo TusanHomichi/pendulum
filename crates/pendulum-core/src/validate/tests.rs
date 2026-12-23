@@ -471,3 +471,36 @@ fn hot_reload_snapshot_reloads_with_single_map_decode_and_rejects_broken_edit() 
         "Reloaded Room 0"
     );
 }
+
+#[test]
+fn set_actor_sprite_validates_sprite_id_and_allows_builtin_trigger() {
+    let base = TempDir::new("sprite_check");
+    write_synth_pack(base.path(), 1);
+    write_file(
+        &base.path().join("scripts/intro.script"),
+        r#"handler init("room_00") {
+  set_actor_sprite("guide", "trigger")
+  set_actor_sprite("guide", "anim_idle")
+  set_actor_sprite("guide", "anim_idlx")
+}
+"#,
+    );
+
+    let report = validate_packs([base.path()]);
+    let sprite_diags: Vec<_> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == "script.missing_sprite")
+        .collect();
+    assert_eq!(
+        sprite_diags.len(),
+        1,
+        "expected exactly one missing_sprite diagnostic, got:\n{}",
+        report.format_human()
+    );
+    assert!(sprite_diags[0].message.contains("anim_idlx"));
+    assert_eq!(
+        sprite_diags[0].suggestion.as_deref(),
+        Some("did you mean `anim_idle`?")
+    );
+}

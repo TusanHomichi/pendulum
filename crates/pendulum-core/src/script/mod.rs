@@ -13,6 +13,10 @@ use crate::diagnostics::Diagnostic;
 
 pub(crate) use parser::parse_spanned_with_diagnostics;
 pub use parser::parse_with_diagnostics;
+#[cfg(test)]
+pub(crate) use parser::{KNOWN_CONDITIONS, KNOWN_SCRIPT_INPUTS};
+#[cfg(test)]
+pub(crate) use stmt::KNOWN_COMMANDS;
 
 /// Event trigger category matching Pendulum's cooperative actor script model.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]

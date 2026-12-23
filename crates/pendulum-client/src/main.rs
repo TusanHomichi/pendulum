@@ -5,7 +5,7 @@ use clap::{Parser, Subcommand};
 use pendulum_client::{ClientDisplayOptions, ResolvedRuntimePaths, run_pack_smoke, run_windowed};
 use pendulum_core::{
     ScaffoldOptions, export_map_file_to_tmj, export_maps_dir_to_tmj, import_tmj_dir_to_maps,
-    import_tmj_file_to_map, scaffold_pack, validate_packs,
+    import_tmj_file_to_map, inspect_packs, scaffold_pack, validate_packs,
 };
 use pendulum_importer::{ExportOptions, RomImage, export_base_pack};
 
@@ -121,6 +121,18 @@ enum Command {
         /// Treat warnings as validation failures.
         #[arg(long)]
         strict: bool,
+        /// Emit machine-readable JSON diagnostics for editors and CI scripts.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Inspect a composed pack stack (load order, overlay provenance, save isolation, and counts).
+    Inspect {
+        /// Content pack directories in mount/load order (earliest = lowest priority).
+        #[arg(required = true)]
+        packs: Vec<PathBuf>,
+        /// Emit machine-readable JSON instead of the human summary.
+        #[arg(long)]
+        json: bool,
     },
     /// Run a headless end-to-end smoke check (validate, WorldSim, PPU, Mode 7, battle AI, SPC700 audio).
     Smoke {
@@ -215,13 +227,36 @@ fn run_tmj_command(action: TmjCommand) -> Result<String, Box<dyn std::error::Err
     }
 }
 
-fn run_validate_command(packs: &[PathBuf], strict: bool) -> Result<String, String> {
+fn run_validate_command(packs: &[PathBuf], strict: bool, json: bool) -> Result<String, String> {
     let report = validate_packs(packs);
-    let output = report.format_human_strict(strict);
-    if report.error_count() > 0 || (strict && report.warning_count() > 0) {
+    let output = if json {
+        report.to_json_pretty(strict)
+    } else {
+        report.format_human_strict(strict)
+    };
+    if !report.is_ok_strict(strict) {
         Err(output)
     } else {
         Ok(output)
+    }
+}
+
+fn run_inspect_command(packs: &[PathBuf], json: bool) -> Result<String, String> {
+    match inspect_packs(packs) {
+        Ok((inspection, _report)) => {
+            if json {
+                Ok(inspection.to_json_pretty())
+            } else {
+                Ok(inspection.format_human())
+            }
+        }
+        Err(report) => {
+            if json {
+                Err(report.to_json_pretty(false))
+            } else {
+                Err(report.format_human())
+            }
+        }
     }
 }
 
@@ -328,14 +363,36 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             println!("{}", run_tmj_command(action)?);
             return Ok(());
         }
-        Some(Command::Validate { packs, strict }) => match run_validate_command(&packs, strict) {
+        Some(Command::Validate {
+            packs,
+            strict,
+            json,
+        }) => match run_validate_command(&packs, strict, json) {
             Ok(report) => {
                 println!("{report}");
                 return Ok(());
             }
             Err(report) => {
-                eprintln!("{report}");
+                if json {
+                    println!("{report}");
+                } else {
+                    eprintln!("{report}");
+                }
                 return Err("pack validation failed".into());
+            }
+        },
+        Some(Command::Inspect { packs, json }) => match run_inspect_command(&packs, json) {
+            Ok(report) => {
+                println!("{report}");
+                return Ok(());
+            }
+            Err(report) => {
+                if json {
+                    println!("{report}");
+                } else {
+                    eprintln!("{report}");
+                }
+                return Err("pack inspection failed".into());
             }
         },
         Some(Command::Smoke { packs, strict }) => match run_pack_smoke(&packs, strict) {
@@ -518,11 +575,11 @@ mod tests {
             Some(Command::Smoke { strict: true, .. })
         ));
 
-        let sandbox_ok = run_validate_command(std::slice::from_ref(&sandbox), true)
+        let sandbox_ok = run_validate_command(std::slice::from_ref(&sandbox), true, false)
             .expect("sandbox validates under --strict");
         assert!(sandbox_ok.contains("validation passed"));
 
-        let template_ok = run_validate_command(std::slice::from_ref(&template), true)
+        let template_ok = run_validate_command(std::slice::from_ref(&template), true, false)
             .expect("template validates under --strict");
         assert!(template_ok.contains("validation passed"));
 
@@ -594,7 +651,7 @@ mod tests {
         assert!(msg.contains("total conversion pack 'star_story'"));
         assert!(msg.contains(&format!("  pendulum validate {}", tc_dir.display())));
         assert!(msg.contains(&format!("  pendulum --pack {}", tc_dir.display())));
-        run_validate_command(std::slice::from_ref(&tc_dir), true)
+        run_validate_command(std::slice::from_ref(&tc_dir), true, false)
             .expect("scaffolded TC validates cleanly under --strict");
 
         let addon_msg = run_new_pack_command(
@@ -617,7 +674,7 @@ mod tests {
             "  pendulum --pack packs/sandbox --pack {}",
             addon_dir.display()
         )));
-        run_validate_command(&[sandbox.clone(), addon_dir], true)
+        run_validate_command(&[sandbox.clone(), addon_dir], true, false)
             .expect("scaffolded addon validates cleanly under --strict");
 
         let custom_schema_cli = Cli::try_parse_from([
@@ -682,11 +739,11 @@ mod tests {
             ),
         )
         .unwrap();
-        let non_strict = run_validate_command(std::slice::from_ref(&tc_dir), false)
+        let non_strict = run_validate_command(std::slice::from_ref(&tc_dir), false, false)
             .expect("warning-only pack passes without --strict");
         assert!(non_strict.contains("warning[script.unknown_flag]"));
         assert!(non_strict.contains("validation passed:"));
-        let strict_err = run_validate_command(std::slice::from_ref(&tc_dir), true)
+        let strict_err = run_validate_command(std::slice::from_ref(&tc_dir), true, false)
             .expect_err("warning-only pack fails with --strict");
         assert!(strict_err.contains("did you mean `met_guide`?"));
         assert!(strict_err.contains("validation failed (--strict):"));
@@ -698,8 +755,8 @@ mod tests {
             "handler activate(\"guide\") {\n  sayy(\"guide.greeting\")\n}\n",
         )
         .unwrap();
-        let err_report =
-            run_validate_command(&[tc_dir], false).expect_err("syntax typo must fail validate");
+        let err_report = run_validate_command(&[tc_dir], false, false)
+            .expect_err("syntax typo must fail validate");
         assert!(err_report.contains("error[script.unknown_command]"));
         assert!(err_report.contains("did you mean `say`?"));
 
@@ -853,5 +910,54 @@ mod tests {
         assert_eq!(fallback_cwd.sandbox_dir, PathBuf::from("packs/sandbox"));
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn validate_json_and_inspect_cli_subcommands_work_end_to_end() {
+        let sandbox = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packs/sandbox");
+
+        let validate_cli = Cli::try_parse_from([
+            "pendulum",
+            "validate",
+            "packs/sandbox",
+            "--strict",
+            "--json",
+        ])
+        .expect("parse validate --json");
+        assert!(matches!(
+            validate_cli.command,
+            Some(Command::Validate {
+                strict: true,
+                json: true,
+                ..
+            })
+        ));
+        let validate_json_raw = run_validate_command(std::slice::from_ref(&sandbox), true, true)
+            .expect("sandbox passes strict JSON validation");
+        let validate_json: serde_json::Value =
+            serde_json::from_str(&validate_json_raw).expect("valid JSON validation report");
+        assert_eq!(validate_json["ok"], true);
+        assert_eq!(validate_json["strict"], true);
+        assert_eq!(validate_json["error_count"], 0);
+        assert_eq!(validate_json["warning_count"], 0);
+
+        let inspect_cli = Cli::try_parse_from(["pendulum", "inspect", "packs/sandbox", "--json"])
+            .expect("parse inspect --json");
+        assert!(matches!(
+            inspect_cli.command,
+            Some(Command::Inspect { json: true, .. })
+        ));
+        let inspect_human =
+            run_inspect_command(std::slice::from_ref(&sandbox), false).expect("inspect human");
+        assert!(inspect_human.contains("Mounted pack stack (1 layer(s)):"));
+        assert!(inspect_human.contains("Save isolation: profile:sandbox"));
+
+        let inspect_json_raw =
+            run_inspect_command(std::slice::from_ref(&sandbox), true).expect("inspect json");
+        let inspect_json: serde_json::Value =
+            serde_json::from_str(&inspect_json_raw).expect("valid JSON inspection");
+        assert_eq!(inspect_json["packs"][0]["id"], "sandbox");
+        assert_eq!(inspect_json["entry_map"], "clockwork_square");
+        assert_eq!(inspect_json["validation_errors"], 0);
     }
 }

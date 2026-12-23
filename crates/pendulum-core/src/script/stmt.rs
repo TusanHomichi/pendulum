@@ -13,7 +13,7 @@ use super::{FieldEnemy, ScriptOp, ScriptSpan, SpannedOpKind, SpannedScriptOp};
 
 pub(super) const DEFAULT_MOVE_SPEED_SUBPX: u16 = 24;
 
-pub(super) const KNOWN_COMMANDS: &[&str] = &[
+pub(crate) const KNOWN_COMMANDS: &[&str] = &[
     "say",
     "choice",
     "set_flag",
