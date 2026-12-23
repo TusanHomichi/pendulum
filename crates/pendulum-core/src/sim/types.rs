@@ -60,6 +60,10 @@ pub struct InputFrame {
     pub move_y: i8,
     pub confirm_pressed: bool,
     pub cancel_pressed: bool,
+    pub confirm_held: bool,
+    pub cancel_held: bool,
+    pub dash_held: bool,
+    pub dash_pressed: bool,
 }
 
 /// Active dialogue box awaiting player confirmation.

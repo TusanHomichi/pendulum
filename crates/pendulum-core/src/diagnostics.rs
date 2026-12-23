@@ -1,7 +1,21 @@
 use std::fmt::{self, Write as _};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use serde::Serialize;
+use serde::{Serialize, Serializer};
+
+pub(crate) fn serialize_path_lossy<S: Serializer>(path: &Path, s: S) -> Result<S::Ok, S::Error> {
+    s.serialize_str(&path.to_string_lossy())
+}
+
+pub(crate) fn serialize_opt_path_lossy<S: Serializer>(
+    path: &Option<PathBuf>,
+    s: S,
+) -> Result<S::Ok, S::Error> {
+    match path {
+        Some(p) => s.serialize_some(&p.to_string_lossy()),
+        None => s.serialize_none(),
+    }
+}
 
 /// Diagnostic severity level reported by script parsing and pack validation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -25,6 +39,7 @@ impl fmt::Display for DiagnosticSeverity {
 pub struct Diagnostic {
     pub severity: DiagnosticSeverity,
     pub code: String,
+    #[serde(serialize_with = "serialize_opt_path_lossy")]
     pub file: Option<PathBuf>,
     pub line: Option<usize>,
     pub column: Option<usize>,
@@ -383,5 +398,21 @@ mod tests {
             serde_json::from_str(&report.to_json_pretty(true)).expect("parse strict json");
         assert_eq!(strict["ok"], false);
         assert_eq!(strict["strict"], true);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn validation_report_to_json_pretty_handles_non_utf8_unix_paths_without_panicking() {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::OsStringExt;
+
+        let weird = PathBuf::from(OsString::from_vec(vec![b's', b'c', 0xFE, b'r']));
+        let report = ValidationReport {
+            pack_ids: vec!["sandbox".to_string()],
+            diagnostics: vec![Diagnostic::error("vfs.read", "bad file").with_file(weird)],
+        };
+        let parsed: serde_json::Value =
+            serde_json::from_str(&report.to_json_pretty(false)).expect("valid json");
+        assert!(parsed["diagnostics"][0]["file"].as_str().is_some());
     }
 }

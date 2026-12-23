@@ -108,9 +108,11 @@ pub struct WorldSim {
     pub(super) fade_tween: Option<FadeTween>,
     pub(super) queued_sfx: Vec<String>,
     pub(super) last_touched_actor: Option<String>,
+    pub(super) latched_doorway_guards: BTreeSet<String>,
     pub(super) suppressed_exit_ids: BTreeSet<String>,
     pub(super) prev_move_x: i8,
     pub(super) prev_move_y: i8,
+    pub(super) prev_input: InputFrame,
     pub(super) last_input: InputFrame,
     pub(super) parked_vehicles: BTreeMap<String, (i32, i32)>,
     pub(super) overworld_flight: Option<OverworldFlightState>,
@@ -407,6 +409,7 @@ impl WorldSim {
         let prev_y = self.prev_move_y;
         self.prev_move_x = input.move_x;
         self.prev_move_y = input.move_y;
+        self.prev_input = self.last_input;
         self.last_input = input;
 
         self.tick += 1;
@@ -611,6 +614,7 @@ impl WorldSim {
         self.fade_tween = None;
         self.screen_effect = ScreenEffectState::default();
         self.last_touched_actor = None;
+        self.latched_doorway_guards.clear();
         self.suppressed_exit_ids.clear();
         self.reset_active_map_tiles();
         self.map_tick = 0;
@@ -744,7 +748,12 @@ impl WorldSim {
         false
     }
 
-    fn has_handler(&self, script_id: Option<&str>, kind: &ScriptHandlerKind, target: &str) -> bool {
+    pub(super) fn has_handler(
+        &self,
+        script_id: Option<&str>,
+        kind: &ScriptHandlerKind,
+        target: &str,
+    ) -> bool {
         let Some(script_id) = script_id else {
             return false;
         };
@@ -794,7 +803,7 @@ impl WorldSim {
         false
     }
 
-    fn enqueue_handler(
+    pub(super) fn enqueue_handler(
         &mut self,
         script_id: Option<&str>,
         kind: ScriptHandlerKind,
@@ -836,67 +845,6 @@ impl WorldSim {
             })
             .map(|exit| exit.id.clone())
             .collect();
-    }
-
-    fn check_map_exits(&mut self, allow_suppressed: bool) {
-        let map = self.current_map();
-        let tile_subpx = i32::from(map.tile_size) * SUBPIXELS_PER_PIXEL;
-        let tx = (self.player_x_subpx / tile_subpx).max(0) as u16;
-        let ty = (self.player_y_subpx / tile_subpx).max(0) as u16;
-
-        let overlapping: Vec<_> = map
-            .exits
-            .iter()
-            .filter(|exit| {
-                tx >= exit.tile_x
-                    && tx < exit.tile_x.saturating_add(exit.width)
-                    && ty >= exit.tile_y
-                    && ty < exit.tile_y.saturating_add(exit.height)
-            })
-            .cloned()
-            .collect();
-
-        if overlapping.is_empty() {
-            self.suppressed_exit_ids.clear();
-            return;
-        }
-
-        if let Some(exit) = overlapping
-            .iter()
-            .find(|exit| allow_suppressed || !self.suppressed_exit_ids.contains(&exit.id))
-            .cloned()
-        {
-            // Doorway boss/story triggers (e.g., Arris Dome Guardian `loc_219` `obj_08`/`obj_09`)
-            // sit inside the exit rectangle; fire them once before allowing passage through the exit.
-            let script_id = self.current_map().script.clone();
-            let guard_trigger = self
-                .actors
-                .iter()
-                .find(|a| {
-                    if !a.visible || a.solid {
-                        return false;
-                    }
-                    let ax = (a.x_subpx / tile_subpx).max(0) as u16;
-                    let ay = (a.y_subpx / tile_subpx).max(0) as u16;
-                    ax >= exit.tile_x
-                        && ax < exit.tile_x.saturating_add(exit.width)
-                        && ay >= exit.tile_y
-                        && ay < exit.tile_y.saturating_add(exit.height)
-                        && self.has_handler(script_id.as_deref(), &ScriptHandlerKind::Touch, &a.id)
-                })
-                .map(|a| a.id.clone());
-            if let Some(actor_id) = guard_trigger
-                && self.last_touched_actor.as_deref() != Some(actor_id.as_str())
-            {
-                self.last_touched_actor = Some(actor_id.clone());
-                if self.enqueue_handler(script_id.as_deref(), ScriptHandlerKind::Touch, &actor_id) {
-                    self.drain_script_queue();
-                    return;
-                }
-            }
-            self.suppressed_exit_ids.clear();
-            let _ = self.enter_map(&exit.target_map, Some(&exit.target_spawn));
-        }
     }
 
     pub(super) fn record_player_trail(&mut self) {

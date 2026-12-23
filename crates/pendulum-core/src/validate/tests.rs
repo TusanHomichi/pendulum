@@ -477,11 +477,16 @@ fn set_actor_sprite_validates_sprite_id_and_allows_builtin_trigger() {
     let base = TempDir::new("sprite_check");
     write_synth_pack(base.path(), 1);
     write_file(
+        &base.path().join("sprites/png_only.png"),
+        "not-a-sprite-anim-def",
+    );
+    write_file(
         &base.path().join("scripts/intro.script"),
         r#"handler init("room_00") {
   set_actor_sprite("guide", "trigger")
   set_actor_sprite("guide", "anim_idle")
   set_actor_sprite("guide", "anim_idlx")
+  set_actor_sprite("guide", "png_only")
 }
 "#,
     );
@@ -494,13 +499,11 @@ fn set_actor_sprite_validates_sprite_id_and_allows_builtin_trigger() {
         .collect();
     assert_eq!(
         sprite_diags.len(),
-        1,
-        "expected exactly one missing_sprite diagnostic, got:\n{}",
+        2,
+        "expected missing_sprite diagnostics for both anim_idlx and png_only (no SpriteAnimDef), got:\n{}",
         report.format_human()
     );
-    assert!(sprite_diags[0].message.contains("anim_idlx"));
-    assert_eq!(
-        sprite_diags[0].suggestion.as_deref(),
-        Some("did you mean `anim_idle`?")
-    );
+    assert!(sprite_diags.iter().any(|d| d.message.contains("anim_idlx")
+        && d.suggestion.as_deref() == Some("did you mean `anim_idle`?")));
+    assert!(sprite_diags.iter().any(|d| d.message.contains("png_only")));
 }

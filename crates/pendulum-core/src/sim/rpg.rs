@@ -781,6 +781,14 @@ impl WorldSim {
         self.apply_saved_script_state(save);
         self.parked_vehicles = save.parked_vehicles.clone();
         self.current_era = None;
+        // Reset session tick/input context before running map-entry `init` so scripts reading
+        // `random_var` or `input_*` never depend on the replaced session's state.
+        self.tick = save.tick;
+        self.map_tick = 0;
+        self.player_x_subpx = save.player_x_subpx;
+        self.player_y_subpx = save.player_y_subpx;
+        self.prev_input = super::types::InputFrame::default();
+        self.last_input = super::types::InputFrame::default();
         self.enter_map_with_era(&save.map_id, None, save.current_era.clone())?;
         // Settle non-interactive `init` actor moves (`move_actor` -> `face_actor`/`set_actor_visible`).
         for _ in 0..64 {
@@ -804,19 +812,7 @@ impl WorldSim {
                     if let Some(actor) = self.actors.iter_mut().find(|a| a.id == *actor_id) {
                         let dx = active.target_x_subpx - actor.x_subpx;
                         let dy = active.target_y_subpx - actor.y_subpx;
-                        if dx != 0 || dy != 0 {
-                            actor.facing = if dx.abs() >= dy.abs() {
-                                if dx < 0 {
-                                    super::types::Direction::Left
-                                } else {
-                                    super::types::Direction::Right
-                                }
-                            } else if dy < 0 {
-                                super::types::Direction::Up
-                            } else {
-                                super::types::Direction::Down
-                            };
-                        }
+                        actor.facing = super::types::Direction::from_delta(dx, dy, actor.facing);
                         actor.x_subpx = active.target_x_subpx;
                         actor.y_subpx = active.target_y_subpx;
                     }
@@ -1767,5 +1763,61 @@ mod tests {
         assert_eq!(rest_actor.y_subpx, live_actor.y_subpx);
         assert_eq!(rest_actor.facing, crate::sim::Direction::Up);
         assert!(!rest_actor.visible);
+    }
+
+    #[test]
+    fn restore_save_init_is_independent_of_replaced_session_tick_and_input() {
+        let pack = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join("packs/sandbox");
+        let mut db = crate::ContentStack::mount([&pack])
+            .expect("mount sandbox")
+            .load_database()
+            .expect("load sandbox");
+        let map_id = db.entry_map.clone();
+        db.maps.get_mut(&map_id).expect("entry map").script = Some("det_init".to_string());
+        let prog = crate::script::ScriptProgram::parse(&format!(
+            r#"handler init("{map_id}") {{
+  random_var("rom_7f02_01")
+  if input_held("confirm") {{
+    set_var("rom_7f02_02", 99)
+  }}
+}}
+"#
+        ))
+        .expect("parse script");
+        db.scripts.insert("det_init".to_string(), prog);
+
+        let mut origin = WorldSim::new(db.clone()).expect("boot origin");
+        for _ in 0..5 {
+            origin.tick(crate::InputFrame::default());
+        }
+        let save = origin.to_save_data();
+
+        // Restore into a fresh session vs a heavily advanced session holding Confirm.
+        let mut fresh = WorldSim::new(db.clone()).expect("boot fresh");
+        fresh.restore_save(&save).expect("restore into fresh");
+
+        let mut dirty = WorldSim::new(db).expect("boot dirty");
+        for _ in 0..137 {
+            dirty.tick(crate::InputFrame {
+                confirm_held: true,
+                confirm_pressed: true,
+                ..crate::InputFrame::default()
+            });
+        }
+        dirty.restore_save(&save).expect("restore into dirty");
+
+        assert_eq!(
+            dirty.var("rom_7f02_01"),
+            fresh.var("rom_7f02_01"),
+            "random_var in init during restore_save must not depend on replaced session tick"
+        );
+        assert_eq!(
+            dirty.var("rom_7f02_02"),
+            0,
+            "stale input_held from replaced session must not leak into restore_save init"
+        );
+        assert_eq!(dirty.var("rom_7f02_02"), fresh.var("rom_7f02_02"));
     }
 }

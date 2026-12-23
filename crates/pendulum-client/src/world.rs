@@ -338,6 +338,12 @@ fn step_simulation(
     let cancel_pressed = sim_res.queued_cancel;
     sim_res.queued_confirm = false;
     sim_res.queued_cancel = false;
+    let confirm_held =
+        keys.pressed(KeyCode::Enter) || keys.pressed(KeyCode::Space) || keys.pressed(KeyCode::KeyZ);
+    let cancel_held = keys.pressed(KeyCode::KeyX) || keys.pressed(KeyCode::Backspace);
+    let dash_held = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
+    let dash_pressed =
+        keys.just_pressed(KeyCode::ShiftLeft) || keys.just_pressed(KeyCode::ShiftRight);
 
     let steps = if turbo.as_ref().is_some_and(|t| t.active)
         && sim_res.sim.active_dialogue().is_none()
@@ -354,6 +360,10 @@ fn step_simulation(
             move_y,
             confirm_pressed: step_idx == 0 && confirm_pressed,
             cancel_pressed: step_idx == 0 && cancel_pressed,
+            confirm_held,
+            cancel_held,
+            dash_held,
+            dash_pressed: step_idx == 0 && dash_pressed,
         });
         if let Some(reveal) = dialogue_reveal.as_deref_mut() {
             reveal.advance_tick(

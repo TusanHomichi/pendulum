@@ -35,7 +35,7 @@ cargo run -p pendulum-client -- validate packs/sandbox packs/my_addon --strict
 cargo run -p pendulum-client -- validate packs/sandbox packs/my_addon --json
 ```
 
-Inspect a composed pack stack (resolved load order, overlay patches and asset overrides, save-slot isolation scope, and composed database counts):
+Inspect a composed pack stack (resolved load order, overlay patches, added vs overridden assets, save-slot isolation scope, and composed database counts). Note that `inspect` exits `0` whenever the pack stack composes (reporting `validation_errors` and `validation_warnings`), whereas `validate` exits non-zero on validation errors (or warnings with `--strict`):
 
 ```sh
 cargo run -p pendulum-client -- inspect packs/sandbox packs/my_addon

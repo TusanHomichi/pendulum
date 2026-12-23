@@ -121,6 +121,9 @@ impl Controller {
             move_y: i8::from(pad & JOY_DOWN != 0) - i8::from(pad & JOY_UP != 0),
             confirm_pressed: pressed & JOY_A != 0,
             cancel_pressed: pressed & JOY_B != 0,
+            confirm_held: pad & JOY_A != 0,
+            cancel_held: pad & JOY_B != 0,
+            ..InputFrame::default()
         }
     }
 }
