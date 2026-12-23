@@ -16,6 +16,7 @@ use crate::menu_state::FieldMenuState;
 use crate::mod_manager::ModManagerState;
 use crate::ppu_render::rgba_to_bevy_image;
 use crate::settings_store::SettingsState;
+use crate::snes_chrome;
 use crate::world::{SimResource, TurboState};
 
 /// Incremental typewriter reveal tracker driven by `GameplaySettings.text_speed`.
@@ -101,9 +102,15 @@ struct DialogueSpeakerRow;
 
 /// Cached 48×48 character portrait textures loaded from the active pack stack.
 #[derive(Resource, Debug, Default)]
-struct DialoguePortraitCache {
+pub(crate) struct DialoguePortraitCache {
     pack_generation: Option<u64>,
     by_character_id: BTreeMap<String, Handle<Image>>,
+}
+
+impl DialoguePortraitCache {
+    pub(crate) fn get(&self, char_id: &str) -> Option<Handle<Image>> {
+        self.by_character_id.get(char_id).cloned()
+    }
 }
 
 #[derive(Component)]
@@ -173,97 +180,84 @@ fn setup_ui(mut commands: Commands, display: Res<ClientDisplayOptions>) {
     }
 
     // Bottom classic SNES double-framed JRPG dialogue window with speaker nameplate & portrait badge.
-    commands
-        .spawn((
-            DialoguePanel,
-            Node {
-                position_type: PositionType::Absolute,
-                left: Val::Percent(10.0),
-                right: Val::Percent(10.0),
-                bottom: Val::Px(24.0),
-                padding: UiRect::all(Val::Px(3.0)),
-                border: UiRect::all(Val::Px(2.0)),
-                ..default()
-            },
-            BackgroundColor(Color::srgba(0.03, 0.05, 0.14, 0.96)),
-            BorderColor::all(Color::srgb(0.92, 0.86, 0.68)),
-            Visibility::Hidden,
-            GlobalZIndex(20),
-        ))
-        .with_children(|outer| {
-            outer
+    snes_chrome::spawn_snes_window(
+        &mut commands,
+        DialoguePanel,
+        Node {
+            position_type: PositionType::Absolute,
+            left: Val::Percent(10.0),
+            right: Val::Percent(10.0),
+            bottom: Val::Px(24.0),
+            ..default()
+        },
+        Node {
+            flex_direction: FlexDirection::Column,
+            row_gap: Val::Px(8.0),
+            padding: UiRect::all(Val::Px(14.0)),
+            ..default()
+        },
+        snes_chrome::INNER_BG,
+        20,
+        |box_node| {
+            box_node
                 .spawn((
+                    DialogueSpeakerRow,
                     Node {
-                        width: Val::Percent(100.0),
-                        flex_direction: FlexDirection::Column,
-                        row_gap: Val::Px(8.0),
-                        padding: UiRect::all(Val::Px(14.0)),
-                        border: UiRect::all(Val::Px(2.0)),
+                        flex_direction: FlexDirection::Row,
+                        align_items: AlignItems::Center,
+                        column_gap: Val::Px(10.0),
                         ..default()
                     },
-                    BackgroundColor(Color::srgba(0.08, 0.13, 0.30, 0.95)),
-                    BorderColor::all(Color::srgb(0.42, 0.56, 0.82)),
+                    Visibility::Inherited,
                 ))
-                .with_children(|box_node| {
-                    box_node
+                .with_children(|header| {
+                    header
                         .spawn((
-                            DialogueSpeakerRow,
+                            DialoguePortraitBadge,
                             Node {
-                                flex_direction: FlexDirection::Row,
+                                width: Val::Px(28.0),
+                                height: Val::Px(28.0),
+                                justify_content: JustifyContent::Center,
                                 align_items: AlignItems::Center,
-                                column_gap: Val::Px(10.0),
+                                border: UiRect::all(Val::Px(2.0)),
                                 ..default()
                             },
-                            Visibility::Inherited,
+                            BackgroundColor(Color::srgb(0.22, 0.36, 0.62)),
+                            BorderColor::all(snes_chrome::HEADER_GOLD),
                         ))
-                        .with_children(|header| {
-                            header
-                                .spawn((
-                                    DialoguePortraitBadge,
-                                    Node {
-                                        width: Val::Px(28.0),
-                                        height: Val::Px(28.0),
-                                        justify_content: JustifyContent::Center,
-                                        align_items: AlignItems::Center,
-                                        border: UiRect::all(Val::Px(2.0)),
-                                        ..default()
-                                    },
-                                    BackgroundColor(Color::srgb(0.22, 0.36, 0.62)),
-                                    BorderColor::all(Color::srgb(0.94, 0.86, 0.58)),
-                                ))
-                                .with_children(|badge| {
-                                    badge.spawn((
-                                        DialoguePortraitImage,
-                                        ImageNode::default(),
-                                        Node {
-                                            width: Val::Px(48.0),
-                                            height: Val::Px(48.0),
-                                            display: Display::None,
-                                            ..default()
-                                        },
-                                    ));
-                                    badge.spawn((
-                                        DialoguePortraitGlyph,
-                                        Text::new(""),
-                                        TextFont::from_font_size(14.0),
-                                        TextColor(Color::srgb(0.98, 0.97, 0.92)),
-                                    ));
-                                });
-                            header.spawn((
-                                DialogueSpeakerText,
+                        .with_children(|badge| {
+                            badge.spawn((
+                                DialoguePortraitImage,
+                                ImageNode::default(),
+                                Node {
+                                    width: Val::Px(48.0),
+                                    height: Val::Px(48.0),
+                                    display: Display::None,
+                                    ..default()
+                                },
+                            ));
+                            badge.spawn((
+                                DialoguePortraitGlyph,
                                 Text::new(""),
-                                TextFont::from_font_size(18.0),
-                                TextColor(Color::srgb(0.98, 0.86, 0.45)),
+                                TextFont::from_font_size(14.0),
+                                TextColor(snes_chrome::BODY_WHITE),
                             ));
                         });
-                    box_node.spawn((
-                        DialogueBodyText,
+                    header.spawn((
+                        DialogueSpeakerText,
                         Text::new(""),
-                        TextFont::from_font_size(17.0),
-                        TextColor(Color::srgb(0.96, 0.96, 0.98)),
+                        TextFont::from_font_size(18.0),
+                        TextColor(snes_chrome::HEADER_GOLD),
                     ));
                 });
-        });
+            box_node.spawn((
+                DialogueBodyText,
+                Text::new(""),
+                TextFont::from_font_size(17.0),
+                TextColor(snes_chrome::BODY_WHITE),
+            ));
+        },
+    );
 
     // Centered live Settings & QoL overlay.
     commands

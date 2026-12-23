@@ -351,12 +351,13 @@ impl BattleState {
                         target_idx,
                     );
                 let mut raw = physical_attack_raw_damage(caster_power, target.defense);
-                if !blind_miss
+                let is_crit = !blind_miss
                     && !evade_miss
-                    && is_physical_crit(attacker_crit_rate, self.turn_counter, party_idx)
-                {
+                    && is_physical_crit(attacker_crit_rate, self.turn_counter, party_idx);
+                if is_crit {
                     raw = raw.saturating_mul(2);
                 }
+                let popup_start = self.popups.len();
                 let connected = apply_offensive_hit(
                     target,
                     core_protected,
@@ -369,6 +370,13 @@ impl BattleState {
                 );
                 if connected {
                     target.times_hit = target.times_hit.saturating_add(1);
+                    if is_crit {
+                        for popup in &mut self.popups[popup_start..] {
+                            if popup.kind == PopupKind::Damage {
+                                popup.kind = PopupKind::Critical;
+                            }
+                        }
+                    }
                 }
                 queued_sfx.push("sfx.attack".to_string());
                 (

@@ -7,14 +7,20 @@ use pendulum_schema::{
 };
 
 use crate::export::ImportError;
+use crate::lzss::decompress_lzss;
 use crate::rom::RomImage;
 use crate::text::{SubstringDictionary, decode_compressed_inline, decode_fixed_name};
 
 const CHAR_STATS_OFFSET: usize = 0x0C_0000;
 const CHAR_STATS_STRIDE: usize = 0x50;
 const CHAR_COUNT: usize = 7;
-const CHAR_NAMES_OFFSET: usize = 0x1B_006E;
-const CHAR_NAMES_STRIDE: usize = 7;
+/// Verified US v1.0 file offset of the LZSS-compressed initial SRAM template holding the 7
+/// default playable character names (`+0x008A`, 6 bytes each) and time-craft name (`+0x00B4`).
+pub const INITIAL_SRAM_LZSS_OFFSET: usize = 0x1B_0000;
+const INITIAL_SRAM_NAMES_OFFSET: usize = 0x008A;
+const INITIAL_SRAM_NAME_STRIDE: usize = 6;
+const INITIAL_SRAM_MAX_BYTES: usize = 1024;
+const VEHICLE_NAME_SLOT: usize = 7;
 const CHAR_HP_GROWTH_OFFSET: usize = 0x0C_258A;
 const CHAR_MP_GROWTH_OFFSET: usize = 0x0C_25C2;
 const CHAR_STAT_GROWTH_OFFSET: usize = 0x0C_25FA;
@@ -59,16 +65,38 @@ const MAX_SHOP_ITEMS: usize = 64;
 
 const BANK_0C_BASE: usize = 0x0C_0000;
 
+fn decompress_initial_sram(rom: &RomImage) -> Option<Vec<u8>> {
+    let slice = rom.bytes().get(INITIAL_SRAM_LZSS_OFFSET..)?;
+    decompress_lzss(slice, INITIAL_SRAM_MAX_BYTES).ok()
+}
+
+/// Extracts the default overworld time-craft name from slot 7 (`+0x00B4`) of the
+/// LZSS-compressed initial SRAM template at `0x1B_0000`.
+pub fn extract_vehicle_name(rom: &RomImage) -> Option<String> {
+    let sram = decompress_initial_sram(rom)?;
+    let start = INITIAL_SRAM_NAMES_OFFSET + VEHICLE_NAME_SLOT * INITIAL_SRAM_NAME_STRIDE;
+    let raw = sram.get(start..start + INITIAL_SRAM_NAME_STRIDE)?;
+    let decoded = decode_fixed_name(raw, false);
+    (!decoded.is_empty()).then_some(decoded)
+}
+
 /// Extracts the 7 playable characters (`pc_0`..`pc_6`) and their starting stats, growth, EXP curve, and equipment.
 pub fn extract_characters(rom: &RomImage) -> Result<BTreeMap<String, CharacterDef>, ImportError> {
     let mut records = BTreeMap::new();
     let exp_to_next = extract_exp_table(rom)?;
+    let initial_sram = decompress_initial_sram(rom);
 
     for i in 0..CHAR_COUNT {
         let base = CHAR_STATS_OFFSET + i * CHAR_STATS_STRIDE;
         let c = rom.slice(base, CHAR_STATS_STRIDE)?;
-        let name_raw = rom.slice(CHAR_NAMES_OFFSET + i * CHAR_NAMES_STRIDE, 6)?;
-        let decoded_name = decode_fixed_name(name_raw, false);
+        let decoded_name = initial_sram
+            .as_deref()
+            .and_then(|sram| {
+                let start = INITIAL_SRAM_NAMES_OFFSET + i * INITIAL_SRAM_NAME_STRIDE;
+                sram.get(start..start + INITIAL_SRAM_NAME_STRIDE)
+            })
+            .map(|raw| decode_fixed_name(raw, false))
+            .unwrap_or_default();
         let name = if decoded_name.is_empty() {
             format!("Hero {i}")
         } else {
@@ -949,7 +977,18 @@ mod tests {
         bytes[pc0 + 39] = 0x7C;
         bytes[pc0 + 40] = 0x5B;
         bytes[pc0 + 41] = 0x01;
-        write_fixed(&mut bytes, CHAR_NAMES_OFFSET, 6, "Hero", None);
+        let mut init_sram = vec![0u8; INITIAL_SRAM_NAMES_OFFSET + 8 * INITIAL_SRAM_NAME_STRIDE];
+        write_fixed(&mut init_sram, INITIAL_SRAM_NAMES_OFFSET, 6, "Hero", None);
+        write_fixed(
+            &mut init_sram,
+            INITIAL_SRAM_NAMES_OFFSET + VEHICLE_NAME_SLOT * INITIAL_SRAM_NAME_STRIDE,
+            6,
+            "Wing",
+            None,
+        );
+        let lz_sram = wrap_lzss_literals_for_test(&init_sram);
+        bytes[INITIAL_SRAM_LZSS_OFFSET..INITIAL_SRAM_LZSS_OFFSET + lz_sram.len()]
+            .copy_from_slice(&lz_sram);
         bytes[CHAR_HP_GROWTH_OFFSET..CHAR_HP_GROWTH_OFFSET + 4].copy_from_slice(&[10, 13, 99, 21]);
         bytes[CHAR_MP_GROWTH_OFFSET..CHAR_MP_GROWTH_OFFSET + 4].copy_from_slice(&[34, 2, 99, 1]);
         bytes[CHAR_STAT_GROWTH_OFFSET..CHAR_STAT_GROWTH_OFFSET + 7]
@@ -1365,5 +1404,60 @@ mod tests {
         assert_eq!(shops.len(), 1);
         let s0 = &shops["shop_00"];
         assert_eq!(s0.items, vec!["item_001", "item_189"]);
+        assert_eq!(extract_vehicle_name(&rom).as_deref(), Some("Wing"));
+    }
+
+    fn wrap_lzss_literals_for_test(payload: &[u8]) -> Vec<u8> {
+        let full_groups = payload.len() / 8;
+        let rem = payload.len() % 8;
+        let main_len = full_groups * 9;
+        let mut out = Vec::with_capacity(2 + main_len + 4 + rem);
+        out.extend_from_slice(&(main_len as u16).to_le_bytes());
+        for g in 0..full_groups {
+            out.push(0x00);
+            out.extend_from_slice(&payload[g * 8..(g + 1) * 8]);
+        }
+        if rem > 0 {
+            out.push(rem as u8);
+            out.extend_from_slice(&[0x00, 0x00]);
+            out.push(0x00);
+            out.extend_from_slice(&payload[full_groups * 8..]);
+        }
+        out.push(0x00);
+        out
+    }
+
+    #[test]
+    fn extracts_all_seven_character_and_vehicle_names_from_lzss_initial_sram() {
+        let mut bytes = vec![0u8; crate::rom::HIROM_4MB_SIZE];
+        let mut sram = vec![0u8; INITIAL_SRAM_NAMES_OFFSET + 8 * INITIAL_SRAM_NAME_STRIDE];
+        let expected = [
+            "Alpha", "Bravo", "Clara", "Dante", "Elena", "Felix", "Grace",
+        ];
+        for (i, name) in expected.iter().enumerate() {
+            write_fixed(
+                &mut sram,
+                INITIAL_SRAM_NAMES_OFFSET + i * INITIAL_SRAM_NAME_STRIDE,
+                6,
+                name,
+                None,
+            );
+        }
+        write_fixed(
+            &mut sram,
+            INITIAL_SRAM_NAMES_OFFSET + VEHICLE_NAME_SLOT * INITIAL_SRAM_NAME_STRIDE,
+            6,
+            "Skiff",
+            None,
+        );
+        let lz = wrap_lzss_literals_for_test(&sram);
+        bytes[INITIAL_SRAM_LZSS_OFFSET..INITIAL_SRAM_LZSS_OFFSET + lz.len()].copy_from_slice(&lz);
+
+        let rom = RomImage::from_bytes(bytes).expect("synthetic rom");
+        let chars = extract_characters(&rom).expect("extract_characters");
+        for (i, name) in expected.iter().enumerate() {
+            assert_eq!(chars[&format!("pc_{i}")].name, *name);
+        }
+        assert_eq!(extract_vehicle_name(&rom).as_deref(), Some("Skiff"));
     }
 }

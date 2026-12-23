@@ -23,6 +23,7 @@ mod ppu_render;
 mod session_ui;
 mod settings_store;
 mod smoke;
+mod snes_chrome;
 mod ui;
 mod world;
 

@@ -74,6 +74,8 @@ pub fn extract_overworld_and_eras_with_dict(
     dict: &SubstringDictionary,
 ) -> Result<ExtractedOverworld, ImportError> {
     let ow_location_names = extract_overworld_location_names(rom, dict)?;
+    let vehicle_name =
+        crate::tables::extract_vehicle_name(rom).unwrap_or_else(|| "Skycraft".to_string());
     let loc_index: BTreeMap<usize, usize> = indoor_maps
         .iter()
         .enumerate()
@@ -187,11 +189,22 @@ pub fn extract_overworld_and_eras_with_dict(
             layers.push(bg3.layer);
         }
 
+        let era_year_label = ow_location_names
+            .get(106 + idx.min(4))
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+        let ow_name = era_year_label.as_deref().map_or_else(
+            || format!("Overworld {idx:02}"),
+            |y| format!("Overworld ({y})"),
+        );
+        let year_label = era_year_label.unwrap_or_else(|| format!("Epoch {idx:02}"));
+
         ow_index.insert(idx, maps.len());
         landable_masks.push(ow_col.landable);
         maps.push(MapDef {
             id: map_id.clone(),
-            name: format!("Overworld {idx:02}"),
+            name: ow_name,
             width: OVERWORLD_TILE_W,
             height: OVERWORLD_TILE_H,
             tile_size: 8,
@@ -201,7 +214,7 @@ pub fn extract_overworld_and_eras_with_dict(
             mode7: Some(Mode7Config {
                 wrap_edges: true,
                 vehicle_spawn: Some([OVERWORLD_TILE_W / 2, OVERWORLD_TILE_H / 2]),
-                vehicle_name: Some("Skycraft".to_string()),
+                vehicle_name: Some(vehicle_name.clone()),
                 landing_zones: Vec::new(),
                 ..Mode7Config::default()
             }),
@@ -230,7 +243,7 @@ pub fn extract_overworld_and_eras_with_dict(
             era_id,
             EraDef {
                 name: format!("Era {idx:02}"),
-                year_label: format!("Epoch {idx:02}"),
+                year_label,
                 overworld_map: map_id,
                 default_spawn: Some("default".to_string()),
                 unlock_flag: None,
