@@ -98,6 +98,8 @@ pub struct ActorState {
     pub anim_looping: bool,
     pub pose_override: Option<u8>,
     pub sprite_priority: u8,
+    pub palette_override: Option<u8>,
+    pub speed_override_subpx: Option<u16>,
 }
 
 impl ActorState {
@@ -120,6 +122,8 @@ impl ActorState {
             anim_looping: false,
             pose_override: None,
             sprite_priority: 0,
+            palette_override: None,
+            speed_override_subpx: None,
         }
     }
 

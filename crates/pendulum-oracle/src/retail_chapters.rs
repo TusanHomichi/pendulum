@@ -565,11 +565,15 @@ fn run_chapter6_end_of_time_and_eras(
         driver.drain_cutscene_with_defaults(240)
     };
 
-    // 1. Spawn at clear northern edge `ev_22_16_down` and step onto pillar `obj_21` (20, 22) ->
-    //    2300 A.D. (`loc_208`) -> `ow_02` + Mode 7 Jetbike Race (`minigame_00`).
+    // 1. Spawn at clear northern edge `ev_22_16_down`, step onto pillar `obj_21` (20, 22), and
+    //    press Confirm (`0x31` check) -> 2300 A.D. (`loc_208`) -> `ow_02` + Mode 7 Jetbike Race.
     enter_eot(driver, "ev_22_16_down")?;
     let _ = driver.walk_to_tile(20, 16, false, 300)?;
-    let _ = driver.walk_to_tile(20, 22, true, 900)?;
+    let _ = driver.walk_to_tile(20, 22, false, 900)?;
+    driver.step(InputFrame {
+        confirm_pressed: true,
+        ..InputFrame::default()
+    })?;
     driver.drain_cutscene_with_defaults(480)?;
     let reached_2300_gate = driver.sim().current_map().id == "loc_208";
     let ow02_exit = find_exit_center(driver, "ow_02").unwrap_or((14, 26));
@@ -612,18 +616,27 @@ fn run_chapter6_end_of_time_and_eras(
         }
     }
 
-    // 2. Spawn at clear eastern platform `default` (48, 46) and walk to pillar `obj_20` (32, 18) ->
-    //    65,000,000 B.C. (`loc_020`).
+    // 2. Spawn at clear eastern platform `default` (48, 46), walk to pillar `obj_20` (32, 18), and
+    //    press Confirm -> 65,000,000 B.C. (`loc_020`).
     enter_eot(driver, "default")?;
     let _ = driver.walk_to_tile(34, 18, false, 1_500)?;
-    let _ = driver.walk_to_tile(32, 18, true, 600)?;
+    let _ = driver.walk_to_tile(32, 18, false, 600)?;
+    driver.step(InputFrame {
+        confirm_pressed: true,
+        ..InputFrame::default()
+    })?;
     driver.drain_cutscene_with_defaults(480)?;
     let reached_65m = driver.sim().current_map().id == "loc_020";
 
-    // 3. Spawn at `default` (48, 46) and walk to pillar `obj_23` (30, 22) -> 12,000 B.C. (`loc_351`).
+    // 3. Spawn at `default` (48, 46), walk to pillar `obj_23` (30, 22), and press Confirm ->
+    //    12,000 B.C. (`loc_351`).
     enter_eot(driver, "default")?;
     let _ = driver.walk_to_tile(34, 22, false, 1_500)?;
-    let _ = driver.walk_to_tile(30, 22, true, 600)?;
+    let _ = driver.walk_to_tile(30, 22, false, 600)?;
+    driver.step(InputFrame {
+        confirm_pressed: true,
+        ..InputFrame::default()
+    })?;
     driver.drain_cutscene_with_defaults(480)?;
     let reached_12k = driver.sim().current_map().id == "loc_351";
 
