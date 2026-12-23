@@ -6,11 +6,11 @@ use std::path::PathBuf;
 
 use pendulum_core::sim::types::SUBPIXELS_PER_PIXEL;
 use pendulum_core::{
-    BattleMenuFocus, BattlePhase, ContentStack, Direction, InputFrame, SaveData,
-    SoftwareFrameCompositor, WorldSim,
+    ContentStack, Direction, InputFrame, SaveData, SoftwareFrameCompositor, WorldSim,
 };
 use pendulum_schema::MapKind;
 
+use crate::battle_driver::decide_battle_input;
 use crate::lockstep::{WorldSimBackend, run_self_determinism_lockstep};
 use crate::retail_chapters::run_retail_chapters;
 
@@ -427,47 +427,20 @@ impl PadDriver {
         Ok(true)
     }
 
-    /// Fights an active battle to victory using pure pad inputs (using AoE/offensive Techs
-    /// against multi-enemy formations when MP allows, and basic Attack otherwise).
+    /// Fights an active battle to victory using pure pad inputs (supporting healing techs,
+    /// consumable Tonics/Ethers/Revives, element-safe offensive techs, and defense/multipart-aware
+    /// enemy targeting).
     pub(crate) fn fight_active_battle(&mut self, max_ticks: usize) -> Result<bool, String> {
         for tick in 0..max_ticks {
             let Some(battle) = self.sim().active_battle() else {
                 return Ok(true);
             };
-            let alive_enemies = battle.enemies.iter().filter(|e| e.hp > 0).count();
-            let wants_tech = alive_enemies >= 2
-                && battle.active_actor().is_some_and(|actor| {
-                    actor.techs.first().is_some_and(|tid| {
-                        self.sim().db().techs.get(tid).is_some_and(|t| {
-                            !t.targets_allies && !t.is_heal && actor.mp >= t.mp_cost
-                        })
-                    })
-                });
-            let (move_y, confirm_pressed) = match &battle.phase {
-                BattlePhase::Active => match battle.menu {
-                    Some(BattleMenuFocus::Command { selected }) => {
-                        if wants_tech && selected == 0 {
-                            (if tick % 2 == 0 { 1 } else { 0 }, false)
-                        } else {
-                            (0, tick % 2 == 0)
-                        }
-                    }
-                    Some(
-                        BattleMenuFocus::TechSelect { .. }
-                        | BattleMenuFocus::TargetEnemy { .. }
-                        | BattleMenuFocus::TargetAlly { .. },
-                    ) => (0, tick % 2 == 0),
-                    _ => (0, false),
-                },
-                BattlePhase::Victory { .. } => (0, tick % 2 == 0),
-                BattlePhase::Defeat => return Ok(false),
-                _ => (0, false),
+            let Some(input) =
+                decide_battle_input(battle, self.sim().inventory(), self.sim().db(), tick)
+            else {
+                return Ok(false);
             };
-            self.step(InputFrame {
-                move_y,
-                confirm_pressed,
-                ..InputFrame::default()
-            })?;
+            self.step(input)?;
         }
         Ok(self.sim().active_battle().is_none())
     }

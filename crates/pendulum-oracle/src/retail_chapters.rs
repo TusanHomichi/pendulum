@@ -283,6 +283,7 @@ pub(crate) fn run_retail_chapters(
     });
 
     run_chapter5_600ad_castle_and_cathedral(driver, ch4_ok, &mut chapters, &mut issues)?;
+    crate::retail_chapters_mid::run_mid_campaign_chapters(driver, &mut chapters, &mut issues)?;
     run_chapter6_end_of_time_and_eras(driver, &mut chapters, &mut issues)?;
     run_chapter7_lavos_ending_and_ng_plus(driver, &mut chapters, &mut issues)?;
 
