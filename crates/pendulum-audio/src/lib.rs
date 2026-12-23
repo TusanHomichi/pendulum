@@ -16,8 +16,8 @@ pub use external::{
     spc_stream,
 };
 pub use kit_audio::{
-    AudioError, DecodedPcm, ExternalMusicSource, PcmSampleSource, StereoStream, decode_audio_bytes,
-    decode_audio_file,
+    AudioError, DecodedPcm, ExternalMusicSource, LiveSendError, LiveStreamStats, PcmSampleSource,
+    StereoStream, decode_audio_bytes, decode_audio_file,
 };
 pub use live::{
     LiveNspcCommand, LiveNspcHandle, LiveNspcSession, LiveNspcStats, live_nspc_stream,

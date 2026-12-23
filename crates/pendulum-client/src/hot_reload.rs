@@ -1,8 +1,12 @@
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use bevy::prelude::*;
-use kit_watch_notify::{DirWatcher, WatchFilter};
+use kit_watch_notify::{DebouncedDirWatcher, WatchFilter};
 use pendulum_core::{WorldSim, validate_and_mount};
+
+/// Coalescing window for rapid editor write bursts (temp-write + rename).
+const DEBOUNCE_WINDOW: Duration = Duration::from_millis(120);
 
 use crate::launcher::{LauncherInputSet, LauncherState};
 use crate::menu_state::FieldMenuState;
@@ -29,7 +33,7 @@ pub struct DevHotReloadState {
     pub last_error: Option<String>,
     watched_generation: Option<u64>,
     requested_dirs: Vec<PathBuf>,
-    watcher: DirWatcher,
+    watcher: DebouncedDirWatcher,
 }
 
 #[derive(Component)]
@@ -53,7 +57,7 @@ impl DevHotReloadState {
             last_error: None,
             watched_generation: None,
             requested_dirs: Vec::new(),
-            watcher: DirWatcher::new(),
+            watcher: DebouncedDirWatcher::new(DEBOUNCE_WINDOW),
         }
     }
 
@@ -67,6 +71,12 @@ impl DevHotReloadState {
             && self.watcher.is_active()
         {
             return;
+        }
+
+        // Any pack generation change (including relaunching the same pack roots
+        // from the launcher) invalidates stale deferred reload readiness.
+        if self.watched_generation != Some(pack_generation) {
+            self.watcher.acknowledge();
         }
 
         match self.watcher.sync_roots(pack_dirs) {
@@ -85,16 +95,25 @@ impl DevHotReloadState {
         }
     }
 
-    /// Drains all buffered OS events non-blockingly and returns whether any pack mutation occurred.
-    pub fn drain_relevant_events(&mut self) -> bool {
-        let outcome = self.watcher.drain_relevant(&WatchFilter::DEFAULT);
+    /// Drains OS events and returns `true` once a coalesced burst has settled
+    /// past [`DEBOUNCE_WINDOW`] and reloads are not blocked by an active overlay.
+    pub fn poll_debounced_reload(&mut self, now: Instant, overlay_blocking: bool) -> bool {
+        let outcome = self.watcher.poll(now, &WatchFilter::DEFAULT);
         if !outcome.errors.is_empty() {
             self.last_error = Some(format!(
                 "Watcher notification error: {}",
                 outcome.errors.join("; ")
             ));
         }
-        outcome.changed
+        if !self.auto_reload {
+            self.watcher.acknowledge();
+            return false;
+        }
+        if !overlay_blocking && outcome.ready {
+            self.watcher.acknowledge();
+            return true;
+        }
+        false
     }
 
     /// Validates, remounts, and hot-swaps the active packs while keeping gameplay crash-proof.
@@ -222,6 +241,7 @@ fn handle_dev_hot_reload(
     let keys_active = !mod_manager.blocks_other_input() && !launcher.open && !settings.menu_open;
     if keys_active && keys.just_pressed(KeyCode::F6) {
         hot_reload.auto_reload = !hot_reload.auto_reload;
+        hot_reload.watcher.acknowledge();
         hot_reload.last_status = format!(
             "Auto hot-reload {}.",
             if hot_reload.auto_reload {
@@ -233,11 +253,12 @@ fn handle_dev_hot_reload(
     }
 
     let manual_reload = keys_active && keys.just_pressed(KeyCode::F5);
-    let file_changed = hot_reload.drain_relevant_events();
+    let debounced_ready = hot_reload.poll_debounced_reload(Instant::now(), !keys_active);
 
     if manual_reload {
+        hot_reload.watcher.acknowledge();
         hot_reload.trigger_reload(&mut sim_res, &mut menu, "Manual [F5]");
-    } else if file_changed && hot_reload.auto_reload {
+    } else if debounced_ready {
         hot_reload.trigger_reload(&mut sim_res, &mut menu, "File change");
     }
 }
@@ -563,7 +584,7 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(5);
         let mut saw_relevant = false;
         while Instant::now() < deadline {
-            if hot_reload.drain_relevant_events() {
+            if hot_reload.poll_debounced_reload(Instant::now(), false) {
                 saw_relevant = true;
                 break;
             }

@@ -1,17 +1,21 @@
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::num::NonZeroU32;
+use std::path::Path;
+use std::sync::Arc;
 
 use bevy::audio::{
     AddAudioSource, AudioSink, AudioSinkPlayback, Decodable, PlaybackSettings, Volume,
 };
 use bevy::prelude::*;
+pub use kit_bevy_shell::audio::{
+    ExternalMusicAsset, KitAudioAssetsPlugin, PcmAudioAsset, SingleUseStreamAsset,
+};
 use pendulum_audio::{
-    AudioRouter, DSP_SAMPLE_RATE, DecodedPcm, ExternalMusicSource, LiveNspcHandle, PcmSampleSource,
-    ResolvedSfx, ResolvedTrack, StereoStream, decode_audio_file, live_nspc_stream,
-    render_brr_sample_pcm, render_spc_one_shot_pcm, render_spc_sfx_bank_pcm, silent_spc_stream,
-    spc_stream, supports_shared_nspc_sfx,
+    AudioRouter, DSP_SAMPLE_RATE, ExternalMusicSource, LiveNspcHandle, LiveSendError, ResolvedSfx,
+    ResolvedTrack, StereoStream, decode_audio_file, live_nspc_stream, render_brr_sample_pcm,
+    render_spc_one_shot_pcm, render_spc_sfx_bank_pcm, silent_spc_stream, spc_stream,
+    supports_shared_nspc_sfx,
 };
 use pendulum_schema::{AudioSettings, AudioSource};
 
@@ -22,32 +26,6 @@ const MAX_SPC_SFX_FRAMES: usize = (DSP_SAMPLE_RATE as usize) * 3;
 const MAX_BRR_SFX_FRAMES: usize = (DSP_SAMPLE_RATE as usize) * 2;
 const RETAIL_SFX_BANK_ARAM: u16 = 0x2F00;
 const RETAIL_SFX_BANK_MAX_LEN: usize = 0x1800;
-
-/// Persistent single-APU N-SPC audio stream shared between live music and bank SFX.
-#[derive(Asset, TypePath, Clone)]
-pub struct LiveNspcAudioAsset {
-    stream: Arc<Mutex<Option<StereoStream>>>,
-}
-
-impl LiveNspcAudioAsset {
-    fn new(stream: StereoStream) -> Self {
-        Self {
-            stream: Arc::new(Mutex::new(Some(stream))),
-        }
-    }
-}
-
-impl Decodable for LiveNspcAudioAsset {
-    type Decoder = StereoStream;
-
-    fn decoder(&self) -> Self::Decoder {
-        self.stream
-            .lock()
-            .ok()
-            .and_then(|mut slot| slot.take())
-            .unwrap_or_else(silent_spc_stream)
-    }
-}
 
 /// Streamable Bevy asset wrapping a raw `.spc` snapshot buffer.
 #[derive(Asset, TypePath, Clone, Debug)]
@@ -64,44 +42,6 @@ impl Decodable for SpcTrackAsset {
             Err(err) => {
                 warn!("invalid SPC snapshot audio stream: {err}");
                 silent_spc_stream()
-            }
-        }
-    }
-}
-
-/// Finite or looping Bevy asset wrapping decoded interleaved 32-bit float PCM.
-#[derive(Asset, TypePath, Clone, Debug)]
-pub struct PcmAudioAsset {
-    pub pcm: Arc<DecodedPcm>,
-    pub looping: bool,
-}
-
-impl Decodable for PcmAudioAsset {
-    type Decoder = PcmSampleSource;
-
-    fn decoder(&self) -> Self::Decoder {
-        PcmSampleSource::new(Arc::clone(&self.pcm), self.looping)
-    }
-}
-
-/// Streamable Bevy asset backed by an on-disk `.ogg`, `.flac`, or `.wav` music track.
-#[derive(Asset, TypePath, Clone, Debug)]
-pub struct ExternalMusicAsset {
-    pub path: PathBuf,
-}
-
-impl Decodable for ExternalMusicAsset {
-    type Decoder = ExternalMusicSource;
-
-    fn decoder(&self) -> Self::Decoder {
-        match ExternalMusicSource::open(&self.path) {
-            Ok(source) => source,
-            Err(err) => {
-                warn!(
-                    "invalid external music stream {}: {err}",
-                    self.path.display()
-                );
-                ExternalMusicSource::silent()
             }
         }
     }
@@ -128,6 +68,14 @@ enum LoopingChannel {
     Ambient,
 }
 
+enum PendingLiveMusic {
+    Load {
+        spc_bytes: Arc<[u8]>,
+        driver_spc: Option<Arc<[u8]>>,
+    },
+    Stop,
+}
+
 #[derive(Resource, Default)]
 struct AudioPlaybackState {
     rendered_pack_generation: u64,
@@ -137,6 +85,7 @@ struct AudioPlaybackState {
     music_entity: Option<Entity>,
     live_nspc_entity: Option<Entity>,
     live_nspc_handle: Option<LiveNspcHandle>,
+    pending_live_music: Option<PendingLiveMusic>,
     live_nspc_playing_music: bool,
     ambient_entity: Option<Entity>,
     last_music_gain: f32,
@@ -160,8 +109,9 @@ impl AudioPlaybackState {
             self.active_resolved = None;
             self.active_ambient = None;
             self.live_nspc_playing_music = false;
+            self.pending_live_music = None;
             if let Some(handle) = self.live_nspc_handle.take() {
-                handle.reset();
+                handle.shutdown();
             }
             if let Some(entity) = self.live_nspc_entity.take() {
                 commands.entity(entity).despawn();
@@ -182,14 +132,15 @@ impl AudioPlaybackState {
     fn ensure_live_nspc(
         &mut self,
         commands: &mut Commands,
-        live_assets: &mut Assets<LiveNspcAudioAsset>,
+        live_assets: &mut Assets<SingleUseStreamAsset>,
         initial_gain: f32,
     ) -> LiveNspcHandle {
         if let Some(handle) = &self.live_nspc_handle {
             return handle.clone();
         }
+        let rate = NonZeroU32::new(DSP_SAMPLE_RATE).expect("non-zero DSP sample rate");
         let (handle, stream) = live_nspc_stream();
-        let asset_handle = live_assets.add(LiveNspcAudioAsset::new(stream));
+        let asset_handle = live_assets.add(SingleUseStreamAsset::new(stream, rate));
         let entity = commands
             .spawn((
                 LiveNspcPlaybackEntity,
@@ -201,13 +152,50 @@ impl AudioPlaybackState {
         self.live_nspc_handle = Some(handle.clone());
         handle
     }
+
+    fn flush_live_outbox(&mut self) {
+        let Some(handle) = self.live_nspc_handle.clone() else {
+            self.pending_live_music = None;
+            return;
+        };
+        let Some(pending) = self.pending_live_music.take() else {
+            return;
+        };
+        let res = match pending {
+            PendingLiveMusic::Load {
+                spc_bytes,
+                driver_spc,
+            } => handle
+                .load_music(spc_bytes, driver_spc)
+                .map_err(|err| match err {
+                    LiveSendError::Full(pendulum_audio::LiveNspcCommand::LoadMusic {
+                        spc_bytes,
+                        driver_spc,
+                    }) => Some(PendingLiveMusic::Load {
+                        spc_bytes,
+                        driver_spc,
+                    }),
+                    _ => None,
+                }),
+            PendingLiveMusic::Stop => handle.stop_music().map_err(|err| match err {
+                LiveSendError::Full(_) => Some(PendingLiveMusic::Stop),
+                LiveSendError::Disconnected(_) => None,
+            }),
+        };
+        if let Err(Some(retry)) = res {
+            self.pending_live_music = Some(retry);
+        }
+    }
+
+    fn set_live_music(&mut self, next: PendingLiveMusic) {
+        self.pending_live_music = Some(next);
+        self.flush_live_outbox();
+    }
 }
 
 pub fn plugin(app: &mut App) {
-    app.add_audio_source::<SpcTrackAsset>()
-        .add_audio_source::<LiveNspcAudioAsset>()
-        .add_audio_source::<ExternalMusicAsset>()
-        .add_audio_source::<PcmAudioAsset>()
+    app.add_plugins(KitAudioAssetsPlugin)
+        .add_audio_source::<SpcTrackAsset>()
         .init_resource::<AudioPlaybackState>()
         .add_systems(
             Update,
@@ -227,7 +215,7 @@ fn sync_music_playback(
     sim_res: Res<SimResource>,
     settings: Res<SettingsState>,
     mut spc_assets: ResMut<Assets<SpcTrackAsset>>,
-    mut live_assets: ResMut<Assets<LiveNspcAudioAsset>>,
+    mut live_assets: ResMut<Assets<SingleUseStreamAsset>>,
     mut ext_music_assets: ResMut<Assets<ExternalMusicAsset>>,
     mut state: ResMut<AudioPlaybackState>,
     mut music_sinks: Query<&mut AudioSink, With<MusicPlaybackEntity>>,
@@ -241,6 +229,7 @@ fn sync_music_playback(
         sim_res.pack_generation,
         settings.settings.audio.source,
     );
+    state.flush_live_outbox();
 
     let gains = AudioRouter::gains(&settings.settings.audio);
     let desired = sim_res
@@ -267,8 +256,11 @@ fn sync_music_playback(
             if let Some(prev) = state.music_entity.take() {
                 commands.entity(prev).despawn();
             }
-            let handle = state.ensure_live_nspc(&mut commands, &mut live_assets, gains.music);
-            handle.load_music(song_bytes.into(), Some(driver));
+            let _ = state.ensure_live_nspc(&mut commands, &mut live_assets, gains.music);
+            state.set_live_music(PendingLiveMusic::Load {
+                spc_bytes: song_bytes.into(),
+                driver_spc: Some(driver),
+            });
             state.live_nspc_playing_music = true;
             state.active_resolved = desired;
             state.last_music_gain = gains.music;
@@ -279,9 +271,7 @@ fn sync_music_playback(
         }
 
         if state.live_nspc_playing_music {
-            if let Some(handle) = &state.live_nspc_handle {
-                handle.stop_music();
-            }
+            state.set_live_music(PendingLiveMusic::Stop);
             state.live_nspc_playing_music = false;
         }
         switch_music_track(
@@ -302,9 +292,7 @@ fn sync_music_playback(
         }
         if state.live_nspc_playing_music {
             if gains.music <= 0.0 {
-                if let Some(handle) = &state.live_nspc_handle {
-                    handle.stop_music();
-                }
+                state.set_live_music(PendingLiveMusic::Stop);
                 state.live_nspc_playing_music = false;
                 state.active_resolved = None;
             } else {
@@ -480,7 +468,7 @@ fn drain_and_play_sfx(
     mut sim_res: ResMut<SimResource>,
     settings: Res<SettingsState>,
     mut pcm_assets: ResMut<Assets<PcmAudioAsset>>,
-    mut live_assets: ResMut<Assets<LiveNspcAudioAsset>>,
+    mut live_assets: ResMut<Assets<SingleUseStreamAsset>>,
     mut state: ResMut<AudioPlaybackState>,
     mut sfx_sinks: Query<&mut AudioSink, With<SfxPlaybackEntity>>,
     mut live_sinks: Query<
@@ -493,6 +481,7 @@ fn drain_and_play_sfx(
         sim_res.pack_generation,
         settings.settings.audio.source,
     );
+    state.flush_live_outbox();
 
     let gains = AudioRouter::gains(&settings.settings.audio);
     if (gains.sfx - state.last_sfx_gain).abs() > 1e-4 {
@@ -550,14 +539,30 @@ fn drain_and_play_sfx(
                 } else {
                     0x7F
                 };
+                // If a music transition is pending or the bounded live ring is
+                // saturated (e.g. headless/no-device playback), drop this
+                // transient SFX instead of bypassing ordering or spawning
+                // unbounded fallback playback entities. Only fall back to
+                // synchronous PCM when the stream is actually disconnected.
+                if state.pending_live_music.is_some() {
+                    continue;
+                }
                 let handle = state.ensure_live_nspc(&mut commands, &mut live_assets, sink_gain);
                 if !state.live_nspc_playing_music {
                     for mut sink in &mut live_sinks {
                         sink.set_volume(Volume::Linear(target_gain));
                     }
                 }
-                if handle.play_bank_sfx(driver, bank, *bank_aram_addr, *resolved_id, 0x80, hw_vol) {
-                    continue;
+                match handle.play_bank_sfx(
+                    driver,
+                    bank,
+                    *bank_aram_addr,
+                    *resolved_id,
+                    0x80,
+                    hw_vol,
+                ) {
+                    Ok(()) | Err(LiveSendError::Full(_)) => continue,
+                    Err(LiveSendError::Disconnected(_)) => {}
                 }
             }
         }
@@ -606,9 +611,7 @@ fn load_ext_music(
     assets: &mut Assets<ExternalMusicAsset>,
 ) -> Option<Handle<ExternalMusicAsset>> {
     match ExternalMusicSource::open(path) {
-        Ok(_) => Some(assets.add(ExternalMusicAsset {
-            path: path.to_path_buf(),
-        })),
+        Ok(source) => Some(assets.add(ExternalMusicAsset::from_open(source))),
         Err(err) => {
             warn!("failed to open external track {}: {err}", path.display());
             None
@@ -726,6 +729,8 @@ fn read_cached_audio_blob(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pendulum_audio::DecodedPcm;
+    use std::path::PathBuf;
 
     #[test]
     fn spc_track_asset_falls_back_to_silence_without_panicking_on_corrupt_bytes() {
@@ -768,14 +773,12 @@ mod tests {
         );
         fs::write(&wav_path, wav_bytes).expect("write wav");
 
-        let asset = ExternalMusicAsset { path: wav_path };
+        let asset = ExternalMusicAsset::from_path(wav_path);
         let samples: Vec<f32> = asset.decoder().take(8).collect();
         assert_eq!(samples.len(), 8);
         assert!(samples.iter().any(|&s| s.abs() > 0.01));
 
-        let missing = ExternalMusicAsset {
-            path: root.join("missing.wav"),
-        };
+        let missing = ExternalMusicAsset::from_path(root.join("missing.wav"));
         assert!(missing.decoder().next().is_none());
 
         let _ = fs::remove_dir_all(&root);
