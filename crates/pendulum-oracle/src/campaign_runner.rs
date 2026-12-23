@@ -15,10 +15,28 @@ use crate::battle_driver::decide_battle_input;
 use crate::lockstep::{WorldSimBackend, run_self_determinism_lockstep};
 use crate::retail_chapters::run_retail_chapters;
 
-/// Result of one pad-driven playthrough chapter.
+/// Whether a chapter ran strictly from continuous pad input from boot or used a fixture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChapterMode {
+    ContinuousInputOnly,
+    CheckpointFixture,
+}
+
+impl ChapterMode {
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::ContinuousInputOnly => "continuous",
+            Self::CheckpointFixture => "checkpoint",
+        }
+    }
+}
+
+/// Result of one playthrough chapter.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChapterResult {
     pub name: String,
+    pub mode: ChapterMode,
     pub passed: bool,
     pub ticks: usize,
     pub maps_visited: Vec<String>,
@@ -59,12 +77,13 @@ impl CampaignChaptersReport {
         ));
         for ch in &self.chapters {
             out.push_str(&format!(
-                "  [{}] {} — {} ticks, maps={:?}, save_rt={}, sha256={} ({})\n",
+                "  [{}] [{}] {} — {} ticks, maps={:?}, save_rt={}, sha256={} ({})\n",
                 if ch.passed && ch.save_round_trip_ok {
                     "PASS"
                 } else {
                     "FAIL"
                 },
+                ch.mode.label(),
                 ch.name,
                 ch.ticks,
                 ch.maps_visited,
@@ -91,6 +110,7 @@ impl CampaignChaptersReport {
 
 /// Stateful pad-only controller wrapping [`WorldSimBackend`] and recording every raw [`InputFrame`].
 pub(crate) struct PadDriver {
+    stack: Arc<ContentStack>,
     pub(crate) backend: WorldSimBackend,
     verify_a: WorldSimBackend,
     verify_b: WorldSimBackend,
@@ -104,17 +124,20 @@ impl PadDriver {
         let start_map = sim.current_map().id.clone();
         let backend = WorldSimBackend::new(
             sim,
-            SoftwareFrameCompositor::with_shared_stack(Arc::clone(&stack)),
+            SoftwareFrameCompositor::with_shared_stack(Arc::clone(&stack)).with_strict_assets(true),
         );
         let sim_a = WorldSim::new(db.clone()).map_err(|e| format!("boot verify_a: {e}"))?;
         let sim_b = WorldSim::new(db).map_err(|e| format!("boot verify_b: {e}"))?;
         let verify_a = WorldSimBackend::new(
             sim_a,
-            SoftwareFrameCompositor::with_shared_stack(Arc::clone(&stack)),
+            SoftwareFrameCompositor::with_shared_stack(Arc::clone(&stack)).with_strict_assets(true),
         );
-        let verify_b =
-            WorldSimBackend::new(sim_b, SoftwareFrameCompositor::with_shared_stack(stack));
+        let verify_b = WorldSimBackend::new(
+            sim_b,
+            SoftwareFrameCompositor::with_shared_stack(Arc::clone(&stack)).with_strict_assets(true),
+        );
         Ok(Self {
+            stack,
             backend,
             verify_a,
             verify_b,
@@ -436,13 +459,17 @@ impl PadDriver {
         Ok(true)
     }
 
-    /// Fights an active battle to victory using pure pad inputs (supporting healing techs,
-    /// consumable Tonics/Ethers/Revives, element-safe offensive techs, and defense/multipart-aware
-    /// enemy targeting).
+    /// Fights an active battle to victory using pure pad inputs.
+    ///
+    /// Returns `Ok(false)` immediately when no battle is active on entry or if the party
+    /// wipes / times out (missing encounters are never accepted as victories).
     pub(crate) fn fight_active_battle(&mut self, max_ticks: usize) -> Result<bool, String> {
+        if self.sim().active_battle().is_none() {
+            return Ok(false);
+        }
         for tick in 0..max_ticks {
             let Some(battle) = self.sim().active_battle() else {
-                return Ok(true);
+                return Ok(!self.sim().is_game_over());
             };
             let Some(input) =
                 decide_battle_input(battle, self.sim().inventory(), self.sim().db(), tick)
@@ -451,15 +478,33 @@ impl PadDriver {
             };
             self.step(input)?;
         }
-        Ok(self.sim().active_battle().is_none())
+        Ok(self.sim().active_battle().is_none() && !self.sim().is_game_over())
+    }
+
+    /// Requires an active battle containing every enemy ID in `required_enemies`, then fights
+    /// it to victory via pure pad inputs.
+    pub(crate) fn fight_expected_battle(
+        &mut self,
+        max_ticks: usize,
+        required_enemies: &[&str],
+    ) -> Result<bool, String> {
+        let Some(battle) = self.sim().active_battle() else {
+            return Ok(false);
+        };
+        if !required_enemies
+            .iter()
+            .all(|req| battle.enemies.iter().any(|e| e.def_id == *req))
+        {
+            return Ok(false);
+        }
+        self.fight_active_battle(max_ticks)
     }
 
     /// Verifies `SaveData` JSON serialization/deserialization + `restore_save` preserves
-    /// exact `SaveData` equality and produces byte-identical, non-black 256×224 RGB24 frames
-    /// across independent fresh boots (and matches live video whenever no trailing follower
-    /// breadcrumb offset exists).
+    /// exact `SaveData` equality, produces byte-identical non-black 256×224 RGB24 frames
+    /// across independent fresh boots, matches the live simulation frame (normalizing only
+    /// transient follower breadcrumb lag), and surfaces zero strict asset errors.
     pub(crate) fn verify_save_round_trip(&mut self) -> Result<(bool, String), String> {
-        self.backend.refresh_video();
         let live_save = self.sim().to_save_data();
         let json = serde_json::to_string(&live_save).map_err(|e| format!("serialize save: {e}"))?;
         let parsed: SaveData =
@@ -467,19 +512,49 @@ impl PadDriver {
         if parsed != live_save {
             return Ok((false, self.backend.frame_sha256()));
         }
+        self.verify_save_round_trip_against(&live_save, &parsed)
+    }
 
+    fn verify_save_round_trip_against(
+        &mut self,
+        live_save: &SaveData,
+        parsed: &SaveData,
+    ) -> Result<(bool, String), String> {
+        self.backend.compositor_mut().take_asset_errors();
+        self.backend.refresh_video();
+        let live_asset_ok = self.backend.compositor().asset_errors().is_empty();
+
+        // Normalize ONLY trailing follower breadcrumb positions on a clone of live state
+        // (leaving every map tile copy, actor sprite/visibility/position, camera, and palette
+        // intact) so live-vs-restored video comparison catches real restoration regressions.
+        let mut canonical_live = self.sim().clone();
+        canonical_live.snap_followers_to_leader();
+        let mut live_comp = SoftwareFrameCompositor::with_shared_stack(Arc::clone(&self.stack))
+            .with_strict_assets(true);
+        let canonical_live_rgb = match live_comp.render_rgb24_checked(&canonical_live) {
+            Ok(rgb) => rgb,
+            Err(_) => return Ok((false, self.backend.frame_sha256())),
+        };
+        let canonical_live_sha = kit_oracle::sha256(&canonical_live_rgb);
+
+        self.verify_a.compositor_mut().take_asset_errors();
         self.verify_a
             .sim_mut()
-            .restore_save(&parsed)
+            .restore_save(parsed)
             .map_err(|e| format!("restore_save a: {e}"))?;
         self.verify_a.refresh_video();
+        let restore_a_asset_ok = self.verify_a.compositor().asset_errors().is_empty();
+
+        self.verify_b.compositor_mut().take_asset_errors();
         self.verify_b
             .sim_mut()
-            .restore_save(&parsed)
+            .restore_save(parsed)
             .map_err(|e| format!("restore_save b: {e}"))?;
         self.verify_b.refresh_video();
+        let restore_b_asset_ok = self.verify_b.compositor().asset_errors().is_empty();
+
         let re_saved = self.verify_a.sim().to_save_data();
-        let save_fields_stable = re_saved == live_save;
+        let save_fields_stable = re_saved == *live_save;
 
         let live_sha = self.backend.frame_sha256();
         let restored_sha_a = self.verify_a.frame_sha256();
@@ -487,10 +562,58 @@ impl PadDriver {
         let live_nonblack = self.backend.frame_bytes().iter().any(|&b| b != 0);
         let restored_nonblack = self.verify_a.frame_bytes().iter().any(|&b| b != 0);
         let ok = save_fields_stable
+            && live_asset_ok
+            && restore_a_asset_ok
+            && restore_b_asset_ok
             && live_nonblack
             && restored_nonblack
+            && canonical_live_sha == restored_sha_a
             && restored_sha_a == restored_sha_b;
         Ok((ok, live_sha))
+    }
+
+    /// Creates a New Game+ save from `cleared_save`, loads it into a fresh [`WorldSim`],
+    /// steps through opening ticks, renders a strict RGB24 frame, and verifies preserved state.
+    pub(crate) fn verify_ng_plus_boot(
+        &self,
+        cleared_save: &SaveData,
+        expected_map: &str,
+        lead_id: &str,
+        expected_min_level: u8,
+    ) -> Result<bool, String> {
+        let Ok(ng_save) = self.sim().create_new_game_plus_save(cleared_save) else {
+            return Ok(false);
+        };
+        let mut fresh = WorldSim::new(self.sim().db().clone())
+            .map_err(|e| format!("boot fresh NG+ sim: {e}"))?;
+        if fresh.restore_save(&ng_save).is_err() {
+            return Ok(false);
+        }
+        for tick in 0..30 {
+            let input = if tick < 8 {
+                InputFrame {
+                    move_y: 1,
+                    ..InputFrame::default()
+                }
+            } else {
+                InputFrame::default()
+            };
+            fresh.tick(input);
+        }
+        let mut comp = SoftwareFrameCompositor::with_shared_stack(Arc::clone(&self.stack))
+            .with_strict_assets(true);
+        let Ok(rgb) = comp.render_rgb24_checked(&fresh) else {
+            return Ok(false);
+        };
+        let nonblack = rgb.iter().any(|&b| b != 0);
+        let booted_save = fresh.to_save_data();
+        Ok(nonblack
+            && fresh.current_map().id == expected_map
+            && booted_save.clear_count >= 1
+            && booted_save
+                .party_vitals
+                .get(lead_id)
+                .is_some_and(|v| v.level >= expected_min_level))
     }
 }
 
@@ -671,6 +794,7 @@ fn run_sandbox_chapters(
     }
     chapters.push(ChapterResult {
         name: "ch1_clockwork_square_opening".to_string(),
+        mode: ChapterMode::ContinuousInputOnly,
         passed: ch1_ok,
         ticks: driver.recorded_inputs.len() - ch1_start,
         maps_visited: driver.visited_maps[ch1_maps_start.saturating_sub(1)..].to_vec(),
@@ -705,6 +829,7 @@ fn run_sandbox_chapters(
     }
     chapters.push(ChapterResult {
         name: "ch2_fairground_and_battle".to_string(),
+        mode: ChapterMode::ContinuousInputOnly,
         passed: ch2_ok,
         ticks: driver.recorded_inputs.len() - ch2_start,
         maps_visited: driver.visited_maps[ch2_maps_start.saturating_sub(1)..].to_vec(),
@@ -741,14 +866,32 @@ fn run_sandbox_chapters(
             })?;
         }
         flew = driver.sim().is_mode7_flight_active();
+        // Land back onto a save-safe overworld tile before verifying live-vs-restored save video.
+        if flew {
+            driver.step(InputFrame {
+                confirm_pressed: true,
+                ..InputFrame::default()
+            })?;
+            for _ in 0..40 {
+                if !driver.sim().is_mode7_flight_active() {
+                    break;
+                }
+                driver.step(InputFrame::default())?;
+            }
+        }
     }
     let (ch3_rt, ch3_sha) = driver.verify_save_round_trip()?;
-    let ch3_ok = back_sq && to_ow && driver.sim().current_map().kind == MapKind::Overworld && flew;
+    let ch3_ok = back_sq
+        && to_ow
+        && driver.sim().current_map().kind == MapKind::Overworld
+        && flew
+        && !driver.sim().is_mode7_flight_active();
     if !ch3_ok {
         issues.push("sandbox chapter 3 failed overworld Mode 7 takeoff".to_string());
     }
     chapters.push(ChapterResult {
         name: "ch3_overworld_mode7_flight".to_string(),
+        mode: ChapterMode::ContinuousInputOnly,
         passed: ch3_ok,
         ticks: driver.recorded_inputs.len() - ch3_start,
         maps_visited: driver.visited_maps[ch3_maps_start.saturating_sub(1)..].to_vec(),
@@ -783,26 +926,29 @@ fn run_sandbox_chapters(
         })?;
     }
     let cleared_save = ch4_driver.sim().to_save_data();
-    let ng_plus = ch4_driver
-        .sim()
-        .create_new_game_plus_save(&cleared_save)
-        .ok();
+    let ng_plus_boots =
+        ch4_driver.verify_ng_plus_boot(&cleared_save, "clockwork_square", "hero.traveler", 1)?;
     let (ch4_rt, ch4_sha) = ch4_driver.verify_save_round_trip()?;
-    let ch4_ok = picked && cleared_save.clear_count >= 1 && ng_plus.is_some();
+    let ch4_ok = picked
+        && cleared_save.clear_count == 1
+        && !cleared_save.unlocked_endings.is_empty()
+        && ng_plus_boots;
     if !ch4_ok {
-        issues.push("sandbox chapter 4 failed ending resolution or NG+ creation".to_string());
+        issues.push("sandbox chapter 4 failed ending resolution or NG+ boot".to_string());
     }
     chapters.push(ChapterResult {
         name: "ch4_ending_and_ng_plus".to_string(),
+        mode: ChapterMode::ContinuousInputOnly,
         passed: ch4_ok,
         ticks: ch4_driver.recorded_inputs.len(),
         maps_visited: ch4_driver.visited_maps.clone(),
         save_round_trip_ok: ch4_rt,
         frame_sha256: ch4_sha,
         details: format!(
-            "clear_count={}, ng_plus={}",
+            "clear_count={}, unlocked={}, ng_plus_boot={}",
             cleared_save.clear_count,
-            ng_plus.is_some()
+            cleared_save.unlocked_endings.len(),
+            ng_plus_boots
         ),
     });
 
@@ -826,6 +972,7 @@ fn run_generic_chapters(
     let (rt, sha) = driver.verify_save_round_trip()?;
     let chapter = ChapterResult {
         name: "ch1_entry_map_walk_and_save".to_string(),
+        mode: ChapterMode::ContinuousInputOnly,
         passed: rt,
         ticks: driver.recorded_inputs.len() - start,
         maps_visited: driver.visited_maps.clone(),
@@ -853,5 +1000,62 @@ mod tests {
         assert_eq!(report.chapters.len(), 4);
         assert!(report.determinism_passed);
         assert!(report.determinism_frames_checked > 50);
+    }
+
+    #[test]
+    fn fight_active_battle_and_expected_battle_reject_missing_or_wrong_encounters() {
+        let pack = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join("packs/sandbox");
+        let stack = Arc::new(ContentStack::mount([&pack]).expect("mount sandbox"));
+        let db = stack.load_database().expect("load sandbox db");
+        let mut driver = PadDriver::from_mounted(stack, db).expect("driver");
+
+        assert!(
+            !driver
+                .fight_active_battle(100)
+                .expect("idle fight_active_battle"),
+            "missing battle must never be reported as victory"
+        );
+        assert!(
+            !driver
+                .fight_expected_battle(100, &["enemy.clockwork_beetle"])
+                .expect("idle fight_expected_battle"),
+            "missing expected battle must return false"
+        );
+        // Uncleared save must fail NG+ boot verification.
+        let uncleared = driver.sim().to_save_data();
+        assert!(
+            !driver
+                .verify_ng_plus_boot(&uncleared, "clockwork_square", "hero.traveler", 1)
+                .expect("uncleared ng+ check")
+        );
+    }
+
+    #[test]
+    fn verify_save_round_trip_detects_live_vs_restored_visual_divergence() {
+        let pack = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join("packs/sandbox");
+        let stack = Arc::new(ContentStack::mount([&pack]).expect("mount sandbox"));
+        let db = stack.load_database().expect("load sandbox db");
+        let mut driver = PadDriver::from_mounted(stack, db).expect("driver");
+
+        // Baseline clean state matches live == restored_a == restored_b.
+        let (clean_ok, _) = driver.verify_save_round_trip().expect("clean rt");
+        assert!(clean_ok, "clean boot save round-trip must match live video");
+
+        // Supply a save whose player coordinate differs from live state: both restored boots
+        // agree with each other (`restored_sha_a == restored_sha_b`), yet live vs restored
+        // diverges, proving live-frame comparison is enforced.
+        let mut shifted = driver.sim().to_save_data();
+        shifted.player_x_subpx += 16 * SUBPIXELS_PER_PIXEL;
+        let (diverged_ok, _) = driver
+            .verify_save_round_trip_against(&shifted, &shifted)
+            .expect("diverged rt");
+        assert!(
+            !diverged_ok,
+            "verify_save_round_trip must fail when restored frame diverges from live frame"
+        );
     }
 }

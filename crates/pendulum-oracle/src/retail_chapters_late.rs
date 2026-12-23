@@ -4,10 +4,27 @@
 //! - Tyrano Lair Nizbel II & Black Tyrano (`loc_304`, `loc_301`), Zeal Dalton Plus (`loc_377`),
 //!   and North Cape Magus recruitment (`pc_6`) & duel (`enemy_250`) (`loc_428`)
 
+use std::collections::BTreeSet;
+
 use pendulum_core::InputFrame;
 
-use crate::campaign_runner::{ChapterResult, PadDriver};
+use crate::campaign_runner::{ChapterMode, ChapterResult, PadDriver};
 use crate::retail_chapters_mid::{configure_chapter_party, walk_and_win_boss_trigger};
+
+/// Observed battle outcomes from [`drive_event_with_choice_and_battles`].
+#[derive(Debug, Default)]
+pub(crate) struct EventBattleOutcome {
+    pub(crate) battles_won: usize,
+    pub(crate) enemies_defeated: BTreeSet<String>,
+}
+
+impl EventBattleOutcome {
+    pub(crate) fn defeated_all(&self, required: &[&str]) -> bool {
+        required
+            .iter()
+            .all(|id| self.enemies_defeated.contains(*id))
+    }
+}
 
 /// Formats a compact diagnostic string for an active battle (if any) on failure.
 fn active_battle_summary(driver: &PadDriver) -> String {
@@ -39,20 +56,24 @@ fn active_battle_summary(driver: &PadDriver) -> String {
 }
 
 /// Helper: advances dialogue/cutscene until either idle, an active battle, or an active choice,
-/// picking `choice_idx` whenever a choice prompt opens and fighting any battle that starts.
+/// picking `choice_idx` whenever a choice prompt opens and fighting any battle that starts while
+/// recording the enemy IDs observed in every won encounter.
 pub(crate) fn drive_event_with_choice_and_battles(
     driver: &mut PadDriver,
     choice_idx: usize,
     max_rounds: usize,
-) -> Result<usize, String> {
-    let mut battles_won = 0usize;
+) -> Result<EventBattleOutcome, String> {
+    let mut outcome = EventBattleOutcome::default();
     for _ in 0..max_rounds {
         for tick in 0..800 {
-            if driver.sim().active_battle().is_some() {
+            if let Some(battle) = driver.sim().active_battle() {
+                let enemy_ids: Vec<String> =
+                    battle.enemies.iter().map(|e| e.def_id.clone()).collect();
                 if !driver.fight_active_battle(24_000)? {
-                    return Ok(battles_won);
+                    return Ok(outcome);
                 }
-                battles_won += 1;
+                outcome.battles_won += 1;
+                outcome.enemies_defeated.extend(enemy_ids);
                 break;
             }
             if driver.sim().active_choice().is_some() {
@@ -63,7 +84,7 @@ pub(crate) fn drive_event_with_choice_and_battles(
                 && driver.sim().active_dialogue().is_none()
                 && driver.sim().active_special_screen().is_none()
             {
-                return Ok(battles_won);
+                return Ok(outcome);
             }
             driver.step(InputFrame {
                 confirm_pressed: tick % 2 == 0,
@@ -71,7 +92,7 @@ pub(crate) fn drive_event_with_choice_and_battles(
             })?;
         }
     }
-    Ok(battles_won)
+    Ok(outcome)
 }
 
 pub(crate) fn run_late_campaign_chapters(
@@ -116,8 +137,10 @@ fn run_denadoro_and_65mbc(
     driver.record_current_map();
     driver.drain_cutscene_with_defaults(240)?;
     let _ = driver.walk_to_tile(16, 18, false, 1_800)?;
-    let masa_battles = drive_event_with_choice_and_battles(driver, 0, 12)?;
-    let masa_defeated = masa_battles >= 2 && driver.sim().flag("rom_7f00f3_b5");
+    let masa_res = drive_event_with_choice_and_battles(driver, 0, 12)?;
+    let masa_defeated = masa_res.battles_won >= 2
+        && masa_res.defeated_all(&["enemy_151", "enemy_152", "enemy_153"])
+        && driver.sim().flag("rom_7f00f3_b5");
     // Now walk up column x=17 (clear of `obj_11` at 16,18 and `obj_16` at 14,13) to bump `obj_10`.
     let _ = driver.walk_to_tile(17, 13, false, 1_800)?;
     let _ = driver.bump_actor("obj_10", 1_800)?;
@@ -169,9 +192,10 @@ fn run_denadoro_and_65mbc(
     driver.record_current_map();
     driver.drain_cutscene_with_defaults(240)?;
     let _ = driver.walk_to_tile(14, 42, false, 1_800)?;
-    let nizbel_battles = drive_event_with_choice_and_battles(driver, 0, 10)?;
+    let nizbel_res = drive_event_with_choice_and_battles(driver, 0, 10)?;
     let nizbel_dbg = active_battle_summary(driver);
-    let won_nizbel = nizbel_battles >= 1
+    let won_nizbel = nizbel_res.battles_won >= 1
+        && nizbel_res.defeated_all(&["enemy_155"])
         && driver.sim().var("rom_7f0000") >= 124
         && driver.sim().current_map().id == "loc_275";
 
@@ -179,15 +203,18 @@ fn run_denadoro_and_65mbc(
     let ok = masa_defeated && got_masamune_blade && ayla_joined && won_nizbel;
     if !ok {
         issues.push(format!(
-            "late chapter 1 failed Denadoro/65MBC (masa={masa_defeated}[battles={masa_battles},flag={}], blade={got_masamune_blade}[item80={}], ayla={ayla_joined}, nizbel={won_nizbel}[battles={nizbel_battles},story={},map={},b={nizbel_dbg}])",
+            "late chapter 1 failed Denadoro/65MBC (masa={masa_defeated}[battles={},flag={}], blade={got_masamune_blade}[item80={}], ayla={ayla_joined}, nizbel={won_nizbel}[battles={},story={},map={},b={nizbel_dbg}])",
+            masa_res.battles_won,
             driver.sim().flag("rom_7f00f3_b5"),
             driver.sim().item_count("item_080"),
+            nizbel_res.battles_won,
             driver.sim().var("rom_7f0000"),
             driver.sim().current_map().id,
         ));
     }
     chapters.push(ChapterResult {
         name: "ch_late1_denadoro_masamune_and_65mbc_ayla_nizbel".to_string(),
+        mode: ChapterMode::CheckpointFixture,
         passed: ok,
         ticks: driver.recorded_inputs.len() - start_ticks,
         maps_visited: driver.visited_maps[start_maps.saturating_sub(1)..].to_vec(),
@@ -237,9 +264,11 @@ fn run_magus_castle(
     let slash_p1 = drive_event_with_choice_and_battles(driver, 0, 12)?;
     let _ = driver.activate_actor("obj_11", 1_800)?;
     let slash_p2 = drive_event_with_choice_and_battles(driver, 0, 12)?;
-    let slash_battles = slash_p1 + slash_p2;
-    let won_slash = slash_p1 >= 1
-        && slash_p2 >= 1
+    let slash_battles = slash_p1.battles_won + slash_p2.battles_won;
+    let won_slash = slash_p1.battles_won >= 1
+        && slash_p1.defeated_all(&["enemy_157"])
+        && slash_p2.battles_won >= 1
+        && slash_p2.defeated_all(&["enemy_158"])
         && driver.sim().flag("rom_7f00a3_b6")
         && driver.sim().flag("rom_7f00a3_b2");
 
@@ -262,8 +291,9 @@ fn run_magus_castle(
         .enter_map("loc_173", Some("from_loc_125_00"))
         .map_err(|e| format!("enter loc_173: {e}"))?;
     driver.record_current_map();
-    let flea_battles = drive_event_with_choice_and_battles(driver, 0, 10)?;
-    let won_flea = flea_battles >= 1
+    let flea_res = drive_event_with_choice_and_battles(driver, 0, 10)?;
+    let won_flea = flea_res.battles_won >= 1
+        && flea_res.defeated_all(&["enemy_159"])
         && driver.visited_maps[flea_maps_start..]
             .iter()
             .any(|m| m == "loc_274");
@@ -289,9 +319,10 @@ fn run_magus_castle(
     driver.record_current_map();
     driver.drain_cutscene_with_defaults(240)?;
     let _ = driver.activate_actor("obj_09", 2_400)?;
-    let magus_battles = drive_event_with_choice_and_battles(driver, 0, 12)?;
+    let magus_res = drive_event_with_choice_and_battles(driver, 0, 12)?;
     let magus_dbg = active_battle_summary(driver);
-    let won_magus = magus_battles >= 1
+    let won_magus = magus_res.battles_won >= 1
+        && magus_res.defeated_all(&["enemy_249"])
         && driver.sim().var("rom_7f0000") >= 138
         && driver.sim().current_map().id == "loc_271";
 
@@ -299,13 +330,16 @@ fn run_magus_castle(
     let ok = won_slash && won_flea && won_magus;
     if !ok {
         issues.push(format!(
-            "late chapter 2 failed Magus Castle (slash={won_slash}[b={slash_battles}], flea={won_flea}[battles={flea_battles}], magus={won_magus}[b={magus_battles},story={},map={},dbg={magus_dbg}])",
+            "late chapter 2 failed Magus Castle (slash={won_slash}[b={slash_battles}], flea={won_flea}[battles={}], magus={won_magus}[b={},story={},map={},dbg={magus_dbg}])",
+            flea_res.battles_won,
+            magus_res.battles_won,
             driver.sim().var("rom_7f0000"),
             driver.sim().current_map().id,
         ));
     }
     chapters.push(ChapterResult {
         name: "ch_late2_magus_castle_slash_flea_and_magus".to_string(),
+        mode: ChapterMode::CheckpointFixture,
         passed: ok,
         ticks: driver.recorded_inputs.len() - start_ticks,
         maps_visited: driver.visited_maps[start_maps.saturating_sub(1)..].to_vec(),
@@ -347,9 +381,11 @@ fn run_tyrano_and_zeal(
     driver.record_current_map();
     driver.drain_cutscene_with_defaults(240)?;
     let _ = driver.walk_to_tile(14, 12, false, 1_200)?;
-    let nizbel2_battles = drive_event_with_choice_and_battles(driver, 0, 10)?;
+    let nizbel2_res = drive_event_with_choice_and_battles(driver, 0, 10)?;
     let nizbel2_dbg = active_battle_summary(driver);
-    let won_nizbel2 = nizbel2_battles >= 1 && driver.sim().flag("rom_7f00ee_b0");
+    let won_nizbel2 = nizbel2_res.battles_won >= 1
+        && nizbel2_res.defeated_all(&["enemy_156"])
+        && driver.sim().flag("rom_7f00ee_b0");
 
     // 2. Black Tyrano & Azala (`loc_301`): walk north to `obj_17` (14, 20) and defeat both.
     configure_chapter_party(
@@ -370,8 +406,8 @@ fn run_tyrano_and_zeal(
         .map_err(|e| format!("enter loc_301: {e}"))?;
     driver.record_current_map();
     driver.drain_cutscene_with_defaults(240)?;
-    let won_black_tyrano =
-        walk_and_win_boss_trigger(driver, 14, 20, 6)? && driver.sim().flag("rom_7f00ec_b7");
+    let won_black_tyrano = walk_and_win_boss_trigger(driver, 14, 20, 6, &["enemy_188"])?
+        && driver.sim().flag("rom_7f00ec_b7");
 
     // 3. Zeal / Blackbird Wing Dalton Plus (`loc_377`): defeat Dalton Plus -> warp to `loc_363`.
     configure_chapter_party(
@@ -392,8 +428,9 @@ fn run_tyrano_and_zeal(
         .enter_map("loc_377", Some("ev_14_50_up"))
         .map_err(|e| format!("enter loc_377: {e}"))?;
     driver.record_current_map();
-    let dalton_battles = drive_event_with_choice_and_battles(driver, 0, 10)?;
-    let won_dalton = dalton_battles >= 1
+    let dalton_res = drive_event_with_choice_and_battles(driver, 0, 10)?;
+    let won_dalton = dalton_res.battles_won >= 1
+        && dalton_res.defeated_all(&["enemy_162"])
         && driver.visited_maps[dalton_maps_start..]
             .iter()
             .any(|m| m == "loc_363");
@@ -453,21 +490,30 @@ fn run_tyrano_and_zeal(
         .enter_map("loc_428", Some("from_ow_06_00"))
         .map_err(|e| format!("enter loc_428 duel: {e}"))?;
     driver.record_current_map();
-    let magus_duel_battles = drive_event_with_choice_and_battles(driver, 0, 12)?;
+    let magus_duel_res = drive_event_with_choice_and_battles(driver, 0, 12)?;
     let magus_duel_dbg = active_battle_summary(driver);
-    let won_magus_duel = magus_duel_battles >= 1 && driver.sim().flag("rom_7f0138_b1");
+    let won_magus_duel = magus_duel_res.battles_won >= 1
+        && magus_duel_res.defeated_all(&["enemy_250"])
+        && driver.sim().flag("rom_7f0138_b1");
+    if won_magus_duel {
+        let _ = driver.walk_to_tile(23, 63, true, 2_400)?;
+        driver.drain_cutscene_with_defaults(120)?;
+    }
 
     let (save_rt, sha) = driver.verify_save_round_trip()?;
     let ok = won_nizbel2 && won_black_tyrano && won_dalton && won_magus_duel && recruited_magus;
     if !ok {
         issues.push(format!(
-            "late chapter 3 failed Tyrano/Zeal (nizbel2={won_nizbel2}[{nizbel2_dbg}], black_tyrano={won_black_tyrano}, dalton={won_dalton}[battles={dalton_battles}], magus_duel={won_magus_duel}[battles={magus_duel_battles},{magus_duel_dbg}], magus_join={recruited_magus}[b0={},e0b6={}])",
+            "late chapter 3 failed Tyrano/Zeal (nizbel2={won_nizbel2}[{nizbel2_dbg}], black_tyrano={won_black_tyrano}, dalton={won_dalton}[battles={}], magus_duel={won_magus_duel}[battles={},{magus_duel_dbg}], magus_join={recruited_magus}[b0={},e0b6={}])",
+            dalton_res.battles_won,
+            magus_duel_res.battles_won,
             driver.sim().flag("rom_7f0138_b0"),
             driver.sim().flag("rom_7f01e0_b6"),
         ));
     }
     chapters.push(ChapterResult {
         name: "ch_late3_tyrano_lair_dalton_and_north_cape_magus".to_string(),
+        mode: ChapterMode::CheckpointFixture,
         passed: ok,
         ticks: driver.recorded_inputs.len() - start_ticks,
         maps_visited: driver.visited_maps[start_maps.saturating_sub(1)..].to_vec(),

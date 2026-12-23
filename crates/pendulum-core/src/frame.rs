@@ -75,6 +75,8 @@ pub struct SoftwareFrameCompositor {
     stack: Option<Arc<ContentStack>>,
     tilesets: BTreeMap<String, TileSheet>,
     missing_sheets: BTreeMap<String, ()>,
+    strict_assets: bool,
+    asset_errors: Vec<String>,
     cached_planes: Option<CachedPlanes>,
     cached_mode7: Option<CachedMode7Ground>,
     scratch_rgba: Vec<u8>,
@@ -93,6 +95,37 @@ impl SoftwareFrameCompositor {
         Self {
             stack: Some(stack),
             ..Self::default()
+        }
+    }
+
+    /// Enables or disables strict asset checking (recording errors whenever a referenced
+    /// tileset or sprite sheet fails to resolve or decode instead of silently substituting).
+    #[must_use]
+    pub fn with_strict_assets(mut self, strict: bool) -> Self {
+        self.strict_assets = strict;
+        self
+    }
+
+    /// Returns any asset resolution/decode errors recorded in strict mode so far.
+    #[must_use]
+    pub fn asset_errors(&self) -> &[String] {
+        &self.asset_errors
+    }
+
+    /// Drains and returns any recorded strict-mode asset errors.
+    pub fn take_asset_errors(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.asset_errors)
+    }
+
+    /// Renders a 256×224 RGB24 frame and returns `Err(errors)` if strict asset checking
+    /// recorded any missing or corrupt tileset/sprite sheets.
+    pub fn render_rgb24_checked(&mut self, sim: &WorldSim) -> Result<Vec<u8>, Vec<String>> {
+        self.asset_errors.clear();
+        let frame = self.render_rgb24(sim);
+        if self.asset_errors.is_empty() {
+            Ok(frame)
+        } else {
+            Err(std::mem::take(&mut self.asset_errors))
         }
     }
 
@@ -408,16 +441,39 @@ impl SoftwareFrameCompositor {
         };
         for (id, bpp) in map_tileset_bpps(map) {
             if self.tilesets.contains_key(&id) || self.missing_sheets.contains_key(&id) {
+                if self.strict_assets && self.missing_sheets.contains_key(&id) {
+                    let msg = format!("map '{}' references missing/corrupt tileset '{id}'", map.id);
+                    if !self.asset_errors.contains(&msg) {
+                        self.asset_errors.push(msg);
+                    }
+                }
                 continue;
             }
             let path = stack
                 .resolve_file(format!("tilesets/{id}.png"))
                 .or_else(|| stack.resolve_file(&id));
-            match path.and_then(|p| decode_tile_sheet_png(p.as_path(), bpp).ok()) {
-                Some(sheet) => {
-                    self.tilesets.insert(id, sheet);
-                }
+            match path {
+                Some(p) => match decode_tile_sheet_png(p.as_path(), bpp) {
+                    Ok(sheet) => {
+                        self.tilesets.insert(id, sheet);
+                    }
+                    Err(err) => {
+                        if self.strict_assets {
+                            self.asset_errors.push(format!(
+                                "map '{}' failed to decode tileset '{id}': {err}",
+                                map.id
+                            ));
+                        }
+                        self.missing_sheets.insert(id, ());
+                    }
+                },
                 None => {
+                    if self.strict_assets {
+                        self.asset_errors.push(format!(
+                            "map '{}' references missing tileset '{id}'",
+                            map.id
+                        ));
+                    }
                     self.missing_sheets.insert(id, ());
                 }
             }
@@ -427,20 +483,40 @@ impl SoftwareFrameCompositor {
     fn ensure_sprite_sheet(&mut self, sheet_path: &str) -> Option<&TileSheet> {
         if !self.tilesets.contains_key(sheet_path) && !self.missing_sheets.contains_key(sheet_path)
         {
-            let loaded = self.stack.as_ref().and_then(|stack| {
+            if let Some(stack) = self.stack.as_ref() {
                 let resolved = stack
                     .resolve_file(sheet_path)
                     .or_else(|| stack.resolve_file(format!("{sheet_path}.png")))
-                    .or_else(|| stack.resolve_file(format!("sprites/{sheet_path}.png")))?;
-                decode_tile_sheet_png(&resolved, 4).ok()
-            });
-            match loaded {
-                Some(sheet) => {
-                    self.tilesets.insert(sheet_path.to_string(), sheet);
+                    .or_else(|| stack.resolve_file(format!("sprites/{sheet_path}.png")));
+                match resolved {
+                    Some(path) => match decode_tile_sheet_png(&path, 4) {
+                        Ok(sheet) => {
+                            self.tilesets.insert(sheet_path.to_string(), sheet);
+                        }
+                        Err(err) => {
+                            if self.strict_assets {
+                                self.asset_errors.push(format!(
+                                    "failed to decode sprite sheet '{sheet_path}': {err}"
+                                ));
+                            }
+                            self.missing_sheets.insert(sheet_path.to_string(), ());
+                        }
+                    },
+                    None => {
+                        if self.strict_assets {
+                            self.asset_errors
+                                .push(format!("missing sprite sheet '{sheet_path}'"));
+                        }
+                        self.missing_sheets.insert(sheet_path.to_string(), ());
+                    }
                 }
-                None => {
-                    self.missing_sheets.insert(sheet_path.to_string(), ());
-                }
+            } else {
+                self.missing_sheets.insert(sheet_path.to_string(), ());
+            }
+        } else if self.strict_assets && self.missing_sheets.contains_key(sheet_path) {
+            let msg = format!("missing/corrupt sprite sheet '{sheet_path}'");
+            if !self.asset_errors.contains(&msg) {
+                self.asset_errors.push(msg);
             }
         }
         self.tilesets.get(sheet_path)
@@ -965,6 +1041,40 @@ mod tests {
         assert_eq!(
             baseline_rgb, trig_rgb,
             "zero-alpha trigger actor must not alter any rendered pixel"
+        );
+    }
+
+    #[test]
+    fn strict_compositor_reports_missing_and_corrupt_sheets() {
+        let pack = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join("packs/sandbox");
+        let stack = ContentStack::mount([&pack]).expect("mount sandbox");
+        let mut db = stack.load_database().expect("load sandbox db");
+        let map = db
+            .maps
+            .get_mut("clockwork_square")
+            .expect("clockwork_square");
+        map.tileset = Some("nonexistent_tileset".to_string());
+        if let Some(layer) = map.layers.first_mut() {
+            layer.tileset = Some("nonexistent_tileset".to_string());
+        }
+        let sim = WorldSim::new(db).expect("boot sim");
+
+        let mut lenient = SoftwareFrameCompositor::with_shared_stack(Arc::new(
+            ContentStack::mount([&pack]).expect("mount lenient"),
+        ));
+        let _ = lenient.render_rgb24(&sim);
+        assert!(lenient.asset_errors().is_empty());
+
+        let mut strict =
+            SoftwareFrameCompositor::with_shared_stack(Arc::new(stack)).with_strict_assets(true);
+        let err = strict
+            .render_rgb24_checked(&sim)
+            .expect_err("strict compositor must fail when a referenced tileset is missing");
+        assert!(
+            err.iter().any(|e| e.contains("nonexistent_tileset")),
+            "unexpected asset errors: {err:?}"
         );
     }
 }

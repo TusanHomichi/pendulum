@@ -78,6 +78,14 @@ impl WorldSimBackend {
         &mut self.sim
     }
 
+    pub fn compositor(&self) -> &SoftwareFrameCompositor {
+        &self.compositor
+    }
+
+    pub fn compositor_mut(&mut self) -> &mut SoftwareFrameCompositor {
+        &mut self.compositor
+    }
+
     /// Re-renders the current frame buffer (for example after restoring a `SaveData` snapshot).
     pub fn refresh_video(&mut self) {
         self.compositor

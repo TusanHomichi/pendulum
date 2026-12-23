@@ -876,6 +876,16 @@ pub fn default_battle_math_cases() -> Vec<BattleMathCase> {
         },
         BattleMathCase {
             label: "low_power_clamped_to_one".to_string(),
+            attacker_power: 1,
+            target_defense: 250,
+            element: Element::Physical,
+            affinity: ElementAffinity::Resist,
+            protect: true,
+            barrier: false,
+            core_protected: false,
+        },
+        BattleMathCase {
+            label: "core_protected_floor".to_string(),
             attacker_power: 2,
             target_defense: 50,
             element: Element::Physical,

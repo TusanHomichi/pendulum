@@ -6,7 +6,7 @@
 use pendulum_core::{EquipmentLoadout, InputFrame, PartyVitals};
 use pendulum_schema::ItemKind;
 
-use crate::campaign_runner::{ChapterResult, PadDriver};
+use crate::campaign_runner::{ChapterMode, ChapterResult, PadDriver};
 
 /// Builds a level-appropriate party state for a mid-campaign chapter slice via `SaveData`,
 /// equipping each hero with the strongest valid weapon & armor up to `(max_w_pow, max_a_pow)`.
@@ -115,19 +115,20 @@ pub(crate) fn configure_chapter_party(
 }
 
 /// Walks toward `(tx, ty)`, draining cutscenes and fighting any triggered battle until either
-/// a battle is won or `max_attempts` rounds elapse.
+/// a battle containing `required_enemies` is won or `max_attempts` rounds elapse.
 pub(crate) fn walk_and_win_boss_trigger(
     driver: &mut PadDriver,
     tx: u16,
     ty: u16,
     max_attempts: usize,
+    required_enemies: &[&str],
 ) -> Result<bool, String> {
     let mut won = false;
     for _ in 0..max_attempts {
         let _ = driver.walk_to_tile(tx, ty, false, 1_800)?;
         driver.drain_cutscene_with_defaults(1_800)?;
         if driver.sim().active_battle().is_some() {
-            if !driver.fight_active_battle(14_000)? {
+            if !driver.fight_expected_battle(14_000, required_enemies)? {
                 return Ok(false);
             }
             won = true;
@@ -146,7 +147,7 @@ pub(crate) fn walk_and_win_boss_trigger(
             })?;
             driver.drain_cutscene_with_defaults(1_800)?;
             if driver.sim().active_battle().is_some() {
-                if !driver.fight_active_battle(14_000)? {
+                if !driver.fight_expected_battle(14_000, required_enemies)? {
                     return Ok(false);
                 }
                 won = true;
@@ -200,7 +201,7 @@ fn run_yakra_and_dragon_tank(
         .map_err(|e| format!("enter loc_198: {e}"))?;
     driver.record_current_map();
     driver.drain_cutscene_with_defaults(240)?;
-    let won_yakra = walk_and_win_boss_trigger(driver, 14, 26, 4)?;
+    let won_yakra = walk_and_win_boss_trigger(driver, 14, 26, 4, &["enemy_144"])?;
     // After Yakra falls, Queen Leene (`obj_12`) walks to `(14, 46)` and sets `rom_7f02_14 = 1`.
     // Use `activate_actor` to walk adjacent to `obj_12`'s live tile and confirm -> `loc_120`.
     let _ = driver.activate_actor("obj_12", 1_200)?;
@@ -230,8 +231,12 @@ fn run_yakra_and_dragon_tank(
         .map_err(|e| format!("enter loc_028: {e}"))?;
     driver.record_current_map();
     driver.drain_cutscene_with_defaults(240)?;
-    let won_dragon_tank = walk_and_win_boss_trigger(driver, 18, 18, 6)?;
+    let won_dragon_tank = walk_and_win_boss_trigger(driver, 18, 18, 6, &["enemy_147"])?;
     let prison_cleared = won_dragon_tank && driver.sim().flag("rom_7f0199_b2");
+    if prison_cleared {
+        let _ = driver.walk_to_tile(5, 19, true, 1_800)?;
+        driver.drain_cutscene_with_defaults(120)?;
+    }
 
     let (save_rt, sha) = driver.verify_save_round_trip()?;
     let ok = won_yakra && rescued_queen && prison_cleared;
@@ -245,6 +250,7 @@ fn run_yakra_and_dragon_tank(
     }
     chapters.push(ChapterResult {
         name: "ch_mid1_cathedral_yakra_and_prison_dragon_tank".to_string(),
+        mode: ChapterMode::CheckpointFixture,
         passed: ok,
         ticks: driver.recorded_inputs.len() - start_ticks,
         maps_visited: driver.visited_maps[start_maps.saturating_sub(1)..].to_vec(),
@@ -286,7 +292,7 @@ fn run_2300ad_guardian_and_factory(
         .map_err(|e| format!("enter loc_219: {e}"))?;
     driver.record_current_map();
     driver.drain_cutscene_with_defaults(240)?;
-    let won_guardian = walk_and_win_boss_trigger(driver, 14, 6, 4)?;
+    let won_guardian = walk_and_win_boss_trigger(driver, 14, 6, 4, &["enemy_212"])?;
     let guardian_flag = driver.sim().flag("rom_7f00ec_b0");
 
     // 2. Factory (`loc_230`): pad-walk to R-Series trigger `obj_01` (38, 20) and win the R-Series battle.
@@ -308,8 +314,12 @@ fn run_2300ad_guardian_and_factory(
         .map_err(|e| format!("enter loc_230: {e}"))?;
     driver.record_current_map();
     driver.drain_cutscene_with_defaults(240)?;
-    let won_r_series = walk_and_win_boss_trigger(driver, 38, 20, 6)?;
+    let won_r_series = walk_and_win_boss_trigger(driver, 38, 20, 6, &["enemy_248"])?;
     let factory_var_ok = driver.sim().var("rom_7f02_0a") >= 1;
+    if won_r_series {
+        let _ = driver.walk_to_tile(55, 15, true, 1_800)?;
+        driver.drain_cutscene_with_defaults(120)?;
+    }
 
     let (save_rt, sha) = driver.verify_save_round_trip()?;
     let ok = won_guardian && guardian_flag && won_r_series && factory_var_ok;
@@ -321,6 +331,7 @@ fn run_2300ad_guardian_and_factory(
     }
     chapters.push(ChapterResult {
         name: "ch_mid2_2300ad_guardian_and_factory_robo".to_string(),
+        mode: ChapterMode::CheckpointFixture,
         passed: ok,
         ticks: driver.recorded_inputs.len() - start_ticks,
         maps_visited: driver.visited_maps[start_maps.saturating_sub(1)..].to_vec(),
@@ -394,7 +405,7 @@ fn run_spekkio_heckran_and_zenan_bridge(
         .map_err(|e| format!("enter loc_047: {e}"))?;
     driver.record_current_map();
     driver.drain_cutscene_with_defaults(240)?;
-    let won_heckran = walk_and_win_boss_trigger(driver, 102, 62, 6)?;
+    let won_heckran = walk_and_win_boss_trigger(driver, 102, 62, 6, &["enemy_069"])?;
     let heckran_dbg = (
         driver.sim().player_pos_px(),
         driver.sim().active_battle().is_some(),
@@ -421,8 +432,12 @@ fn run_spekkio_heckran_and_zenan_bridge(
         .map_err(|e| format!("enter loc_135: {e}"))?;
     driver.record_current_map();
     driver.drain_cutscene_with_defaults(240)?;
-    let won_zenan = walk_and_win_boss_trigger(driver, 84, 16, 6)?;
+    let won_zenan = walk_and_win_boss_trigger(driver, 84, 16, 6, &["enemy_166"])?;
     let zenan_flag = driver.sim().flag("rom_7f019a_b1");
+    if won_zenan {
+        let _ = driver.walk_to_tile(127, 20, true, 2_400)?;
+        driver.drain_cutscene_with_defaults(120)?;
+    }
 
     let (save_rt, sha) = driver.verify_save_round_trip()?;
     let ok = spekkio_met && won_heckran && won_zenan && zenan_flag;
@@ -434,6 +449,7 @@ fn run_spekkio_heckran_and_zenan_bridge(
     }
     chapters.push(ChapterResult {
         name: "ch_mid3_spekkio_heckran_and_zenan_zombor".to_string(),
+        mode: ChapterMode::CheckpointFixture,
         passed: ok,
         ticks: driver.recorded_inputs.len() - start_ticks,
         maps_visited: driver.visited_maps[start_maps.saturating_sub(1)..].to_vec(),

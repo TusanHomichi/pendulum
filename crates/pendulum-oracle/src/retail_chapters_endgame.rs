@@ -6,7 +6,7 @@
 
 use pendulum_core::{EndingPhase, InputFrame};
 
-use crate::campaign_runner::{ChapterResult, PadDriver};
+use crate::campaign_runner::{ChapterMode, ChapterResult, PadDriver};
 use crate::retail_chapters_late::drive_event_with_choice_and_battles;
 use crate::retail_chapters_mid::{configure_chapter_party, walk_and_win_boss_trigger};
 
@@ -50,8 +50,10 @@ fn run_fated_hour_side_quests(
         .enter_map("loc_180", Some("ev_18_28_down"))
         .map_err(|e| format!("enter loc_180: {e}"))?;
     driver.record_current_map();
-    let ozzie_battles = drive_event_with_choice_and_battles(driver, 0, 12)?;
-    let won_ozzie_trio = ozzie_battles >= 1 && driver.sim().flag("rom_7f01a1_b6");
+    let ozzie_res = drive_event_with_choice_and_battles(driver, 0, 12)?;
+    let won_ozzie_trio = ozzie_res.battles_won >= 1
+        && ozzie_res.defeated_all(&["enemy_168", "enemy_165", "enemy_160"])
+        && driver.sim().flag("rom_7f01a1_b6");
 
     // 2. Giant's Claw (`loc_197`): pad-walk north onto `obj_00` (14, 62) to defeat Rust Tyrano
     //    (`enemy_189`, 25,000 HP -> `rom_7f01d2_b6`), then activate Rainbow Shell `obj_10` (16, 18).
@@ -73,8 +75,8 @@ fn run_fated_hour_side_quests(
         .map_err(|e| format!("enter loc_197: {e}"))?;
     driver.record_current_map();
     driver.drain_cutscene_with_defaults(240)?;
-    let won_rust_tyrano =
-        walk_and_win_boss_trigger(driver, 14, 66, 6)? && driver.sim().flag("rom_7f01d2_b6");
+    let won_rust_tyrano = walk_and_win_boss_trigger(driver, 14, 66, 6, &["enemy_189"])?
+        && driver.sim().flag("rom_7f01d2_b6");
     let _ = driver.activate_actor("obj_10", 2_400)?;
     driver.drain_cutscene_with_defaults(1_200)?;
     let found_rainbow_shell = driver.sim().flag("rom_7f01af_b1");
@@ -107,8 +109,9 @@ fn run_fated_hour_side_quests(
         .enter_map("loc_438", Some("from_loc_441_01"))
         .map_err(|e| format!("enter loc_438: {e}"))?;
     driver.record_current_map();
-    let yakra13_battles = drive_event_with_choice_and_battles(driver, 0, 12)?;
-    let won_yakra13 = yakra13_battles >= 1
+    let yakra13_res = drive_event_with_choice_and_battles(driver, 0, 12)?;
+    let won_yakra13 = yakra13_res.battles_won >= 1
+        && yakra13_res.defeated_all(&["enemy_199"])
         && driver.sim().flag("rom_7f0050_b6")
         && driver.sim().flag("rom_7f006d_b4")
         && driver.visited_maps[yakra13_maps_start..]
@@ -119,7 +122,9 @@ fn run_fated_hour_side_quests(
     let ok = won_ozzie_trio && won_rust_tyrano && found_rainbow_shell && won_yakra13;
     if !ok {
         issues.push(format!(
-            "sidequest chapter 1 failed Fated Hour quests (ozzie={won_ozzie_trio}[b={ozzie_battles}], rust_tyrano={won_rust_tyrano}, rainbow={found_rainbow_shell}, yakra13={won_yakra13}[b={yakra13_battles},b6={},d4={},map={}])",
+            "sidequest chapter 1 failed Fated Hour quests (ozzie={won_ozzie_trio}[b={}], rust_tyrano={won_rust_tyrano}, rainbow={found_rainbow_shell}, yakra13={won_yakra13}[b={},b6={},d4={},map={}])",
+            ozzie_res.battles_won,
+            yakra13_res.battles_won,
             driver.sim().flag("rom_7f0050_b6"),
             driver.sim().flag("rom_7f006d_b4"),
             driver.sim().current_map().id,
@@ -127,6 +132,7 @@ fn run_fated_hour_side_quests(
     }
     chapters.push(ChapterResult {
         name: "ch_side1_ozzies_fort_giants_claw_and_rainbow_shell".to_string(),
+        mode: ChapterMode::CheckpointFixture,
         passed: ok,
         ticks: driver.recorded_inputs.len() - start_ticks,
         maps_visited: driver.visited_maps[start_maps.saturating_sub(1)..].to_vec(),
@@ -176,8 +182,9 @@ fn run_geno_dome_and_black_omen(
     driver.record_current_map();
     driver.drain_cutscene_with_defaults(240)?;
     let _ = driver.walk_to_tile(19, 26, false, 3_600)?;
-    let mb_battles = drive_event_with_choice_and_battles(driver, 0, 12)?;
-    let won_mother_brain = mb_battles >= 1
+    let mb_res = drive_event_with_choice_and_battles(driver, 0, 12)?;
+    let won_mother_brain = mb_res.battles_won >= 1
+        && mb_res.defeated_all(&["enemy_217"])
         && driver.sim().flag("rom_7f013b_b4")
         && driver.sim().item_count("item_056") >= 1
         && driver.sim().item_count("item_057") >= 1
@@ -224,8 +231,9 @@ fn run_geno_dome_and_black_omen(
         .enter_map("loc_107", Some("ev_16_16_down"))
         .map_err(|e| format!("enter loc_107: {e}"))?;
     driver.record_current_map();
-    let zeal_battles = drive_event_with_choice_and_battles(driver, 0, 12)?;
-    let won_zeal = zeal_battles >= 1
+    let zeal_res = drive_event_with_choice_and_battles(driver, 0, 12)?;
+    let won_zeal = zeal_res.battles_won >= 1
+        && zeal_res.defeated_all(&["enemy_176"])
         && driver.sim().flag("rom_7f01f6_b3")
         && (driver.sim().current_map().id == "ow_06"
             || driver.visited_maps[zeal_maps_start..]
@@ -236,16 +244,19 @@ fn run_geno_dome_and_black_omen(
     let ok = won_mother_brain && won_zeal;
     if !ok {
         issues.push(format!(
-            "sidequest chapter 2 failed Geno Dome/Black Omen (mother_brain={won_mother_brain}[b={mb_battles},flag={},i56={},i57={}], zeal={won_zeal}[b={zeal_battles},flag={},map={}])",
+            "sidequest chapter 2 failed Geno Dome/Black Omen (mother_brain={won_mother_brain}[b={},flag={},i56={},i57={}], zeal={won_zeal}[b={},flag={},map={}])",
+            mb_res.battles_won,
             driver.sim().flag("rom_7f013b_b4"),
             driver.sim().item_count("item_056"),
             driver.sim().item_count("item_057"),
+            zeal_res.battles_won,
             driver.sim().flag("rom_7f01f6_b3"),
             driver.sim().current_map().id,
         ));
     }
     chapters.push(ChapterResult {
         name: "ch_side2_geno_dome_and_black_omen_zeal".to_string(),
+        mode: ChapterMode::CheckpointFixture,
         passed: ok,
         ticks: driver.recorded_inputs.len() - start_ticks,
         maps_visited: driver.visited_maps[start_maps.saturating_sub(1)..].to_vec(),
@@ -317,12 +328,15 @@ fn run_all_six_branching_endings(
         },
     ];
 
-    let mut unlocked = Vec::new();
+    // Start with clean persisted ending unlock state so we verify every ending is truly recorded
+    // in `SaveData.unlocked_endings` rather than inherited from an earlier chapter.
+    let mut persisted_endings = Vec::new();
     let mut matched_all = true;
     for case in &cases {
         let expected_id = case.expected_id;
         let mut save = driver.sim().to_save_data();
         save.clear_count = case.clear_count;
+        save.unlocked_endings = persisted_endings.clone();
         save.roster = case.roster.iter().map(|s| (*s).to_string()).collect();
         save.party = case
             .roster
@@ -371,26 +385,53 @@ fn run_all_six_branching_endings(
             matched_all = false;
             issues.push(format!("ending {expected_id} did not finish credits"));
         }
-        unlocked.push(got_id);
+        let post_save = driver.sim().to_save_data();
+        if !post_save
+            .unlocked_endings
+            .iter()
+            .any(|id| id == expected_id)
+        {
+            matched_all = false;
+            issues.push(format!(
+                "ending {expected_id} was not persisted into SaveData.unlocked_endings"
+            ));
+        }
+        persisted_endings = post_save.unlocked_endings;
     }
 
     let final_save = driver.sim().to_save_data();
-    let ng_plus_ok = driver
-        .sim()
-        .create_new_game_plus_save(&final_save)
-        .is_ok_and(|ng| ng.clear_count >= 1 && !ng.unlocked_endings.is_empty());
+    let expected_ids = [
+        "ending_00",
+        "ending_01",
+        "ending_02",
+        "ending_03",
+        "ending_04",
+        "ending_05",
+    ];
+    let all_six_persisted = expected_ids
+        .iter()
+        .all(|id| final_save.unlocked_endings.iter().any(|u| u == id))
+        && final_save.unlocked_endings.len() == expected_ids.len();
+    let ng_plus_ok = driver.verify_ng_plus_boot(&final_save, "loc_002", "pc_0", 1)?;
     let (save_rt, sha) = driver.verify_save_round_trip()?;
-    let ok = matched_all && unlocked.len() == 6 && ng_plus_ok;
+    let ok = matched_all && all_six_persisted && ng_plus_ok;
+    if !ok {
+        issues.push(format!(
+            "sidequest chapter 3 failed ending persistence / NG+ boot (matched={matched_all}, persisted={:?}, ng_plus={ng_plus_ok})",
+            final_save.unlocked_endings,
+        ));
+    }
     chapters.push(ChapterResult {
         name: "ch_side3_all_six_branching_endings_and_ng_plus".to_string(),
+        mode: ChapterMode::CheckpointFixture,
         passed: ok,
         ticks: driver.recorded_inputs.len() - start_ticks,
         maps_visited: driver.visited_maps[start_maps.saturating_sub(1)..].to_vec(),
         save_round_trip_ok: save_rt,
         frame_sha256: sha,
         details: format!(
-            "endings_verified={}/6, ng_plus={ng_plus_ok}",
-            unlocked.len()
+            "endings_persisted={}/6, ng_plus_boot={ng_plus_ok}",
+            final_save.unlocked_endings.len()
         ),
     });
     Ok(())

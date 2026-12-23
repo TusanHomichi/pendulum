@@ -28,7 +28,7 @@ pub use campaign_parity::{
     run_campaign_parity_self_test,
 };
 pub use campaign_runner::{
-    CampaignChaptersReport, ChapterResult, run_campaign_chapters,
+    CampaignChaptersReport, ChapterMode, ChapterResult, run_campaign_chapters,
     run_campaign_chapters_with_mounted,
 };
 pub use campaign_systems_parity::{
@@ -95,8 +95,14 @@ mod tests {
             "{}",
             battle_report.format_summary()
         );
-        assert_eq!(battle_report.frames_checked, 8);
-        assert_eq!(battle_report.checks_passed, 8);
+        assert_eq!(
+            battle_report.frames_checked,
+            default_battle_math_cases().len()
+        );
+        assert_eq!(
+            battle_report.checks_passed,
+            default_battle_math_cases().len()
+        );
     }
 
     #[test]

@@ -769,12 +769,66 @@ impl WorldSim {
         self.capture_suppressed_exits_at_player();
     }
 
+    /// Snaps trailing party followers onto the leader's current tile, normalizing transient
+    /// breadcrumb lag when comparing a live simulation frame against a `restore_save` snapshot.
+    pub fn snap_followers_to_leader(&mut self) {
+        self.rebuild_followers_snapped();
+    }
+
     pub fn restore_save(&mut self, save: &SaveData) -> Result<(), SimError> {
         validate_save_for_db(save, &self.db)?;
         self.apply_saved_script_state(save);
         self.parked_vehicles = save.parked_vehicles.clone();
         self.current_era = None;
         self.enter_map_with_era(&save.map_id, None, save.current_era.clone())?;
+        // Settle non-interactive `init` actor placements (e.g. `move_actor(..., 256)` followed
+        // by `face_actor`/`set_actor_visible`) so restored rooms match post-`init` live layout
+        // without running dialogues, waits, battles, warps, or player moves.
+        for _ in 0..64 {
+            if self.active_dialogue.is_some()
+                || self.active_choice.is_some()
+                || self.active_battle.is_some()
+                || self.active_shop.is_some()
+                || self.active_special_screen.is_some()
+                || self.active_minigame.is_some()
+                || self.wait_ticks > 0
+                || self.camera_pan.is_some()
+                || self.fade_tween.is_some()
+            {
+                break;
+            }
+            let Some(active) = self.active_move.take() else {
+                break;
+            };
+            match active.target {
+                super::types::MoveTarget::Actor(ref actor_id) => {
+                    if let Some(actor) = self.actors.iter_mut().find(|a| a.id == *actor_id) {
+                        let dx = active.target_x_subpx - actor.x_subpx;
+                        let dy = active.target_y_subpx - actor.y_subpx;
+                        if dx != 0 || dy != 0 {
+                            actor.facing = if dx.abs() >= dy.abs() {
+                                if dx < 0 {
+                                    super::types::Direction::Left
+                                } else {
+                                    super::types::Direction::Right
+                                }
+                            } else if dy < 0 {
+                                super::types::Direction::Up
+                            } else {
+                                super::types::Direction::Down
+                            };
+                        }
+                        actor.x_subpx = active.target_x_subpx;
+                        actor.y_subpx = active.target_y_subpx;
+                    }
+                    let _ = self.drain_script_queue();
+                }
+                super::types::MoveTarget::Player => {
+                    self.active_move = Some(active);
+                    break;
+                }
+            }
+        }
         let saved_edits = save
             .map_tile_copies
             .iter()
@@ -1660,5 +1714,58 @@ mod tests {
         assert_eq!(sim.gold(), gold_before);
         assert_eq!(sim.party_vitals("pc_0").unwrap().hp, 12);
         assert_eq!(sim.party_vitals("pc_0").unwrap().mp, 1);
+    }
+
+    #[test]
+    fn restore_save_settles_init_actor_placements_and_visibility() {
+        let mut db = test_db();
+        let map_id = db.entry_map.clone();
+        db.maps
+            .get_mut(&map_id)
+            .expect("entry map")
+            .actors
+            .push(pendulum_schema::ActorSpawn {
+                id: "keeper".to_string(),
+                name: "Keeper".to_string(),
+                sprite: "npc_01".to_string(),
+                tile_x: 1,
+                tile_y: 1,
+                solid: false,
+                tint: [255, 255, 255, 255],
+            });
+        db.maps.get_mut(&map_id).expect("entry map").script = Some("init_place".to_string());
+        let prog = crate::script::ScriptProgram::parse(&format!(
+            r#"handler init("{map_id}") {{
+  move_actor("keeper", 4, 3, 256)
+  face_actor("keeper", "up")
+  set_actor_visible("keeper", false)
+}}
+"#
+        ))
+        .expect("parse init script");
+        db.scripts.insert("init_place".to_string(), prog);
+
+        let mut live = WorldSim::new(db.clone()).expect("boot live");
+        for _ in 0..20 {
+            live.tick(crate::InputFrame::default());
+        }
+        let save = live.to_save_data();
+
+        let mut restored = WorldSim::new(db).expect("boot restored");
+        restored.restore_save(&save).expect("restore save");
+        let live_actor = live
+            .actors()
+            .iter()
+            .find(|a| a.id == "keeper")
+            .expect("live keeper");
+        let rest_actor = restored
+            .actors()
+            .iter()
+            .find(|a| a.id == "keeper")
+            .expect("restored keeper");
+        assert_eq!(rest_actor.x_subpx, live_actor.x_subpx);
+        assert_eq!(rest_actor.y_subpx, live_actor.y_subpx);
+        assert_eq!(rest_actor.facing, crate::sim::Direction::Up);
+        assert!(!rest_actor.visible);
     }
 }
