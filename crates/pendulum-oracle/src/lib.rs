@@ -1,3 +1,4 @@
+mod battle_driver;
 pub mod bus;
 pub mod campaign_parity;
 pub mod campaign_runner;
@@ -12,6 +13,7 @@ pub mod parity;
 pub mod playthrough;
 mod playthrough_tiles;
 mod retail_chapters;
+mod retail_chapters_mid;
 pub mod synth;
 
 pub use bus::{

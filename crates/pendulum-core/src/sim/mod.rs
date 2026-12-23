@@ -866,6 +866,34 @@ impl WorldSim {
             .find(|exit| allow_suppressed || !self.suppressed_exit_ids.contains(&exit.id))
             .cloned()
         {
+            // Doorway boss/story triggers (e.g., Arris Dome Guardian `loc_219` `obj_08`/`obj_09`)
+            // sit inside the exit rectangle; fire them once before allowing passage through the exit.
+            let script_id = self.current_map().script.clone();
+            let guard_trigger = self
+                .actors
+                .iter()
+                .find(|a| {
+                    if !a.visible || a.solid {
+                        return false;
+                    }
+                    let ax = (a.x_subpx / tile_subpx).max(0) as u16;
+                    let ay = (a.y_subpx / tile_subpx).max(0) as u16;
+                    ax >= exit.tile_x
+                        && ax < exit.tile_x.saturating_add(exit.width)
+                        && ay >= exit.tile_y
+                        && ay < exit.tile_y.saturating_add(exit.height)
+                        && self.has_handler(script_id.as_deref(), &ScriptHandlerKind::Touch, &a.id)
+                })
+                .map(|a| a.id.clone());
+            if let Some(actor_id) = guard_trigger
+                && self.last_touched_actor.as_deref() != Some(actor_id.as_str())
+            {
+                self.last_touched_actor = Some(actor_id.clone());
+                if self.enqueue_handler(script_id.as_deref(), ScriptHandlerKind::Touch, &actor_id) {
+                    self.drain_script_queue();
+                    return;
+                }
+            }
             self.suppressed_exit_ids.clear();
             let _ = self.enter_map(&exit.target_map, Some(&exit.target_spawn));
         }
@@ -2799,5 +2827,162 @@ mod tests {
             (f32::from(ow_w - 1) * 8.0, f32::from(ow_h - 1) * 8.0)
         );
         assert!(!sim.is_map_blocked(sim.player_x_subpx, sim.player_y_subpx));
+    }
+
+    #[test]
+    fn doorway_guard_touch_trigger_fires_before_exit_warp() {
+        use pendulum_schema::{ActorSpawn, MapExit, MapKind, MapSpawn, SpawnAnchor};
+
+        let mut maps = BTreeMap::new();
+        maps.insert(
+            "hall".to_string(),
+            MapDef {
+                id: "hall".to_string(),
+                name: "Boss Hall".to_string(),
+                width: 10,
+                height: 10,
+                tile_size: 16,
+                bottom_blank_rows: 0,
+                kind: MapKind::Interior,
+                era: None,
+                mode7: None,
+                wind_hazard: None,
+                hdma: None,
+                tileset: None,
+                palette: None,
+                music: None,
+                script: Some("hall".to_string()),
+                tile_animations: Vec::new(),
+                tile_copy: None,
+                layers: Vec::new(),
+                collision: vec![false; 100],
+                spawns: vec![MapSpawn {
+                    id: "default".to_string(),
+                    tile_x: 5,
+                    tile_y: 4,
+                    facing: "up".to_string(),
+                    anchor: SpawnAnchor::Center,
+                }],
+                exits: vec![MapExit {
+                    id: "north_door".to_string(),
+                    tile_x: 4,
+                    tile_y: 1,
+                    width: 3,
+                    height: 2,
+                    target_map: "vault".to_string(),
+                    target_spawn: "default".to_string(),
+                }],
+                actors: vec![ActorSpawn {
+                    id: "guard_trigger".to_string(),
+                    name: "Guardian".to_string(),
+                    sprite: "hero".to_string(),
+                    tile_x: 4,
+                    tile_y: 1,
+                    solid: false,
+                    tint: [255, 255, 255, 255],
+                }],
+            },
+        );
+        maps.insert(
+            "vault".to_string(),
+            MapDef {
+                id: "vault".to_string(),
+                name: "Vault".to_string(),
+                width: 6,
+                height: 6,
+                tile_size: 16,
+                bottom_blank_rows: 0,
+                kind: MapKind::Interior,
+                era: None,
+                mode7: None,
+                wind_hazard: None,
+                hdma: None,
+                tileset: None,
+                palette: None,
+                music: None,
+                script: None,
+                tile_animations: Vec::new(),
+                tile_copy: None,
+                layers: Vec::new(),
+                collision: vec![false; 36],
+                spawns: vec![MapSpawn {
+                    id: "default".to_string(),
+                    tile_x: 3,
+                    tile_y: 3,
+                    facing: "up".to_string(),
+                    anchor: SpawnAnchor::Center,
+                }],
+                exits: Vec::new(),
+                actors: Vec::new(),
+            },
+        );
+
+        let mut scripts = BTreeMap::new();
+        scripts.insert(
+            "hall".to_string(),
+            crate::ScriptProgram::parse(
+                r#"
+handler touch("guard_trigger") {
+  set_flag("guardian_triggered", true)
+  set_actor_visible("guard_trigger", false)
+}
+"#,
+            )
+            .expect("parse hall script"),
+        );
+
+        let db = GameDatabase {
+            pack_ids: vec!["doorway_guard_test".to_string()],
+            entry_map: "hall".to_string(),
+            entry_spawn: Some("default".to_string()),
+            characters: BTreeMap::new(),
+            items: BTreeMap::new(),
+            techs: BTreeMap::new(),
+            enemies: BTreeMap::new(),
+            enemy_ai: BTreeMap::new(),
+            shops: BTreeMap::new(),
+            eras: BTreeMap::new(),
+            minigames: BTreeMap::new(),
+            endings: BTreeMap::new(),
+            flags: BTreeMap::new(),
+            dialogue: BTreeMap::new(),
+            maps,
+            palettes: BTreeMap::new(),
+            scripts,
+            sprite_anims: BTreeMap::new(),
+        };
+
+        let mut sim = WorldSim::new(db).expect("boot hall");
+        // Walk north into exit tile (5, 2) while guard_trigger sits at (4, 1) inside the same exit.
+        for _ in 0..32 {
+            if sim.flag("guardian_triggered") {
+                break;
+            }
+            sim.tick(InputFrame {
+                move_y: -1,
+                ..InputFrame::default()
+            });
+        }
+        assert!(
+            sim.flag("guardian_triggered"),
+            "doorway guard trigger must fire before warping out"
+        );
+        assert_eq!(
+            sim.current_map().id,
+            "hall",
+            "player must stay in hall when doorway guard trigger intercepts exit"
+        );
+
+        // Once the guard trigger is hidden, continuing north passes cleanly through the exit.
+        for _ in 0..24 {
+            if sim.current_map().id == "vault" {
+                break;
+            }
+            sim.tick(InputFrame {
+                move_y: -1,
+                ..InputFrame::default()
+            });
+        }
+        assert_eq!(sim.current_map().id, "vault");
     }
 }

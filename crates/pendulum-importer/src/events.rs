@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use pendulum_schema::{ActorSpawn, DialogueEntry, MapDef, MapKind, MapSpawn};
 
 use self::controllers::{
-    detect_player_coord_vars, extract_coord_poll_trigger, find_post_init_start,
+    detect_player_coord_vars, extract_coord_poll_triggers, find_post_init_start,
     is_controller_post_cutscene, is_obj0_post_cutscene,
 };
 use self::copies::TileCopySink;
@@ -333,76 +333,89 @@ pub fn extract_location_events_with_context(
                 let f_touch = obj_slot(ev, obj_idx, 2);
                 let actor_id = format!("obj_{obj_idx:02}");
 
-                // Coordinate-polling trigger objects (e.g., End of Time warp pillars in `loc_464`
-                // and doorway triggers in `loc_474`) have no sprite and poll `obj_00`'s player coords.
-                if obj_idx > 0
-                    && probe.npc_id.is_none()
+                // Coordinate-polling trigger objects (End of Time warp pillars in `loc_464`,
+                // Lavos doorway in `loc_474`, and corridor/boss triggers in `obj_00` or `obj_01..N`
+                // such as `loc_198` Yakra, `loc_047` Heckran, `loc_230` R-Series, `loc_135` Zombor).
+                if probe.npc_id.is_none()
                     && probe.enemy_id.is_none()
                     && probe.npc_pc_id.is_none()
-                    && let Some(cv) = coord_vars
                     && let Some((i_start, i_end)) = fn_range(ev, &fn_starts, f_init)
                     && let Some(post_start) = find_post_init_start(ev, i_start, i_end)
-                    && let Some(trig) = extract_coord_poll_trigger(
+                {
+                    let trigs = extract_coord_poll_triggers(
                         ev,
                         post_start,
                         i_end,
                         bounds,
-                        cv,
+                        coord_vars,
                         probe.pos,
                         context.valid_items,
                         context.valid_characters,
-                    )
-                {
-                    let mut remaining_calls = MAX_INLINED_CALLS_PER_HANDLER;
-                    let mut call_stack = BTreeSet::from([(obj_idx, i_start)]);
-                    let mut trig_state = DecompileState {
-                        root_obj_idx: Some(obj_idx),
-                        actor_target: ActorTarget::Actor(&actor_id),
-                        move_speed_subpx: None,
-                        str_table: default_str_table,
-                        indent_depth: trig.pre_conds.len(),
-                        branch_depth: trig.pre_conds.len(),
-                        scrolled: false,
-                        has_switch_reg: false,
-                        call_depth: 0,
-                        remaining_calls: &mut remaining_calls,
-                        call_stack: &mut call_stack,
-                        extra_spawns: Some(&mut extra_spawns),
-                        current_actor_enemy: None,
-                        in_map_load_slot: false,
-                        copies: TileCopySink::new(&mut map_tile_copy_reqs, &mut tile_copy_audit),
-                    };
-                    let mut body_stmts =
-                        decompile_slice(&ctx, trig.body_start, trig.body_end, &mut trig_state);
-                    for cond in trig.pre_conds.into_iter().rev() {
-                        if !body_stmts.is_empty() {
-                            body_stmts = vec![Stmt::If {
-                                cond,
-                                then_body: body_stmts,
-                                else_body: Vec::new(),
-                            }];
+                    );
+                    let mut emitted_any = false;
+                    for (t_idx, trig) in trigs.into_iter().enumerate() {
+                        let trig_actor_id = if t_idx == 0 {
+                            actor_id.clone()
+                        } else {
+                            format!("{actor_id}_t{t_idx}")
+                        };
+                        let mut remaining_calls = MAX_INLINED_CALLS_PER_HANDLER;
+                        let mut call_stack = BTreeSet::from([(obj_idx, i_start)]);
+                        let mut trig_state = DecompileState {
+                            root_obj_idx: Some(obj_idx),
+                            actor_target: ActorTarget::Actor(&trig_actor_id),
+                            move_speed_subpx: None,
+                            str_table: default_str_table,
+                            indent_depth: trig.pre_conds.len(),
+                            branch_depth: trig.pre_conds.len(),
+                            scrolled: false,
+                            has_switch_reg: false,
+                            call_depth: 0,
+                            remaining_calls: &mut remaining_calls,
+                            call_stack: &mut call_stack,
+                            extra_spawns: Some(&mut extra_spawns),
+                            current_actor_enemy: None,
+                            in_map_load_slot: false,
+                            copies: TileCopySink::new(
+                                &mut map_tile_copy_reqs,
+                                &mut tile_copy_audit,
+                            ),
+                        };
+                        let mut body_stmts =
+                            decompile_slice(&ctx, trig.body_start, trig.body_end, &mut trig_state);
+                        for cond in trig.pre_conds.into_iter().rev() {
+                            if !body_stmts.is_empty() {
+                                body_stmts = vec![Stmt::If {
+                                    cond,
+                                    then_body: body_stmts,
+                                    else_body: Vec::new(),
+                                }];
+                            }
+                        }
+                        let mut touch_body = Vec::new();
+                        collect_referenced_flags(&body_stmts, &mut referenced_flags);
+                        render_stmts(&body_stmts, 1, &mut touch_body);
+                        if !touch_body.is_empty() {
+                            map.actors.push(ActorSpawn {
+                                id: trig_actor_id.clone(),
+                                name: format!("Trigger {obj_idx:02}"),
+                                sprite: "trigger".to_string(),
+                                tile_x: trig.tile_x,
+                                tile_y: trig.tile_y,
+                                solid: false,
+                                tint: [120, 210, 250, 120],
+                            });
+                            actor_spawns += 1;
+                            spawned_obj_indices.push((obj_idx, trig_actor_id.clone()));
+                            if let Some((f_conds, f_start, f_end)) = trig.init_followup {
+                                coord_init_followups.push((obj_idx, f_conds, f_start, f_end));
+                            }
+                            handler_blocks.insert(("touch", trig_actor_id), touch_body);
+                            emitted_any = true;
                         }
                     }
-                    let mut touch_body = Vec::new();
-                    collect_referenced_flags(&body_stmts, &mut referenced_flags);
-                    render_stmts(&body_stmts, 1, &mut touch_body);
-                    if !touch_body.is_empty() {
-                        map.actors.push(ActorSpawn {
-                            id: actor_id.clone(),
-                            name: format!("Trigger {obj_idx:02}"),
-                            sprite: "trigger".to_string(),
-                            tile_x: trig.tile_x,
-                            tile_y: trig.tile_y,
-                            solid: false,
-                            tint: [120, 210, 250, 120],
-                        });
-                        actor_spawns += 1;
-                        spawned_obj_indices.push((obj_idx, actor_id.clone()));
+                    if emitted_any {
                         coord_trigger_objs.insert(obj_idx);
-                        if let Some((f_conds, f_start, f_end)) = trig.init_followup {
-                            coord_init_followups.push((obj_idx, f_conds, f_start, f_end));
-                        }
-                        handler_blocks.insert(("touch", actor_id), touch_body);
                         continue;
                     }
                 }
@@ -616,7 +629,10 @@ pub fn extract_location_events_with_context(
                 while post_start < end && ev[post_start] == 0x00 {
                     post_start += 1;
                 }
-                if post_start < end && is_obj0_post_cutscene(ev, post_start, end) {
+                if post_start < end
+                    && !coord_trigger_objs.contains(&0)
+                    && is_obj0_post_cutscene(ev, post_start, end)
+                {
                     post_cutscene = Some((post_start, end));
                 }
             }

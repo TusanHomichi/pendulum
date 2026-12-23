@@ -19,11 +19,13 @@ pub(crate) struct CoordPollTrigger {
     pub(crate) init_followup: Option<(Vec<CondExpr>, usize, usize)>,
 }
 
-/// Scans `obj_00` slot 0 for a `0x22 0x00 <vx> <vy>` (`get_player_pos`) poll and returns
+/// Scans `[start..end]` for a `0x22 0x00 <vx> <vy>` (`get_player_pos`) poll and returns
 /// the local variable indices holding the player's metatile `(x, y)` coordinates.
-pub(crate) fn detect_player_coord_vars(ev: &[u8], fn_starts: &[usize]) -> Option<(u8, u8)> {
-    let f0 = obj_slot(ev, 0, 0);
-    let (start, end) = fn_range(ev, fn_starts, f0)?;
+pub(crate) fn detect_slice_player_coord_vars(
+    ev: &[u8],
+    start: usize,
+    end: usize,
+) -> Option<(u8, u8)> {
     let mut pos = start;
     while pos < end {
         let op = ev[pos];
@@ -34,6 +36,14 @@ pub(crate) fn detect_player_coord_vars(ev: &[u8], fn_starts: &[usize]) -> Option
         pos += ln;
     }
     None
+}
+
+/// Scans `obj_00` slot 0 for a `0x22 0x00 <vx> <vy>` (`get_player_pos`) poll and returns
+/// the local variable indices holding the player's metatile `(x, y)` coordinates.
+pub(crate) fn detect_player_coord_vars(ev: &[u8], fn_starts: &[usize]) -> Option<(u8, u8)> {
+    let f0 = obj_slot(ev, 0, 0);
+    let (start, end) = fn_range(ev, fn_starts, f0)?;
+    detect_slice_player_coord_vars(ev, start, end)
 }
 
 /// Finds the first top-level `0x00` in `[start..end]` and returns the byte offset right after
@@ -180,11 +190,87 @@ pub(crate) fn is_controller_post_cutscene(
     has_action && (!require_battle || has_battle)
 }
 
-/// Extracts a walk-on tile trigger from a non-`obj_00` object's post-`0x00` coordinate-polling
-/// loop (such as the 9 End of Time warp pillars in `loc_464`, the Lavos interior doorway
-/// in `loc_474`, or single-axis corridor cutscenes with `0x8B` placement like `loc_120` `obj_17`).
+/// Extracts one or more walk-on tile triggers from an object's post-`0x00` coordinate-polling
+/// loop (such as End of Time warp pillars in `loc_464`, Lavos interior doorway in `loc_474`,
+/// corridor cutscenes like `loc_120` `obj_17`, and boss ambushes like `loc_198` Yakra,
+/// `loc_047` Heckran, `loc_230` R-Series, and `loc_135` Zombor).
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn extract_coord_poll_trigger(
+pub(crate) fn extract_coord_poll_triggers(
+    ev: &[u8],
+    post_start: usize,
+    end: usize,
+    bounds: LocInfo,
+    obj0_coord_vars: Option<(u8, u8)>,
+    fallback_pos: Option<(u16, u16)>,
+    valid_items: Option<&BTreeSet<String>>,
+    valid_characters: Option<&BTreeSet<String>>,
+) -> Vec<CoordPollTrigger> {
+    let Some(coord_vars) = detect_slice_player_coord_vars(ev, post_start, end).or(obj0_coord_vars)
+    else {
+        return Vec::new();
+    };
+    let mut results = Vec::new();
+    let mut cursor = post_start;
+    let mut steps = 0usize;
+    while cursor < end && steps < 16 {
+        steps += 1;
+        let op = ev[cursor];
+        let ln = op_len(ev, cursor, end).min(end - cursor).max(1);
+        if (op == 0x87 && ln >= 2)
+            || (op == 0xB8 && ln >= 4)
+            || (op == 0x22 && ln >= 4 && ev[cursor + 1] == 0x00)
+        {
+            cursor += ln;
+            continue;
+        }
+        if matches!(op, 0x00 | 0xB2 | 0x11) {
+            break;
+        }
+        if let Some((trig, next_cursor)) = extract_one_coord_poll_trigger(
+            ev,
+            cursor,
+            end,
+            bounds,
+            coord_vars,
+            fallback_pos,
+            valid_items,
+            valid_characters,
+        ) {
+            results.push(trig);
+            if next_cursor > cursor {
+                cursor = next_cursor;
+                continue;
+            }
+            break;
+        }
+        // Skip non-trigger branches (e.g., Attract Mode `0x16 0x57 0x04` demo wrapper in `loc_135`
+        // or preceding local/flag branches before the boss coord check in `loc_230`/`loc_135`).
+        if matches!(op, 0x12 | 0x16 | 0x18 | 0xCF | 0xD2)
+            && let Some(br) = decode_branch_opcode(ev, cursor, ln, end)
+            && br.target > cursor
+            && br.target <= end
+        {
+            let (_, else_range, next_pos) =
+                split_then_else_branch(ev, br.body_start, br.target, end);
+            if let Some((es, ee)) = else_range
+                && es > cursor
+                && slice_tests_coord_var(ev, es, ee, coord_vars.0, coord_vars.1)
+            {
+                cursor = es;
+                continue;
+            }
+            if next_pos > cursor {
+                cursor = next_pos;
+                continue;
+            }
+        }
+        break;
+    }
+    results
+}
+
+#[allow(clippy::too_many_arguments)]
+fn extract_one_coord_poll_trigger(
     ev: &[u8],
     post_start: usize,
     end: usize,
@@ -193,7 +279,7 @@ pub(crate) fn extract_coord_poll_trigger(
     fallback_pos: Option<(u16, u16)>,
     valid_items: Option<&BTreeSet<String>>,
     valid_characters: Option<&BTreeSet<String>>,
-) -> Option<CoordPollTrigger> {
+) -> Option<(CoordPollTrigger, usize)> {
     let (vx, vy) = coord_vars;
     let mut pos = post_start;
     let mut pre_conds = Vec::new();
@@ -203,8 +289,9 @@ pub(crate) fn extract_coord_poll_trigger(
     let mut x_max: Option<u8> = None;
     let mut y_max: Option<u8> = None;
     let mut body_end = end;
+    let mut outer_next = end;
 
-    // Walk leading guards and coordinate comparisons until we have both X and Y.
+    // Walk leading guards and coordinate comparisons until we have the trigger bounds.
     for _ in 0..16 {
         if pos >= body_end {
             break;
@@ -212,7 +299,10 @@ pub(crate) fn extract_coord_poll_trigger(
         let op = ev[pos];
         let ln = op_len(ev, pos, body_end).min(body_end - pos).max(1);
 
-        if (op == 0x87 && ln >= 2) || (op == 0xB8 && ln >= 4) {
+        if (op == 0x87 && ln >= 2)
+            || (op == 0xB8 && ln >= 4)
+            || (op == 0x22 && ln >= 4 && ev[pos + 1] == 0x00)
+        {
             pos += ln;
             continue;
         }
@@ -226,14 +316,33 @@ pub(crate) fn extract_coord_poll_trigger(
             if target < pos + 5 || target > end {
                 return None;
             }
-            // Exact equality (`==`) or tight range (`>=` / `<=`) guarding the body.
             let is_x = var_idx == vx;
             match cmp {
                 0x00 => {
                     if is_x {
                         found_x = Some(imm);
+                        x_max = Some(imm);
                     } else {
                         found_y = Some(imm);
+                        y_max = Some(imm);
+                    }
+                }
+                0x02 => {
+                    let lo = imm.saturating_add(1);
+                    if is_x {
+                        found_x = Some(lo);
+                    } else {
+                        found_y = Some(lo);
+                    }
+                }
+                0x03 => {
+                    let hi = imm.saturating_sub(1);
+                    if is_x {
+                        x_max = Some(hi);
+                        found_x.get_or_insert(hi);
+                    } else {
+                        y_max = Some(hi);
+                        found_y.get_or_insert(hi);
                     }
                 }
                 0x04 => {
@@ -254,12 +363,16 @@ pub(crate) fn extract_coord_poll_trigger(
                 }
                 _ => return None,
             }
+            if outer_next == end {
+                outer_next = target;
+            }
             body_end = body_end.min(target);
             pos += ln;
             continue;
         }
 
-        // Once both X and Y have been matched, the remaining span up to `body_end` is the trigger body.
+        // Once both X and Y have been matched, check if there is one more tight range bound
+        // on the same axis, otherwise stop so the remaining span is the trigger body.
         if found_x.is_some() && found_y.is_some() {
             break;
         }
@@ -321,6 +434,9 @@ pub(crate) fn extract_coord_poll_trigger(
                 if is_pure_exit_op(ev, es, ee) {
                     // `if cond { <coord check + body> } else { 0xB2/0x11 }`.
                     pre_conds.push(cond);
+                    if outer_next == end {
+                        outer_next = ee;
+                    }
                     body_end = body_end.min(then_end);
                     pos = body_start;
                     continue;
@@ -333,6 +449,9 @@ pub(crate) fn extract_coord_poll_trigger(
                         init_followup = Some((followup_conds, body_start, then_end));
                     }
                     pre_conds.push(cond.invert());
+                    if outer_next == end {
+                        outer_next = ee;
+                    }
                     pos = es;
                     body_end = body_end.min(ee);
                     continue;
@@ -340,6 +459,9 @@ pub(crate) fn extract_coord_poll_trigger(
                 return None;
             }
             // `if cond { <coord checks and body> }`.
+            if outer_next == end {
+                outer_next = target;
+            }
             pre_conds.push(cond);
             body_end = body_end.min(target);
             pos = body_start;
@@ -349,29 +471,54 @@ pub(crate) fn extract_coord_poll_trigger(
         break;
     }
 
+    let body_hint_meta = find_body_player_metatile_hint(ev, pos, body_end);
     let (tile_x, tile_y) = match (found_x, found_y) {
         (Some(mx), Some(my)) => {
-            if let Some(xm) = x_max
-                && xm.saturating_sub(mx) > 2
-            {
-                return None;
-            }
-            if let Some(ym) = y_max
-                && ym.saturating_sub(my) > 2
-            {
-                return None;
-            }
-            bounds.metatile_to_tile(mx, my)?
+            let final_x = match x_max {
+                Some(xm) if xm >= mx => {
+                    if xm.saturating_sub(mx) > 8 {
+                        return None;
+                    }
+                    mx + (xm - mx) / 2
+                }
+                _ => mx,
+            };
+            let final_y = match y_max {
+                Some(ym) if ym >= my => {
+                    if ym.saturating_sub(my) > 8 {
+                        return None;
+                    }
+                    my + (ym - my) / 2
+                }
+                _ => my,
+            };
+            bounds.metatile_to_tile(final_x, final_y)?
         }
         (Some(mx), None) => {
-            let (_, fy) = fallback_pos?;
             let (tx, _) = bounds.metatile_to_tile(mx, bounds.y0 as u8)?;
-            (tx, fy)
+            let ty = if let Some((_, fy)) = fallback_pos {
+                fy
+            } else if let Some((_, hy)) = body_hint_meta
+                && let Some((_, ty)) = bounds.metatile_to_tile(mx, hy)
+            {
+                ty
+            } else {
+                (bounds.height / 2) as u16
+            };
+            (tx, ty)
         }
         (None, Some(my)) => {
-            let (fx, _) = fallback_pos?;
             let (_, ty) = bounds.metatile_to_tile(bounds.x0 as u8, my)?;
-            (fx, ty)
+            let tx = if let Some((fx, _)) = fallback_pos {
+                fx
+            } else if let Some((hx, _)) = body_hint_meta
+                && let Some((tx, _)) = bounds.metatile_to_tile(hx, my)
+            {
+                tx
+            } else {
+                (bounds.width / 2) as u16
+            };
+            (tx, ty)
         }
         (None, None) => return None,
     };
@@ -399,14 +546,30 @@ pub(crate) fn extract_coord_poll_trigger(
         return None;
     }
 
-    Some(CoordPollTrigger {
-        tile_x,
-        tile_y,
-        pre_conds,
-        body_start: pos,
-        body_end,
-        init_followup,
-    })
+    Some((
+        CoordPollTrigger {
+            tile_x,
+            tile_y,
+            pre_conds,
+            body_start: pos,
+            body_end,
+            init_followup,
+        },
+        outer_next,
+    ))
+}
+
+fn find_body_player_metatile_hint(ev: &[u8], start: usize, end: usize) -> Option<(u8, u8)> {
+    let mut pos = start;
+    while pos < end {
+        let op = ev[pos];
+        let ln = op_len(ev, pos, end).min(end - pos).max(1);
+        if (op == 0xD9 && ln >= 7) || (op == 0x97 && ln >= 3) {
+            return Some((ev[pos + 1], ev[pos + 2]));
+        }
+        pos += ln;
+    }
+    None
 }
 
 fn slice_tests_coord_var(ev: &[u8], start: usize, end: usize, vx: u8, vy: u8) -> bool {
@@ -471,17 +634,18 @@ mod tests {
             0xDD, 0xE3, 0x02, 0x18, 0x05, // warp
             0x11, 0x15, // loop
         ];
-        let trig = extract_coord_poll_trigger(
+        let trigs = extract_coord_poll_triggers(
             &pillar,
             0,
             pillar.len(),
             bounds,
-            (0x09, 0x0A),
+            Some((0x09, 0x0A)),
             None,
             None,
             None,
-        )
-        .expect("pillar trigger");
+        );
+        assert_eq!(trigs.len(), 1);
+        let trig = &trigs[0];
         assert_eq!((trig.tile_x, trig.tile_y), (26, 16));
         assert_eq!(trig.pre_conds.len(), 1);
         assert!(trig.init_followup.is_none());
@@ -495,18 +659,39 @@ mod tests {
             0x12, 0x0A, 0x0B, 0x00, 0x06, // else: if vy == 11 (target = 14 + 6 = 20)
             0xE0, 0x6C, 0x02, 0x00, 0x00, // warp loc_108
         ];
-        let trig = extract_coord_poll_trigger(
+        let trigs = extract_coord_poll_triggers(
             &corridor,
             0,
             corridor.len(),
             bounds,
-            (0x09, 0x0A),
+            Some((0x09, 0x0A)),
             Some((74, 18)),
             None,
             None,
-        )
-        .expect("corridor trigger");
+        );
+        assert_eq!(trigs.len(), 1);
+        let trig = &trigs[0];
         assert_eq!((trig.tile_x, trig.tile_y), (74, 18));
         assert!(trig.init_followup.is_some());
+
+        // Self-polling `<` boss ambush with `0xD9` player position hint (`loc_198` / `loc_047` pattern).
+        let boss_ambush = [
+            0x22, 0x00, 0x06, 0x07, // get_player_pos -> (vx=6, vy=7)
+            0x12, 0x07, 0x0E, 0x03, 0x0B, // if vy < 14 -> body len 10
+            0xD9, 0x07, 0x0D, 0x04, 0x0E, 0x0A, 0x0E, // move party to metatile (7, 13)
+            0xD8, 0x92, 0x40, // start_battle
+        ];
+        let trigs = extract_coord_poll_triggers(
+            &boss_ambush,
+            0,
+            boss_ambush.len(),
+            bounds,
+            None,
+            None,
+            None,
+            None,
+        );
+        assert_eq!(trigs.len(), 1);
+        assert_eq!((trigs[0].tile_x, trigs[0].tile_y), (14, 22));
     }
 }
