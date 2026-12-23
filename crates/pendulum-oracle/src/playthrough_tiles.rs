@@ -1,9 +1,79 @@
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 use pendulum_core::{ContentStack, TileSheet, decode_tile_sheet_png, map_tileset_bpps};
 use pendulum_schema::MapDef;
 
+/// Pre-decodes every unique tileset referenced across `maps` in parallel using scoped threads.
+///
+/// Sharing the resulting map by immutable reference avoids per-map `TileSheet` cloning during
+/// whole-campaign verification while preserving deterministic issue ordering.
+pub(crate) fn preload_all_tilesets_parallel(
+    stack: &ContentStack,
+    maps: &BTreeMap<String, MapDef>,
+    issues: &mut Vec<String>,
+) -> BTreeMap<String, TileSheet> {
+    let mut specs: BTreeMap<String, (PathBuf, u8)> = BTreeMap::new();
+    for map in maps.values() {
+        for (id, bpp) in map_tileset_bpps(map) {
+            if specs.contains_key(&id) {
+                continue;
+            }
+            if let Some(path) = stack
+                .resolve_file(format!("tilesets/{id}.png"))
+                .or_else(|| stack.resolve_file(&id))
+            {
+                specs.insert(id, (path, bpp));
+            }
+        }
+    }
+    let items: Vec<(String, PathBuf, u8)> = specs
+        .into_iter()
+        .map(|(id, (path, bpp))| (id, path, bpp))
+        .collect();
+    if items.is_empty() {
+        return BTreeMap::new();
+    }
+
+    let workers = std::thread::available_parallelism()
+        .map(std::num::NonZeroUsize::get)
+        .unwrap_or(1)
+        .min(items.len());
+    let chunk_size = items.len().div_ceil(workers);
+    let results: Vec<Vec<(String, Result<TileSheet, String>)>> = std::thread::scope(|scope| {
+        let handles: Vec<_> = items
+            .chunks(chunk_size)
+            .map(|chunk| {
+                scope.spawn(move || {
+                    chunk
+                        .iter()
+                        .map(|(id, path, bpp)| (id.clone(), decode_tile_sheet_png(path, *bpp)))
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| h.join().expect("tileset decode worker panicked"))
+            .collect()
+    });
+
+    let mut out = BTreeMap::new();
+    for batch in results {
+        for (id, res) in batch {
+            match res {
+                Ok(sheet) => {
+                    out.insert(id, sheet);
+                }
+                Err(err) => issues.push(err),
+            }
+        }
+    }
+    out
+}
+
 /// Loads all tileset PNGs referenced by `map` into `cache`, returning the map's subset.
+#[cfg(test)]
 pub(crate) fn load_tilesets_cached(
     stack: &ContentStack,
     map: &MapDef,

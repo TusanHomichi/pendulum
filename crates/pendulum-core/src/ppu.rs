@@ -404,7 +404,59 @@ pub const fn half_add_rgb5(dc: u8, sc: u8) -> u8 {
 }
 
 /// Composites one source pixel onto `dst` using SNES-semantic [`BlendMode`] math.
+#[inline]
 pub fn blend_pixel(dst: Rgba8, src: Rgba8, mode: BlendMode, opacity: f32) -> Rgba8 {
+    if src.a == 0 || opacity <= 0.0 {
+        return dst;
+    }
+
+    if src.a == 255 && opacity >= 1.0 {
+        if dst.a == 0 {
+            return match mode {
+                BlendMode::Normal | BlendMode::Additive | BlendMode::Additive5Bit => src,
+                BlendMode::Subtractive => Rgba8 {
+                    r: 0,
+                    g: 0,
+                    b: 0,
+                    a: 255,
+                },
+                BlendMode::AlphaHalf => Rgba8 { a: 128, ..src },
+            };
+        }
+        return match mode {
+            BlendMode::Normal => src,
+            BlendMode::Additive => Rgba8 {
+                r: dst.r.saturating_add(src.r),
+                g: dst.g.saturating_add(src.g),
+                b: dst.b.saturating_add(src.b),
+                a: 255,
+            },
+            BlendMode::Subtractive => Rgba8 {
+                r: dst.r.saturating_sub(src.r),
+                g: dst.g.saturating_sub(src.g),
+                b: dst.b.saturating_sub(src.b),
+                a: 255,
+            },
+            BlendMode::Additive5Bit if dst.a == 255 => Rgba8 {
+                r: add_clamped_rgb5(dst.r, src.r),
+                g: add_clamped_rgb5(dst.g, src.g),
+                b: add_clamped_rgb5(dst.b, src.b),
+                a: 255,
+            },
+            BlendMode::AlphaHalf if dst.a == 255 => Rgba8 {
+                r: half_add_rgb5(dst.r, src.r),
+                g: half_add_rgb5(dst.g, src.g),
+                b: half_add_rgb5(dst.b, src.b),
+                a: 255,
+            },
+            _ => blend_pixel_translucent(dst, src, mode, 1.0),
+        };
+    }
+
+    blend_pixel_translucent(dst, src, mode, opacity)
+}
+
+fn blend_pixel_translucent(dst: Rgba8, src: Rgba8, mode: BlendMode, opacity: f32) -> Rgba8 {
     let alpha = ((f32::from(src.a) / 255.0) * opacity.clamp(0.0, 1.0)).clamp(0.0, 1.0);
     if alpha <= 0.0 {
         return dst;
@@ -1878,6 +1930,85 @@ mod tests {
         let merged = crate::rasterize_map_planes_for_gpu(&map, Some(&pal), 0, &BTreeMap::new());
         assert_eq!(merged.len(), 1);
         assert_eq!(&merged[0].pixels[0..4], &[2, 0, 0, 255]);
+    }
+
+    #[test]
+    fn blend_pixel_opaque_fast_paths_match_general_math() {
+        let samples = [
+            Rgba8 {
+                r: 0,
+                g: 0,
+                b: 0,
+                a: 0,
+            },
+            Rgba8 {
+                r: 16,
+                g: 120,
+                b: 240,
+                a: 128,
+            },
+            Rgba8 {
+                r: 25,
+                g: 180,
+                b: 255,
+                a: 255,
+            },
+        ];
+        let src_opaque = Rgba8 {
+            r: 40,
+            g: 200,
+            b: 90,
+            a: 255,
+        };
+        let src_zero = Rgba8 {
+            r: 40,
+            g: 200,
+            b: 90,
+            a: 0,
+        };
+        for dst in samples {
+            for mode in [
+                BlendMode::Normal,
+                BlendMode::Additive,
+                BlendMode::Additive5Bit,
+                BlendMode::Subtractive,
+                BlendMode::AlphaHalf,
+            ] {
+                assert_eq!(blend_pixel(dst, src_zero, mode, 1.0), dst);
+                assert_eq!(blend_pixel(dst, src_opaque, mode, 0.0), dst);
+            }
+            assert_eq!(
+                blend_pixel(dst, src_opaque, BlendMode::Normal, 1.0),
+                src_opaque
+            );
+        }
+        assert_eq!(
+            blend_pixel(samples[0], src_opaque, BlendMode::AlphaHalf, 1.0),
+            Rgba8 {
+                r: 40,
+                g: 200,
+                b: 90,
+                a: 128,
+            }
+        );
+        assert_eq!(
+            blend_pixel(samples[2], src_opaque, BlendMode::Additive, 1.0),
+            Rgba8 {
+                r: 65,
+                g: 255,
+                b: 255,
+                a: 255,
+            }
+        );
+        assert_eq!(
+            blend_pixel(samples[2], src_opaque, BlendMode::Subtractive, 1.0),
+            Rgba8 {
+                r: 0,
+                g: 0,
+                b: 165,
+                a: 255,
+            }
+        );
     }
 
     mod color_math;

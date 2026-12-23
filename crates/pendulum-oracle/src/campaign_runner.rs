@@ -3,10 +3,11 @@
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use pendulum_core::sim::types::SUBPIXELS_PER_PIXEL;
 use pendulum_core::{
-    ContentStack, Direction, InputFrame, SaveData, SoftwareFrameCompositor, WorldSim,
+    ContentStack, Direction, GameDatabase, InputFrame, SaveData, SoftwareFrameCompositor, WorldSim,
 };
 use pendulum_schema::MapKind;
 
@@ -98,20 +99,21 @@ pub(crate) struct PadDriver {
 }
 
 impl PadDriver {
-    pub(crate) fn boot(packs: &[PathBuf]) -> Result<Self, String> {
-        let stack = ContentStack::mount(packs).map_err(|e| format!("mount packs: {e}"))?;
-        let db = stack
-            .load_database()
-            .map_err(|e| format!("load database: {e}"))?;
+    pub(crate) fn from_mounted(stack: Arc<ContentStack>, db: GameDatabase) -> Result<Self, String> {
         let sim = WorldSim::new(db.clone()).map_err(|e| format!("boot WorldSim: {e}"))?;
         let start_map = sim.current_map().id.clone();
-        let backend = WorldSimBackend::new(sim, SoftwareFrameCompositor::new(stack));
-        let stack_a = ContentStack::mount(packs).map_err(|e| format!("mount verify_a: {e}"))?;
-        let stack_b = ContentStack::mount(packs).map_err(|e| format!("mount verify_b: {e}"))?;
+        let backend = WorldSimBackend::new(
+            sim,
+            SoftwareFrameCompositor::with_shared_stack(Arc::clone(&stack)),
+        );
         let sim_a = WorldSim::new(db.clone()).map_err(|e| format!("boot verify_a: {e}"))?;
         let sim_b = WorldSim::new(db).map_err(|e| format!("boot verify_b: {e}"))?;
-        let verify_a = WorldSimBackend::new(sim_a, SoftwareFrameCompositor::new(stack_a));
-        let verify_b = WorldSimBackend::new(sim_b, SoftwareFrameCompositor::new(stack_b));
+        let verify_a = WorldSimBackend::new(
+            sim_a,
+            SoftwareFrameCompositor::with_shared_stack(Arc::clone(&stack)),
+        );
+        let verify_b =
+            WorldSimBackend::new(sim_b, SoftwareFrameCompositor::with_shared_stack(stack));
         Ok(Self {
             backend,
             verify_a,
@@ -585,11 +587,24 @@ fn bfs_path(
 /// Runs pad-driven chapter-by-chapter campaign playthroughs on `packs`, verifying
 /// SaveData round-trips and zero-tolerance `kit-oracle` RGB24 lockstep replay determinism.
 pub fn run_campaign_chapters(packs: &[PathBuf]) -> Result<CampaignChaptersReport, String> {
-    let mut driver = PadDriver::boot(packs)?;
+    let stack = Arc::new(ContentStack::mount(packs).map_err(|e| format!("mount packs: {e}"))?);
+    let db = stack
+        .load_database()
+        .map_err(|e| format!("load database: {e}"))?;
+    run_campaign_chapters_with_mounted(stack, db)
+}
+
+/// Runs pad-driven chapter-by-chapter campaign playthroughs using an already-mounted
+/// [`ContentStack`] and decoded [`GameDatabase`], avoiding redundant pack mounts.
+pub fn run_campaign_chapters_with_mounted(
+    stack: Arc<ContentStack>,
+    db: GameDatabase,
+) -> Result<CampaignChaptersReport, String> {
+    let mut driver = PadDriver::from_mounted(Arc::clone(&stack), db)?;
     let entry_map = driver.sim().current_map().id.clone();
 
     let (pack_profile, chapters, issues) = if entry_map == "clockwork_square" {
-        run_sandbox_chapters(&mut driver, packs)?
+        run_sandbox_chapters(&mut driver, Arc::clone(&stack))?
     } else if entry_map == "loc_002" {
         run_retail_chapters(&mut driver)?
     } else {
@@ -606,12 +621,14 @@ pub fn run_campaign_chapters(packs: &[PathBuf]) -> Result<CampaignChaptersReport
     let (determinism_frames_checked, determinism_passed) = if tape.is_empty() {
         (0, false)
     } else {
-        let stack_l = ContentStack::mount(packs).map_err(|e| format!("mount left: {e}"))?;
-        let stack_r = ContentStack::mount(packs).map_err(|e| format!("mount right: {e}"))?;
         let sim_l = WorldSim::new(base_db.clone()).map_err(|e| e.to_string())?;
         let sim_r = WorldSim::new(base_db).map_err(|e| e.to_string())?;
-        let mut left = WorldSimBackend::new(sim_l, SoftwareFrameCompositor::new(stack_l));
-        let mut right = WorldSimBackend::new(sim_r, SoftwareFrameCompositor::new(stack_r));
+        let mut left = WorldSimBackend::new(
+            sim_l,
+            SoftwareFrameCompositor::with_shared_stack(Arc::clone(&stack)),
+        );
+        let mut right =
+            WorldSimBackend::new(sim_r, SoftwareFrameCompositor::with_shared_stack(stack));
         match run_self_determinism_lockstep(&mut left, &mut right, tape) {
             Ok(det) => (det.frames_compared, true),
             Err(_) => (0, false),
@@ -629,7 +646,7 @@ pub fn run_campaign_chapters(packs: &[PathBuf]) -> Result<CampaignChaptersReport
 
 fn run_sandbox_chapters(
     driver: &mut PadDriver,
-    packs: &[PathBuf],
+    stack: Arc<ContentStack>,
 ) -> Result<(String, Vec<ChapterResult>, Vec<String>), String> {
     let mut chapters = Vec::new();
     let mut issues = Vec::new();
@@ -745,7 +762,7 @@ fn run_sandbox_chapters(
     });
 
     // Chapter 4: Reload Chapter 1 save in a fresh PadDriver, trigger ending & verify NG+ handoff.
-    let mut ch4_driver = PadDriver::boot(packs)?;
+    let mut ch4_driver = PadDriver::from_mounted(stack, driver.sim().db().clone())?;
     ch4_driver
         .backend
         .sim_mut()

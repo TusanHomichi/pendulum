@@ -1,6 +1,7 @@
 //! Deterministic GPU-free 256×224 RGB24 software frame compositor for headless verification.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use pendulum_schema::{BlendMode, MapDef, PaletteDef, Rgba8};
 
@@ -71,7 +72,7 @@ struct DrawSprite {
 /// lockstep and multi-chapter playthrough verification can render thousands of frames quickly.
 #[derive(Debug, Default)]
 pub struct SoftwareFrameCompositor {
-    stack: Option<ContentStack>,
+    stack: Option<Arc<ContentStack>>,
     tilesets: BTreeMap<String, TileSheet>,
     missing_sheets: BTreeMap<String, ()>,
     cached_planes: Option<CachedPlanes>,
@@ -83,6 +84,12 @@ impl SoftwareFrameCompositor {
     /// Creates a compositor that lazily decodes tileset and sprite PNGs from `stack`.
     #[must_use]
     pub fn new(stack: ContentStack) -> Self {
+        Self::with_shared_stack(Arc::new(stack))
+    }
+
+    /// Creates a compositor sharing an already-mounted [`ContentStack`] across instances.
+    #[must_use]
+    pub fn with_shared_stack(stack: Arc<ContentStack>) -> Self {
         Self {
             stack: Some(stack),
             ..Self::default()
