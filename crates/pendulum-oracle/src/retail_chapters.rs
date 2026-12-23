@@ -4,7 +4,7 @@
 use pendulum_core::{EndingPhase, EquipmentLoadout, InputFrame, PartyVitals, RacePhase};
 use pendulum_schema::MapKind;
 
-use crate::campaign_runner::{ChapterResult, PadDriver};
+use crate::campaign_runner::{ChapterMode, ChapterResult, PadDriver};
 
 fn find_exit_center(driver: &PadDriver, target_map: &str) -> Option<(u16, u16)> {
     driver
@@ -77,6 +77,7 @@ pub(crate) fn run_retail_chapters(
     }
     chapters.push(ChapterResult {
         name: "ch1_opening_room_to_downstairs".to_string(),
+        mode: ChapterMode::ContinuousInputOnly,
         passed: ch1_ok,
         ticks: driver.recorded_inputs.len() - ch1_start,
         maps_visited: driver.visited_maps[ch1_maps_start.saturating_sub(1)..].to_vec(),
@@ -103,6 +104,7 @@ pub(crate) fn run_retail_chapters(
     }
     chapters.push(ChapterResult {
         name: "ch2_downstairs_to_overworld_1000ad".to_string(),
+        mode: ChapterMode::ContinuousInputOnly,
         passed: ch2_ok,
         ticks: driver.recorded_inputs.len() - ch2_start,
         maps_visited: driver.visited_maps[ch2_maps_start.saturating_sub(1)..].to_vec(),
@@ -127,7 +129,7 @@ pub(crate) fn run_retail_chapters(
         let _ = driver.walk_to_tile(40, 38, false, 2_400)?;
         driver.drain_cutscene_with_defaults(600)?;
         if driver.sim().active_battle().is_some() {
-            forest_won = driver.fight_active_battle(2_400)?;
+            forest_won = driver.fight_expected_battle(2_400, &["enemy_141"])?;
             driver.drain_cutscene_with_defaults(240)?;
         }
     }
@@ -161,6 +163,7 @@ pub(crate) fn run_retail_chapters(
     }
     chapters.push(ChapterResult {
         name: "ch2b_guardia_forest_live_field_battle".to_string(),
+        mode: ChapterMode::ContinuousInputOnly,
         passed: ch2b_ok,
         ticks: driver.recorded_inputs.len() - ch2b_start,
         maps_visited: driver.visited_maps[ch2b_maps_start.saturating_sub(1)..].to_vec(),
@@ -239,6 +242,7 @@ pub(crate) fn run_retail_chapters(
     }
     chapters.push(ChapterResult {
         name: "ch3_fair_and_leene_bell_recruitment".to_string(),
+        mode: ChapterMode::ContinuousInputOnly,
         passed: ch3_ok,
         ticks: driver.recorded_inputs.len() - ch3_start,
         maps_visited: driver.visited_maps[ch3_maps_start.saturating_sub(1)..].to_vec(),
@@ -328,6 +332,7 @@ pub(crate) fn run_retail_chapters(
     }
     chapters.push(ChapterResult {
         name: "ch4_telepod_gate_and_600ad_arrival".to_string(),
+        mode: ChapterMode::ContinuousInputOnly,
         passed: ch4_ok,
         ticks: driver.recorded_inputs.len() - ch4_start,
         maps_visited: driver.visited_maps[ch4_maps_start.saturating_sub(1)..].to_vec(),
@@ -531,19 +536,24 @@ fn run_chapter5_600ad_castle_and_cathedral(
         && driver.walk_to_tile(cathedral_exit.0, cathedral_exit.1, true, 1_800)?;
     driver.drain_cutscene_with_defaults(360)?;
 
-    // Ensure `pc_0` has enough HP for the 5-enemy Cathedral ambush, activate `obj_15`, win battle.
+    // Activate `obj_15` in Cathedral (`loc_129`) and win the required 5-enemy `enemy_030` ambush.
     let triggered_ambush = entered_cathedral && driver.activate_actor("obj_15", 1_500)?;
     driver.drain_cutscene_with_defaults(2_400)?;
-    if driver.sim().active_battle().is_some() {
-        if driver.fight_active_battle(4_000)? {
-            battles_won += 1;
-        }
+    let ambush_won = triggered_ambush && driver.fight_expected_battle(4_000, &["enemy_030"])?;
+    if ambush_won {
+        battles_won += 1;
         driver.drain_cutscene_with_defaults(3_600)?;
+    }
+    let party_has_pc4 = driver.sim().party().iter().any(|id| id == "pc_4");
+    let final_story = driver.sim().var("rom_7f0000");
+    // Step out of the post-ambush cutscene room into the adjacent nave/overworld so save
+    // verification runs at a clean save-safe room boundary.
+    if ambush_won && let Some((ex, ey)) = find_exit_center(driver, "ow_01") {
+        let _ = driver.walk_to_tile(ex, ey, true, 1_800)?;
+        driver.drain_cutscene_with_defaults(120)?;
     }
 
     let (ch5_rt, ch5_sha) = driver.verify_save_round_trip()?;
-    let party_has_pc4 = driver.sim().party().iter().any(|id| id == "pc_4");
-    let final_story = driver.sim().var("rom_7f0000");
     let ch5_ok = entered_forest
         && exited_forest_north
         && entered_castle
@@ -552,6 +562,7 @@ fn run_chapter5_600ad_castle_and_cathedral(
         && queen_story >= 16
         && entered_cathedral
         && triggered_ambush
+        && ambush_won
         && party_has_pc4
         && final_story >= 21;
     if !ch5_ok {
@@ -560,7 +571,7 @@ fn run_chapter5_600ad_castle_and_cathedral(
         let c76 = cur_map.collision.get(76 * w + 62).copied();
         let c77 = cur_map.collision.get(77 * w + 62).copied();
         issues.push(format!(
-            "retail chapter 5 failed 600 AD castle/cathedral (map={}, pos={:?}, v06={}, c76={:?}, c77={:?}, copies={}, forest={}/{}, castle={}(story={}), queen={}(story={}), back={}/{}/{}, cath={}, ambush={}, pc4={}, story={}, battles={})",
+            "retail chapter 5 failed 600 AD castle/cathedral (map={}, pos={:?}, v06={}, c76={:?}, c77={:?}, copies={}, forest={}/{}, castle={}(story={}), queen={}(story={}), back={}/{}/{}, cath={}, ambush={}/{}, pc4={}, story={}, battles={})",
             driver.sim().current_map().id,
             driver.player_tile(),
             driver.sim().var("rom_7f02_06"),
@@ -578,6 +589,7 @@ fn run_chapter5_600ad_castle_and_cathedral(
             back_to_ow01,
             entered_cathedral,
             triggered_ambush,
+            ambush_won,
             party_has_pc4,
             final_story,
             battles_won,
@@ -585,6 +597,7 @@ fn run_chapter5_600ad_castle_and_cathedral(
     }
     chapters.push(ChapterResult {
         name: "ch5_600ad_guardia_castle_and_cathedral".to_string(),
+        mode: ChapterMode::ContinuousInputOnly,
         passed: ch5_ok,
         ticks: driver.recorded_inputs.len() - ch5_start,
         maps_visited: driver.visited_maps[ch5_maps_start.saturating_sub(1)..].to_vec(),
@@ -722,6 +735,7 @@ fn run_chapter6_end_of_time_and_eras(
     }
     chapters.push(ChapterResult {
         name: "ch6_end_of_time_pillars_and_eras".to_string(),
+        mode: ChapterMode::CheckpointFixture,
         passed: ch6_ok,
         ticks: driver.recorded_inputs.len() - ch6_start,
         maps_visited: driver.visited_maps[ch6_maps_start.saturating_sub(1)..].to_vec(),
@@ -747,8 +761,11 @@ fn run_chapter7_lavos_ending_and_ng_plus(
     let ch7_start = driver.recorded_inputs.len();
     let ch7_maps_start = driver.visited_maps.len();
 
-    // Assemble authentic endgame Lv 70 trio (`pc_0`, `pc_1`, `pc_2`) with retail endgame gear.
+    // Assemble authentic endgame Lv 70 trio (`pc_0`, `pc_1`, `pc_2`) with retail endgame gear
+    // and zero prior clears so first-clear `clear_count` increment is genuinely verified.
     let mut endgame = driver.sim().to_save_data();
+    endgame.clear_count = 0;
+    endgame.unlocked_endings.clear();
     endgame.party = vec!["pc_0".to_string(), "pc_1".to_string(), "pc_2".to_string()];
     endgame.roster = vec![
         "pc_0".to_string(),
@@ -802,11 +819,11 @@ fn run_chapter7_lavos_ending_and_ng_plus(
     driver.drain_cutscene_with_defaults(1_200)?;
 
     let entered_phase2 = driver.sim().current_map().id == "loc_475";
-    let won_phase2 = entered_phase2 && driver.fight_active_battle(8_000)?;
+    let won_phase2 = entered_phase2 && driver.fight_expected_battle(8_000, &["enemy_205"])?;
     driver.drain_cutscene_with_defaults(3_600)?;
 
     let entered_core = won_phase2 && driver.sim().current_map().id == "loc_479";
-    let won_core = entered_core && driver.fight_active_battle(10_000)?;
+    let won_core = entered_core && driver.fight_expected_battle(10_000, &["enemy_206"])?;
     driver.drain_cutscene_with_defaults(1_200)?;
 
     let ending_triggered = driver.sim().active_ending().is_some();
@@ -825,12 +842,7 @@ fn run_chapter7_lavos_ending_and_ng_plus(
     }
 
     let cleared_save = driver.sim().to_save_data();
-    let ng_plus_save = driver.sim().create_new_game_plus_save(&cleared_save).ok();
-    let ng_plus_boots = ng_plus_save.as_ref().is_some_and(|ng| {
-        ng.map_id == "loc_002"
-            && ng.clear_count >= 1
-            && ng.party_vitals.get("pc_0").is_some_and(|v| v.level >= 70)
-    });
+    let ng_plus_boots = driver.verify_ng_plus_boot(&cleared_save, "loc_002", "pc_0", 70)?;
 
     let (ch7_rt, ch7_sha) = driver.verify_save_round_trip()?;
     let ch7_ok = entered_phase2
@@ -839,11 +851,12 @@ fn run_chapter7_lavos_ending_and_ng_plus(
         && won_core
         && ending_triggered
         && driver.sim().active_ending().is_none()
-        && cleared_save.clear_count >= 1
+        && cleared_save.clear_count == 1
+        && !cleared_save.unlocked_endings.is_empty()
         && ng_plus_boots;
     if !ch7_ok {
         issues.push(format!(
-            "retail chapter 7 failed Lavos gauntlet / ending / NG+ (map={}, phase2={}/{}, core={}/{}, ending_triggered={}, ending_done={}, clear_count={}, ng_plus={})",
+            "retail chapter 7 failed Lavos gauntlet / ending / NG+ (map={}, phase2={}/{}, core={}/{}, ending_triggered={}, ending_done={}, clear_count={}, unlocked={}, ng_plus={})",
             driver.sim().current_map().id,
             entered_phase2,
             won_phase2,
@@ -852,11 +865,13 @@ fn run_chapter7_lavos_ending_and_ng_plus(
             ending_triggered,
             driver.sim().active_ending().is_none(),
             cleared_save.clear_count,
+            cleared_save.unlocked_endings.len(),
             ng_plus_boots,
         ));
     }
     chapters.push(ChapterResult {
         name: "ch7_lavos_gauntlet_ending_and_ng_plus".to_string(),
+        mode: ChapterMode::CheckpointFixture,
         passed: ch7_ok,
         ticks: driver.recorded_inputs.len() - ch7_start,
         maps_visited: driver.visited_maps[ch7_maps_start.saturating_sub(1)..].to_vec(),

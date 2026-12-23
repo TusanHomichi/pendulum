@@ -1934,81 +1934,46 @@ mod tests {
 
     #[test]
     fn blend_pixel_opaque_fast_paths_match_general_math() {
-        let samples = [
-            Rgba8 {
-                r: 0,
-                g: 0,
-                b: 0,
-                a: 0,
-            },
-            Rgba8 {
-                r: 16,
-                g: 120,
-                b: 240,
-                a: 128,
-            },
-            Rgba8 {
-                r: 25,
-                g: 180,
-                b: 255,
-                a: 255,
-            },
+        let channels = [0u8, 8, 25, 58, 128, 197, 230, 255];
+        let alphas = [0u8, 1, 64, 128, 254, 255];
+        let opacities = [0.0f32, 0.25, 0.5, 0.75, 1.0];
+        let modes = [
+            BlendMode::Normal,
+            BlendMode::Additive,
+            BlendMode::Additive5Bit,
+            BlendMode::Subtractive,
+            BlendMode::AlphaHalf,
         ];
-        let src_opaque = Rgba8 {
-            r: 40,
-            g: 200,
-            b: 90,
-            a: 255,
-        };
-        let src_zero = Rgba8 {
-            r: 40,
-            g: 200,
-            b: 90,
-            a: 0,
-        };
-        for dst in samples {
-            for mode in [
-                BlendMode::Normal,
-                BlendMode::Additive,
-                BlendMode::Additive5Bit,
-                BlendMode::Subtractive,
-                BlendMode::AlphaHalf,
-            ] {
-                assert_eq!(blend_pixel(dst, src_zero, mode, 1.0), dst);
-                assert_eq!(blend_pixel(dst, src_opaque, mode, 0.0), dst);
+
+        for &da in &alphas {
+            for &sa in &alphas {
+                for (idx, &dc) in channels.iter().enumerate() {
+                    let sc = channels[(idx * 3 + 1) % channels.len()];
+                    let dst = Rgba8 {
+                        r: dc,
+                        g: channels[(idx + 2) % channels.len()],
+                        b: channels[(idx + 5) % channels.len()],
+                        a: da,
+                    };
+                    let src = Rgba8 {
+                        r: sc,
+                        g: channels[(idx + 4) % channels.len()],
+                        b: channels[(idx + 6) % channels.len()],
+                        a: sa,
+                    };
+                    for &opacity in &opacities {
+                        for &mode in &modes {
+                            let got = blend_pixel(dst, src, mode, opacity);
+                            let expected = blend_pixel_translucent(dst, src, mode, opacity);
+                            assert_eq!(
+                                got, expected,
+                                "fast path mismatch for dst={dst:?} src={src:?} mode={mode:?} opacity={opacity}"
+                            );
+                        }
+                    }
+                }
             }
-            assert_eq!(
-                blend_pixel(dst, src_opaque, BlendMode::Normal, 1.0),
-                src_opaque
-            );
         }
-        assert_eq!(
-            blend_pixel(samples[0], src_opaque, BlendMode::AlphaHalf, 1.0),
-            Rgba8 {
-                r: 40,
-                g: 200,
-                b: 90,
-                a: 128,
-            }
-        );
-        assert_eq!(
-            blend_pixel(samples[2], src_opaque, BlendMode::Additive, 1.0),
-            Rgba8 {
-                r: 65,
-                g: 255,
-                b: 255,
-                a: 255,
-            }
-        );
-        assert_eq!(
-            blend_pixel(samples[2], src_opaque, BlendMode::Subtractive, 1.0),
-            Rgba8 {
-                r: 0,
-                g: 0,
-                b: 165,
-                a: 255,
-            }
-        );
     }
 
     mod color_math;

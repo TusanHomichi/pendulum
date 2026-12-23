@@ -72,37 +72,6 @@ pub(crate) fn preload_all_tilesets_parallel(
     out
 }
 
-/// Loads all tileset PNGs referenced by `map` into `cache`, returning the map's subset.
-#[cfg(test)]
-pub(crate) fn load_tilesets_cached(
-    stack: &ContentStack,
-    map: &MapDef,
-    cache: &mut BTreeMap<String, TileSheet>,
-    issues: &mut Vec<String>,
-) -> BTreeMap<String, TileSheet> {
-    let mut out = BTreeMap::new();
-    for (id, bpp) in map_tileset_bpps(map) {
-        if !cache.contains_key(&id) {
-            let Some(path) = stack
-                .resolve_file(format!("tilesets/{id}.png"))
-                .or_else(|| stack.resolve_file(&id))
-            else {
-                continue;
-            };
-            match decode_tile_sheet_png(&path, bpp) {
-                Ok(sheet) => {
-                    cache.insert(id.clone(), sheet);
-                }
-                Err(err) => issues.push(err),
-            }
-        }
-        if let Some(sheet) = cache.get(&id) {
-            out.insert(id, sheet.clone());
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
@@ -112,10 +81,10 @@ mod tests {
     use pendulum_core::{ContentStack, TileSheetData};
     use pendulum_schema::{BlendMode, MapDef, MapKind, MapLayer, TileCell};
 
-    use super::load_tilesets_cached;
+    use super::preload_all_tilesets_parallel;
 
     #[test]
-    fn load_tilesets_cached_handles_8bit_indexed_png_without_overflow() {
+    fn preload_all_tilesets_parallel_handles_8bit_indexed_png_without_overflow() {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .expect("clock after epoch")
@@ -186,9 +155,9 @@ mod tests {
             actors: Vec::new(),
         };
 
-        let mut cache = BTreeMap::new();
+        let maps = BTreeMap::from([(map.id.clone(), map)]);
         let mut issues = Vec::new();
-        let loaded = load_tilesets_cached(&stack, &map, &mut cache, &mut issues);
+        let loaded = preload_all_tilesets_parallel(&stack, &maps, &mut issues);
         let _ = fs::remove_dir_all(&pack_dir);
 
         assert!(issues.is_empty(), "unexpected decode issues: {issues:?}");
