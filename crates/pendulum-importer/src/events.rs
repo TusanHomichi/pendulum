@@ -334,14 +334,15 @@ pub fn extract_location_events_with_context(
                 let actor_id = format!("obj_{obj_idx:02}");
 
                 // Coordinate-polling trigger objects (End of Time warp pillars in `loc_464`,
-                // Lavos doorway in `loc_474`, and corridor/boss triggers in `obj_00` or `obj_01..N`
-                // such as `loc_198` Yakra, `loc_047` Heckran, `loc_230` R-Series, `loc_135` Zombor).
-                if probe.npc_id.is_none()
-                    && probe.enemy_id.is_none()
+                // Lavos doorway in `loc_474`, corridor/boss triggers in `obj_00` or `obj_01..N`
+                // like `loc_198` Yakra, `loc_047` Heckran, `loc_230` R-Series, `loc_135` Zombor,
+                // and NPC-backed boss triggers like `loc_268` Geno Dome `obj_30` Mother Brain).
+                if probe.enemy_id.is_none()
                     && probe.npc_pc_id.is_none()
                     && let Some((i_start, i_end)) = fn_range(ev, &fn_starts, f_init)
                     && let Some(post_start) = find_post_init_start(ev, i_start, i_end)
                 {
+                    let has_npc = probe.npc_id.is_some();
                     let trigs = extract_coord_poll_triggers(
                         ev,
                         post_start,
@@ -354,8 +355,10 @@ pub fn extract_location_events_with_context(
                     );
                     let mut emitted_any = false;
                     for (t_idx, trig) in trigs.into_iter().enumerate() {
-                        let trig_actor_id = if t_idx == 0 {
+                        let trig_actor_id = if !has_npc && t_idx == 0 {
                             actor_id.clone()
+                        } else if has_npc {
+                            format!("{actor_id}_trig{t_idx}")
                         } else {
                             format!("{actor_id}_t{t_idx}")
                         };
@@ -414,7 +417,7 @@ pub fn extract_location_events_with_context(
                             emitted_any = true;
                         }
                     }
-                    if emitted_any {
+                    if emitted_any && !has_npc {
                         coord_trigger_objs.insert(obj_idx);
                         continue;
                     }
@@ -3775,6 +3778,66 @@ mod tests {
         );
         assert!(src.contains("move_actor_to_player(\"obj_01\")"), "{src}");
         assert!(src.contains("random_var(\"rom_7f02_0a\")"), "{src}");
+    }
+
+    #[test]
+    fn opcode_0c_wakes_post_init_battle_coroutine() {
+        let mut rom_bytes = vec![0u8; crate::HIROM_4MB_SIZE];
+        let loc0 = LOCATION_TABLE_OFFSET;
+        rom_bytes[loc0 + 8..loc0 + 10].copy_from_slice(&0u16.to_le_bytes());
+        rom_bytes[loc0 + 10..loc0 + 14].copy_from_slice(&[0, 0, 7, 7]);
+
+        let n_objs = 3usize;
+        let mut ev = vec![0u8; 1 + n_objs * OBJ_SLOT_TABLE_BYTES];
+        ev[0] = n_objs as u8;
+        let set_slot = |ev_buf: &mut [u8], obj: usize, slot: usize, abs_idx: usize| {
+            let rel = (abs_idx - 1) as u16;
+            let off = 1 + obj * OBJ_SLOT_TABLE_BYTES + slot * 2;
+            ev_buf[off..off + 2].copy_from_slice(&rel.to_le_bytes());
+        };
+
+        let o0_init = ev.len();
+        ev.extend_from_slice(&[0x00]);
+
+        // obj_01: trigger at (2, 2) whose touch wakes obj_02 via `0x0C 0x04` (obj_02 << 1).
+        let o1_init = ev.len();
+        ev.extend_from_slice(&[0x8B, 2, 2, 0x00]);
+        let o1_touch = ev.len();
+        ev.extend_from_slice(&[0x0C, 0x04, 0x00]);
+
+        // obj_02: enemy_010 whose post-0x00 coroutine runs a 0xD8 boss battle and sets a flag.
+        let o2_init = ev.len();
+        ev.extend_from_slice(&[
+            0x83, 10, 0x00, 0x8B, 4, 2, 0x00, // init + return
+            0xD8, 0x93, 0xC0, // start_battle
+            0x65, 0x05, 0xF3, // set_flag("rom_7f00f3_b5", true)
+            0x00,
+        ]);
+
+        for slot in 0..16 {
+            set_slot(&mut ev, 0, slot, o0_init);
+            set_slot(&mut ev, 1, slot, o1_init);
+            set_slot(&mut ev, 2, slot, o2_init);
+        }
+        set_slot(&mut ev, 1, 2, o1_touch);
+
+        let lz = wrap_lzss_literals(&ev);
+        rom_bytes[0x37_0000..0x37_0000 + lz.len()].copy_from_slice(&lz);
+        rom_bytes[EVENT_PTR_TABLE_OFFSET..EVENT_PTR_TABLE_OFFSET + 3]
+            .copy_from_slice(&[0x00, 0x00, 0xF7]);
+
+        let rom = RomImage::from_bytes(rom_bytes).expect("synthetic rom");
+        let mut maps = vec![make_empty_map("loc_000", 16, 16)];
+        let extracted =
+            extract_location_events(&rom, &mut maps, &BTreeMap::new()).expect("extract 0x0C wake");
+        let src = &extracted.scripts[0].source;
+        ScriptProgram::parse(src).expect("generated script parses");
+        assert!(src.contains("handler touch(\"obj_01\")"), "{src}");
+        assert!(
+            src.contains("start_battle(\"enc_loc_000_93_c0\", \"enemy_010\")"),
+            "{src}"
+        );
+        assert!(src.contains("set_flag(\"rom_7f00f3_b5\", true)"), "{src}");
     }
 
     mod paired;

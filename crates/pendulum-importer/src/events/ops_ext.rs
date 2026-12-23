@@ -3,10 +3,202 @@
 //! variable-item/equip RPG ops (`0xC7`, `0xD5`), PPU/CGRAM color-math & inline WRAM copies
 //! (`0x29`, `0x2E`, `0x2F`, `0x4E`, `0x88`, `0xF9`, `0xFA`, `0xFE`), and all `0xFF` sub-ops.
 
+use crate::events::controllers::find_post_init_start;
 use crate::events::ops_decode::emit_branch_with_early_exit;
 use crate::events::phase::{CondExpr, LeafStmt, StateKey, Stmt};
-use crate::events_mem::{rom_global_var_name, rom_local_var_name};
-use crate::events_ops::{ActorTarget, DecompileCtx, DecompileState};
+use crate::events_mem::{op_len, rom_global_var_name, rom_local_var_name};
+use crate::events_ops::{
+    ActorTarget, DecompileCtx, DecompileState, decompile_slice, fn_range, obj_slot,
+};
+
+/// Inlines a called object slot (`0x02..=0x07`) into the caller's statement list.
+pub(crate) fn inline_object_call(
+    ctx: &DecompileCtx<'_>,
+    target_obj: usize,
+    target_slot: usize,
+    target_override: Option<ActorTarget<'_>>,
+    state: &mut DecompileState<'_>,
+    out: &mut Vec<Stmt>,
+) {
+    let ev = ctx.ev;
+    if target_obj >= ctx.n_objs || target_slot == 0 {
+        state.copies.synced.clear();
+        return;
+    }
+    let f_init = obj_slot(ev, target_obj, 0);
+    let f_target = obj_slot(ev, target_obj, target_slot);
+    if f_target == f_init {
+        state.copies.synced.clear();
+        return;
+    }
+    let Some((c_start, c_end)) = fn_range(ev, ctx.fn_starts, f_target) else {
+        state.copies.synced.clear();
+        return;
+    };
+    let call_key = (target_obj, c_start);
+    if !state.call_stack.insert(call_key) {
+        state.copies.synced.clear();
+        return;
+    }
+    *state.remaining_calls -= 1;
+    let callee_actor_id = format!("obj_{target_obj:02}");
+    let callee_target = target_override.unwrap_or_else(|| {
+        if ctx.is_spawned_actor(target_obj, state.root_obj_idx) {
+            ActorTarget::Actor(&callee_actor_id)
+        } else if ctx.pc_objs.contains(&target_obj) {
+            ActorTarget::Player
+        } else {
+            ActorTarget::None
+        }
+    });
+    let mut callee_state = DecompileState {
+        root_obj_idx: state.root_obj_idx,
+        actor_target: callee_target,
+        move_speed_subpx: None,
+        str_table: state.str_table,
+        indent_depth: state.indent_depth,
+        branch_depth: 0,
+        scrolled: state.scrolled,
+        has_switch_reg: state.has_switch_reg,
+        call_depth: state.call_depth + 1,
+        remaining_calls: &mut *state.remaining_calls,
+        call_stack: &mut *state.call_stack,
+        extra_spawns: state.extra_spawns.as_deref_mut(),
+        current_actor_enemy: state.current_actor_enemy,
+        in_map_load_slot: state.in_map_load_slot,
+        copies: state.copies.branch(),
+    };
+    out.extend(decompile_slice(ctx, c_start, c_end, &mut callee_state));
+    state.scrolled &= callee_state.scrolled;
+    state.copies.synced = callee_state.copies.synced;
+    state.call_stack.remove(&call_key);
+}
+
+/// Returns `true` when `[start..end]` contains a `0xD8` battle op directly or transitively
+/// through `0x02..=0x04` slot calls and `0x0C` object wakes (bounded by `depth`).
+fn slice_reaches_battle(ctx: &DecompileCtx<'_>, start: usize, end: usize, depth: usize) -> bool {
+    let ev = ctx.ev;
+    let mut pos = start;
+    while pos < end {
+        let op = ev[pos];
+        let ln = op_len(ev, pos, end).min(end - pos).max(1);
+        if op == 0xD8 {
+            return true;
+        }
+        if depth > 0 {
+            if matches!(op, 0x02..=0x04) && ln >= 3 && (ev[pos + 1] & 1) == 0 {
+                let target_obj = usize::from(ev[pos + 1] >> 1);
+                let target_slot = usize::from(ev[pos + 2] & 0x0F);
+                if target_obj < ctx.n_objs && target_slot > 0 {
+                    let f_init = obj_slot(ev, target_obj, 0);
+                    let f_target = obj_slot(ev, target_obj, target_slot);
+                    if f_target != f_init
+                        && let Some((c_start, c_end)) = fn_range(ev, ctx.fn_starts, f_target)
+                        && slice_reaches_battle(ctx, c_start, c_end, depth - 1)
+                    {
+                        return true;
+                    }
+                }
+            } else if op == 0x0C && ln >= 2 && (ev[pos + 1] & 1) == 0 {
+                let target_obj = usize::from(ev[pos + 1] >> 1);
+                if target_obj < ctx.n_objs {
+                    let f_init = obj_slot(ev, target_obj, 0);
+                    if let Some((i_start, i_end)) = fn_range(ev, ctx.fn_starts, f_init)
+                        && let Some(post_start) = find_post_init_start(ev, i_start, i_end)
+                        && slice_reaches_battle(ctx, post_start, i_end, depth - 1)
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+        pos += ln;
+    }
+    false
+}
+
+/// Returns `true` when `[start..end]` is a post-battle/cutscene cleanup coroutine containing
+/// actor removals (`0x0A`) alongside dialogue (`0xBB`/`0xC1`/`0xC2`), party regroup (`0xDA`),
+/// or explore-on (`0xE3 0x01`).
+fn slice_is_cleanup_coroutine(ev: &[u8], start: usize, end: usize) -> bool {
+    let mut pos = start;
+    let mut has_remove = false;
+    let mut has_story_end = false;
+    while pos < end {
+        let op = ev[pos];
+        let ln = op_len(ev, pos, end).min(end - pos).max(1);
+        if op == 0x0A && ln >= 2 {
+            has_remove = true;
+        } else if matches!(op, 0xBB | 0xC1 | 0xC2 | 0xDA)
+            || (op == 0xE3 && ln >= 2 && ev[pos + 1] == 0x01)
+        {
+            has_story_end = true;
+        }
+        pos += ln;
+    }
+    has_remove && has_story_end
+}
+
+/// Inlines the post-`0x00` battle/story coroutine of `target_obj` woken by opcode `0x0C`
+/// (`$C0:4DF6`, e.g., Denadoro Mts. `loc_151` `obj_13` -> `obj_12` -> `obj_18` Masa & Mune
+/// -> `obj_14` post-battle cleanup).
+pub(crate) fn inline_object_wake(
+    ctx: &DecompileCtx<'_>,
+    target_obj: usize,
+    state: &mut DecompileState<'_>,
+    out: &mut Vec<Stmt>,
+) {
+    let ev = ctx.ev;
+    if target_obj >= ctx.n_objs || state.in_map_load_slot {
+        return;
+    }
+    let f_init = obj_slot(ev, target_obj, 0);
+    let Some((i_start, i_end)) = fn_range(ev, ctx.fn_starts, f_init) else {
+        return;
+    };
+    let Some(post_start) = find_post_init_start(ev, i_start, i_end) else {
+        return;
+    };
+    let should_inline = slice_reaches_battle(ctx, post_start, i_end, 4)
+        || (state.call_depth > 0 && slice_is_cleanup_coroutine(ev, post_start, i_end));
+    if !should_inline {
+        return;
+    }
+    let call_key = (target_obj, post_start);
+    if !state.call_stack.insert(call_key) {
+        return;
+    }
+    *state.remaining_calls -= 1;
+    let callee_actor_id = format!("obj_{target_obj:02}");
+    let callee_target = if ctx.is_spawned_actor(target_obj, state.root_obj_idx) {
+        ActorTarget::Actor(&callee_actor_id)
+    } else if ctx.pc_objs.contains(&target_obj) {
+        ActorTarget::Player
+    } else {
+        ActorTarget::None
+    };
+    let mut callee_state = DecompileState {
+        root_obj_idx: state.root_obj_idx,
+        actor_target: callee_target,
+        move_speed_subpx: None,
+        str_table: state.str_table,
+        indent_depth: state.indent_depth,
+        branch_depth: 0,
+        scrolled: state.scrolled,
+        has_switch_reg: state.has_switch_reg,
+        call_depth: state.call_depth + 1,
+        remaining_calls: &mut *state.remaining_calls,
+        call_stack: &mut *state.call_stack,
+        extra_spawns: state.extra_spawns.as_deref_mut(),
+        current_actor_enemy: state.current_actor_enemy,
+        in_map_load_slot: false,
+        copies: state.copies.branch(),
+    };
+    out.extend(decompile_slice(ctx, post_start, i_end, &mut callee_state));
+    state.scrolled &= callee_state.scrolled;
+    state.copies.synced = callee_state.copies.synced;
+    state.call_stack.remove(&call_key);
+}
 
 /// Attempts to decode extended conditional branch opcodes (`0x27`, `0x28`, `0x2D`, `0x30`,
 /// `0x31`, `0x34..=0x39`, `0x3B`, `0x3C`, `0x3F..=0x44`), returning the next bytecode cursor

@@ -41,12 +41,21 @@ pub(crate) fn configure_chapter_party(
     for &(flag, val) in flags {
         save.flags.insert(flag.to_string(), val);
     }
-    // Stock standard mid-campaign shop consumables so pad-driven boss fights can heal/revive.
-    for &(item_id, qty) in &[
-        ("item_190", 12u16), // Mid Tonic
-        ("item_193", 6u16),  // Mid Ether
-        ("item_199", 5u16),  // Revive
-    ] {
+    // Stock standard era-appropriate shop consumables so pad-driven boss fights can heal/revive.
+    let consumables: &[(&str, u16)] = if level >= 30 {
+        &[
+            ("item_191", 15u16), // Full Tonic
+            ("item_194", 10u16), // Full Ether
+            ("item_199", 10u16), // Revive
+        ]
+    } else {
+        &[
+            ("item_190", 12u16), // Mid Tonic
+            ("item_193", 6u16),  // Mid Ether
+            ("item_199", 5u16),  // Revive
+        ]
+    };
+    for &(item_id, qty) in consumables {
         if db.items.contains_key(item_id) {
             let entry = save.inventory.entry(item_id.to_string()).or_insert(0);
             *entry = (*entry).max(qty);

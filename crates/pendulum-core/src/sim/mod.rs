@@ -2985,4 +2985,114 @@ handler touch("guard_trigger") {
         }
         assert_eq!(sim.current_map().id, "vault");
     }
+
+    #[test]
+    fn activate_prefers_solid_actor_over_colocated_floor_trigger() {
+        use pendulum_schema::{ActorSpawn, MapKind, MapSpawn, SpawnAnchor};
+
+        let mut maps = BTreeMap::new();
+        maps.insert(
+            "arena".to_string(),
+            MapDef {
+                id: "arena".to_string(),
+                name: "Arena".to_string(),
+                width: 8,
+                height: 8,
+                tile_size: 16,
+                bottom_blank_rows: 0,
+                kind: MapKind::Interior,
+                era: None,
+                mode7: None,
+                wind_hazard: None,
+                hdma: None,
+                tileset: None,
+                palette: None,
+                music: None,
+                script: Some("arena".to_string()),
+                tile_animations: Vec::new(),
+                tile_copy: None,
+                layers: Vec::new(),
+                collision: vec![false; 64],
+                spawns: vec![MapSpawn {
+                    id: "default".to_string(),
+                    tile_x: 4,
+                    tile_y: 4,
+                    facing: "up".to_string(),
+                    anchor: SpawnAnchor::Center,
+                }],
+                exits: Vec::new(),
+                actors: vec![
+                    ActorSpawn {
+                        id: "floor_drop".to_string(),
+                        name: "Floor Drop".to_string(),
+                        sprite: "trigger".to_string(),
+                        tile_x: 4,
+                        tile_y: 3,
+                        solid: false,
+                        tint: [255, 255, 255, 255],
+                    },
+                    ActorSpawn {
+                        id: "boss_actor".to_string(),
+                        name: "Boss".to_string(),
+                        sprite: "hero".to_string(),
+                        tile_x: 4,
+                        tile_y: 3,
+                        solid: true,
+                        tint: [255, 255, 255, 255],
+                    },
+                ],
+            },
+        );
+        let mut scripts = BTreeMap::new();
+        scripts.insert(
+            "arena".to_string(),
+            crate::ScriptProgram::parse(
+                r#"
+handler activate("floor_drop") {
+  set_flag("got_drop", true)
+}
+handler activate("boss_actor") {
+  set_flag("fought_boss", true)
+  set_actor_visible("boss_actor", false)
+}
+"#,
+            )
+            .expect("parse arena script"),
+        );
+        let db = GameDatabase {
+            pack_ids: vec!["solid_activate_test".to_string()],
+            entry_map: "arena".to_string(),
+            entry_spawn: Some("default".to_string()),
+            characters: BTreeMap::new(),
+            items: BTreeMap::new(),
+            techs: BTreeMap::new(),
+            enemies: BTreeMap::new(),
+            enemy_ai: BTreeMap::new(),
+            shops: BTreeMap::new(),
+            eras: BTreeMap::new(),
+            minigames: BTreeMap::new(),
+            endings: BTreeMap::new(),
+            flags: BTreeMap::new(),
+            dialogue: BTreeMap::new(),
+            maps,
+            palettes: BTreeMap::new(),
+            scripts,
+            sprite_anims: BTreeMap::new(),
+        };
+        let mut sim = WorldSim::new(db).expect("boot arena");
+        // First confirm hits the solid boss actor despite floor_drop appearing earlier.
+        sim.tick(InputFrame {
+            confirm_pressed: true,
+            ..InputFrame::default()
+        });
+        assert!(sim.flag("fought_boss"));
+        assert!(!sim.flag("got_drop"));
+        // Once the solid boss is hidden, confirm activates the floor drop underneath.
+        sim.tick(InputFrame::default());
+        sim.tick(InputFrame {
+            confirm_pressed: true,
+            ..InputFrame::default()
+        });
+        assert!(sim.flag("got_drop"));
+    }
 }
