@@ -63,6 +63,8 @@ pub struct ExtractedEvents {
 struct InitProbe {
     is_pc: bool,
     pc_id: Option<usize>,
+    /// Out-of-party PC sprite loaded via `0x81 <pc_id>` (`$C0:4476`), which spawns as a map NPC.
+    npc_pc_id: Option<usize>,
     npc_id: Option<usize>,
     enemy_id: Option<usize>,
     enemy_slot: Option<u8>,
@@ -251,7 +253,7 @@ pub fn extract_location_events_with_context(
             let probe = fn_range(ev, &fn_starts, f_init)
                 .map(|(i_start, i_end)| probe_object_init(ev, i_start, i_end, bounds));
             if let Some(p) = &probe {
-                if p.is_pc {
+                if p.is_pc && p.npc_pc_id.is_none() {
                     pc_objs.insert(obj_idx);
                     if let Some(pc_id) = p.pc_id {
                         pc_obj_by_char.entry(pc_id).or_insert(obj_idx);
@@ -267,7 +269,9 @@ pub fn extract_location_events_with_context(
                             map_enemies.push(enemy_id);
                         }
                     }
-                    if p.pos.is_some() && (p.npc_id.is_some() || p.enemy_id.is_some()) {
+                    if p.pos.is_some()
+                        && (p.npc_id.is_some() || p.enemy_id.is_some() || p.npc_pc_id.is_some())
+                    {
                         guaranteed_actors.insert(obj_idx);
                     }
                 }
@@ -304,12 +308,12 @@ pub fn extract_location_events_with_context(
                 valid_characters: context.valid_characters,
             };
 
-            // Objects `0..n_objs`: NPCs, enemies, and interactive trigger zones.
+            // Objects `0..n_objs`: NPCs, enemies, out-of-party PC NPCs (`0x81`), and triggers.
             for (obj_idx, probe_opt) in probes.iter().enumerate() {
                 let Some(probe) = probe_opt else {
                     continue;
                 };
-                if probe.is_pc {
+                if probe.is_pc && probe.npc_pc_id.is_none() {
                     continue;
                 }
                 let Some((tile_x, tile_y)) = probe.pos else {
@@ -396,6 +400,16 @@ pub fn extract_location_events_with_context(
                         tile_y,
                         solid: probe.solid.unwrap_or(true),
                         tint: [225, 115, 110, 255],
+                    }
+                } else if let Some(pc_id) = probe.npc_pc_id {
+                    ActorSpawn {
+                        id: actor_id.clone(),
+                        name: format!("PC {pc_id}"),
+                        sprite: format!("pc_{pc_id}"),
+                        tile_x,
+                        tile_y,
+                        solid: probe.solid.unwrap_or(true),
+                        tint: [255, 255, 255, 255],
                     }
                 } else if !act_body.is_empty() || !touch_body.is_empty() {
                     ActorSpawn {
@@ -513,7 +527,13 @@ pub fn extract_location_events_with_context(
                 while post_start < end && ev[post_start] == 0x00 {
                     post_start += 1;
                 }
-                if post_start < end && matches!(ev[post_start], 0x18 | 0x16) {
+                // Many retail maps (e.g. `loc_008`, `loc_439`) begin `obj_00`'s post-`0x00`
+                // block with `0xB8` (set string table) before their conditional startup guard.
+                let mut check_pos = post_start;
+                if check_pos + 4 <= end && ev[check_pos] == 0xB8 {
+                    check_pos += 4;
+                }
+                if check_pos < end && matches!(ev[check_pos], 0x12..=0x16 | 0x18) {
                     post_cutscene = Some((post_start, end));
                 }
             }
@@ -684,45 +704,40 @@ fn probe_object_init(ev: &[u8], start: usize, end: usize, bounds: LocInfo) -> In
         match op {
             0x57 => {
                 probe.is_pc = true;
-                probe.pc_id = Some(0);
-                break;
+                probe.pc_id.get_or_insert(0);
             }
             0x5C => {
                 probe.is_pc = true;
-                probe.pc_id = Some(1);
-                break;
+                probe.pc_id.get_or_insert(1);
             }
             0x62 => {
                 probe.is_pc = true;
-                probe.pc_id = Some(2);
-                break;
+                probe.pc_id.get_or_insert(2);
             }
             0x68 => {
                 probe.is_pc = true;
-                probe.pc_id = Some(3);
-                break;
+                probe.pc_id.get_or_insert(3);
             }
             0x6A => {
                 probe.is_pc = true;
-                probe.pc_id = Some(4);
-                break;
+                probe.pc_id.get_or_insert(4);
             }
             0x6C => {
                 probe.is_pc = true;
-                probe.pc_id = Some(5);
-                break;
+                probe.pc_id.get_or_insert(5);
             }
             0x6D => {
                 probe.is_pc = true;
-                probe.pc_id = Some(6);
-                break;
+                probe.pc_id.get_or_insert(6);
             }
             0x80 => {
                 probe.is_pc = true;
                 if ln >= 2 && ev[pos + 1] < 7 {
-                    probe.pc_id = Some(usize::from(ev[pos + 1]));
+                    probe.pc_id.get_or_insert(usize::from(ev[pos + 1]));
                 }
-                break;
+            }
+            0x81 if ln >= 2 && ev[pos + 1] < 7 && probe.npc_pc_id.is_none() => {
+                probe.npc_pc_id = Some(usize::from(ev[pos + 1]));
             }
             0x82 if ln >= 2 && probe.npc_id.is_none() => {
                 probe.npc_id = Some(usize::from(ev[pos + 1]));
@@ -1060,7 +1075,7 @@ mod tests {
             0xF2, // fade_screen(0, 15)
             0x91, // set_actor_visible("obj_01", false)
             0x10, 0x03, // skip 2B else (1 + 2 = 3)
-            0xD4, 0x01, // add_party("pc_1")
+            0xD3, 0x01, // add_party("pc_1")
         ];
         // opt1 body:
         // D2 01 rel(7): EA FF(2) DF loc_001(5) => 7B + 10(2) => rel = 10; else: 90 (1B) => total opt1 = 3 + 7 + 2 + 1 = 13B
@@ -1334,7 +1349,8 @@ mod tests {
             0xC8, 0x82, // open_shop("shop_02") (present in valid_shops -> kept)
             0xC8, 0x89, // open_shop("shop_09") (missing from valid_shops -> skipped)
             0xC8, 0x00, // open_party_switch() (must NOT open shop_00)
-            0xD3, 0x00, // set_party_leader("pc_0")
+            0xD3, 0x00, // add_party("pc_0")
+            0xD4, 0x00, // remove_party("pc_0")
             0xD8, 0x04, 0x20, // start_battle using map enemy actor (enemy_004)
             0x97, 3, 4, // move_player(6, 8)
             0xA7, 0x01, // face_player("down")
@@ -1406,7 +1422,8 @@ mod tests {
         assert!(src.contains("open_shop(\"shop_02\")"), "{src}");
         assert!(!src.contains("shop_09"), "{src}");
         assert!(!src.contains("open_shop(\"shop_00\")"), "{src}");
-        assert!(src.contains("set_party_leader(\"pc_0\")"), "{src}");
+        assert!(src.contains("add_party(\"pc_0\")"), "{src}");
+        assert!(src.contains("remove_party(\"pc_0\")"), "{src}");
         assert!(
             src.contains("start_battle(\"enc_loc_000_04_20\", \"enemy_004\")"),
             "{src}"
@@ -1567,10 +1584,10 @@ mod tests {
         ev.extend_from_slice(&[0x82, 0x03, 0x8B, 1, 1, 0x00]);
         let o1_act = ev.len();
         ev.extend_from_slice(&[
-            0x92, 5, 2, // move_actor to out-of-bounds tile (10, 4) -> skip
+            0x96, 5, 2, // move_actor to out-of-bounds tile (10, 4) -> skip
             0x97, 2, 5, // move_player to out-of-bounds tile (4, 10) -> skip
             0xE7, 6, 6, // camera_scroll to out-of-bounds tile (12, 12) -> skip
-            0x92, 3, 2, // move_actor("obj_01", 6, 4) -> keep
+            0x96, 3, 2, // move_actor("obj_01", 6, 4) -> keep
             0x97, 2, 3, // move_player(4, 6) -> keep
             0xE7, 1, 2, // camera_scroll(2, 4, 30) -> keep
             0x00,
@@ -1692,7 +1709,7 @@ mod tests {
         ev.extend_from_slice(&[0x82, 0x03, 0x8B, 2, 1, 0x00]);
         let o1_act = ev.len();
         ev.extend_from_slice(&[
-            0x92, 4, 3, // move_actor("obj_01", 8, 6)
+            0x96, 4, 3, // move_actor("obj_01", 8, 6)
             0xE0, 0xF0, 0x01, 0x04, 0x04, // warp("ow_00", "default")
             0x00,
         ]);
@@ -3341,7 +3358,8 @@ mod tests {
             0xC8, 0xC7, // rename_vehicle()
             0x84, 0x00, // set_actor_solid("obj_01", false)
             0x89, 0x04, // move speed 4 -> 48 subpx
-            0x92, 3, 2,    // move_actor("obj_01", 6, 4, 48)
+            0x96, 3, 2, // move_actor("obj_01", 6, 4, 48)
+            0x92, 0, 16,   // move_actor_vector("obj_01", 0, 16, 48)
             0xDA, // regroup_party()
             0x00,
         ]);
@@ -3383,7 +3401,89 @@ mod tests {
         assert!(src.contains("rename_vehicle()"), "{src}");
         assert!(src.contains("set_actor_solid(\"obj_01\", false)"), "{src}");
         assert!(src.contains("move_actor(\"obj_01\", 6, 4, 48)"), "{src}");
+        assert!(
+            src.contains("move_actor_vector(\"obj_01\", 0, 16, 48)"),
+            "{src}"
+        );
         assert!(src.contains("regroup_party()"), "{src}");
+    }
+
+    #[test]
+    fn spawns_hybrid_pc_npc_objects_with_post_init_reveal_and_obj00_b8_startup() {
+        let mut rom_bytes = vec![0u8; HIROM_4MB_SIZE];
+        let loc0 = LOCATION_TABLE_OFFSET;
+        rom_bytes[loc0 + 8..loc0 + 10].copy_from_slice(&0u16.to_le_bytes());
+        rom_bytes[loc0 + 10..loc0 + 14].copy_from_slice(&[0, 0, 7, 7]);
+
+        let n_objs = 2u8;
+        let code_base = 1 + usize::from(n_objs) * OBJ_SLOT_TABLE_BYTES;
+        let mut ev = vec![0u8; code_base];
+        ev[0] = n_objs;
+        let set_slot = |ev_buf: &mut [u8], obj: usize, slot: usize, abs_idx: usize| {
+            let rel = (abs_idx - 1) as u16;
+            let off = 1 + obj * OBJ_SLOT_TABLE_BYTES + slot * 2;
+            ev_buf[off..off + 2].copy_from_slice(&rel.to_le_bytes());
+        };
+
+        // obj_00: empty pre-init, then 0xB8 string table + 0x12 local var guard setting var=1.
+        let o0_init = ev.len();
+        ev.extend_from_slice(&[
+            0x00, 0xB8, 0x00, 0xBA, 0xFC, 0x12, 0x08, 0x00, 0x00, 0x03, 0x75, 0x08, 0x00,
+        ]);
+        let o0_idle = ev.len();
+        ev.push(0x00);
+
+        // obj_01: hybrid PC-1 object (if in_party(1) { 0x5C } else { 0x81 01; 0x8B 3 4; 0x91 })
+        // followed post-0x00 by conditional reveal (if flag 7f0054_b7 { 0x90; 0x96 2 3; 0x0F }).
+        let o1_init = ev.len();
+        ev.extend_from_slice(&[
+            0xD2, 0x01, 0x04, // if in_party("pc_1")
+            0x5C, // LoadPC 1 -> hides NPC actor
+            0x10, 0x07, // else skip 6B (1+6=7)
+            0x81, 0x01, // LoadPC_NPC 1
+            0x8B, 3, 4,    // tile (6, 8)
+            0x91, // hide initially
+            0x00, // post-init reveal block
+            0x16, 0x54, 0x80, 0x06, 0x06, // if flag("rom_7f0054_b7") (1+5=6)
+            0x90, // show
+            0x96, 2, 3,    // snap to (4, 6)
+            0x0F, // face up
+            0x00,
+        ]);
+        let o1_act = ev.len();
+        ev.extend_from_slice(&[0xD3, 0x01, 0x5C, 0x00]); // add_party("pc_1") + handoff hide
+
+        set_slot(&mut ev, 0, 0, o0_init);
+        for slot in 1..16 {
+            set_slot(&mut ev, 0, slot, o0_idle);
+        }
+        set_slot(&mut ev, 1, 0, o1_init);
+        set_slot(&mut ev, 1, 1, o1_act);
+        for slot in 2..16 {
+            set_slot(&mut ev, 1, slot, o1_init);
+        }
+
+        let lz = wrap_lzss_literals(&ev);
+        rom_bytes[0x37_0000..0x37_0000 + lz.len()].copy_from_slice(&lz);
+        rom_bytes[EVENT_PTR_TABLE_OFFSET..EVENT_PTR_TABLE_OFFSET + 3]
+            .copy_from_slice(&[0x00, 0x00, 0xF7]);
+
+        let rom = RomImage::from_bytes(rom_bytes).expect("synthetic rom");
+        let mut maps = vec![make_empty_map("loc_000", 16, 16)];
+        let extracted = extract_location_events(&rom, &mut maps, &BTreeMap::new())
+            .expect("extract hybrid pc npc");
+        assert_eq!(maps[0].actors.len(), 1);
+        assert_eq!(maps[0].actors[0].sprite, "pc_1");
+        let src = &extracted.scripts[0].source;
+        ScriptProgram::parse(src).expect("generated hybrid script parses");
+        assert!(src.contains("add_party(\"pc_1\")"), "{src}");
+        assert!(
+            src.contains("set_actor_visible(\"obj_01\", false)"),
+            "{src}"
+        );
+        assert!(src.contains("set_actor_visible(\"obj_01\", true)"), "{src}");
+        assert!(src.contains("move_actor(\"obj_01\", 4, 6, 256)"), "{src}");
+        assert!(src.contains("set_var(\"rom_7f02_08\", 1)"), "{src}");
     }
 
     mod paired;

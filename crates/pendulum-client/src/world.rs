@@ -303,6 +303,7 @@ fn step_simulation(
         || mod_manager.as_ref().is_some_and(|m| m.open)
         || menu.open
         || sim_res.sim.active_shop().is_some()
+        || sim_res.sim.active_special_screen().is_some()
     {
         sim_res.queued_confirm = false;
         sim_res.queued_cancel = false;

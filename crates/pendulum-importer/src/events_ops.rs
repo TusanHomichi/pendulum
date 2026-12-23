@@ -14,7 +14,7 @@ use crate::events_mem::{
 };
 
 pub(crate) const OBJ_SLOT_TABLE_BYTES: usize = 32;
-pub(super) const MAX_INLINED_CALLS_PER_HANDLER: usize = 32;
+pub(super) const MAX_INLINED_CALLS_PER_HANDLER: usize = 128;
 pub(crate) const MAX_BRANCH_DEPTH: usize = 8;
 const MAX_CALL_DEPTH: usize = 3;
 pub(crate) const SNAP_MOVE_SPEED_SUBPX: u16 = 256;
@@ -695,7 +695,7 @@ pub(super) fn decompile_slice_with_stop(
                     );
                 }
             }
-            0x92 | 0x96 | 0xA0 if ln >= 3 => {
+            0x96 | 0xA0 if ln >= 3 => {
                 if let Some((tx, ty)) = ctx.bounds.metatile_to_tile(ev[pos + 1], ev[pos + 2]) {
                     emit_move(&mut out, state.actor_target, tx, ty, state.move_speed_subpx);
                 }
@@ -735,7 +735,8 @@ pub(super) fn decompile_slice_with_stop(
                 let ticks = u16::from(ev[pos + 1]).clamp(1, cap);
                 out.push(Stmt::Leaf(LeafStmt::wait(format!("wait({ticks})"), ticks)));
             }
-            0xD0 | 0xD4 if ln >= 2 && ev[pos + 1] < 7 => {
+            // $C0:38BE (`0xD0` add to roster) & $C0:3919/`$C2:8C79` (`0xD3` add to active party).
+            0xD0 | 0xD3 if ln >= 2 && ev[pos + 1] < 7 => {
                 let char_id = format!("pc_{}", ev[pos + 1]);
                 if ctx.has_character(&char_id) {
                     out.push(Stmt::Leaf(LeafStmt::sync_state(
@@ -746,7 +747,8 @@ pub(super) fn decompile_slice_with_stop(
                     )));
                 }
             }
-            0xD1 | 0xD6 if ln >= 2 && ev[pos + 1] < 7 => {
+            // $C0:38D3 (`0xD1`), $C0:394E (`0xD4`), $C0:3A07 (`0xD6`) remove PC from active party.
+            0xD1 | 0xD4 | 0xD6 if ln >= 2 && ev[pos + 1] < 7 => {
                 let char_id = format!("pc_{}", ev[pos + 1]);
                 if ctx.has_character(&char_id) {
                     out.push(Stmt::Leaf(LeafStmt::sync_state(
@@ -757,16 +759,9 @@ pub(super) fn decompile_slice_with_stop(
                     )));
                 }
             }
-            0xD3 if ln >= 2 && ev[pos + 1] < 7 => {
-                let char_id = format!("pc_{}", ev[pos + 1]);
-                if ctx.has_character(&char_id) {
-                    out.push(Stmt::Leaf(LeafStmt::sync_state(
-                        format!("set_party_leader(\"{char_id}\")"),
-                        vec![StateKey::Party],
-                        vec![StateKey::Party],
-                        None,
-                    )));
-                }
+            // Party-PC load opcodes on a spawned hybrid NPC actor hand off to the party follower.
+            0x57 | 0x5C | 0x62 | 0x68 | 0x6A | 0x6C | 0x6D | 0x80 => {
+                emit_set_visible(&mut out, state.actor_target, false);
             }
             0xD8 if ln >= 3 => {
                 emit_battle_op(ctx, pos, state, &mut out);

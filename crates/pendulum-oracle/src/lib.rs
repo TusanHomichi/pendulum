@@ -11,6 +11,7 @@ pub mod overworld_hazard_parity;
 pub mod parity;
 pub mod playthrough;
 mod playthrough_tiles;
+mod retail_chapters;
 pub mod synth;
 
 pub use bus::{

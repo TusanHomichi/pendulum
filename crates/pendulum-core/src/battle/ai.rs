@@ -105,7 +105,8 @@ impl BattleState {
             {
                 let core_protected = self.is_core_protected(ally_idx);
                 let target = &mut self.enemies[ally_idx];
-                let raw = ((u32::from(power) * 3).saturating_sub(u32::from(target.defense))).max(1);
+                let mit = 256u32.saturating_sub(u32::from(target.defense).min(255));
+                let raw = ((u32::from(power) * 2).saturating_mul(mit) >> 8).max(1);
                 target_pos = Some((target.x_subpx, target.y_subpx));
                 apply_offensive_hit(
                     target,
@@ -120,7 +121,8 @@ impl BattleState {
                 self.collapse_orphaned_multipart_parts();
             } else if let Some(p_idx) = self.pick_party_target(EnemyTargetPolicy::Rotating) {
                 let target = &mut self.party[p_idx];
-                let raw = ((u32::from(power) * 3).saturating_sub(u32::from(target.defense))).max(1);
+                let mit = 256u32.saturating_sub(u32::from(target.defense).min(255));
+                let raw = ((u32::from(power) * 2).saturating_mul(mit) >> 8).max(1);
                 target_pos = Some((target.x_subpx, target.y_subpx));
                 apply_offensive_hit(
                     target,
@@ -331,13 +333,15 @@ impl BattleState {
                     if n == 0 {
                         primary_pos = (target_member.x_subpx, target_member.y_subpx);
                     }
-                    let def = if *element == Element::Physical {
-                        target_member.defense
+                    let base = u32::from(caster_power) * 2 * u32::from(*power_pct) / 100;
+                    let raw = if *element == Element::Physical {
+                        let mit = 256u32.saturating_sub(u32::from(target_member.defense).min(255));
+                        ((base.saturating_mul(mit)) >> 8).max(1)
                     } else {
-                        target_member.magic_defense
+                        let mit =
+                            100u32.saturating_sub(u32::from(target_member.magic_defense).min(99));
+                        ((base.saturating_mul(mit)) / 100).max(1)
                     };
-                    let base = u32::from(caster_power) * 3 * u32::from(*power_pct) / 100;
-                    let raw = base.saturating_sub(u32::from(def)).max(1);
                     apply_offensive_hit(
                         target_member,
                         false,
@@ -376,18 +380,22 @@ impl BattleState {
                     };
                     let blind_miss =
                         is_blind_miss(&self.enemies[enemy_idx], *element, self.turn_counter);
-                    let raw_base = u32::from(*power) * 2
-                        + (u32::from(caster_power) + u32::from(caster_magic)) / 2;
+                    let raw_base = if *element == Element::Physical {
+                        (u32::from(caster_power.max(1)).saturating_mul(u32::from(*power))) / 12
+                    } else {
+                        (u32::from(caster_magic.max(1)).saturating_mul(u32::from(*power))) / 8
+                    };
                     for idx in hit_indices {
                         let target_member = &mut self.party[idx];
-                        let def = if *element == Element::Physical {
-                            u32::from(target_member.defense)
+                        let raw = if *element == Element::Physical {
+                            let mit =
+                                256u32.saturating_sub(u32::from(target_member.defense).min(255));
+                            ((raw_base.saturating_mul(mit)) >> 8).max(2)
                         } else {
-                            (u32::from(target_member.defense)
-                                + u32::from(target_member.magic_defense))
-                                / 2
+                            let mit = 100u32
+                                .saturating_sub(u32::from(target_member.magic_defense).min(99));
+                            ((raw_base.saturating_mul(mit)) / 100).max(2)
                         };
-                        let raw = raw_base.saturating_sub(def).max(2);
                         apply_offensive_hit(
                             target_member,
                             false,

@@ -25,7 +25,33 @@ pub(crate) fn decompile_actor_init_setup(
         actor_id,
         first_spawn_pos: find_first_spawn_pos(ctx.ev, start, end),
     };
-    decompile_actor_init_slice(ctx, &target, start, end, 0, &mut tile_copy)
+    let (mut stmts, stop_pos) =
+        decompile_actor_init_slice(ctx, &target, start, end, 0, &mut tile_copy);
+    if stop_pos < end && ctx.ev[stop_pos] == 0x00 {
+        let mut post_start = stop_pos + 1;
+        while post_start < end && ctx.ev[post_start] == 0x00 {
+            post_start += 1;
+        }
+        if post_start < end && slice_contains_op(ctx.ev, post_start, end, 0x90) {
+            stmts.extend(decompile_actor_post_reveal(
+                ctx, actor_id, post_start, end, 0, &mut false,
+            ));
+        }
+    }
+    stmts
+}
+
+fn slice_contains_op(ev: &[u8], start: usize, end: usize, needle: u8) -> bool {
+    let mut pos = start;
+    while pos < end {
+        let op = ev[pos];
+        let ln = op_len(ev, pos, end).min(end - pos).max(1);
+        if op == needle {
+            return true;
+        }
+        pos += ln;
+    }
+    false
 }
 
 fn find_first_spawn_pos(ev: &[u8], start: usize, end: usize) -> Option<usize> {
@@ -33,7 +59,7 @@ fn find_first_spawn_pos(ev: &[u8], start: usize, end: usize) -> Option<usize> {
     while pos < end {
         let op = ev[pos];
         let ln = op_len(ev, pos, end).min(end - pos).max(1);
-        if matches!(op, 0x82 | 0x83 | 0x8B | 0x8D) {
+        if matches!(op, 0x81 | 0x82 | 0x83 | 0x8B | 0x8D) {
             return Some(pos);
         }
         pos += ln;
@@ -46,7 +72,7 @@ fn slice_contains_spawn(ev: &[u8], start: usize, end: usize) -> bool {
     while pos < end {
         let op = ev[pos];
         let ln = op_len(ev, pos, end).min(end - pos).max(1);
-        if matches!(op, 0x82 | 0x83 | 0x8B | 0x8D) {
+        if matches!(op, 0x81 | 0x82 | 0x83 | 0x8B | 0x8D) {
             return true;
         }
         pos += ln;
@@ -61,12 +87,12 @@ fn decompile_actor_init_slice(
     end: usize,
     branch_depth: usize,
     tile_copy: &mut TileCopySink<'_>,
-) -> Vec<Stmt> {
+) -> (Vec<Stmt>, usize) {
     if branch_depth >= MAX_BRANCH_DEPTH || start >= end {
         if start < end {
             tile_copy.synced.clear();
         }
-        return Vec::new();
+        return (Vec::new(), start);
     }
 
     let ev = ctx.ev;
@@ -116,6 +142,13 @@ fn decompile_actor_init_slice(
                 let visible = op == 0x90;
                 out.push(Stmt::Leaf(LeafStmt::actor_sync(
                     format!("set_actor_visible(\"{actor_id}\", {visible})"),
+                    actor_id.to_string(),
+                )));
+            }
+            // Party-PC load opcodes on a hybrid NPC actor hand off to the party follower.
+            0x57 | 0x5C | 0x62 | 0x68 | 0x6A | 0x6C | 0x6D | 0x80 => {
+                out.push(Stmt::Leaf(LeafStmt::actor_sync(
+                    format!("set_actor_visible(\"{actor_id}\", false)"),
                     actor_id.to_string(),
                 )));
             }
@@ -241,7 +274,190 @@ fn decompile_actor_init_slice(
         pos += ln;
     }
 
+    (out, pos)
+}
+
+/// Decompiles conditional `0x90` (show) + initial stage positioning from an actor's post-`0x00`
+/// loop block so actors hidden before `0x00` and conditionally revealed at map start appear.
+fn decompile_actor_post_reveal(
+    ctx: &DecompileCtx<'_>,
+    actor_id: &str,
+    start: usize,
+    end: usize,
+    branch_depth: usize,
+    revealed: &mut bool,
+) -> Vec<Stmt> {
+    if branch_depth >= MAX_BRANCH_DEPTH || start >= end {
+        return Vec::new();
+    }
+    let ev = ctx.ev;
+    let mut out = Vec::new();
+    let mut pos = start;
+    let mut moved_once = false;
+
+    while pos < end {
+        let op = ev[pos];
+        let ln = op_len(ev, pos, end).min(end - pos).max(1);
+        if matches!(op, 0x00 | 0x11 | 0xB0 | 0xB2) {
+            break;
+        }
+        match op {
+            0x90 => {
+                *revealed = true;
+                out.push(Stmt::Leaf(LeafStmt::actor_sync(
+                    format!("set_actor_visible(\"{actor_id}\", true)"),
+                    actor_id.to_string(),
+                )));
+            }
+            0x8B | 0x96 if ln >= 3 && *revealed && !moved_once => {
+                if let Some((tx, ty)) = ctx.bounds.metatile_to_tile(ev[pos + 1], ev[pos + 2]) {
+                    moved_once = true;
+                    out.push(Stmt::Leaf(LeafStmt::actor_move(
+                        format!("move_actor(\"{actor_id}\", {tx}, {ty}, {SNAP_MOVE_SPEED_SUBPX})"),
+                        actor_id.to_string(),
+                    )));
+                }
+            }
+            0x8D if ln >= 5 && *revealed && !moved_once => {
+                if let Some((tx, ty)) =
+                    ctx.bounds
+                        .fixed8_to_tile(ev[pos + 1], ev[pos + 2], ev[pos + 3], ev[pos + 4])
+                {
+                    moved_once = true;
+                    out.push(Stmt::Leaf(LeafStmt::actor_move(
+                        format!("move_actor(\"{actor_id}\", {tx}, {ty}, {SNAP_MOVE_SPEED_SUBPX})"),
+                        actor_id.to_string(),
+                    )));
+                }
+            }
+            0x0F | 0x17 | 0x1B | 0x1D if *revealed => {
+                let dir = match op {
+                    0x0F => "up",
+                    0x17 => "down",
+                    0x1B => "left",
+                    _ => "right",
+                };
+                out.push(Stmt::Leaf(LeafStmt::actor_sync(
+                    format!("face_actor(\"{actor_id}\", \"{dir}\")"),
+                    actor_id.to_string(),
+                )));
+            }
+            0xA6 if ln >= 2 && *revealed => {
+                let dir = decode_dir_byte(ev[pos + 1]);
+                out.push(Stmt::Leaf(LeafStmt::actor_sync(
+                    format!("face_actor(\"{actor_id}\", \"{dir}\")"),
+                    actor_id.to_string(),
+                )));
+            }
+            0xCC if ln >= 4 => {
+                let amount = u16::from_le_bytes([ev[pos + 1], ev[pos + 2]]);
+                let target_pos = pos + 3 + usize::from(ev[pos + 3]);
+                if target_pos >= pos + 4 && target_pos <= end {
+                    pos = handle_post_reveal_branch(
+                        ctx,
+                        actor_id,
+                        (pos + 4, target_pos, end),
+                        Some(CondExpr::HasGold { amount }),
+                        branch_depth,
+                        *revealed,
+                        &mut out,
+                    );
+                    continue;
+                }
+            }
+            0xCF if ln >= 3 => {
+                let target_pos = pos + 2 + usize::from(ev[pos + 2]);
+                let raw_id = ev[pos + 1];
+                let item_id = format!("item_{raw_id:03}");
+                if target_pos >= pos + 3 && target_pos <= end {
+                    let cond = (raw_id > 0 && ctx.has_item(&item_id))
+                        .then_some(CondExpr::HasItem { item_id, raw_id });
+                    pos = handle_post_reveal_branch(
+                        ctx,
+                        actor_id,
+                        (pos + 3, target_pos, end),
+                        cond,
+                        branch_depth,
+                        *revealed,
+                        &mut out,
+                    );
+                    continue;
+                }
+            }
+            0xD2 if ln >= 3 => {
+                let target_pos = pos + 2 + usize::from(ev[pos + 2]);
+                let char_id = format!("pc_{}", ev[pos + 1]);
+                if target_pos >= pos + 3 && target_pos <= end {
+                    let cond = (ev[pos + 1] < 7 && ctx.has_character(&char_id))
+                        .then_some(CondExpr::InParty { char_id });
+                    pos = handle_post_reveal_branch(
+                        ctx,
+                        actor_id,
+                        (pos + 3, target_pos, end),
+                        cond,
+                        branch_depth,
+                        *revealed,
+                        &mut out,
+                    );
+                    continue;
+                }
+            }
+            0x12..=0x16 | 0x18 | 0x1A => {
+                if let Some(br) = decode_branch_opcode(ev, pos, ln, end) {
+                    pos = handle_post_reveal_branch(
+                        ctx,
+                        actor_id,
+                        (br.body_start, br.target, end),
+                        br.cond,
+                        branch_depth,
+                        *revealed,
+                        &mut out,
+                    );
+                    continue;
+                }
+            }
+            _ => {}
+        }
+        pos += ln;
+    }
+
     out
+}
+
+fn handle_post_reveal_branch(
+    ctx: &DecompileCtx<'_>,
+    actor_id: &str,
+    span: (usize, usize, usize),
+    cond: Option<CondExpr>,
+    branch_depth: usize,
+    revealed_in: bool,
+    out: &mut Vec<Stmt>,
+) -> usize {
+    let (body_start, jump_target, end) = span;
+    let (then_end, else_range, next_pos) =
+        split_then_else_branch(ctx.ev, body_start, jump_target, end);
+    let Some(cond) = cond else {
+        return next_pos;
+    };
+    let mut then_rev = revealed_in;
+    let then_stmts = decompile_actor_post_reveal(
+        ctx,
+        actor_id,
+        body_start,
+        then_end,
+        branch_depth + 1,
+        &mut then_rev,
+    );
+    let else_stmts = if let Some((es, ee)) = else_range {
+        let mut else_rev = revealed_in;
+        decompile_actor_post_reveal(ctx, actor_id, es, ee, branch_depth + 1, &mut else_rev)
+    } else {
+        Vec::new()
+    };
+    if !then_stmts.is_empty() || !else_stmts.is_empty() {
+        push_conditional_stmt(out, cond, then_stmts, else_stmts);
+    }
+    next_pos
 }
 
 fn handle_init_branch(
@@ -268,7 +484,7 @@ fn handle_init_branch(
         .is_some_and(|sp| sp < body_start || sp >= next_pos);
 
     let mut then_sink = tile_copy.branch();
-    let mut then_stmts = decompile_actor_init_slice(
+    let (mut then_stmts, _) = decompile_actor_init_slice(
         ctx,
         target,
         body_start,
@@ -280,7 +496,7 @@ fn handle_init_branch(
     let then_sync = then_sink.synced;
     let mut else_stmts = if let Some((es, ee)) = else_range {
         let mut else_sink = tile_copy.branch();
-        let stmts =
+        let (stmts, _) =
             decompile_actor_init_slice(ctx, target, es, ee, branch_depth + 1, &mut else_sink);
         tile_copy.synced = then_sync.intersect(&else_sink.synced);
         stmts

@@ -49,7 +49,8 @@ impl WorldSim {
     }
 
     /// Computes a clamped destination `(target_x_subpx, target_y_subpx)` from an SNES `$C0:4EC7`
-    /// vector move (`angle` in `0..=255`, `0 = up`, clockwise; `steps` in 8px units).
+    /// vector move (`angle` in `0..=255`, `0 = up`, clockwise; `steps` is the SNES `$1A01,X`
+    /// step count at ~2 px/step under standard `$C0:ACFD` velocity).
     pub(super) fn script_vector_move(
         &self,
         target: MoveTarget,
@@ -71,7 +72,7 @@ impl WorldSim {
             .saturating_sub(1)
             .max(0);
         let rad = (f32::from(angle) / 256.0) * std::f32::consts::TAU;
-        let dist_subpx = f32::from(steps) * 8.0 * SUBPIXELS_PER_PIXEL as f32;
+        let dist_subpx = f32::from(steps) * 2.0 * SUBPIXELS_PER_PIXEL as f32;
         let dx = (rad.sin() * dist_subpx).round() as i32;
         let dy = (-rad.cos() * dist_subpx).round() as i32;
         Some(ActiveMove {
