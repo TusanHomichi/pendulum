@@ -216,6 +216,22 @@ impl WorldSim {
     /// Computes a clamped destination `(target_x_subpx, target_y_subpx)` from an SNES `$C0:4EC7`
     /// vector move (`angle` in `0..=255`, `0 = up`, clockwise; `steps` is the SNES `$1A01,X`
     /// step count at ~2 px/step under standard `$C0:ACFD` velocity).
+    /// Resolves the effective movement speed (in subpixels/tick) for `actor_id`, honoring
+    /// `set_actor_speed_var` (`speed_override_subpx`) for all non-instant (`< 256`) moves.
+    pub(super) fn effective_actor_move_speed(
+        &self,
+        actor_id: &str,
+        literal_speed_subpx: u16,
+    ) -> Option<i32> {
+        let actor = self.actors.iter().find(|a| a.id == actor_id)?;
+        let speed = if literal_speed_subpx < 256 {
+            actor.speed_override_subpx.unwrap_or(literal_speed_subpx)
+        } else {
+            literal_speed_subpx
+        };
+        Some(i32::from(speed.max(1)))
+    }
+
     pub(super) fn script_vector_move(
         &self,
         target: MoveTarget,
@@ -278,9 +294,16 @@ impl WorldSim {
                 steps,
                 speed_subpx,
             } => {
-                if let Some(mv) =
-                    self.script_vector_move(MoveTarget::Actor(actor_id), angle, steps, speed_subpx)
-                {
+                let Some(eff_speed) = self.effective_actor_move_speed(&actor_id, speed_subpx)
+                else {
+                    return false;
+                };
+                if let Some(mv) = self.script_vector_move(
+                    MoveTarget::Actor(actor_id),
+                    angle,
+                    steps,
+                    eff_speed as u16,
+                ) {
                     self.active_move = Some(mv);
                     return true;
                 }
@@ -309,13 +332,13 @@ impl WorldSim {
                     .iter()
                     .find(|a| a.id == target_actor_id)
                     .map(|a| (a.x_subpx, a.y_subpx))
-                    && self.actors.iter().any(|a| a.id == actor_id)
+                    && let Some(eff_speed) = self.effective_actor_move_speed(&actor_id, speed_subpx)
                 {
                     self.active_move = Some(ActiveMove {
                         target: MoveTarget::Actor(actor_id),
                         target_x_subpx: tx,
                         target_y_subpx: ty,
-                        speed_subpx: i32::from(speed_subpx.max(1)),
+                        speed_subpx: eff_speed,
                     });
                     return true;
                 }
@@ -325,12 +348,12 @@ impl WorldSim {
                 actor_id,
                 speed_subpx,
             } => {
-                if self.actors.iter().any(|a| a.id == actor_id) {
+                if let Some(eff_speed) = self.effective_actor_move_speed(&actor_id, speed_subpx) {
                     self.active_move = Some(ActiveMove {
                         target: MoveTarget::Actor(actor_id),
                         target_x_subpx: self.player_x_subpx,
                         target_y_subpx: self.player_y_subpx,
-                        speed_subpx: i32::from(speed_subpx.max(1)),
+                        speed_subpx: eff_speed,
                     });
                     return true;
                 }
@@ -342,7 +365,7 @@ impl WorldSim {
                 y_var,
                 speed_subpx,
             } => {
-                if self.actors.iter().any(|a| a.id == actor_id) {
+                if let Some(eff_speed) = self.effective_actor_move_speed(&actor_id, speed_subpx) {
                     let map = self.current_map();
                     let unit_px = i32::from(map.tile_size.max(16));
                     let scale = (unit_px / i32::from(map.tile_size.max(1))).max(1) as u16;
@@ -365,7 +388,7 @@ impl WorldSim {
                             i32::from(ty),
                             i32::from(tile_size),
                         ),
-                        speed_subpx: i32::from(speed_subpx.max(1)),
+                        speed_subpx: eff_speed,
                     });
                     return true;
                 }
@@ -402,6 +425,47 @@ mod tests {
     use crate::vfs::ContentStack;
 
     use super::*;
+
+    #[test]
+    fn set_actor_speed_var_changes_actual_move_duration() {
+        let pack = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join("packs/sandbox");
+        let run_with_speed = |speed_val: u16| -> usize {
+            let mut db = ContentStack::mount([&pack])
+                .expect("mount sandbox")
+                .load_database()
+                .expect("load sandbox");
+            let src = format!(
+                r#"
+handler init("clockwork_square") {{
+  set_var("rom_7f02_01", {speed_val})
+  set_actor_speed_var("clockmaker", "rom_7f02_01")
+  move_actor("clockmaker", 15, 8)
+}}
+"#
+            );
+            db.scripts.insert(
+                "clockwork_square".to_string(),
+                ScriptProgram::parse(&src).expect("parse speed script"),
+            );
+            let mut sim = WorldSim::new(db).expect("boot sim");
+            let mut ticks = 0usize;
+            while sim.is_script_busy() && ticks < 500 {
+                sim.tick(InputFrame::default());
+                ticks += 1;
+            }
+            assert!(!sim.is_script_busy(), "move did not finish");
+            ticks
+        };
+
+        let slow_ticks = run_with_speed(1); // 8 subpx/tick
+        let fast_ticks = run_with_speed(8); // 64 subpx/tick
+        assert!(
+            slow_ticks > fast_ticks * 3,
+            "set_actor_speed_var must visibly affect movement duration: slow={slow_ticks}, fast={fast_ticks}"
+        );
+    }
 
     #[test]
     fn extended_script_vm_ops_execute_math_coords_anims_and_vector_moves() {

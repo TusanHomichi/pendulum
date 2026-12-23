@@ -567,15 +567,16 @@ impl WorldSim {
                     tile_y,
                     speed_subpx,
                 } => {
-                    if !self.actors.iter().any(|a| a.id == actor_id) {
+                    let Some(eff_speed) = self.effective_actor_move_speed(&actor_id, speed_subpx)
+                    else {
                         continue;
-                    }
+                    };
                     let tile_px = i32::from(self.current_map().tile_size);
                     self.active_move = Some(ActiveMove {
                         target: MoveTarget::Actor(actor_id),
                         target_x_subpx: tile_center_subpx(i32::from(tile_x), tile_px),
                         target_y_subpx: tile_center_subpx(i32::from(tile_y), tile_px),
-                        speed_subpx: i32::from(speed_subpx.max(1)),
+                        speed_subpx: eff_speed,
                     });
                     return ScriptDrainOutcome::Yielded;
                 }

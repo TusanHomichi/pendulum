@@ -17,7 +17,10 @@ use self::phase::{
     Stmt, assemble_init_handler_audited, collect_referenced_flags, contains_copy_tiles,
     render_stmts,
 };
-use crate::events_init::{decompile_actor_init_setup, init_has_spriteless_path};
+use crate::events_init::{
+    InitProbe, collect_written_local_vars, decompile_actor_init_setup, init_has_spriteless_path,
+    probe_object_init,
+};
 use crate::events_mem::op_len;
 use crate::events_ops::{
     ActorTarget, DecompileCtx, DecompileState, LocInfo, MAX_INLINED_CALLS_PER_HANDLER,
@@ -64,19 +67,8 @@ pub struct ExtractedEvents {
     pub referenced_flags: BTreeSet<String>,
     pub tile_copy_reqs: BTreeMap<String, MapTileCopyReqs>,
     pub tile_copy_audit: TileCopyImportAudit,
-}
-
-#[derive(Debug, Default)]
-struct InitProbe {
-    is_pc: bool,
-    pc_id: Option<usize>,
-    /// Out-of-party PC sprite loaded via `0x81 <pc_id>` (`$C0:4476`), which spawns as a map NPC.
-    npc_pc_id: Option<usize>,
-    npc_id: Option<usize>,
-    enemy_id: Option<usize>,
-    enemy_slot: Option<u8>,
-    pos: Option<(u16, u16)>,
-    solid: Option<bool>,
+    /// Number of non-empty `0x0C` object wake targets skipped because they were not inlined.
+    pub dropped_wake_ops: usize,
 }
 
 // A later load can change both the enemy type and the battle record.
@@ -193,6 +185,7 @@ pub fn extract_location_events_with_context(
     let mut extra_spawns: BTreeMap<String, BTreeMap<String, MapSpawn>> = BTreeMap::new();
     let mut tile_copy_reqs: BTreeMap<String, MapTileCopyReqs> = BTreeMap::new();
     let mut tile_copy_audit = TileCopyImportAudit::default();
+    let mut dropped_wake_ops = 0usize;
     let mut scripts = Vec::new();
     let mut actor_spawns = 0usize;
 
@@ -288,6 +281,7 @@ pub fn extract_location_events_with_context(
 
         let field_candidates = field_candidates(&probes, context.valid_enemies)
             .filter(|_| !has_dynamic_enemy(ev, &fn_starts, n_objs));
+        let written_local_vars = collect_written_local_vars(ev, &fn_starts);
         let coord_vars = detect_player_coord_vars(ev, &fn_starts);
         let mut handler_blocks: BTreeMap<(&'static str, String), Vec<String>> = BTreeMap::new();
         let mut spawned_obj_indices: Vec<(usize, String, bool)> = Vec::new();
@@ -309,6 +303,7 @@ pub fn extract_location_events_with_context(
                 pc_objs: &pc_objs,
                 pc_obj_by_char: &pc_obj_by_char,
                 guaranteed_actors: &guaranteed_actors,
+                written_local_vars: &written_local_vars,
                 map_enemies: &map_enemies,
                 field_candidates: field_candidates.as_deref(),
                 valid_dialogue: &valid_dialogue,
@@ -377,6 +372,7 @@ pub fn extract_location_events_with_context(
                             remaining_calls: &mut remaining_calls,
                             call_stack: &mut call_stack,
                             extra_spawns: Some(&mut extra_spawns),
+                            dropped_wake_ops: Some(&mut dropped_wake_ops),
                             current_actor_enemy: None,
                             in_map_load_slot: false,
                             copies: TileCopySink::new(
@@ -399,8 +395,13 @@ pub fn extract_location_events_with_context(
                         collect_referenced_flags(&body_stmts, &mut referenced_flags);
                         render_stmts(&body_stmts, 1, &mut touch_body);
                         if !touch_body.is_empty() {
-                            let (trig_x, trig_y) =
-                                snap_to_nearest_walkable(map, trig.tile_x, trig.tile_y);
+                            let (trig_x, trig_y) = snap_to_nearest_walkable(
+                                map,
+                                trig.tile_x,
+                                trig.tile_y,
+                                trig.x_bounds,
+                                trig.y_bounds,
+                            );
                             map.actors.push(ActorSpawn {
                                 id: trig_actor_id.clone(),
                                 name: format!("Trigger {obj_idx:02}"),
@@ -449,6 +450,7 @@ pub fn extract_location_events_with_context(
                         remaining_calls: &mut remaining_calls,
                         call_stack: &mut call_stack,
                         extra_spawns: Some(&mut extra_spawns),
+                        dropped_wake_ops: Some(&mut dropped_wake_ops),
                         current_actor_enemy: actor_enemy.as_deref(),
                         in_map_load_slot: false,
                         copies: TileCopySink::new(&mut map_tile_copy_reqs, &mut tile_copy_audit),
@@ -477,6 +479,7 @@ pub fn extract_location_events_with_context(
                         remaining_calls: &mut remaining_calls,
                         call_stack: &mut call_stack,
                         extra_spawns: Some(&mut extra_spawns),
+                        dropped_wake_ops: Some(&mut dropped_wake_ops),
                         current_actor_enemy: actor_enemy.as_deref(),
                         in_map_load_slot: false,
                         copies: TileCopySink::new(&mut map_tile_copy_reqs, &mut tile_copy_audit),
@@ -563,6 +566,7 @@ pub fn extract_location_events_with_context(
             pc_objs: &pc_objs,
             pc_obj_by_char: &pc_obj_by_char,
             guaranteed_actors: &guaranteed_actors,
+            written_local_vars: &written_local_vars,
             map_enemies: &map_enemies,
             field_candidates: field_candidates.as_deref(),
             valid_dialogue: &valid_dialogue,
@@ -623,6 +627,7 @@ pub fn extract_location_events_with_context(
                 remaining_calls: &mut init_calls_left,
                 call_stack: &mut init_call_stack,
                 extra_spawns: Some(&mut extra_spawns),
+                dropped_wake_ops: Some(&mut dropped_wake_ops),
                 current_actor_enemy: None,
                 in_map_load_slot: false,
                 copies: TileCopySink::new(&mut map_tile_copy_reqs, &mut tile_copy_audit),
@@ -668,6 +673,7 @@ pub fn extract_location_events_with_context(
                 remaining_calls: &mut slot1_calls_left,
                 call_stack: &mut slot1_call_stack,
                 extra_spawns: None,
+                dropped_wake_ops: None,
                 current_actor_enemy: None,
                 in_map_load_slot: true,
                 copies: TileCopySink::new(&mut slot1_reqs, &mut slot1_audit),
@@ -697,6 +703,7 @@ pub fn extract_location_events_with_context(
                 remaining_calls: &mut init_calls_left,
                 call_stack: &mut init_call_stack,
                 extra_spawns: Some(&mut extra_spawns),
+                dropped_wake_ops: Some(&mut dropped_wake_ops),
                 current_actor_enemy: None,
                 in_map_load_slot: false,
                 copies: TileCopySink::new(&mut map_tile_copy_reqs, &mut tile_copy_audit),
@@ -724,6 +731,7 @@ pub fn extract_location_events_with_context(
                 remaining_calls: &mut f_calls,
                 call_stack: &mut f_stack,
                 extra_spawns: Some(&mut extra_spawns),
+                dropped_wake_ops: Some(&mut dropped_wake_ops),
                 current_actor_enemy: None,
                 in_map_load_slot: false,
                 copies: TileCopySink::new(&mut map_tile_copy_reqs, &mut tile_copy_audit),
@@ -788,6 +796,7 @@ pub fn extract_location_events_with_context(
                 remaining_calls: &mut ctrl_calls,
                 call_stack: &mut ctrl_stack,
                 extra_spawns: Some(&mut extra_spawns),
+                dropped_wake_ops: Some(&mut dropped_wake_ops),
                 current_actor_enemy: actor_enemy.as_deref(),
                 in_map_load_slot: false,
                 copies: TileCopySink::new(&mut map_tile_copy_reqs, &mut tile_copy_audit),
@@ -843,6 +852,7 @@ pub fn extract_location_events_with_context(
         referenced_flags,
         tile_copy_reqs,
         tile_copy_audit,
+        dropped_wake_ops,
     })
 }
 
@@ -894,79 +904,6 @@ pub(crate) fn scan_string_table_in_slice(ev: &[u8], start: usize, end: usize) ->
         pos += ln;
     }
     None
-}
-
-fn probe_object_init(ev: &[u8], start: usize, end: usize, bounds: LocInfo) -> InitProbe {
-    let mut probe = InitProbe::default();
-    let mut pos = start;
-    while pos < end {
-        let op = ev[pos];
-        let ln = op_len(ev, pos, end).min(end - pos).max(1);
-        match op {
-            0x57 => {
-                probe.is_pc = true;
-                probe.pc_id.get_or_insert(0);
-            }
-            0x5C => {
-                probe.is_pc = true;
-                probe.pc_id.get_or_insert(1);
-            }
-            0x62 => {
-                probe.is_pc = true;
-                probe.pc_id.get_or_insert(2);
-            }
-            0x68 => {
-                probe.is_pc = true;
-                probe.pc_id.get_or_insert(3);
-            }
-            0x6A => {
-                probe.is_pc = true;
-                probe.pc_id.get_or_insert(4);
-            }
-            0x6C => {
-                probe.is_pc = true;
-                probe.pc_id.get_or_insert(5);
-            }
-            0x6D => {
-                probe.is_pc = true;
-                probe.pc_id.get_or_insert(6);
-            }
-            0x80 => {
-                probe.is_pc = true;
-                if ln >= 2 && ev[pos + 1] < 7 {
-                    probe.pc_id.get_or_insert(usize::from(ev[pos + 1]));
-                }
-            }
-            0x81 if ln >= 2 && ev[pos + 1] < 7 && probe.npc_pc_id.is_none() => {
-                probe.npc_pc_id = Some(usize::from(ev[pos + 1]));
-            }
-            0x82 if ln >= 2 && probe.npc_id.is_none() => {
-                probe.npc_id = Some(usize::from(ev[pos + 1]));
-            }
-            0x83 => {
-                if ln >= 3 && probe.enemy_id.is_none() {
-                    probe.enemy_id = Some(usize::from(ev[pos + 1]));
-                    probe.enemy_slot = Some(ev[pos + 2]);
-                } else {
-                    // A conditional reload cannot be represented by one triple.
-                    probe.enemy_slot = None;
-                }
-            }
-            0x8B if ln >= 3 && probe.pos.is_none() => {
-                probe.pos = bounds.metatile_to_tile(ev[pos + 1], ev[pos + 2]);
-            }
-            0x8D if ln >= 5 && probe.pos.is_none() => {
-                probe.pos =
-                    bounds.fixed8_to_tile(ev[pos + 1], ev[pos + 2], ev[pos + 3], ev[pos + 4]);
-            }
-            0x84 if ln >= 2 => {
-                probe.solid = Some(!matches!(ev[pos + 1], 0x00 | 0x08 | 0x09));
-            }
-            _ => {}
-        }
-        pos += ln;
-    }
-    probe
 }
 
 fn render_script_source(
@@ -3862,23 +3799,31 @@ mod tests {
             ev_buf[off..off + 2].copy_from_slice(&rel.to_le_bytes());
         };
 
-        // obj_00: map init calls obj_01 slot 2 (Black Omen Queen Zeal `loc_107` pattern).
+        // obj_00: map init calls obj_01 slot 2 (Black Omen Queen Zeal `loc_107` pattern)
+        // and obj_01 slot 3 (an unwritten local-var gate that must stay guarded).
         let o0_init = ev.len();
         ev.extend_from_slice(&[0x02, 0x02, 0x02, 0x00]); // call obj_01 slot 2
 
-        // obj_01: slot 2 spin-waits on local scratch `rom_7f02_0b == 0` with backward `0x11`,
-        // then starts a boss battle and sets a completion flag.
         let o1_init = ev.len();
-        ev.extend_from_slice(&[0x00]);
-        let o1_slot2 = ev.len();
-        // `12 0B 00 00 04`: if local[0x0B] == 0, else skip 4 bytes (`AD 04 11 08`) -> target = pos+4+4 = pos+8
-        // `AD 04`: wait(4)
-        // `11 08`: backward loop to `12 0B ...`
-        // `D8 93 C0`: start_battle
-        // `65 83 F6`: set_flag("rom_7f01f6_b3", true)
-        // `00`: return
+        ev.extend_from_slice(&[0x8B, 2, 2, 0x00]);
+
+        // obj_01 slot 1 (activate): unwritten local-var spin-wait on `rom_7f02_05 == 0`
+        // must remain gated so `set_flag("rom_7f01f6_b4", true)` cannot run unconditionally.
+        let o1_act = ev.len();
         ev.extend_from_slice(&[
-            0x12, 0x0B, 0x00, 0x00, 0x04, // if rom_7f02_0b == 0
+            0x12, 0x05, 0x00, 0x00,
+            0x03, // if rom_7f02_05 == 0 -> target = pos+4+3 skips `11 06`
+            0x11, 0x06, // backward jump
+            0x65, 0x84, 0xF6, // set_flag("rom_7f01f6_b4", true)
+            0x00,
+        ]);
+
+        // obj_01 slot 2: writes `rom_7f02_0b` before spin-waiting on `rom_7f02_0b == 1`
+        // (same-handler coordination pattern from `loc_107`), then starts boss battle.
+        let o1_slot2 = ev.len();
+        ev.extend_from_slice(&[
+            0x5B, 0x01, 0x0B, // add_var("rom_7f02_0b", 1)
+            0x12, 0x0B, 0x01, 0x00, 0x04, // if rom_7f02_0b == 1
             0xAD, 0x04, // wait(4)
             0x11, 0x08, // spin-wait backward jump
             0xD8, 0x93, 0xC0, // start_battle
@@ -3895,6 +3840,7 @@ mod tests {
             set_slot(&mut ev, 1, slot, o1_init);
             set_slot(&mut ev, 2, slot, o2_init);
         }
+        set_slot(&mut ev, 1, 1, o1_act);
         set_slot(&mut ev, 1, 2, o1_slot2);
 
         let lz = wrap_lzss_literals(&ev);
@@ -3915,7 +3861,89 @@ mod tests {
         assert!(src.contains("set_flag(\"rom_7f01f6_b3\", true)"), "{src}");
         assert!(
             !src.contains("} else {\n        start_battle"),
-            "post-spin-wait battle must not be trapped inside an unreachable else branch:\n{src}"
+            "same-handler coordination spin-wait must not trap battle in unreachable else:\n{src}"
+        );
+        // Unwritten local-var gate must stay guarded by `not var("rom_7f02_05", "==", 0)`.
+        assert!(
+            src.contains(
+                "if not var(\"rom_7f02_05\", \"==\", 0) {\n    set_flag(\"rom_7f01f6_b4\", true)"
+            ),
+            "unwritten local-var gate must stay blocked when gate var is 0:\n{src}"
+        );
+    }
+
+    #[test]
+    fn choice_1a_three_options_propagates_shared_else_to_all_remaining_slots() {
+        let mut rom_bytes = vec![0u8; crate::HIROM_4MB_SIZE];
+        let loc0 = LOCATION_TABLE_OFFSET;
+        rom_bytes[loc0 + 8..loc0 + 10].copy_from_slice(&0u16.to_le_bytes());
+        rom_bytes[loc0 + 10..loc0 + 14].copy_from_slice(&[0, 0, 7, 7]);
+
+        let n_objs = 2usize;
+        let mut ev = vec![0u8; 1 + n_objs * OBJ_SLOT_TABLE_BYTES];
+        ev[0] = n_objs as u8;
+        let set_slot = |ev_buf: &mut [u8], obj: usize, slot: usize, abs_idx: usize| {
+            let rel = (abs_idx - 1) as u16;
+            let off = 1 + obj * OBJ_SLOT_TABLE_BYTES + slot * 2;
+            ev_buf[off..off + 2].copy_from_slice(&rel.to_le_bytes());
+        };
+
+        let o0_init = ev.len();
+        ev.extend_from_slice(&[0xB8, 0x00, 0x10, 0xC1, 0x00]); // string table 0xC11000
+        let o1_init = ev.len();
+        ev.extend_from_slice(&[0x82, 0x01, 0x8B, 2, 2, 0x00]);
+        // 3-option decision box (lines 0..=2 => line_spec = (0<<2)|2 = 0x02):
+        // 0x1A 0x00 <skip>: option 0 sets flag b0, else (options 1 AND 2) sets flag b1.
+        let o1_act = ev.len();
+        ev.extend_from_slice(&[
+            0xC0, 0x00, 0x02, // choice dlg.c11000.000, lines 0..=2
+            0x1A, 0x00, 0x06, // if choice == 0 else target = +6 (skips 65 80 F6 10 04)
+            0x65, 0x80, 0xF6, // then (option 0): set_flag("rom_7f01f6_b0", true)
+            0x10, 0x04, // jump over else (`65 81 F6`)
+            0x65, 0x81, 0xF6, // else (options 1 & 2): set_flag("rom_7f01f6_b1", true)
+            0x00,
+        ]);
+
+        for slot in 0..16 {
+            set_slot(&mut ev, 0, slot, o0_init);
+            set_slot(&mut ev, 1, slot, o1_init);
+        }
+        set_slot(&mut ev, 1, 1, o1_act);
+
+        let lz = wrap_lzss_literals(&ev);
+        rom_bytes[0x37_0000..0x37_0000 + lz.len()].copy_from_slice(&lz);
+        rom_bytes[EVENT_PTR_TABLE_OFFSET..EVENT_PTR_TABLE_OFFSET + 3]
+            .copy_from_slice(&[0x00, 0x00, 0xF7]);
+
+        let mut dlg_table = BTreeMap::new();
+        dlg_table.insert(
+            "dlg.c11000.000".to_string(),
+            DialogueEntry {
+                speaker: None,
+                portrait: None,
+                lines: vec![
+                    "First".to_string(),
+                    "Second".to_string(),
+                    "Third".to_string(),
+                ],
+            },
+        );
+        let mut dlg_tables = BTreeMap::new();
+        dlg_tables.insert("c11000".to_string(), dlg_table);
+
+        let rom = RomImage::from_bytes(rom_bytes).expect("synthetic rom");
+        let mut maps = vec![make_empty_map("loc_000", 16, 16)];
+        let extracted = extract_location_events(&rom, &mut maps, &dlg_tables)
+            .expect("extract 3-option 0x1A choice");
+        let src = &extracted.scripts[0].source;
+        ScriptProgram::parse(src).expect("generated 3-option choice script parses");
+        assert!(src.contains("option(\"First\") {"), "{src}");
+        assert!(src.contains("option(\"Second\") {"), "{src}");
+        assert!(src.contains("option(\"Third\") {"), "{src}");
+        let shared_else_hits = src.matches("set_flag(\"rom_7f01f6_b1\", true)").count();
+        assert_eq!(
+            shared_else_hits, 2,
+            "shared else branch must populate both remaining choice options (Second & Third):\n{src}"
         );
     }
 

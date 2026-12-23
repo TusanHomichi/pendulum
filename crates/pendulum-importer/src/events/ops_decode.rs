@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use pendulum_schema::{DialogueEntry, MapSpawn, SpawnAnchor};
 
 use crate::campaign::OVERWORLD_MAP_COUNT;
-use crate::events::controllers::{is_early_exit_slice, is_early_return_slice};
+use crate::events::controllers::{is_backward_spin_wait_slice, is_early_exit_slice};
 use crate::events::phase::{CondExpr, LeafStmt, StateKey, Stmt, push_conditional_stmt};
 use crate::events_mem::{rom_local_var_name, split_then_else_branch};
 use crate::events_ops::{
@@ -226,11 +226,10 @@ pub(crate) fn emit_choice_op(
                 cursor = after_branch;
 
                 if !else_stmts.is_empty() {
-                    if let Some((other_idx, _)) = option_specs
-                        .iter()
-                        .find(|(idx, _)| !bodies.contains_key(idx))
-                    {
-                        bodies.insert(*other_idx, else_stmts);
+                    for (other_idx, _) in &option_specs {
+                        if !bodies.contains_key(other_idx) {
+                            bodies.insert(*other_idx, else_stmts.clone());
+                        }
                     }
                     break;
                 }
@@ -309,9 +308,11 @@ pub(crate) fn emit_choice_op(
 
 /// Decodes a branch opcode (`0x12..=0x16`, `0x18`, `0x1A`), folding `if cond { 0xB2/0x00/0x11 } rest`
 /// early-exit guards into `if not cond { rest }` so post-`0x00` cutscenes respect exit guards.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn emit_branch_with_early_exit(
     ctx: &DecompileCtx<'_>,
     cond: CondExpr,
+    branch_pos: usize,
     body_start: usize,
     target: usize,
     end: usize,
@@ -321,21 +322,37 @@ pub(crate) fn emit_branch_with_early_exit(
     let (then_end, else_range, next_pos) = split_then_else_branch(ctx.ev, body_start, target, end);
     let (then_stmts, mut else_stmts, after_branch) =
         decompile_two_way_branch(ctx, body_start, target, end, state, state.indent_depth + 1);
-    let is_local_var_cond = matches!(
-        &cond,
+    let local_slot = match &cond {
         CondExpr::Var {
-            key: StateKey::RomLocal(_),
-            ..
-        } | CondExpr::VarCmp {
-            lhs_key: StateKey::RomLocal(_),
+            key: StateKey::RomLocal(slot),
             ..
         }
-    );
-    let early_exit = if is_local_var_cond {
-        is_early_return_slice(ctx.ev, body_start, then_end)
+        | CondExpr::VarCmp {
+            lhs_key: StateKey::RomLocal(slot),
+            ..
+        } => Some(*slot),
+        _ => None,
+    };
+    let is_local_spin_wait = local_slot.is_some_and(|slot| {
+        is_backward_spin_wait_slice(ctx.ev, branch_pos, body_start, then_end)
+            && ctx.written_local_vars.contains(&slot)
+    });
+    let early_exit = if is_local_spin_wait {
+        false
     } else {
         is_early_exit_slice(ctx.ev, body_start, then_end)
     };
+    if is_local_spin_wait {
+        // Coroutine handshake spin-wait on a local var written elsewhere in this event script
+        // (e.g. Black Omen `loc_107` `rom_7f02_0b`): preserve a bounded wait/visual cue instead
+        // of folding the post-wait sequence into an unreachable `else`.
+        let mut wait_then = then_stmts;
+        if wait_then.is_empty() {
+            wait_then.push(Stmt::Leaf(LeafStmt::wait("wait(4)".to_string(), 4)));
+        }
+        push_conditional_stmt(out, cond, wait_then, else_stmts);
+        return after_branch;
+    }
     if else_range.is_none() && early_exit {
         let mut rest_state = DecompileState {
             root_obj_idx: state.root_obj_idx,
@@ -350,6 +367,7 @@ pub(crate) fn emit_branch_with_early_exit(
             remaining_calls: &mut *state.remaining_calls,
             call_stack: &mut *state.call_stack,
             extra_spawns: state.extra_spawns.as_deref_mut(),
+            dropped_wake_ops: state.dropped_wake_ops.as_deref_mut(),
             current_actor_enemy: state.current_actor_enemy,
             in_map_load_slot: state.in_map_load_slot,
             copies: state.copies.branch(),

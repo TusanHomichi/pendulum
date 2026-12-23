@@ -12,7 +12,11 @@ use crate::mode7::{
 use crate::ppu::{
     PpuPlaneBuffer, PpuPlaneFormat, TileSheet, blend_pixel, eval_cycled_palette,
     palette_cycle_signature, rasterize_sprite_sheet_rgba, render_portal_distortion_rgba,
-    resolve_sprite_frame, tile_animation_signature,
+    tile_animation_signature,
+};
+use crate::ppu_actor::{
+    actor_priority_band, apply_actor_palette_override, effective_actor_tint,
+    resolve_actor_sprite_frame,
 };
 use crate::ppu_gpu::rasterize_map_planes_for_gpu_with_clocks;
 use crate::ppu_overlay::{
@@ -62,8 +66,14 @@ struct DrawSprite {
     x_px: i32,
     y_px: i32,
     facing: Direction,
+    moving: bool,
     tint: [u8; 4],
     fallback_color: [u8; 3],
+    anim_override: Option<u8>,
+    anim_looping: bool,
+    pose_override: Option<u8>,
+    priority: u8,
+    palette_override: Option<u8>,
 }
 
 /// GPU-free 256×224 RGB24 software renderer mirroring Pendulum's PPU and Mode 7 pipeline.
@@ -593,23 +603,33 @@ impl SoftwareFrameCompositor {
     }
 
     fn blit_sprite(&mut self, sim: &WorldSim, sprite: &DrawSprite, origin_x: i32, origin_y: i32) {
-        let clip_name = match sprite.facing {
-            Direction::Up => "idle_up",
-            Direction::Down => "idle_down",
-            Direction::Left => "idle_left",
-            Direction::Right => "idle_right",
-        };
         if let Some(anim) = sim.db().sprite_anims.get(&sprite.sprite_id)
-            && let Some(frame) = resolve_sprite_frame(anim, clip_name, sim.tick_count())
+            && let Some(frame) = resolve_actor_sprite_frame(
+                anim,
+                sprite.facing,
+                sprite.moving,
+                sprite.anim_override,
+                sprite.anim_looping,
+                sprite.pose_override,
+                sim.tick_count(),
+            )
         {
             let sheet_path = anim.sheet.clone();
-            let pal = anim
+            let base_pal = anim
                 .palette
                 .as_deref()
                 .and_then(|id| sim.db().palettes.get(id));
-            let pal_tick = sim.palette_tick_for(pal);
+            let pal_tick = sim.palette_tick_for(base_pal);
+            let override_pal =
+                apply_actor_palette_override(base_pal, sprite.palette_override, pal_tick);
+            let effective_pal = override_pal.as_ref().or(base_pal);
+            let eff_tint = if override_pal.is_some() {
+                sprite.tint
+            } else {
+                effective_actor_tint(sprite.tint, sprite.palette_override)
+            };
             if let Some(sheet) = self.ensure_sprite_sheet(&sheet_path).cloned() {
-                let sheet_rgba = rasterize_sprite_sheet_rgba(&sheet, pal, pal_tick);
+                let sheet_rgba = rasterize_sprite_sheet_rgba(&sheet, effective_pal, pal_tick);
                 let fw = i32::from(frame.width);
                 let fh = i32::from(frame.height);
                 let dst_x0 = origin_x + sprite.x_px - fw / 2 + i32::from(frame.offset_x);
@@ -638,12 +658,12 @@ impl SoftwareFrameCompositor {
                             continue;
                         }
                         let r =
-                            ((u16::from(sheet_rgba[soff]) * u16::from(sprite.tint[0])) / 255) as u8;
-                        let g = ((u16::from(sheet_rgba[soff + 1]) * u16::from(sprite.tint[1]))
-                            / 255) as u8;
-                        let b = ((u16::from(sheet_rgba[soff + 2]) * u16::from(sprite.tint[2]))
-                            / 255) as u8;
-                        let a = ((u16::from(sa) * u16::from(sprite.tint[3])) / 255) as u8;
+                            ((u16::from(sheet_rgba[soff]) * u16::from(eff_tint[0])) / 255) as u8;
+                        let g = ((u16::from(sheet_rgba[soff + 1]) * u16::from(eff_tint[1])) / 255)
+                            as u8;
+                        let b = ((u16::from(sheet_rgba[soff + 2]) * u16::from(eff_tint[2])) / 255)
+                            as u8;
+                        let a = ((u16::from(sa) * u16::from(eff_tint[3])) / 255) as u8;
                         blend_rgba_pixel(
                             &mut self.scratch_rgba,
                             dx as usize,
@@ -657,7 +677,8 @@ impl SoftwareFrameCompositor {
         }
 
         // Deterministic fallback silhouette when a pack/test omits sprite PNG sheets.
-        if sprite.tint[3] == 0 {
+        let eff_tint = effective_actor_tint(sprite.tint, sprite.palette_override);
+        if eff_tint[3] == 0 {
             return;
         }
         let sx = origin_x + sprite.x_px;
@@ -669,10 +690,10 @@ impl SoftwareFrameCompositor {
             10,
             14,
             [
-                sprite.fallback_color[0],
-                sprite.fallback_color[1],
-                sprite.fallback_color[2],
-                sprite.tint[3],
+                ((u16::from(sprite.fallback_color[0]) * u16::from(eff_tint[0])) / 255) as u8,
+                ((u16::from(sprite.fallback_color[1]) * u16::from(eff_tint[1])) / 255) as u8,
+                ((u16::from(sprite.fallback_color[2]) * u16::from(eff_tint[2])) / 255) as u8,
+                eff_tint[3],
             ],
         );
     }
@@ -690,8 +711,14 @@ fn collect_scene_sprites(sim: &WorldSim) -> Vec<DrawSprite> {
                 x_px: ally.x_subpx / SUBPIXELS_PER_PIXEL,
                 y_px: ally.y_subpx / SUBPIXELS_PER_PIXEL,
                 facing: Direction::Right,
+                moving: false,
                 tint: ally.tint,
                 fallback_color: [80, 180, 255],
+                anim_override: None,
+                anim_looping: true,
+                pose_override: None,
+                priority: 0,
+                palette_override: None,
             });
         }
         for enemy in &battle.enemies {
@@ -703,8 +730,14 @@ fn collect_scene_sprites(sim: &WorldSim) -> Vec<DrawSprite> {
                 x_px: enemy.x_subpx / SUBPIXELS_PER_PIXEL,
                 y_px: enemy.y_subpx / SUBPIXELS_PER_PIXEL,
                 facing: Direction::Left,
+                moving: false,
                 tint: enemy.tint,
                 fallback_color: [230, 85, 85],
+                anim_override: None,
+                anim_looping: true,
+                pose_override: None,
+                priority: 0,
+                palette_override: None,
             });
         }
     } else {
@@ -713,13 +746,20 @@ fn collect_scene_sprites(sim: &WorldSim) -> Vec<DrawSprite> {
                 continue;
             }
             let (ax, ay) = actor.pos_px();
+            let moving = actor.pos_px() != actor.pos_interpolated_px(0.0);
             sprites.push(DrawSprite {
                 sprite_id: actor.sprite.clone(),
                 x_px: ax.round() as i32,
                 y_px: ay.round() as i32,
                 facing: actor.facing,
+                moving,
                 tint: actor.tint,
                 fallback_color: [195, 165, 95],
+                anim_override: actor.anim_override,
+                anim_looping: actor.anim_looping,
+                pose_override: actor.pose_override,
+                priority: actor.sprite_priority,
+                palette_override: actor.palette_override,
             });
         }
         for follower in sim.followers() {
@@ -729,8 +769,14 @@ fn collect_scene_sprites(sim: &WorldSim) -> Vec<DrawSprite> {
                 x_px: fx.round() as i32,
                 y_px: fy.round() as i32,
                 facing: follower.facing,
+                moving: follower.pos_px() != follower.pos_interpolated_px(0.0),
                 tint: [255, 255, 255, 255],
                 fallback_color: [110, 215, 160],
+                anim_override: None,
+                anim_looping: true,
+                pose_override: None,
+                priority: 0,
+                palette_override: None,
             });
         }
         let leader_sprite = sim
@@ -745,11 +791,17 @@ fn collect_scene_sprites(sim: &WorldSim) -> Vec<DrawSprite> {
             x_px: px.round() as i32,
             y_px: py.round() as i32,
             facing: sim.facing(),
+            moving: sim.player_pos_px() != sim.player_pos_interpolated_px(0.0),
             tint: [255, 255, 255, 255],
             fallback_color: [75, 155, 245],
+            anim_override: None,
+            anim_looping: true,
+            pose_override: None,
+            priority: 0,
+            palette_override: None,
         });
     }
-    sprites.sort_by_key(|s| s.y_px);
+    sprites.sort_by_key(|s| (actor_priority_band(s.priority), s.y_px));
     sprites
 }
 
@@ -1075,6 +1127,77 @@ mod tests {
         assert!(
             err.iter().any(|e| e.contains("nonexistent_tileset")),
             "unexpected asset errors: {err:?}"
+        );
+    }
+
+    #[test]
+    fn actor_palette_and_priority_change_rendered_pixels() {
+        let pack = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join("packs/sandbox");
+        let stack = Arc::new(ContentStack::mount([&pack]).expect("mount sandbox"));
+        let mut db = stack.load_database().expect("load sandbox db");
+        let map = db
+            .maps
+            .get_mut("clockwork_square")
+            .expect("clockwork_square");
+        let spawn = map.spawns[0].clone();
+        // Place two overlapping actors directly north of the player's default spawn so
+        // facing up and pressing Confirm activates `actor_a` through normal input.
+        let ax = spawn.tile_x;
+        let ay = spawn.tile_y.saturating_sub(1);
+        map.actors.push(pendulum_schema::ActorSpawn {
+            id: "actor_a".to_string(),
+            name: "Actor A".to_string(),
+            sprite: "missing_fallback_a".to_string(),
+            tile_x: ax,
+            tile_y: ay,
+            solid: true,
+            tint: [255, 60, 60, 255],
+        });
+        map.actors.push(pendulum_schema::ActorSpawn {
+            id: "actor_b".to_string(),
+            name: "Actor B".to_string(),
+            sprite: "missing_fallback_b".to_string(),
+            tile_x: ax,
+            tile_y: ay,
+            solid: false,
+            tint: [60, 60, 255, 255],
+        });
+        map.script = Some("prio_pal_test".to_string());
+        db.scripts.insert(
+            "prio_pal_test".to_string(),
+            crate::script::ScriptProgram::parse(
+                r#"handler init("clockwork_square") {
+  face_player("up")
+  set_actor_priority("actor_a", 1)
+  set_actor_priority("actor_b", 51)
+}
+handler activate("actor_a") {
+  set_actor_priority("actor_a", 64)
+  set_actor_palette("actor_a", 2)
+}
+"#,
+            )
+            .expect("parse script"),
+        );
+
+        let mut sim = WorldSim::new(db).expect("boot sim");
+        sim.tick(InputFrame::default());
+        let mut comp = SoftwareFrameCompositor::with_shared_stack(stack);
+        let before = comp.render_rgb24(&sim);
+
+        // Activate `actor_a` via normal player Confirm input; `actor_a` now draws over
+        // `actor_b` with palette slot 2 tinting, visibly altering rendered RGB24 pixels.
+        sim.tick(InputFrame {
+            confirm_pressed: true,
+            ..InputFrame::default()
+        });
+        sim.tick(InputFrame::default());
+        let after = comp.render_rgb24(&sim);
+        assert_ne!(
+            before, after,
+            "set_actor_priority and set_actor_palette must visibly change rendered pixels"
         );
     }
 }

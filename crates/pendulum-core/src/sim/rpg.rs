@@ -769,10 +769,11 @@ impl WorldSim {
         self.capture_suppressed_exits_at_player();
     }
 
-    /// Snaps trailing party followers onto the leader's current tile, normalizing transient
-    /// breadcrumb lag when comparing a live simulation frame against a `restore_save` snapshot.
+    /// Snaps trailing party followers onto the leader's current tile and clears transient
+    /// single-tick interpolation deltas when comparing a live frame against a `restore_save`.
     pub fn snap_followers_to_leader(&mut self) {
         self.rebuild_followers_snapped();
+        self.snapshot_prev_positions();
     }
 
     pub fn restore_save(&mut self, save: &SaveData) -> Result<(), SimError> {
@@ -781,9 +782,7 @@ impl WorldSim {
         self.parked_vehicles = save.parked_vehicles.clone();
         self.current_era = None;
         self.enter_map_with_era(&save.map_id, None, save.current_era.clone())?;
-        // Settle non-interactive `init` actor placements (e.g. `move_actor(..., 256)` followed
-        // by `face_actor`/`set_actor_visible`) so restored rooms match post-`init` live layout
-        // without running dialogues, waits, battles, warps, or player moves.
+        // Settle non-interactive `init` actor moves (`move_actor` -> `face_actor`/`set_actor_visible`).
         for _ in 0..64 {
             if self.active_dialogue.is_some()
                 || self.active_choice.is_some()
@@ -829,6 +828,7 @@ impl WorldSim {
                 }
             }
         }
+        self.snapshot_prev_positions();
         let saved_edits = save
             .map_tile_copies
             .iter()

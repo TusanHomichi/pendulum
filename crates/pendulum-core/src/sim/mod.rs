@@ -655,7 +655,7 @@ impl WorldSim {
         Ok(())
     }
 
-    fn snapshot_prev_positions(&mut self) {
+    pub(super) fn snapshot_prev_positions(&mut self) {
         self.prev_player_x_subpx = self.player_x_subpx;
         self.prev_player_y_subpx = self.player_y_subpx;
         self.snapshot_prev_flight();
