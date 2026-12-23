@@ -42,15 +42,19 @@ impl WorldSim {
         let reach = tile_subpx;
 
         let script_id = map.script.as_deref();
+        // Prefer solid actors (NPCs/bosses like `loc_169` Armed Slash `obj_11`) over non-solid
+        // floor triggers occupying the same tile (like `loc_169` Slasher drop `obj_10`).
+        let matches_probe = |a: &&super::ActorState| {
+            a.visible
+                && (a.x_subpx - probe_x).abs() <= reach
+                && (a.y_subpx - probe_y).abs() <= reach
+                && self.has_handler(script_id, &ScriptHandlerKind::Activate, &a.id)
+        };
         let target_actor = self
             .actors
             .iter()
-            .find(|a| {
-                a.visible
-                    && (a.x_subpx - probe_x).abs() <= reach
-                    && (a.y_subpx - probe_y).abs() <= reach
-                    && self.has_handler(script_id, &ScriptHandlerKind::Activate, &a.id)
-            })
+            .find(|a| a.solid && matches_probe(a))
+            .or_else(|| self.actors.iter().find(|a| !a.solid && matches_probe(a)))
             .map(|a| a.id.clone());
 
         if let Some(actor_id) = target_actor {

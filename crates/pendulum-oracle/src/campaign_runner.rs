@@ -335,11 +335,13 @@ impl PadDriver {
             return Ok(false);
         }
         let (fx, fy) = face_dir.unit_delta();
-        self.step(InputFrame {
-            move_x: fx as i8,
-            move_y: fy as i8,
-            ..InputFrame::default()
-        })?;
+        for _ in 0..6 {
+            self.step(InputFrame {
+                move_x: fx as i8,
+                move_y: fy as i8,
+                ..InputFrame::default()
+            })?;
+        }
         self.step(InputFrame {
             confirm_pressed: true,
             ..InputFrame::default()
@@ -383,29 +385,34 @@ impl PadDriver {
         let aty = (ay / tile_px).floor().clamp(0.0, f32::from(map.height - 1)) as u16;
 
         let cur = self.player_tile();
-        let candidates = [
-            (atx, aty.saturating_add(1), Direction::Up),
-            (atx, aty.saturating_sub(1), Direction::Down),
-            (atx.saturating_sub(1), aty, Direction::Right),
-            (atx.saturating_add(1), aty, Direction::Left),
-        ];
-        let mut best: Option<(u16, u16, Direction, usize)> = None;
-        for (cx, cy, face) in candidates {
-            if cx >= map.width || cy >= map.height || (cx, cy) == (atx, aty) {
-                continue;
+        for step in [1u16, 2u16] {
+            let candidates = [
+                (atx, aty.saturating_add(step), Direction::Up),
+                (atx, aty.saturating_sub(step), Direction::Down),
+                (atx.saturating_sub(step), aty, Direction::Right),
+                (atx.saturating_add(step), aty, Direction::Left),
+            ];
+            let mut best: Option<(u16, u16, Direction, usize)> = None;
+            for (cx, cy, face) in candidates {
+                if cx >= map.width || cy >= map.height || (cx, cy) == (atx, aty) {
+                    continue;
+                }
+                if is_tile_blocked(map, self.sim().actors(), cx, cy) {
+                    continue;
+                }
+                if bfs_next_step(map, self.sim().actors(), cur, (cx, cy)).is_none() {
+                    continue;
+                }
+                let dist = usize::from(cx.abs_diff(cur.0)) + usize::from(cy.abs_diff(cur.1));
+                if best.is_none_or(|(_, _, _, d)| dist < d) {
+                    best = Some((cx, cy, face, dist));
+                }
             }
-            if is_tile_blocked(map, self.sim().actors(), cx, cy) {
-                continue;
-            }
-            if bfs_next_step(map, self.sim().actors(), cur, (cx, cy)).is_none() {
-                continue;
-            }
-            let dist = usize::from(cx.abs_diff(cur.0)) + usize::from(cy.abs_diff(cur.1));
-            if best.is_none_or(|(_, _, _, d)| dist < d) {
-                best = Some((cx, cy, face, dist));
+            if let Some((x, y, dir, _)) = best {
+                return Some((x, y, dir));
             }
         }
-        best.map(|(x, y, dir, _)| (x, y, dir))
+        None
     }
 
     /// Selects a choice option via pad Down/Confirm pulses.

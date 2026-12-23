@@ -246,28 +246,44 @@ impl BattleState {
             tech_id: hit_tech_id,
             defeated,
         };
-        let chosen = ai_def
-            .counter_rules
-            .iter()
-            .enumerate()
-            .find_map(|(idx, rule)| {
-                let cd = self.enemies[enemy_idx]
-                    .counter_cooldowns
-                    .get(&idx)
-                    .copied()
-                    .unwrap_or(0);
-                (cd == 0
-                    && (!defeated || condition_requires_on_defeated(&rule.condition, 0))
-                    && self.eval_ai_condition_depth(
-                        enemy_idx,
-                        &rule.condition,
-                        Some(event),
-                        idx,
-                        0,
-                    )
-                    && self.is_ai_action_eligible(enemy_idx, &rule.action))
-                .then_some((idx, rule.cooldown_turns, rule.action.clone()))
-            });
+        let mut generic_fallback: Option<(usize, u16, EnemyAiAction)> = None;
+        let mut chosen: Option<(usize, u16, EnemyAiAction)> = None;
+        for (idx, rule) in ai_def.counter_rules.iter().enumerate() {
+            let cd = self.enemies[enemy_idx]
+                .counter_cooldowns
+                .get(&idx)
+                .copied()
+                .unwrap_or(0);
+            if cd != 0
+                || (defeated && !condition_requires_on_defeated(&rule.condition, 0))
+                || !self.eval_ai_condition_depth(enemy_idx, &rule.condition, Some(event), idx, 0)
+                || !self.is_ai_action_eligible(enemy_idx, &rule.action)
+            {
+                continue;
+            }
+            let is_generic_hit = matches!(
+                rule.condition,
+                EnemyAiCondition::OnDamaged
+                    | EnemyAiCondition::OnMagicHit
+                    | EnemyAiCondition::OnPhysicalHit
+            );
+            let is_specific_hit = matches!(
+                rule.condition,
+                EnemyAiCondition::OnElementHit { .. } | EnemyAiCondition::OnTechHit { .. }
+            );
+            if generic_fallback.is_some() {
+                if is_specific_hit {
+                    chosen = Some((idx, rule.cooldown_turns, rule.action.clone()));
+                    break;
+                }
+            } else if is_generic_hit {
+                generic_fallback = Some((idx, rule.cooldown_turns, rule.action.clone()));
+            } else {
+                chosen = Some((idx, rule.cooldown_turns, rule.action.clone()));
+                break;
+            }
+        }
+        let chosen = chosen.or(generic_fallback);
 
         if let Some((rule_idx, cooldown, action)) = chosen {
             if cooldown > 0 {
@@ -918,9 +934,13 @@ fn apply_enemy_stat_change(target: &mut BattleCombatant, change: EnemyStatChange
         EnemyStatChange::Power { op, value } => apply_stat_op(&mut target.power, op, value),
         EnemyStatChange::Speed { op, value } => apply_stat_op(&mut target.speed, op, value),
         EnemyStatChange::Magic { op, value } => apply_stat_op(&mut target.magic, op, value),
-        EnemyStatChange::Defense { op, value } => apply_stat_op(&mut target.defense, op, value),
+        EnemyStatChange::Defense { op, value } => {
+            apply_stat_op(&mut target.defense, op, value);
+            target.defense = target.defense.min(255);
+        }
         EnemyStatChange::MagicDefense { op, value } => {
             apply_stat_op(&mut target.magic_defense, op, value);
+            target.magic_defense = target.magic_defense.min(255);
         }
         EnemyStatChange::ElementAffinity { element, affinity } => {
             if affinity == ElementAffinity::Normal {

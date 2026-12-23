@@ -17,7 +17,7 @@ use crate::events_mem::{
 pub(crate) const OBJ_SLOT_TABLE_BYTES: usize = 32;
 pub(super) const MAX_INLINED_CALLS_PER_HANDLER: usize = 128;
 pub(crate) const MAX_BRANCH_DEPTH: usize = 8;
-const MAX_CALL_DEPTH: usize = 3;
+const MAX_CALL_DEPTH: usize = 6;
 pub(crate) const SNAP_MOVE_SPEED_SUBPX: u16 = 256;
 
 #[derive(Debug, Clone, Copy)]
@@ -330,7 +330,14 @@ pub(super) fn decompile_slice_with_stop(
             {
                 let target_obj = usize::from(ev[pos + 1] >> 1);
                 let target_slot = usize::from(ev[pos + 2] & 0x0F);
-                inline_object_call(ctx, target_obj, target_slot, None, state, &mut out);
+                crate::events::ops_ext::inline_object_call(
+                    ctx,
+                    target_obj,
+                    target_slot,
+                    None,
+                    state,
+                    &mut out,
+                );
             }
             0x05..=0x07
                 if ln >= 3
@@ -341,7 +348,7 @@ pub(super) fn decompile_slice_with_stop(
                 let pc_idx = usize::from(ev[pos + 1] >> 1);
                 let target_slot = usize::from(ev[pos + 2] & 0x0F);
                 if let Some(&target_obj) = ctx.pc_obj_by_char.get(&pc_idx) {
-                    inline_object_call(
+                    crate::events::ops_ext::inline_object_call(
                         ctx,
                         target_obj,
                         target_slot,
@@ -352,6 +359,14 @@ pub(super) fn decompile_slice_with_stop(
                 } else {
                     state.copies.synced.clear();
                 }
+            }
+            0x0C if ln >= 2
+                && (ev[pos + 1] & 1) == 0
+                && state.call_depth < MAX_CALL_DEPTH
+                && *state.remaining_calls > 0 =>
+            {
+                let target_obj = usize::from(ev[pos + 1] >> 1);
+                crate::events::ops_ext::inline_object_wake(ctx, target_obj, state, &mut out);
             }
             0x02..=0x07 => {
                 state.copies.synced.clear();
@@ -837,68 +852,6 @@ pub(super) fn decompile_slice_with_stop(
     }
 
     (out, pos)
-}
-
-fn inline_object_call(
-    ctx: &DecompileCtx<'_>,
-    target_obj: usize,
-    target_slot: usize,
-    target_override: Option<ActorTarget<'_>>,
-    state: &mut DecompileState<'_>,
-    out: &mut Vec<Stmt>,
-) {
-    let ev = ctx.ev;
-    if target_obj >= ctx.n_objs || target_slot == 0 {
-        state.copies.synced.clear();
-        return;
-    }
-    let f_init = obj_slot(ev, target_obj, 0);
-    let f_target = obj_slot(ev, target_obj, target_slot);
-    if f_target == f_init {
-        state.copies.synced.clear();
-        return;
-    }
-    let Some((c_start, c_end)) = fn_range(ev, ctx.fn_starts, f_target) else {
-        state.copies.synced.clear();
-        return;
-    };
-    let call_key = (target_obj, c_start);
-    if !state.call_stack.insert(call_key) {
-        state.copies.synced.clear();
-        return;
-    }
-    *state.remaining_calls -= 1;
-    let callee_actor_id = format!("obj_{target_obj:02}");
-    let callee_target = target_override.unwrap_or_else(|| {
-        if ctx.is_spawned_actor(target_obj, state.root_obj_idx) {
-            ActorTarget::Actor(&callee_actor_id)
-        } else if ctx.pc_objs.contains(&target_obj) {
-            ActorTarget::Player
-        } else {
-            ActorTarget::None
-        }
-    });
-    let mut callee_state = DecompileState {
-        root_obj_idx: state.root_obj_idx,
-        actor_target: callee_target,
-        move_speed_subpx: None,
-        str_table: state.str_table,
-        indent_depth: state.indent_depth,
-        branch_depth: 0,
-        scrolled: state.scrolled,
-        has_switch_reg: state.has_switch_reg,
-        call_depth: state.call_depth + 1,
-        remaining_calls: &mut *state.remaining_calls,
-        call_stack: &mut *state.call_stack,
-        extra_spawns: state.extra_spawns.as_deref_mut(),
-        current_actor_enemy: state.current_actor_enemy,
-        in_map_load_slot: state.in_map_load_slot,
-        copies: state.copies.branch(),
-    };
-    out.extend(decompile_slice(ctx, c_start, c_end, &mut callee_state));
-    state.scrolled &= callee_state.scrolled;
-    state.copies.synced = callee_state.copies.synced;
-    state.call_stack.remove(&call_key);
 }
 
 fn sanitize_script_string(raw: &str) -> String {

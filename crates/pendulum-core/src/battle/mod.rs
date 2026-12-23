@@ -4626,4 +4626,81 @@ mod tests {
             battle.popups
         );
     }
+
+    #[test]
+    fn specific_element_counter_beats_generic_magic_hit_and_clamps_defense_to_u8() {
+        use pendulum_schema::{
+            EnemyAiAction, EnemyAiCondition, EnemyAiDef, EnemyAiRule, EnemyStatChange, EnemyStatOp,
+            EnemyTargetPolicy,
+        };
+
+        let mut db = test_db();
+        let map = db.maps.values().next().expect("test map").clone();
+        let enemy_id = db.enemies.keys().next().expect("test enemy").clone();
+        db.enemy_ai.insert(
+            "ai_nizbel_like".to_string(),
+            EnemyAiDef {
+                turn_rules: Vec::new(),
+                counter_rules: vec![
+                    EnemyAiRule {
+                        condition: EnemyAiCondition::OnMagicHit,
+                        action: EnemyAiAction::ModifyStats {
+                            label: "Shell Boost".to_string(),
+                            changes: vec![EnemyStatChange::Defense {
+                                op: EnemyStatOp::Add,
+                                value: 48,
+                            }],
+                            target: EnemyTargetPolicy::SelfTarget,
+                        },
+                        cooldown_turns: 0,
+                    },
+                    EnemyAiRule {
+                        condition: EnemyAiCondition::OnElementHit {
+                            element: Element::Lightning,
+                        },
+                        action: EnemyAiAction::ModifyStats {
+                            label: "Shock Drop".to_string(),
+                            changes: vec![EnemyStatChange::Defense {
+                                op: EnemyStatOp::Sub,
+                                value: 160,
+                            }],
+                            target: EnemyTargetPolicy::SelfTarget,
+                        },
+                        cooldown_turns: 0,
+                    },
+                ],
+            },
+        );
+        let enemy_def = db.enemies.get_mut(&enemy_id).unwrap();
+        enemy_def.ai_script = Some("ai_nizbel_like".to_string());
+        enemy_def.stats.defense = 240;
+        enemy_def.stats.hp = 5_000;
+
+        let mut battle = BattleState::start(
+            "nizbel_counter_test",
+            std::slice::from_ref(&enemy_id),
+            BattleMode::Active,
+            &["hero.a".to_string()],
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &[(40 * SUBPIXELS_PER_PIXEL, 40 * SUBPIXELS_PER_PIXEL)],
+            Direction::Right,
+            &map,
+            &db,
+        )
+        .expect("start battle");
+        battle.phase = BattlePhase::Active;
+
+        // Non-lightning magic hit triggers OnMagicHit (+48), clamped at SNES u8 max 255 (not 288).
+        let mut sfx = Vec::new();
+        battle.trigger_enemy_counter(0, Element::Fire, None, false, &db, &mut sfx);
+        assert_eq!(battle.enemies[0].defense, 255);
+        battle.trigger_enemy_counter(0, Element::Fire, None, false, &db, &mut sfx);
+        assert_eq!(battle.enemies[0].defense, 255);
+
+        // Lightning magic hit triggers the specific OnElementHit(Lightning) rule (-160 -> 95),
+        // NOT the preceding generic OnMagicHit catch-all.
+        battle.trigger_enemy_counter(0, Element::Lightning, None, false, &db, &mut sfx);
+        assert_eq!(battle.enemies[0].defense, 95);
+    }
 }
