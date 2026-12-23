@@ -1,0 +1,85 @@
+{
+  "conary": "note v1",
+  "change": "15q4tnfesyxfbhs5vh6mg05cqq",
+  "repo": {
+    "owner": "TusanHomichi",
+    "name": "pendulum"
+  },
+  "pr": 130,
+  "url": "https://github.com/TusanHomichi/pendulum/pull/130",
+  "summary": "oracle: pad-playtest Denadoro, 65M BC, Magus Castle, Tyrano Lair, and Zeal",
+  "task": null,
+  "author": {
+    "kind": "person",
+    "login": "TusanHomichi",
+    "id": 41281403,
+    "session": null
+  },
+  "landing": {
+    "revision": "a137787e587ae631a7e5d9b779d635001dbaae213b2b06f059bb9b0bb407e81d",
+    "before": "b63a7418a879fd64c54abf93210c847222a9b805",
+    "after": "c79af4b0574f29b564aef7731e70fc43bae8c4c7",
+    "by": {
+      "kind": "merge",
+      "login": "TusanHomichi",
+      "id": 41281403
+    },
+    "at": 1797998633000
+  },
+  "evidence": [
+    {
+      "kind": "ci",
+      "check": "changes",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51242429364/job/158281872023"
+    },
+    {
+      "kind": "ci",
+      "check": "links",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51242429364/job/158281871543"
+    },
+    {
+      "kind": "ci",
+      "check": "house",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51242428649/job/158281869192"
+    },
+    {
+      "kind": "ci",
+      "check": "house/title (#130)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51242428649"
+    },
+    {
+      "kind": "ci",
+      "check": "house/file-size (#130)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51242428649"
+    },
+    {
+      "kind": "ci",
+      "check": "house/branch (#130)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51242428649"
+    },
+    {
+      "kind": "ci",
+      "check": "house/mention (#130)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51242428649"
+    },
+    {
+      "kind": "ci",
+      "check": "attest / attest",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51242429364/job/158283651053"
+    },
+    {
+      "kind": "ci",
+      "check": "rust",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51242429364/job/158281948394"
+    }
+  ]
+}
