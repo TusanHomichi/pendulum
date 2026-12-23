@@ -37,7 +37,13 @@ pub(crate) fn emit_battle_op(
 ) {
     let ev = ctx.ev;
     let encounter = format!("enc_{}_{:02x}_{:02x}", ctx.map_id, ev[pos + 1], ev[pos + 2]);
-    if let Some(args) = ctx.field_candidates.filter(|_| state.scrolled) {
+    // Single-screen 256x224 rooms (`32x28` 8px tiles) have a fixed `(0, 0)` viewport even
+    // without an explicit `0xE7` camera scroll, so `start_field_battle` can filter visible actors.
+    let single_screen = ctx.bounds.width == 32 && ctx.bounds.height == 28;
+    if let Some(args) = ctx
+        .field_candidates
+        .filter(|_| state.scrolled || single_screen)
+    {
         // $C1:845A calls $FD:AAB0 to rebuild the removal byte
         // from eight per-slot marks. Only victory is verified.
         let removed = crate::events_mem::rom_global_var_name(0xee, true);
@@ -414,8 +420,9 @@ pub(crate) fn emit_extended_event_op(
                 )));
             }
         }
-        // $C0:4EC7 / $C0:4F0A — vector move `(angle, steps)` along current speed.
-        0x9C | 0x9D if ln >= 3 => {
+        // $C0:4E73 (`0x92` vector move with facing) / $C0:4EC7 (`0x9C`) / $C0:4F0A (`0x9D`):
+        // vector move `(angle, steps)` along current speed.
+        0x92 | 0x9C | 0x9D if ln >= 3 => {
             let angle = ev[pos + 1];
             let steps = ev[pos + 2];
             if steps > 0 {

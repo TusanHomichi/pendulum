@@ -1,7 +1,7 @@
 //! Pad-driven chapter-by-chapter campaign playthrough runner with SaveData round-trip
 //! and deterministic 256×224 RGB24 frame SHA-256 verification.
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::VecDeque;
 use std::path::PathBuf;
 
 use pendulum_core::sim::types::SUBPIXELS_PER_PIXEL;
@@ -12,6 +12,7 @@ use pendulum_core::{
 use pendulum_schema::MapKind;
 
 use crate::lockstep::{WorldSimBackend, run_self_determinism_lockstep};
+use crate::retail_chapters::run_retail_chapters;
 
 /// Result of one pad-driven playthrough chapter.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -88,15 +89,15 @@ impl CampaignChaptersReport {
 }
 
 /// Stateful pad-only controller wrapping [`WorldSimBackend`] and recording every raw [`InputFrame`].
-struct PadDriver {
-    backend: WorldSimBackend,
+pub(crate) struct PadDriver {
+    pub(crate) backend: WorldSimBackend,
     packs: Vec<PathBuf>,
-    recorded_inputs: Vec<InputFrame>,
-    visited_maps: Vec<String>,
+    pub(crate) recorded_inputs: Vec<InputFrame>,
+    pub(crate) visited_maps: Vec<String>,
 }
 
 impl PadDriver {
-    fn boot(packs: &[PathBuf]) -> Result<Self, String> {
+    pub(crate) fn boot(packs: &[PathBuf]) -> Result<Self, String> {
         let stack = ContentStack::mount(packs).map_err(|e| format!("mount packs: {e}"))?;
         let db = stack
             .load_database()
@@ -112,7 +113,7 @@ impl PadDriver {
         })
     }
 
-    fn step(&mut self, input: InputFrame) -> Result<(), String> {
+    pub(crate) fn step(&mut self, input: InputFrame) -> Result<(), String> {
         self.backend.sim_mut().tick(input);
         self.recorded_inputs.push(input);
         let cur = self.backend.sim().current_map().id.clone();
@@ -122,11 +123,11 @@ impl PadDriver {
         Ok(())
     }
 
-    fn sim(&self) -> &WorldSim {
+    pub(crate) fn sim(&self) -> &WorldSim {
         self.backend.sim()
     }
 
-    fn player_tile(&self) -> (u16, u16) {
+    pub(crate) fn player_tile(&self) -> (u16, u16) {
         let map = self.sim().current_map();
         let tile_px = f32::from(map.tile_size.max(1));
         let (px, py) = self.sim().player_pos_px();
@@ -137,7 +138,7 @@ impl PadDriver {
     }
 
     /// Advances active dialogue, waits, or camera pans using pure pad confirm pulses.
-    fn drain_dialogue_and_scripts(&mut self, max_ticks: usize) -> Result<(), String> {
+    pub(crate) fn drain_dialogue_and_scripts(&mut self, max_ticks: usize) -> Result<(), String> {
         for tick in 0..max_ticks {
             let sim = self.sim();
             if sim.active_choice().is_some()
@@ -159,9 +160,31 @@ impl PadDriver {
         Ok(())
     }
 
+    /// Advances dialogue, default choices (option 0), special screens (e.g. default rename),
+    /// and scripted waits/moves using pure pad Confirm pulses.
+    pub(crate) fn drain_cutscene_with_defaults(&mut self, max_ticks: usize) -> Result<(), String> {
+        for tick in 0..max_ticks {
+            let sim = self.sim();
+            if sim.active_battle().is_some() || sim.active_shop().is_some() {
+                break;
+            }
+            let needs_confirm = sim.active_dialogue().is_some()
+                || sim.active_choice().is_some()
+                || sim.active_special_screen().is_some();
+            if !needs_confirm && !sim.is_script_busy() {
+                break;
+            }
+            self.step(InputFrame {
+                confirm_pressed: needs_confirm && tick % 2 == 0,
+                ..InputFrame::default()
+            })?;
+        }
+        Ok(())
+    }
+
     /// Navigates purely through directional `InputFrame` ticks until reaching `(target_x, target_y)`,
     /// leaving `start_map`, or exhausting `max_ticks`.
-    fn walk_to_tile(
+    pub(crate) fn walk_to_tile(
         &mut self,
         target_x: u16,
         target_y: u16,
@@ -169,6 +192,9 @@ impl PadDriver {
         max_ticks: usize,
     ) -> Result<bool, String> {
         let start_map = self.sim().current_map().id.clone();
+        let mut cached_path: Vec<(u16, u16)> = Vec::new();
+        let mut path_idx: usize = 0;
+
         for tick in 0..max_ticks {
             if self.sim().current_map().id != start_map {
                 return Ok(allow_map_change);
@@ -176,12 +202,14 @@ impl PadDriver {
             if self.sim().active_battle().is_some() {
                 return Ok(false);
             }
-            if self.sim().active_choice().is_some() {
-                // Default to confirming option 0 during incidental story choices.
+            if self.sim().active_choice().is_some() || self.sim().active_special_screen().is_some()
+            {
+                // Default to confirming option 0 during incidental story choices/screens.
                 self.step(InputFrame {
                     confirm_pressed: tick % 2 == 0,
                     ..InputFrame::default()
                 })?;
+                cached_path.clear();
                 continue;
             }
             if self.sim().is_script_busy() {
@@ -190,6 +218,7 @@ impl PadDriver {
                     confirm_pressed,
                     ..InputFrame::default()
                 })?;
+                cached_path.clear();
                 continue;
             }
 
@@ -199,7 +228,28 @@ impl PadDriver {
             }
 
             let map = self.sim().current_map();
-            let next_tile = bfs_next_step(map, self.sim().actors(), cur_tile, (target_x, target_y))
+            while path_idx < cached_path.len() && cached_path[path_idx] == cur_tile {
+                path_idx += 1;
+            }
+            let need_replan = path_idx >= cached_path.len()
+                || (cached_path[path_idx] != (target_x, target_y)
+                    && is_tile_blocked(
+                        map,
+                        self.sim().actors(),
+                        cached_path[path_idx].0,
+                        cached_path[path_idx].1,
+                    ))
+                || cur_tile.0.abs_diff(cached_path[path_idx].0)
+                    + cur_tile.1.abs_diff(cached_path[path_idx].1)
+                    > 1;
+            if need_replan {
+                cached_path = bfs_path(map, self.sim().actors(), cur_tile, (target_x, target_y))
+                    .unwrap_or_else(|| vec![(target_x, target_y)]);
+                path_idx = 0;
+            }
+            let next_tile = cached_path
+                .get(path_idx)
+                .copied()
                 .unwrap_or((target_x, target_y));
 
             let tile_px = f32::from(map.tile_size.max(1));
@@ -244,44 +294,12 @@ impl PadDriver {
     }
 
     /// Walks adjacent to `actor_id`, faces it via pad input, and presses Confirm.
-    fn activate_actor(&mut self, actor_id: &str, max_ticks: usize) -> Result<bool, String> {
-        let Some(actor) = self
-            .sim()
-            .actors()
-            .iter()
-            .find(|a| a.id == actor_id && a.visible)
-            .cloned()
-        else {
-            return Ok(false);
-        };
-        let map = self.sim().current_map().clone();
-        let tile_px = f32::from(map.tile_size.max(1));
-        let (ax, ay) = actor.pos_px();
-        let atx = (ax / tile_px).floor().clamp(0.0, f32::from(map.width - 1)) as u16;
-        let aty = (ay / tile_px).floor().clamp(0.0, f32::from(map.height - 1)) as u16;
-
-        // Pick closest walkable cardinal neighbor tile around the actor.
-        let cur = self.player_tile();
-        let candidates = [
-            (atx, aty.saturating_add(1), Direction::Up),
-            (atx, aty.saturating_sub(1), Direction::Down),
-            (atx.saturating_sub(1), aty, Direction::Right),
-            (atx.saturating_add(1), aty, Direction::Left),
-        ];
-        let mut best: Option<(u16, u16, Direction, usize)> = None;
-        for (cx, cy, face) in candidates {
-            if cx >= map.width || cy >= map.height || (cx, cy) == (atx, aty) {
-                continue;
-            }
-            if is_tile_blocked(&map, self.sim().actors(), cx, cy) {
-                continue;
-            }
-            let dist = usize::from(cx.abs_diff(cur.0)) + usize::from(cy.abs_diff(cur.1));
-            if best.is_none_or(|(_, _, _, d)| dist < d) {
-                best = Some((cx, cy, face, dist));
-            }
-        }
-        let Some((stand_x, stand_y, face_dir, _)) = best else {
+    pub(crate) fn activate_actor(
+        &mut self,
+        actor_id: &str,
+        max_ticks: usize,
+    ) -> Result<bool, String> {
+        let Some((stand_x, stand_y, face_dir)) = self.find_adjacent_stand_tile(actor_id) else {
             return Ok(false);
         };
         if !self.walk_to_tile(stand_x, stand_y, false, max_ticks)? {
@@ -300,8 +318,69 @@ impl PadDriver {
         Ok(true)
     }
 
+    /// Walks adjacent to `actor_id` and pushes into it via pad input to trigger `handler touch`.
+    pub(crate) fn bump_actor(&mut self, actor_id: &str, max_ticks: usize) -> Result<bool, String> {
+        let Some((stand_x, stand_y, face_dir)) = self.find_adjacent_stand_tile(actor_id) else {
+            return Ok(false);
+        };
+        if !self.walk_to_tile(stand_x, stand_y, false, max_ticks)? {
+            return Ok(false);
+        }
+        let (fx, fy) = face_dir.unit_delta();
+        for _ in 0..24 {
+            if self.sim().is_script_busy() || self.sim().active_battle().is_some() {
+                return Ok(true);
+            }
+            self.step(InputFrame {
+                move_x: fx as i8,
+                move_y: fy as i8,
+                ..InputFrame::default()
+            })?;
+        }
+        Ok(self.sim().is_script_busy() || self.sim().active_battle().is_some())
+    }
+
+    fn find_adjacent_stand_tile(&self, actor_id: &str) -> Option<(u16, u16, Direction)> {
+        let actor = self
+            .sim()
+            .actors()
+            .iter()
+            .find(|a| a.id == actor_id && a.visible)?
+            .clone();
+        let map = self.sim().current_map();
+        let tile_px = f32::from(map.tile_size.max(1));
+        let (ax, ay) = actor.pos_px();
+        let atx = (ax / tile_px).floor().clamp(0.0, f32::from(map.width - 1)) as u16;
+        let aty = (ay / tile_px).floor().clamp(0.0, f32::from(map.height - 1)) as u16;
+
+        let cur = self.player_tile();
+        let candidates = [
+            (atx, aty.saturating_add(1), Direction::Up),
+            (atx, aty.saturating_sub(1), Direction::Down),
+            (atx.saturating_sub(1), aty, Direction::Right),
+            (atx.saturating_add(1), aty, Direction::Left),
+        ];
+        let mut best: Option<(u16, u16, Direction, usize)> = None;
+        for (cx, cy, face) in candidates {
+            if cx >= map.width || cy >= map.height || (cx, cy) == (atx, aty) {
+                continue;
+            }
+            if is_tile_blocked(map, self.sim().actors(), cx, cy) {
+                continue;
+            }
+            if bfs_next_step(map, self.sim().actors(), cur, (cx, cy)).is_none() {
+                continue;
+            }
+            let dist = usize::from(cx.abs_diff(cur.0)) + usize::from(cy.abs_diff(cur.1));
+            if best.is_none_or(|(_, _, _, d)| dist < d) {
+                best = Some((cx, cy, face, dist));
+            }
+        }
+        best.map(|(x, y, dir, _)| (x, y, dir))
+    }
+
     /// Selects a choice option via pad Down/Confirm pulses.
-    fn pick_choice(&mut self, index: usize) -> Result<bool, String> {
+    pub(crate) fn pick_choice(&mut self, index: usize) -> Result<bool, String> {
         if self.sim().active_choice().is_none() {
             return Ok(false);
         }
@@ -320,7 +399,7 @@ impl PadDriver {
     }
 
     /// Fights an active battle to victory using pure pad Confirm pulses on ready turns.
-    fn fight_active_battle(&mut self, max_ticks: usize) -> Result<bool, String> {
+    pub(crate) fn fight_active_battle(&mut self, max_ticks: usize) -> Result<bool, String> {
         for tick in 0..max_ticks {
             let Some(battle) = self.sim().active_battle() else {
                 return Ok(true);
@@ -348,7 +427,7 @@ impl PadDriver {
     /// exact `SaveData` equality and produces byte-identical, non-black 256×224 RGB24 frames
     /// across independent fresh boots (and matches live video whenever no trailing follower
     /// breadcrumb offset exists).
-    fn verify_save_round_trip(&mut self) -> Result<(bool, String), String> {
+    pub(crate) fn verify_save_round_trip(&mut self) -> Result<(bool, String), String> {
         self.backend.refresh_video();
         let live_save = self.sim().to_save_data();
         let json = serde_json::to_string(&live_save).map_err(|e| format!("serialize save: {e}"))?;
@@ -417,45 +496,66 @@ fn bfs_next_step(
     start: (u16, u16),
     goal: (u16, u16),
 ) -> Option<(u16, u16)> {
+    bfs_path(map, actors, start, goal).and_then(|p| p.first().copied())
+}
+
+fn bfs_path(
+    map: &pendulum_schema::MapDef,
+    actors: &[pendulum_core::ActorState],
+    start: (u16, u16),
+    goal: (u16, u16),
+) -> Option<Vec<(u16, u16)>> {
     if start == goal {
-        return Some(goal);
+        return Some(vec![goal]);
     }
-    let mut visited = BTreeSet::new();
+    let w = usize::from(map.width);
+    let h = usize::from(map.height);
+    let total = w.checked_mul(h)?;
+    let mut parent = vec![u32::MAX; total];
+    let idx_of = |x: u16, y: u16| usize::from(y) * w + usize::from(x);
+    let start_idx = idx_of(start.0, start.1);
+    let goal_idx = idx_of(goal.0, goal.1);
+    parent[start_idx] = start_idx as u32;
+
     let mut queue = VecDeque::new();
-    visited.insert(start);
+    queue.push_back(start);
 
-    for (dx, dy) in [(0i32, -1i32), (0, 1), (-1, 0), (1, 0)] {
-        let nx = i32::from(start.0) + dx;
-        let ny = i32::from(start.1) + dy;
-        if nx < 0 || ny < 0 || nx >= i32::from(map.width) || ny >= i32::from(map.height) {
-            continue;
-        }
-        let next = (nx as u16, ny as u16);
-        if next == goal {
-            return Some(next);
-        }
-        if !is_tile_blocked(map, actors, next.0, next.1) && visited.insert(next) {
-            queue.push_back((next, next));
-        }
-    }
-
-    while let Some((cur, first_step)) = queue.pop_front() {
+    let mut found = false;
+    'search: while let Some((cx, cy)) = queue.pop_front() {
+        let c_idx = idx_of(cx, cy) as u32;
         for (dx, dy) in [(0i32, -1i32), (0, 1), (-1, 0), (1, 0)] {
-            let nx = i32::from(cur.0) + dx;
-            let ny = i32::from(cur.1) + dy;
-            if nx < 0 || ny < 0 || nx >= i32::from(map.width) || ny >= i32::from(map.height) {
+            let nx = i32::from(cx) + dx;
+            let ny = i32::from(cy) + dy;
+            if nx < 0 || ny < 0 || nx >= w as i32 || ny >= h as i32 {
                 continue;
             }
             let next = (nx as u16, ny as u16);
-            if next == goal {
-                return Some(first_step);
+            let n_idx = idx_of(next.0, next.1);
+            if parent[n_idx] != u32::MAX {
+                continue;
             }
-            if !is_tile_blocked(map, actors, next.0, next.1) && visited.insert(next) {
-                queue.push_back((next, first_step));
+            if next == goal {
+                parent[n_idx] = c_idx;
+                found = true;
+                break 'search;
+            }
+            if !is_tile_blocked(map, actors, next.0, next.1) {
+                parent[n_idx] = c_idx;
+                queue.push_back(next);
             }
         }
     }
-    None
+    if !found {
+        return None;
+    }
+    let mut path = Vec::new();
+    let mut cur = goal_idx;
+    while cur != start_idx {
+        path.push(((cur % w) as u16, (cur / w) as u16));
+        cur = parent[cur] as usize;
+    }
+    path.reverse();
+    Some(path)
 }
 
 /// Runs pad-driven chapter-by-chapter campaign playthroughs on `packs`, verifying
@@ -467,7 +567,7 @@ pub fn run_campaign_chapters(packs: &[PathBuf]) -> Result<CampaignChaptersReport
     let (pack_profile, chapters, issues) = if entry_map == "clockwork_square" {
         run_sandbox_chapters(&mut driver, packs)?
     } else if entry_map == "loc_002" {
-        run_retail_opening_chapters(&mut driver)?
+        run_retail_chapters(&mut driver)?
     } else {
         run_generic_chapters(&mut driver)?
     };
@@ -666,90 +766,6 @@ fn run_sandbox_chapters(
     });
 
     Ok(("sandbox".to_string(), chapters, issues))
-}
-
-fn run_retail_opening_chapters(
-    driver: &mut PadDriver,
-) -> Result<(String, Vec<ChapterResult>, Vec<String>), String> {
-    let mut chapters = Vec::new();
-    let mut issues = Vec::new();
-
-    // Chapter 1: Boot opening room (`loc_002`), advance any opening script, pad-walk to `exit_00` -> `loc_001`.
-    let ch1_start = driver.recorded_inputs.len();
-    let ch1_maps_start = driver.visited_maps.len();
-    driver.drain_dialogue_and_scripts(120)?;
-    let exit_00 = driver
-        .sim()
-        .current_map()
-        .exits
-        .first()
-        .map(|e| (e.tile_x + e.width / 2, e.tile_y + e.height / 2))
-        .unwrap_or((15, 25));
-    let reached_downstairs = driver.walk_to_tile(exit_00.0, exit_00.1, true, 900)?;
-    driver.drain_dialogue_and_scripts(180)?;
-    let (ch1_rt, ch1_sha) = driver.verify_save_round_trip()?;
-    let ch1_ok = reached_downstairs && driver.sim().current_map().id == "loc_001";
-    if !ch1_ok {
-        issues.push(format!(
-            "retail chapter 1 expected loc_001 via pad exit, got {}",
-            driver.sim().current_map().id
-        ));
-    }
-    chapters.push(ChapterResult {
-        name: "ch1_opening_room_to_downstairs".to_string(),
-        passed: ch1_ok,
-        ticks: driver.recorded_inputs.len() - ch1_start,
-        maps_visited: driver.visited_maps[ch1_maps_start.saturating_sub(1)..].to_vec(),
-        save_round_trip_ok: ch1_rt,
-        frame_sha256: ch1_sha,
-        details: format!("map={}", driver.sim().current_map().id),
-    });
-
-    // Chapter 2: Downstairs (`loc_001`) -> exit south to 1000 A.D. Overworld (`ow_00`) via pure pad movement.
-    let ch2_start = driver.recorded_inputs.len();
-    let ch2_maps_start = driver.visited_maps.len();
-    let ow_exit = driver
-        .sim()
-        .current_map()
-        .exits
-        .iter()
-        .find(|e| e.target_map == "ow_00")
-        .map(|e| (e.tile_x + e.width / 2, e.tile_y + e.height / 2))
-        .unwrap_or((22, 26));
-    let reached_ow = driver.walk_to_tile(ow_exit.0, ow_exit.1, true, 1_200)?;
-    driver.drain_dialogue_and_scripts(120)?;
-    // Take a few pad steps on the overworld to exercise overworld scrolling + PPU frames.
-    for _ in 0..16 {
-        driver.step(InputFrame {
-            move_x: 1,
-            ..InputFrame::default()
-        })?;
-    }
-    let (ch2_rt, ch2_sha) = driver.verify_save_round_trip()?;
-    let ch2_ok = reached_ow
-        && driver.sim().current_map().id == "ow_00"
-        && driver.sim().current_map().kind == MapKind::Overworld;
-    if !ch2_ok {
-        issues.push(format!(
-            "retail chapter 2 expected ow_00 via pad exit, got {}",
-            driver.sim().current_map().id
-        ));
-    }
-    chapters.push(ChapterResult {
-        name: "ch2_downstairs_to_overworld_1000ad".to_string(),
-        passed: ch2_ok,
-        ticks: driver.recorded_inputs.len() - ch2_start,
-        maps_visited: driver.visited_maps[ch2_maps_start.saturating_sub(1)..].to_vec(),
-        save_round_trip_ok: ch2_rt,
-        frame_sha256: ch2_sha,
-        details: format!(
-            "map={}, music={:?}",
-            driver.sim().current_map().id,
-            driver.sim().active_music()
-        ),
-    });
-
-    Ok(("retail_base".to_string(), chapters, issues))
 }
 
 fn run_generic_chapters(

@@ -324,17 +324,27 @@ pub(crate) fn clamped_indoor_exit_rect(
     map_w: u16,
     map_h: u16,
 ) -> Option<(u16, u16, u16, u16)> {
-    if src_x < x0 || src_x > x1 || src_y < y0 || src_y > y1 {
+    let vertical = (flags & 0x80) != 0;
+    // Retail locations sometimes place an edge exit strip one metatile past the bottom/right
+    // crop edge (e.g., `loc_008` Telepod Exhibit south exit at `y = 14` on `y1 = 13`).
+    // Clamp that single boundary metatile onto the room's edge row/column.
+    let eff_x = if vertical && src_x == x1 + 1 {
+        x1
+    } else {
+        src_x
+    };
+    let eff_y = if !vertical && src_y == y1 + 1 {
+        y1
+    } else {
+        src_y
+    };
+    if eff_x < x0 || eff_x > x1 || eff_y < y0 || eff_y > y1 {
         return None;
     }
-    let tx = ((src_x - x0) * 2) as u16;
-    let ty = ((src_y - y0) * 2) as u16;
+    let tx = ((eff_x - x0) * 2) as u16;
+    let ty = ((eff_y - y0) * 2) as u16;
     let len_8 = (u16::from(flags & 0x7F) + 1) * 2;
-    let (raw_w, raw_h) = if (flags & 0x80) != 0 {
-        (2, len_8)
-    } else {
-        (len_8, 2)
-    };
+    let (raw_w, raw_h) = if vertical { (2, len_8) } else { (len_8, 2) };
     let width = raw_w.min(map_w.saturating_sub(tx));
     let height = raw_h.min(map_h.saturating_sub(ty));
     (width > 0 && height > 0).then_some((tx, ty, width, height))
@@ -932,6 +942,25 @@ mod tests {
         let raw_no_l3 = decode_raw_map(&without_l3).expect("raw map without l3");
         assert!(!raw_no_l3.has_l3);
         assert_eq!(raw_no_l3.bg3_blend, BlendMode::Normal);
+    }
+
+    #[test]
+    fn clamped_indoor_exit_rect_recovers_single_boundary_metatile_exits() {
+        // Horizontal bottom-edge exit placed one metatile past `y1 = 13` (as in `loc_008`).
+        assert_eq!(
+            clamped_indoor_exit_rect(6, 14, 0x03, 0, 0, 15, 13, 32, 28),
+            Some((12, 26, 8, 2))
+        );
+        // Vertical right-edge exit placed one metatile past `x1 = 15`.
+        assert_eq!(
+            clamped_indoor_exit_rect(16, 4, 0x82, 0, 0, 15, 13, 32, 28),
+            Some((30, 8, 2, 6))
+        );
+        // Exits two metatiles past the boundary remain rejected.
+        assert_eq!(
+            clamped_indoor_exit_rect(6, 15, 0x03, 0, 0, 15, 13, 32, 28),
+            None
+        );
     }
 }
 

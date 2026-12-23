@@ -409,47 +409,111 @@ pub fn build_battle_math_test_rom() -> Vec<u8> {
     nmi.jmp_abs_label("nmi_end");
     nmi.label("run_math");
 
-    // Clear trigger flag and compute full 32-bit `power * 3` into DP ($10=lo, $12=hi)
-    // via 5A22 hardware multiplier ($4202/$4203): power_lo * 3 + ((power_hi * 3) << 8).
+    // Clear trigger flag and compute SNES 256-scale physical raw damage into DP ($10=lo, $12=hi):
+    // `raw = (((power as u32 * 3) * (256 - min(defense, 255))) >> 8).max(1)`.
     nmi.op_u8(0xA9, 0);
     nmi.op_u24(0x8F, BATTLE_LAYOUT.trigger_flag_addr);
 
-    nmi.op_u24(0xAF, BATTLE_LAYOUT.attacker_power_addr); // low byte
+    // Step 1: Compute 24-bit `base = power * 3` into DP ($1A=b0, $1B=b1, $1C=b2, $1D=0).
+    nmi.op_u24(0xAF, BATTLE_LAYOUT.attacker_power_addr);
     nmi.op_u16(0x8D, 0x4202);
     nmi.op_u8(0xA9, 3);
     nmi.op_u16(0x8D, 0x4203);
     nmi.op_u8(0xC2, 0x20); // 16-bit A
-    nmi.op_u16(0xAD, 0x4216); // rdmpy = lo * 3
-    nmi.op_u8(0x85, 0x10); // DP $10 = lo * 3
+    nmi.op_u16(0xAD, 0x4216);
+    nmi.op_u8(0x85, 0x1A); // DP $1A/$1B = lo * 3
 
     nmi.op_u8(0xE2, 0x20); // 8-bit A
-    nmi.op_u24(0xAF, BATTLE_LAYOUT.attacker_power_addr + 1); // high byte
+    nmi.op_u24(0xAF, BATTLE_LAYOUT.attacker_power_addr + 1);
     nmi.op_u16(0x8D, 0x4202);
     nmi.op_u8(0xA9, 3);
     nmi.op_u16(0x8D, 0x4203);
     nmi.op_u8(0xC2, 0x20); // 16-bit A
-    nmi.op_u16(0xAD, 0x4216); // hi * 3
+    nmi.op_u16(0xAD, 0x4216);
     nmi.op(0xEB); // XBA -> hi byte in bits 0..7, lo byte in bits 8..15
-    nmi.op_u8(0x85, 0x12);
+    nmi.op_u8(0x85, 0x1C);
     nmi.op_u16(0x29, 0xFF00);
     nmi.op(0x18); // CLC
-    nmi.op_u8(0x65, 0x10); // low 16 bits of power * 3 (carry sets high word carry)
-    nmi.op_u8(0x85, 0x10); // DP $10 = raw_lo
-    nmi.op_u8(0xA5, 0x12);
-    nmi.op_u16(0x29, 0x00FF); // AND preserves Carry
-    nmi.op_u16(0x69, 0x0000); // ADC #0 -> high 16 bits of power * 3
-    nmi.op_u8(0x85, 0x12); // DP $12 = raw_hi
+    nmi.op_u8(0x65, 0x1A);
+    nmi.op_u8(0x85, 0x1A); // DP $1A/$1B = base_lo16
+    nmi.op_u8(0xA5, 0x1C);
+    nmi.op_u16(0x29, 0x00FF);
+    nmi.op_u16(0x69, 0x0000);
+    nmi.op_u8(0x85, 0x1C); // DP $1C/$1D = base_hi16 (b2 in $1C, 0 in $1D)
 
-    // 32-bit raw = raw.saturating_sub(defense).max(1)
+    // Step 2: Clamp 16-bit target_defense to 255 and apply `(base * (256 - min(def, 255))) >> 8`.
+    nmi.op_u24(0xAF, BATTLE_LAYOUT.target_defense_addr);
+    nmi.branch(0xD0, "def_nonzero");
+
+    // def == 0 => mitigation == 256 => raw = base
+    nmi.op_u8(0xA5, 0x1A);
+    nmi.op_u8(0x85, 0x10);
+    nmi.op_u8(0xA5, 0x1C);
+    nmi.op_u8(0x85, 0x12);
+    nmi.jmp_abs_label("check_raw_nonzero");
+
+    nmi.label("def_nonzero");
+    nmi.op_u16(0xC9, 0x00FF); // CMP #255
+    nmi.branch(0x90, "def_in_range"); // BCC (< 255)
+    nmi.op_u16(0xA9, 0x00FF);
+    nmi.label("def_in_range");
+    // DP $18 (8-bit) = 256 - min(def, 255) in 1..=255.
+    nmi.op_u8(0x85, 0x18);
+    nmi.op_u16(0xA9, 0x0100);
     nmi.op(0x38); // SEC
-    nmi.op_u8(0xA5, 0x10);
-    nmi.op_u24(0xEF, BATTLE_LAYOUT.target_defense_addr);
+    nmi.op_u8(0xE5, 0x18);
+    nmi.op_u8(0xE2, 0x20); // 8-bit A
+    nmi.op_u8(0x85, 0x18);
+
+    // (base * mit) >> 8 = ((b0 * mit) >> 8) + (b1 * mit) + ((b2 * mit) << 8)
+    // Term 0: (b0 * mit) >> 8 -> 16-bit $10/$11, $12/$13 = 0
+    nmi.op_u8(0xA5, 0x1A); // b0
+    nmi.op_u16(0x8D, 0x4202);
+    nmi.op_u8(0xA5, 0x18); // mit
+    nmi.op_u16(0x8D, 0x4203);
+    nmi.op_u8(0xC2, 0x20); // 16-bit A
+    nmi.op_u16(0xAD, 0x4217); // high byte of b0*mit
+    nmi.op_u16(0x29, 0x00FF);
+    nmi.op_u8(0x85, 0x10);
+    nmi.op_u8(0x64, 0x12);
+
+    // Term 1: + (b1 * mit)
+    nmi.op_u8(0xE2, 0x20); // 8-bit A
+    nmi.op_u8(0xA5, 0x1B); // b1
+    nmi.op_u16(0x8D, 0x4202);
+    nmi.op_u8(0xA5, 0x18);
+    nmi.op_u16(0x8D, 0x4203);
+    nmi.op_u8(0xC2, 0x20); // 16-bit A
+    nmi.op_u16(0xAD, 0x4216); // LDA $4216
+    nmi.op(0x18); // CLC
+    nmi.op_u8(0x65, 0x10);
     nmi.op_u8(0x85, 0x10);
     nmi.op_u8(0xA5, 0x12);
-    nmi.op_u16(0xE9, 0x0000);
+    nmi.op_u16(0x69, 0x0000);
     nmi.op_u8(0x85, 0x12);
-    nmi.branch(0x90, "clamp_raw_one"); // BCC if borrow (raw < defense)
-    nmi.op_u8(0x05, 0x10); // ORA $10 -> Z=1 iff raw == 0
+
+    // Term 2: + ((b2 * mit) << 8)
+    nmi.op_u8(0xE2, 0x20); // 8-bit A
+    nmi.op_u8(0xA5, 0x1C); // b2
+    nmi.op_u16(0x8D, 0x4202);
+    nmi.op_u8(0xA5, 0x18);
+    nmi.op_u16(0x8D, 0x4203);
+    nmi.op_u8(0xC2, 0x20); // 16-bit A
+    nmi.op_u16(0xAD, 0x4216); // b2 * mit
+    nmi.op(0xEB); // XBA -> hi byte in bits 0..7, lo byte in bits 8..15
+    nmi.op_u8(0x85, 0x1E);
+    nmi.op_u16(0x29, 0xFF00);
+    nmi.op(0x18); // CLC
+    nmi.op_u8(0x65, 0x10);
+    nmi.op_u8(0x85, 0x10);
+    nmi.op_u8(0xA5, 0x1E);
+    nmi.op_u16(0x29, 0x00FF);
+    nmi.op_u8(0x65, 0x12); // ADC $12 (includes carry from low word!)
+    nmi.op_u8(0x85, 0x12);
+
+    nmi.label("check_raw_nonzero");
+    nmi.op_u8(0xA5, 0x10);
+    nmi.op_u8(0x05, 0x12);
     nmi.branch(0xD0, "have_raw");
 
     nmi.label("clamp_raw_one");

@@ -4265,7 +4265,7 @@ mod tests {
         )
         .expect("start battle");
 
-        // 1. Physical tech uses Power (24) vs Defense (26): 10*2 + 24 - 26 = 18.
+        // 1. Physical tech uses Power (24) vs 256-scale Defense (26): ((10*2 + 24 + 8) * (256 - 26)) >> 8 = 46.
         battle.phase = BattlePhase::Active;
         battle.party[0].atb = ATB_MAX;
         battle.execute_party_enemy_action(
@@ -4276,9 +4276,9 @@ mod tests {
             &mut sfx,
         );
         let hp_after_phys = battle.enemies[0].hp;
-        assert_eq!(800 - hp_after_phys, 18);
+        assert_eq!(800 - hp_after_phys, 46);
 
-        // 2. Multi-hit (4x) physical tech deals 4 * 18 = 72.
+        // 2. Multi-hit (4x) physical tech deals 4 * 46 = 184.
         battle.phase = BattlePhase::Active;
         battle.party[0].atb = ATB_MAX;
         battle.execute_party_enemy_action(
@@ -4289,9 +4289,9 @@ mod tests {
             &mut sfx,
         );
         let hp_after_flurry = battle.enemies[0].hp;
-        assert_eq!(hp_after_phys - hp_after_flurry, 72);
+        assert_eq!(hp_after_phys - hp_after_flurry, 184);
 
-        // 3. Magic tech uses Magic (6) vs Magic Defense (2): 10*2 + 6 - 2 = 24.
+        // 3. Magic tech uses Magic (6) vs 100-scale Magic Defense (2): ((10*2 + 6 + 2) * (100 - 2)) / 100 = 27.
         battle.phase = BattlePhase::Active;
         battle.party[0].atb = ATB_MAX;
         battle.execute_party_enemy_action(
@@ -4302,7 +4302,7 @@ mod tests {
             &mut sfx,
         );
         let hp_after_mag = battle.enemies[0].hp;
-        assert_eq!(hp_after_flurry - hp_after_mag, 24);
+        assert_eq!(hp_after_flurry - hp_after_mag, 27);
 
         // 4. Status-only tech (power=0) inflicts Sleep without dealing fake HP damage.
         battle.phase = BattlePhase::Active;

@@ -69,9 +69,12 @@ pub fn unlocked_combo_techs(
     combos
 }
 
-/// Computes raw physical strike damage before elemental affinity or status mitigations.
+/// Computes raw physical strike damage using SNES 256-scale physical defense mitigation
+/// (`((power * 3) * (256 - min(defense, 255)) >> 8).max(1)`).
 pub fn physical_attack_raw_damage(attacker_power: u16, target_defense: u16) -> u32 {
-    ((u32::from(attacker_power) * 3).saturating_sub(u32::from(target_defense))).max(1)
+    let base = u32::from(attacker_power).saturating_mul(3);
+    let mitigation = 256u32.saturating_sub(u32::from(target_defense).min(255));
+    ((base.saturating_mul(mitigation)) >> 8).max(1)
 }
 
 /// Returns the MP cost paid by participant at `participant_idx` for `tech`,
@@ -424,9 +427,9 @@ impl BattleState {
                 let steal_only = steals_item && tech_power == 0 && inflicts.is_empty();
                 let status_only = tech_power == 0 && !inflicts.is_empty();
                 let offense = if is_magic {
-                    u32::from(tech_power) * 2 + sum_magic
+                    u32::from(tech_power).saturating_mul(2) + sum_magic + sum_magic / 3
                 } else {
-                    u32::from(tech_power) * 2 + sum_power
+                    u32::from(tech_power).saturating_mul(2) + sum_power + sum_power / 3
                 };
                 let mut hits = Vec::with_capacity(hit_indices.len());
                 for idx in hit_indices {
@@ -491,12 +494,14 @@ impl BattleState {
                         }
                         applied
                     } else {
-                        let def = if is_magic {
-                            u32::from(target.magic_defense)
+                        let per_hit = if is_magic {
+                            let mit =
+                                100u32.saturating_sub(u32::from(target.magic_defense).min(99));
+                            ((offense.saturating_mul(mit)) / 100).max(2)
                         } else {
-                            u32::from(target.defense)
+                            let mit = 256u32.saturating_sub(u32::from(target.defense).min(255));
+                            ((offense.saturating_mul(mit)) >> 8).max(2)
                         };
-                        let per_hit = offense.saturating_sub(def).max(2);
                         let raw = per_hit.saturating_mul(hit_count);
                         apply_offensive_hit(
                             target,

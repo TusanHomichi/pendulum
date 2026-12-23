@@ -456,7 +456,7 @@ impl WorldSim {
             return;
         }
 
-        if self.active_shop.is_some() || self.active_special_screen.is_some() {
+        if self.active_shop.is_some() || self.tick_special_screen(input) {
             return;
         }
 

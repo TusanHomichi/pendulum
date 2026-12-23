@@ -83,6 +83,16 @@ impl WorldSim {
         }
     }
 
+    pub(super) fn tick_special_screen(&mut self, input: crate::InputFrame) -> bool {
+        if self.active_special_screen.is_none() {
+            return false;
+        }
+        if input.confirm_pressed || input.cancel_pressed {
+            self.close_special_screen();
+        }
+        true
+    }
+
     /// Applies a player-chosen name for an active rename special screen and resumes scripting.
     pub fn confirm_rename_special_screen(&mut self, name: &str) {
         match self.active_special_screen.take() {

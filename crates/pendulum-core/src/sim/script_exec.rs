@@ -293,12 +293,24 @@ impl WorldSim {
     // $C0:0617 tests whole metatiles, relative to the logical scroll origin.
     // The client may show a different area when it fits the map to a window.
     fn field_enemies(&self, candidates: &[FieldEnemy]) -> (Vec<String>, u8) {
-        let (x, y) = self
-            .camera_override
-            .map(|c| (c.x_px, c.y_px))
-            .unwrap_or_else(|| self.player_pos_px());
-        let left = ((x - SNES_LOGICAL_WIDTH as f32 / 2.0) / 16.0).floor() as i32;
-        let top = ((y - SNES_LOGICAL_HEIGHT as f32 / 2.0) / 16.0).floor() as i32;
+        let (left, top) = if let Some(cam) = self.camera_override {
+            (
+                ((cam.x_px - SNES_LOGICAL_WIDTH as f32 / 2.0) / 16.0).floor() as i32,
+                ((cam.y_px - SNES_LOGICAL_HEIGHT as f32 / 2.0) / 16.0).floor() as i32,
+            )
+        } else {
+            let (x, y) = self.player_pos_px();
+            let map = self.current_map();
+            let tile_px = i32::from(map.tile_size.max(1));
+            let max_left =
+                ((i32::from(map.width) * tile_px - SNES_LOGICAL_WIDTH as i32).max(0)) / 16;
+            let max_top =
+                ((i32::from(map.height) * tile_px - SNES_LOGICAL_HEIGHT as i32).max(0)) / 16;
+            (
+                (((x - SNES_LOGICAL_WIDTH as f32 / 2.0) / 16.0).floor() as i32).clamp(0, max_left),
+                (((y - SNES_LOGICAL_HEIGHT as f32 / 2.0) / 16.0).floor() as i32).clamp(0, max_top),
+            )
+        };
         let eligible = candidates.iter().filter(|candidate| {
             self.actors.iter().any(|actor| {
                 if actor.id != candidate.actor_id || !actor.visible {
