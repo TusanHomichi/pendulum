@@ -13,6 +13,7 @@ pub mod parity;
 pub mod playthrough;
 mod playthrough_tiles;
 mod retail_chapters;
+mod retail_chapters_endgame;
 mod retail_chapters_late;
 mod retail_chapters_mid;
 pub mod synth;
