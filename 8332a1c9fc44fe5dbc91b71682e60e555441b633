@@ -1,0 +1,85 @@
+{
+  "conary": "note v1",
+  "change": "1hga7nnbk2v79eex5j64gthmb1",
+  "repo": {
+    "owner": "TusanHomichi",
+    "name": "pendulum"
+  },
+  "pr": 136,
+  "url": "https://github.com/TusanHomichi/pendulum/pull/136",
+  "summary": "modding: add pack inspection, JSON diagnostics, script checks, and DSL docs",
+  "task": null,
+  "author": {
+    "kind": "person",
+    "login": "TusanHomichi",
+    "id": 41281403,
+    "session": null
+  },
+  "landing": {
+    "revision": "9190dfbd4f5300e897375ce6a758a580941e65de267435584da7d796f4204edd",
+    "before": "76f895450c41e99267deac2d5df70dc3125ef2a4",
+    "after": "8332a1c9fc44fe5dbc91b71682e60e555441b633",
+    "by": {
+      "kind": "merge",
+      "login": "TusanHomichi",
+      "id": 41281403
+    },
+    "at": 1798010704000
+  },
+  "evidence": [
+    {
+      "kind": "ci",
+      "check": "links",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51274628353/job/158387400624"
+    },
+    {
+      "kind": "ci",
+      "check": "changes",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51274628353/job/158387400329"
+    },
+    {
+      "kind": "ci",
+      "check": "house",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51274627696/job/158387398339"
+    },
+    {
+      "kind": "ci",
+      "check": "house/title (#136)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51274627696"
+    },
+    {
+      "kind": "ci",
+      "check": "house/file-size (#136)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51274627696"
+    },
+    {
+      "kind": "ci",
+      "check": "house/branch (#136)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51274627696"
+    },
+    {
+      "kind": "ci",
+      "check": "house/mention (#136)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51274627696"
+    },
+    {
+      "kind": "ci",
+      "check": "attest / attest",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51274628353/job/158389428316"
+    },
+    {
+      "kind": "ci",
+      "check": "rust",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51274628353/job/158387502766"
+    }
+  ]
+}
