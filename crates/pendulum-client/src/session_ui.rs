@@ -18,6 +18,7 @@ use crate::menu_state::FieldMenuState;
 use crate::menu_ui::MenuInputSet;
 use crate::mod_manager::ModManagerState;
 use crate::settings_store::SettingsState;
+use crate::snes_chrome;
 use crate::ui::SettingsInputSet;
 use crate::world::SimResource;
 
@@ -83,47 +84,48 @@ pub fn plugin(app: &mut App) {
 }
 
 fn setup_session_ui(mut commands: Commands) {
-    commands
-        .spawn((
-            SessionOverlay,
-            Node {
-                position_type: PositionType::Absolute,
-                left: Val::Percent(12.0),
-                right: Val::Percent(12.0),
-                top: Val::Percent(12.0),
-                bottom: Val::Percent(12.0),
-                flex_direction: FlexDirection::Column,
-                justify_content: JustifyContent::SpaceBetween,
-                row_gap: Val::Px(14.0),
-                padding: UiRect::all(Val::Px(24.0)),
-                border: UiRect::all(Val::Px(3.0)),
-                ..default()
-            },
-            BackgroundColor(Color::srgba(0.04, 0.06, 0.16, 0.96)),
-            BorderColor::all(Color::srgb(0.86, 0.80, 0.56)),
-            Visibility::Hidden,
-            GlobalZIndex(28),
-        ))
-        .with_children(|panel| {
+    snes_chrome::spawn_snes_window(
+        &mut commands,
+        SessionOverlay,
+        Node {
+            position_type: PositionType::Absolute,
+            left: Val::Percent(12.0),
+            right: Val::Percent(12.0),
+            top: Val::Percent(12.0),
+            bottom: Val::Percent(12.0),
+            ..default()
+        },
+        Node {
+            height: Val::Percent(100.0),
+            flex_direction: FlexDirection::Column,
+            justify_content: JustifyContent::SpaceBetween,
+            row_gap: Val::Px(14.0),
+            padding: UiRect::all(Val::Px(22.0)),
+            ..default()
+        },
+        snes_chrome::INNER_BG,
+        28,
+        |panel| {
             panel.spawn((
                 SessionHeaderText,
                 Text::new(""),
                 TextFont::from_font_size(22.0),
-                TextColor(Color::srgb(0.98, 0.86, 0.46)),
+                TextColor(snes_chrome::HEADER_GOLD),
             ));
             panel.spawn((
                 SessionBodyText,
                 Text::new(""),
                 TextFont::from_font_size(16.0),
-                TextColor(Color::srgb(0.95, 0.96, 0.99)),
+                TextColor(snes_chrome::BODY_WHITE),
             ));
             panel.spawn((
                 SessionFooterText,
                 Text::new(""),
                 TextFont::from_font_size(13.0),
-                TextColor(Color::srgb(0.76, 0.82, 0.90)),
+                TextColor(snes_chrome::HINT_SILVER),
             ));
-        });
+        },
+    );
 }
 
 /// Formats `(header, body, footer)` text for the active front-door screen.

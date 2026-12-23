@@ -856,7 +856,7 @@ impl BattleState {
         }
     }
 
-    fn is_wait_paused(&self) -> bool {
+    pub fn is_wait_paused(&self) -> bool {
         self.mode == BattleMode::Wait
             && matches!(
                 self.menu,
@@ -4556,6 +4556,74 @@ mod tests {
         assert!(
             fled,
             "Run on fleeable encounter must finish with FinishedFled"
+        );
+    }
+
+    #[test]
+    fn critical_physical_hit_emits_critical_popup_and_wait_pause_tracks_submenu() {
+        let db = test_db();
+        let map = db.maps.values().next().expect("test map").clone();
+        let enemy_id = db.enemies.keys().next().expect("test enemy").clone();
+        let mut battle = BattleState::start(
+            "crit_wait_check",
+            std::slice::from_ref(&enemy_id),
+            BattleMode::Wait,
+            &["hero.a".to_string()],
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &[(40 * SUBPIXELS_PER_PIXEL, 40 * SUBPIXELS_PER_PIXEL)],
+            Direction::Right,
+            &map,
+            &db,
+        )
+        .expect("start battle");
+
+        battle.phase = BattlePhase::Active;
+        battle.party[0].atb = ATB_MAX;
+        battle.party[0].hit = 99;
+        battle.party[0].crit_rate = 100;
+        battle.enemies[0].evade = 0;
+        battle.enemies[0].hp = 999;
+        battle.enemies[0].max_hp = 999;
+        battle.active_turn_party_idx = Some(0);
+        battle.menu = Some(BattleMenuFocus::Command { selected: 0 });
+        assert!(
+            !battle.is_wait_paused(),
+            "top-level Command menu does not pause Wait ATB"
+        );
+
+        battle.menu = Some(BattleMenuFocus::TechSelect { selected: 0 });
+        assert!(
+            battle.is_wait_paused(),
+            "TechSelect submenu pauses Wait ATB"
+        );
+
+        battle.menu = Some(BattleMenuFocus::TargetEnemy {
+            action: PendingPartyAction::Attack,
+            selected_enemy: 0,
+        });
+        assert!(
+            battle.is_wait_paused(),
+            "TargetEnemy submenu pauses Wait ATB"
+        );
+
+        let mut inv = BTreeMap::new();
+        let mut sfx = Vec::new();
+        battle.tick_battle(
+            InputFrame {
+                confirm_pressed: true,
+                ..InputFrame::default()
+            },
+            0,
+            0,
+            &db,
+            &mut inv,
+            &mut sfx,
+        );
+        assert!(
+            battle.popups.iter().any(|p| p.kind == PopupKind::Critical),
+            "100% crit physical strike must emit PopupKind::Critical: {:?}",
+            battle.popups
         );
     }
 }

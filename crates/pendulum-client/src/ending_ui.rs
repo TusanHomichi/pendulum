@@ -11,6 +11,7 @@ use crate::menu_state::FieldMenuState;
 use crate::menu_ui::MenuInputSet;
 use crate::mod_manager::ModManagerState;
 use crate::settings_store::SettingsState;
+use crate::snes_chrome;
 use crate::ui::SettingsInputSet;
 use crate::world::SimResource;
 
@@ -53,47 +54,48 @@ pub fn plugin(app: &mut App) {
 }
 
 fn setup_ending_ui(mut commands: Commands) {
-    commands
-        .spawn((
-            EndingOverlay,
-            Node {
-                position_type: PositionType::Absolute,
-                left: Val::Percent(10.0),
-                right: Val::Percent(10.0),
-                top: Val::Percent(10.0),
-                bottom: Val::Percent(10.0),
-                flex_direction: FlexDirection::Column,
-                justify_content: JustifyContent::SpaceBetween,
-                row_gap: Val::Px(14.0),
-                padding: UiRect::all(Val::Px(24.0)),
-                border: UiRect::all(Val::Px(3.0)),
-                ..default()
-            },
-            BackgroundColor(Color::srgba(0.03, 0.04, 0.12, 0.96)),
-            BorderColor::all(Color::srgb(0.92, 0.84, 0.56)),
-            Visibility::Hidden,
-            GlobalZIndex(30),
-        ))
-        .with_children(|panel| {
+    snes_chrome::spawn_snes_window(
+        &mut commands,
+        EndingOverlay,
+        Node {
+            position_type: PositionType::Absolute,
+            left: Val::Percent(10.0),
+            right: Val::Percent(10.0),
+            top: Val::Percent(10.0),
+            bottom: Val::Percent(10.0),
+            ..default()
+        },
+        Node {
+            height: Val::Percent(100.0),
+            flex_direction: FlexDirection::Column,
+            justify_content: JustifyContent::SpaceBetween,
+            row_gap: Val::Px(14.0),
+            padding: UiRect::all(Val::Px(22.0)),
+            ..default()
+        },
+        snes_chrome::INNER_BG,
+        30,
+        |panel| {
             panel.spawn((
                 EndingHeaderText,
                 Text::new(""),
                 TextFont::from_font_size(20.0),
-                TextColor(Color::srgb(0.98, 0.86, 0.45)),
+                TextColor(snes_chrome::HEADER_GOLD),
             ));
             panel.spawn((
                 EndingBodyText,
                 Text::new(""),
                 TextFont::from_font_size(16.0),
-                TextColor(Color::srgb(0.95, 0.96, 0.99)),
+                TextColor(snes_chrome::BODY_WHITE),
             ));
             panel.spawn((
                 EndingFooterText,
                 Text::new(""),
                 TextFont::from_font_size(13.0),
-                TextColor(Color::srgb(0.76, 0.82, 0.90)),
+                TextColor(snes_chrome::HINT_SILVER),
             ));
-        });
+        },
+    );
 }
 
 /// Formats `(header, body, footer)` text for the active ending, credits scroll, and NG+ choice.

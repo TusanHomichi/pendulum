@@ -12,6 +12,7 @@ use crate::menu_state::{FieldMenuState, MenuTab, ShopTab, ShopUiState};
 use crate::mod_manager::ModManagerState;
 use crate::session_ui::SessionState;
 use crate::settings_store::SettingsState;
+use crate::snes_chrome;
 use crate::ui::SettingsInputSet;
 use crate::world::SimResource;
 
@@ -60,87 +61,87 @@ pub fn plugin(app: &mut App) {
 }
 
 fn setup_menu_and_shop_ui(mut commands: Commands) {
-    // Centered tabbed JRPG Field Menu overlay.
-    commands
-        .spawn((
-            MenuOverlay,
-            Node {
-                position_type: PositionType::Absolute,
-                left: Val::Percent(10.0),
-                right: Val::Percent(10.0),
-                top: Val::Percent(8.0),
-                flex_direction: FlexDirection::Column,
-                row_gap: Val::Px(10.0),
-                padding: UiRect::all(Val::Px(18.0)),
-                border: UiRect::all(Val::Px(3.0)),
-                ..default()
-            },
-            BackgroundColor(Color::srgba(0.06, 0.09, 0.22, 0.96)),
-            BorderColor::all(Color::srgb(0.84, 0.80, 0.62)),
-            Visibility::Hidden,
-            GlobalZIndex(25),
-        ))
-        .with_children(|panel| {
+    // Centered SNES double-framed tabbed JRPG Field Menu overlay.
+    snes_chrome::spawn_snes_window(
+        &mut commands,
+        MenuOverlay,
+        Node {
+            position_type: PositionType::Absolute,
+            left: Val::Percent(10.0),
+            right: Val::Percent(10.0),
+            top: Val::Percent(8.0),
+            ..default()
+        },
+        Node {
+            flex_direction: FlexDirection::Column,
+            row_gap: Val::Px(10.0),
+            padding: UiRect::all(Val::Px(16.0)),
+            ..default()
+        },
+        snes_chrome::INNER_BG,
+        25,
+        |panel| {
             panel.spawn((
                 MenuHeaderText,
                 Text::new(""),
                 TextFont::from_font_size(17.0),
-                TextColor(Color::srgb(0.98, 0.85, 0.46)),
+                TextColor(snes_chrome::HEADER_GOLD),
             ));
             panel.spawn((
                 MenuBodyText,
                 Text::new(""),
                 TextFont::from_font_size(15.0),
-                TextColor(Color::srgb(0.95, 0.96, 0.99)),
+                TextColor(snes_chrome::BODY_WHITE),
             ));
             panel.spawn((
                 MenuFooterText,
                 Text::new(""),
                 TextFont::from_font_size(13.0),
-                TextColor(Color::srgb(0.75, 0.80, 0.88)),
+                TextColor(snes_chrome::HINT_SILVER),
             ));
-        });
+        },
+    );
 
-    // Centered script-triggered Shop overlay.
-    commands
-        .spawn((
-            ShopOverlay,
-            Node {
-                position_type: PositionType::Absolute,
-                left: Val::Percent(12.0),
-                right: Val::Percent(12.0),
-                top: Val::Percent(12.0),
-                flex_direction: FlexDirection::Column,
-                row_gap: Val::Px(10.0),
-                padding: UiRect::all(Val::Px(18.0)),
-                border: UiRect::all(Val::Px(3.0)),
-                ..default()
-            },
-            BackgroundColor(Color::srgba(0.08, 0.11, 0.20, 0.96)),
-            BorderColor::all(Color::srgb(0.88, 0.72, 0.42)),
-            Visibility::Hidden,
-            GlobalZIndex(26),
-        ))
-        .with_children(|panel| {
+    // Centered SNES double-framed script-triggered Shop overlay.
+    snes_chrome::spawn_snes_window(
+        &mut commands,
+        ShopOverlay,
+        Node {
+            position_type: PositionType::Absolute,
+            left: Val::Percent(12.0),
+            right: Val::Percent(12.0),
+            top: Val::Percent(12.0),
+            ..default()
+        },
+        Node {
+            flex_direction: FlexDirection::Column,
+            row_gap: Val::Px(10.0),
+            padding: UiRect::all(Val::Px(16.0)),
+            ..default()
+        },
+        snes_chrome::INNER_BG,
+        26,
+        |panel| {
             panel.spawn((
                 ShopHeaderText,
                 Text::new(""),
                 TextFont::from_font_size(17.0),
-                TextColor(Color::srgb(0.98, 0.85, 0.46)),
+                TextColor(snes_chrome::HEADER_GOLD),
             ));
             panel.spawn((
                 ShopBodyText,
                 Text::new(""),
                 TextFont::from_font_size(15.0),
-                TextColor(Color::srgb(0.95, 0.96, 0.99)),
+                TextColor(snes_chrome::BODY_WHITE),
             ));
             panel.spawn((
                 ShopFooterText,
                 Text::new(""),
                 TextFont::from_font_size(13.0),
-                TextColor(Color::srgb(0.75, 0.80, 0.88)),
+                TextColor(snes_chrome::HINT_SILVER),
             ));
-        });
+        },
+    );
 }
 
 #[allow(clippy::too_many_arguments)]

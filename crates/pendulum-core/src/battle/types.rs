@@ -48,6 +48,7 @@ pub enum CombatantSide {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PopupKind {
     Damage,
+    Critical,
     Heal,
     Miss,
     Status(String),

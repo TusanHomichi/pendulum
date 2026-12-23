@@ -561,8 +561,11 @@ mod tests {
         let pc0 = 0x0C_0000;
         bytes[pc0 + 3..pc0 + 5].copy_from_slice(&50u16.to_le_bytes());
         bytes[pc0 + 18] = 1;
+        let mut init_sram = vec![0u8; 0x008A + 8 * 6];
         let hero = encode_ascii("Hero");
-        bytes[0x1B_006E..0x1B_006E + hero.len()].copy_from_slice(&hero);
+        init_sram[0x008A..0x008A + hero.len()].copy_from_slice(&hero);
+        let lz_sram = wrap_lzss_literals(&init_sram);
+        bytes[0x1B_0000..0x1B_0000 + lz_sram.len()].copy_from_slice(&lz_sram);
 
         let item1 = 0x0C_0B5E + 11;
         bytes[item1] = 0x20;

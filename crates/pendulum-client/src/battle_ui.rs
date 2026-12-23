@@ -12,7 +12,11 @@ use pendulum_schema::{
 use crate::crt_overlay::WORLD_RENDER_LAYER;
 use crate::input_map::{RebindAction, action_primary_label, cancel_hint_label, confirm_hint_label};
 use crate::settings_store::SettingsState;
+use crate::snes_chrome;
+use crate::ui::DialoguePortraitCache;
 use crate::world::SimResource;
+
+const MAX_PARTY_HUD_SLOTS: usize = 3;
 
 #[derive(Component)]
 struct BattleHudPanel;
@@ -21,7 +25,28 @@ struct BattleHudPanel;
 struct BattleCommandText;
 
 #[derive(Component)]
-struct BattleStatusText;
+struct BattleEnemyText;
+
+#[derive(Component)]
+struct BattlePartyRow(usize);
+
+#[derive(Component)]
+struct BattlePartyPortrait(usize);
+
+#[derive(Component)]
+struct BattlePartyNameText(usize);
+
+#[derive(Component)]
+struct BattlePartyHpText(usize);
+
+#[derive(Component)]
+struct BattlePartyMpText(usize);
+
+#[derive(Component)]
+struct BattlePartyAtbFill(usize);
+
+#[derive(Component)]
+struct BattlePartyTagText(usize);
 
 #[derive(Component)]
 struct BattlePopupEntity;
@@ -37,68 +62,306 @@ pub fn plugin(app: &mut App) {
 }
 
 fn setup_battle_hud(mut commands: Commands) {
-    commands
-        .spawn((
-            BattleHudPanel,
-            Node {
-                position_type: PositionType::Absolute,
-                left: Val::Percent(6.0),
-                right: Val::Percent(6.0),
-                bottom: Val::Px(14.0),
-                flex_direction: FlexDirection::Row,
-                column_gap: Val::Px(18.0),
-                padding: UiRect::all(Val::Px(12.0)),
-                border: UiRect::all(Val::Px(2.0)),
-                ..default()
-            },
-            BackgroundColor(Color::srgba(0.06, 0.10, 0.24, 0.94)),
-            BorderColor::all(Color::srgb(0.84, 0.80, 0.68)),
-            Visibility::Hidden,
-            GlobalZIndex(22),
-        ))
-        .with_children(|row| {
+    snes_chrome::spawn_snes_window(
+        &mut commands,
+        BattleHudPanel,
+        Node {
+            position_type: PositionType::Absolute,
+            left: Val::Percent(5.0),
+            right: Val::Percent(5.0),
+            bottom: Val::Px(14.0),
+            ..default()
+        },
+        Node {
+            flex_direction: FlexDirection::Row,
+            column_gap: Val::Px(16.0),
+            padding: UiRect::all(Val::Px(12.0)),
+            ..default()
+        },
+        snes_chrome::BATTLE_INNER_BG,
+        22,
+        |row| {
             row.spawn((
-                BattleCommandText,
                 Node {
                     min_width: Val::Percent(36.0),
+                    max_width: Val::Percent(44.0),
+                    padding: UiRect::right(Val::Px(12.0)),
+                    border: UiRect::right(Val::Px(2.0)),
                     ..default()
                 },
-                Text::new(""),
-                TextFont::from_font_size(16.0),
-                TextColor(Color::srgb(0.98, 0.92, 0.72)),
-            ));
-            row.spawn((
-                BattleStatusText,
-                Node {
-                    flex_grow: 1.0,
-                    ..default()
-                },
+                BorderColor::all(snes_chrome::PANE_DIVIDER),
+            ))
+            .with_child((
+                BattleCommandText,
                 Text::new(""),
                 TextFont::from_font_size(15.0),
-                TextColor(Color::srgb(0.92, 0.95, 0.99)),
+                TextColor(snes_chrome::HEADER_GOLD),
             ));
-        });
+
+            row.spawn(Node {
+                flex_grow: 1.0,
+                flex_direction: FlexDirection::Column,
+                row_gap: Val::Px(6.0),
+                ..default()
+            })
+            .with_children(|status_col| {
+                for slot in 0..MAX_PARTY_HUD_SLOTS {
+                    status_col
+                        .spawn((
+                            BattlePartyRow(slot),
+                            Node {
+                                width: Val::Percent(100.0),
+                                flex_direction: FlexDirection::Row,
+                                align_items: AlignItems::Center,
+                                column_gap: Val::Px(8.0),
+                                padding: UiRect::axes(Val::Px(8.0), Val::Px(4.0)),
+                                border: UiRect::all(Val::Px(1.5)),
+                                display: Display::None,
+                                ..default()
+                            },
+                            BackgroundColor(snes_chrome::IDLE_ROW_BG),
+                            BorderColor::all(snes_chrome::IDLE_ROW_BORDER),
+                        ))
+                        .with_children(|member_row| {
+                            member_row.spawn((
+                                BattlePartyPortrait(slot),
+                                ImageNode::default(),
+                                Node {
+                                    width: Val::Px(26.0),
+                                    height: Val::Px(26.0),
+                                    display: Display::None,
+                                    ..default()
+                                },
+                            ));
+                            member_row.spawn((
+                                BattlePartyNameText(slot),
+                                Node {
+                                    min_width: Val::Px(74.0),
+                                    ..default()
+                                },
+                                Text::new(""),
+                                TextFont::from_font_size(14.0),
+                                TextColor(snes_chrome::BODY_WHITE),
+                            ));
+                            member_row.spawn((
+                                BattlePartyHpText(slot),
+                                Node {
+                                    min_width: Val::Px(96.0),
+                                    ..default()
+                                },
+                                Text::new(""),
+                                TextFont::from_font_size(14.0),
+                                TextColor(snes_chrome::HP_OK),
+                            ));
+                            member_row.spawn((
+                                BattlePartyMpText(slot),
+                                Node {
+                                    min_width: Val::Px(72.0),
+                                    ..default()
+                                },
+                                Text::new(""),
+                                TextFont::from_font_size(14.0),
+                                TextColor(snes_chrome::MP_CYAN),
+                            ));
+                            member_row
+                                .spawn((
+                                    Node {
+                                        width: Val::Px(92.0),
+                                        height: Val::Px(10.0),
+                                        padding: UiRect::all(Val::Px(1.0)),
+                                        border: UiRect::all(Val::Px(1.0)),
+                                        ..default()
+                                    },
+                                    BackgroundColor(snes_chrome::ATB_TRACK_BG),
+                                    BorderColor::all(snes_chrome::ATB_TRACK_BORDER),
+                                ))
+                                .with_child((
+                                    BattlePartyAtbFill(slot),
+                                    Node {
+                                        width: Val::Percent(0.0),
+                                        height: Val::Percent(100.0),
+                                        ..default()
+                                    },
+                                    BackgroundColor(snes_chrome::ATB_FILL_CHARGING),
+                                ));
+                            member_row.spawn((
+                                BattlePartyTagText(slot),
+                                Node {
+                                    flex_grow: 1.0,
+                                    ..default()
+                                },
+                                Text::new(""),
+                                TextFont::from_font_size(13.0),
+                                TextColor(snes_chrome::HEADER_GOLD),
+                            ));
+                        });
+                }
+
+                status_col
+                    .spawn((
+                        Node {
+                            width: Val::Percent(100.0),
+                            padding: UiRect::top(Val::Px(4.0)),
+                            border: UiRect::top(Val::Px(1.0)),
+                            ..default()
+                        },
+                        BorderColor::all(snes_chrome::PANE_DIVIDER),
+                    ))
+                    .with_child((
+                        BattleEnemyText,
+                        Text::new(""),
+                        TextFont::from_font_size(14.0),
+                        TextColor(snes_chrome::HINT_SILVER),
+                    ));
+            });
+        },
+    );
 }
 
 type BattleCommandQuery<'w, 's> = Query<
     'w,
     's,
     (&'static mut Text, &'static mut TextFont),
-    (With<BattleCommandText>, Without<BattleStatusText>),
+    (
+        With<BattleCommandText>,
+        Without<BattleEnemyText>,
+        Without<BattlePartyNameText>,
+        Without<BattlePartyHpText>,
+        Without<BattlePartyMpText>,
+        Without<BattlePartyTagText>,
+    ),
 >;
-type BattleStatusQuery<'w, 's> = Query<
+type BattleEnemyQuery<'w, 's> = Query<
     'w,
     's,
     (&'static mut Text, &'static mut TextFont),
-    (With<BattleStatusText>, Without<BattleCommandText>),
+    (
+        With<BattleEnemyText>,
+        Without<BattleCommandText>,
+        Without<BattlePartyNameText>,
+        Without<BattlePartyHpText>,
+        Without<BattlePartyMpText>,
+        Without<BattlePartyTagText>,
+    ),
+>;
+type BattlePartyRowQuery<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static BattlePartyRow,
+        &'static mut Node,
+        &'static mut BackgroundColor,
+        &'static mut BorderColor,
+    ),
+    (
+        Without<BattlePartyPortrait>,
+        Without<BattlePartyAtbFill>,
+        Without<BattleHudPanel>,
+    ),
+>;
+type BattlePartyPortraitQuery<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static BattlePartyPortrait,
+        &'static mut ImageNode,
+        &'static mut Node,
+    ),
+    (Without<BattlePartyRow>, Without<BattlePartyAtbFill>),
+>;
+type BattlePartyAtbQuery<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static BattlePartyAtbFill,
+        &'static mut Node,
+        &'static mut BackgroundColor,
+    ),
+    (Without<BattlePartyRow>, Without<BattlePartyPortrait>),
+>;
+type BattlePartyNameQuery<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static BattlePartyNameText,
+        &'static mut Text,
+        &'static mut TextFont,
+        &'static mut TextColor,
+    ),
+    (
+        Without<BattleCommandText>,
+        Without<BattleEnemyText>,
+        Without<BattlePartyHpText>,
+        Without<BattlePartyMpText>,
+        Without<BattlePartyTagText>,
+    ),
+>;
+type BattlePartyHpQuery<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static BattlePartyHpText,
+        &'static mut Text,
+        &'static mut TextFont,
+        &'static mut TextColor,
+    ),
+    (
+        Without<BattleCommandText>,
+        Without<BattleEnemyText>,
+        Without<BattlePartyNameText>,
+        Without<BattlePartyMpText>,
+        Without<BattlePartyTagText>,
+    ),
+>;
+type BattlePartyMpQuery<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static BattlePartyMpText,
+        &'static mut Text,
+        &'static mut TextFont,
+    ),
+    (
+        Without<BattleCommandText>,
+        Without<BattleEnemyText>,
+        Without<BattlePartyNameText>,
+        Without<BattlePartyHpText>,
+        Without<BattlePartyTagText>,
+    ),
+>;
+type BattlePartyTagQuery<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static BattlePartyTagText,
+        &'static mut Text,
+        &'static mut TextFont,
+        &'static mut TextColor,
+    ),
+    (
+        Without<BattleCommandText>,
+        Without<BattleEnemyText>,
+        Without<BattlePartyNameText>,
+        Without<BattlePartyHpText>,
+        Without<BattlePartyMpText>,
+    ),
 >;
 
+#[allow(clippy::too_many_arguments)]
 fn sync_battle_hud(
     sim_res: Res<SimResource>,
     settings: Res<SettingsState>,
+    portrait_cache: Option<Res<DialoguePortraitCache>>,
     mut panel_q: Query<&mut Visibility, With<BattleHudPanel>>,
     mut cmd_q: BattleCommandQuery,
-    mut status_q: BattleStatusQuery,
+    mut enemy_q: BattleEnemyQuery,
+    mut row_q: BattlePartyRowQuery,
+    mut portrait_q: BattlePartyPortraitQuery,
+    mut atb_q: BattlePartyAtbQuery,
+    mut name_q: BattlePartyNameQuery,
+    mut hp_q: BattlePartyHpQuery,
+    mut mp_q: BattlePartyMpQuery,
+    mut tag_q: BattlePartyTagQuery,
 ) {
     let Ok(mut vis) = panel_q.single_mut() else {
         return;
@@ -109,9 +372,9 @@ fn sync_battle_hud(
     };
     *vis = Visibility::Visible;
 
-    let (cmd_size, status_size) = match settings.settings.graphics.font_style {
-        FontStyle::ClassicPixel => (14.0, 14.0),
-        FontStyle::ModernHd => (16.0, 15.5),
+    let (cmd_size, status_size, tag_size) = match settings.settings.graphics.font_style {
+        FontStyle::ClassicPixel => (14.0, 13.5, 12.0),
+        FontStyle::ModernHd => (15.5, 14.5, 13.0),
     };
 
     if let Ok((mut text, mut font)) = cmd_q.single_mut() {
@@ -123,9 +386,112 @@ fn sync_battle_hud(
         );
         font.font_size = FontSize::Px(cmd_size);
     }
-    if let Ok((mut text, mut font)) = status_q.single_mut() {
-        text.0 = format_status_panel(battle);
+    if let Ok((mut text, mut font)) = enemy_q.single_mut() {
+        text.0 = format_enemy_roster(battle);
         font.font_size = FontSize::Px(status_size);
+    }
+
+    let tick = sim_res.sim.tick_count();
+    let wait_paused = battle.is_wait_paused();
+    for (row, mut node, mut bg, mut border) in &mut row_q {
+        if let Some(member) = battle.party.get(row.0) {
+            node.display = Display::Flex;
+            let is_active = battle.active_turn_party_idx == Some(row.0);
+            bg.0 = if is_active {
+                snes_chrome::ACTIVE_ROW_BG
+            } else {
+                snes_chrome::IDLE_ROW_BG
+            };
+            *border = BorderColor::all(if is_active {
+                snes_chrome::ACTIVE_ROW_BORDER
+            } else if !member.is_alive() {
+                snes_chrome::HP_KO
+            } else {
+                snes_chrome::IDLE_ROW_BORDER
+            });
+        } else {
+            node.display = Display::None;
+        }
+    }
+
+    for (slot, mut img, mut node) in &mut portrait_q {
+        let handle = battle
+            .party
+            .get(slot.0)
+            .and_then(|m| portrait_cache.as_deref().and_then(|c| c.get(&m.def_id)));
+        if let Some(h) = handle {
+            img.image = h;
+            node.display = Display::Flex;
+        } else {
+            node.display = Display::None;
+        }
+    }
+
+    for (slot, mut fill_node, mut bg) in &mut atb_q {
+        if let Some(member) = battle.party.get(slot.0) {
+            fill_node.width = Val::Percent((member.atb_fraction() * 100.0).clamp(0.0, 100.0));
+            bg.0 = snes_chrome::atb_bar_color(member.is_ready(), wait_paused, tick);
+        } else {
+            fill_node.width = Val::Percent(0.0);
+        }
+    }
+
+    for (slot, mut text, mut font, mut color) in &mut name_q {
+        if let Some(member) = battle.party.get(slot.0) {
+            let mark = if battle.active_turn_party_idx == Some(slot.0) {
+                ">"
+            } else {
+                " "
+            };
+            text.0 = format!("{mark}{}", member.name);
+            font.font_size = FontSize::Px(status_size);
+            color.0 = if !member.is_alive() {
+                snes_chrome::HP_KO
+            } else if battle.active_turn_party_idx == Some(slot.0) {
+                snes_chrome::HEADER_GOLD
+            } else {
+                snes_chrome::BODY_WHITE
+            };
+        }
+    }
+
+    for (slot, mut text, mut font, mut color) in &mut hp_q {
+        if let Some(member) = battle.party.get(slot.0) {
+            text.0 = format!("HP {:>3}/{:<3}", member.hp, member.max_hp);
+            font.font_size = FontSize::Px(status_size);
+            color.0 = snes_chrome::hp_status_color(member.hp, member.max_hp);
+        }
+    }
+
+    for (slot, mut text, mut font) in &mut mp_q {
+        if let Some(member) = battle.party.get(slot.0) {
+            text.0 = format!("MP {:>2}/{:<2}", member.mp, member.max_mp);
+            font.font_size = FontSize::Px(status_size);
+        }
+    }
+
+    for (slot, mut text, mut font, mut color) in &mut tag_q {
+        if let Some(member) = battle.party.get(slot.0) {
+            let state_tag = if !member.is_alive() {
+                "KO"
+            } else if member.is_ready() {
+                "READY"
+            } else if wait_paused {
+                "WAIT"
+            } else {
+                ""
+            };
+            let status_str = format_status_badges(&member.statuses);
+            text.0 = format!("{state_tag}{status_str}").trim().to_string();
+            font.font_size = FontSize::Px(tag_size);
+            color.0 = if !member.is_alive() {
+                snes_chrome::HP_KO
+            } else if member.is_ready() {
+                snes_chrome::HEADER_GOLD
+            } else {
+                snes_chrome::HINT_SILVER
+            };
+        }
     }
 }
 
@@ -144,22 +510,37 @@ fn sync_battle_popups(
 
     let map = sim_res.sim.current_map();
     let map_h_px = f32::from(map.height) * f32::from(map.tile_size);
+    let world_layer = RenderLayers::layer(WORLD_RENDER_LAYER);
 
     for popup in &battle.popups {
         let (px, py) = popup.pos_px();
-        let (label, color) = match &popup.kind {
-            PopupKind::Damage => (format!("{}", popup.value), Color::srgb(1.0, 0.92, 0.85)),
-            PopupKind::Heal => (format!("+{}", popup.value), Color::srgb(0.38, 0.96, 0.56)),
-            PopupKind::Miss => ("MISS".to_string(), Color::srgb(0.78, 0.82, 0.90)),
-            PopupKind::Status(tag) => (tag.clone(), Color::srgb(0.55, 0.90, 1.0)),
-            PopupKind::Immune => ("IMMUNE".to_string(), Color::srgb(0.75, 0.78, 0.86)),
+        let (label, color, font_size) = match &popup.kind {
+            PopupKind::Damage => (
+                format!("{}", popup.value),
+                Color::srgb(1.0, 0.94, 0.88),
+                10.0,
+            ),
+            PopupKind::Critical => (
+                format!("{}!", popup.value),
+                Color::srgb(1.0, 0.90, 0.24),
+                12.0,
+            ),
+            PopupKind::Heal => (
+                format!("+{}", popup.value),
+                Color::srgb(0.38, 0.96, 0.56),
+                10.0,
+            ),
+            PopupKind::Miss => ("MISS".to_string(), Color::srgb(0.78, 0.82, 0.90), 10.0),
+            PopupKind::Status(tag) => (tag.clone(), Color::srgb(0.55, 0.90, 1.0), 10.0),
+            PopupKind::Immune => ("IMMUNE".to_string(), Color::srgb(0.75, 0.78, 0.86), 10.0),
         };
         commands.spawn((
             BattlePopupEntity,
             Text2d::new(label),
-            TextFont::from_font_size(10.0),
+            TextFont::from_font_size(font_size),
             TextColor(color),
             Transform::from_xyz(px, map_h_px - py, 25.0),
+            world_layer.clone(),
         ));
     }
 }
@@ -295,8 +676,45 @@ fn sync_battle_fx(
                     Sprite::from_color(Color::srgba(1.0, 0.90, 0.32, 0.92), Vec2::new(7.0, 7.0)),
                     Transform::from_xyz(ax, map_h_px - ay + 15.0 + bob, 24.0)
                         .with_rotation(Quat::from_rotation_z(std::f32::consts::FRAC_PI_4)),
-                    world_layer,
+                    world_layer.clone(),
                 ));
+            }
+            match &battle.menu {
+                Some(BattleMenuFocus::TargetEnemy { selected_enemy, .. }) => {
+                    if let Some(enemy) = battle.enemies.get(*selected_enemy) {
+                        let ex = enemy.x_subpx as f32 / SUBPIXELS_PER_PIXEL as f32;
+                        let ey = enemy.y_subpx as f32 / SUBPIXELS_PER_PIXEL as f32;
+                        let bob = pulse * 3.5;
+                        commands.spawn((
+                            BattleFxEntity,
+                            Sprite::from_color(
+                                Color::srgba(1.0, 0.36, 0.24, 0.94),
+                                Vec2::new(8.0, 8.0),
+                            ),
+                            Transform::from_xyz(ex, map_h_px - ey + 17.0 + bob, 24.5)
+                                .with_rotation(Quat::from_rotation_z(std::f32::consts::FRAC_PI_4)),
+                            world_layer,
+                        ));
+                    }
+                }
+                Some(BattleMenuFocus::TargetAlly { selected_ally, .. }) => {
+                    if let Some(ally) = battle.party.get(*selected_ally) {
+                        let tx = ally.x_subpx as f32 / SUBPIXELS_PER_PIXEL as f32;
+                        let ty = ally.y_subpx as f32 / SUBPIXELS_PER_PIXEL as f32;
+                        let bob = pulse * 3.5;
+                        commands.spawn((
+                            BattleFxEntity,
+                            Sprite::from_color(
+                                Color::srgba(0.32, 0.96, 0.58, 0.94),
+                                Vec2::new(8.0, 8.0),
+                            ),
+                            Transform::from_xyz(tx, map_h_px - ty + 17.0 + bob, 24.5)
+                                .with_rotation(Quat::from_rotation_z(std::f32::consts::FRAC_PI_4)),
+                            world_layer,
+                        ));
+                    }
+                }
+                _ => {}
             }
         }
         _ => {}
@@ -311,6 +729,7 @@ fn format_command_panel(
 ) -> String {
     let mode_tag = match battle.mode {
         BattleMode::Active => "ACTIVE",
+        BattleMode::Wait if battle.is_wait_paused() => "WAIT PAUSED",
         BattleMode::Wait => "WAIT",
     };
     let confirm_key = action_primary_label(bindings, RebindAction::Confirm);
@@ -448,24 +867,7 @@ fn format_command_panel(
     }
 }
 
-fn format_status_panel(battle: &BattleState) -> String {
-    let mut lines = Vec::new();
-    for member in &battle.party {
-        let bar = format_atb_bar(member.atb_fraction());
-        let tag = if !member.is_alive() {
-            " KO"
-        } else if member.is_ready() {
-            " READY"
-        } else {
-            ""
-        };
-        let status_str = format_status_badges(&member.statuses);
-        lines.push(format!(
-            "{:<8} HP {:>3}/{:<3} MP {:>2}/{:<2} [{bar}]{tag}{status_str}",
-            member.name, member.hp, member.max_hp, member.mp, member.max_mp
-        ));
-    }
-
+fn format_enemy_roster(battle: &BattleState) -> String {
     let enemy_summary = battle
         .enemies
         .iter()
@@ -492,7 +894,29 @@ fn format_status_panel(battle: &BattleState) -> String {
         })
         .collect::<Vec<_>>()
         .join("  |  ");
-    lines.push(format!("Foes: {enemy_summary}"));
+    format!("Foes: {enemy_summary}")
+}
+
+#[cfg(test)]
+fn format_status_panel(battle: &BattleState) -> String {
+    let mut lines = Vec::new();
+    for member in &battle.party {
+        let bar = format_atb_bar(member.atb_fraction());
+        let tag = if !member.is_alive() {
+            " KO"
+        } else if member.is_ready() {
+            " READY"
+        } else {
+            ""
+        };
+        let status_str = format_status_badges(&member.statuses);
+        lines.push(format!(
+            "{:<8} HP {:>3}/{:<3} MP {:>2}/{:<2} [{bar}]{tag}{status_str}",
+            member.name, member.hp, member.max_hp, member.mp, member.max_mp
+        ));
+    }
+
+    lines.push(format_enemy_roster(battle));
     lines.join("\n")
 }
 
@@ -528,6 +952,7 @@ const fn element_short_label(element: Element) -> &'static str {
     }
 }
 
+#[cfg(test)]
 fn format_atb_bar(frac: f32) -> String {
     let filled = (frac * 8.0).round().clamp(0.0, 8.0) as usize;
     let empty = 8usize.saturating_sub(filled);
@@ -612,6 +1037,10 @@ mod tests {
             .unwrap();
 
         let cmd = format_command_panel(&battle, &db, &std::collections::BTreeMap::new(), &defaults);
+        assert!(
+            cmd.contains("[WAIT PAUSED]"),
+            "TechSelect in Wait mode must show [WAIT PAUSED]: {cmd}"
+        );
         let volt_wait_line = cmd
             .lines()
             .find(|l| l.contains("[DUAL] Volt Cyclone"))
