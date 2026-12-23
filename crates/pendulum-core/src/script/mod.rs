@@ -290,6 +290,10 @@ pub enum ScriptOp {
         actor_id: String,
         visible: bool,
     },
+    SetActorSprite {
+        actor_id: String,
+        sprite_id: String,
+    },
     SetActorSolid {
         actor_id: String,
         solid: bool,

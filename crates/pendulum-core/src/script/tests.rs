@@ -882,3 +882,24 @@ fn parses_and_rejects_copy_tiles_syntax() {
         );
     }
 }
+
+#[test]
+fn parses_set_actor_sprite_command() {
+    let prog = ScriptProgram::parse(
+        r#"
+        handler init("room") {
+            set_actor_sprite("bed", "npc_150")
+        }
+    "#,
+    )
+    .expect("parse set_actor_sprite");
+    assert_eq!(
+        prog.handler(&ScriptHandlerKind::Init, "room"),
+        Some(
+            &[ScriptOp::SetActorSprite {
+                actor_id: "bed".to_string(),
+                sprite_id: "npc_150".to_string(),
+            }][..]
+        )
+    );
+}

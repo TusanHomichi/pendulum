@@ -50,6 +50,7 @@ pub(super) const KNOWN_COMMANDS: &[&str] = &[
     "face_actor",
     "face_player",
     "set_actor_visible",
+    "set_actor_sprite",
     "set_actor_solid",
     "play_actor_anim",
     "set_actor_pose",
@@ -333,6 +334,13 @@ pub(super) fn parse_statement(
             ScriptOp::SetActorVisible {
                 actor_id: unquote(ctx, line, args[0])?,
                 visible: parse_bool(ctx, line, args[1])?,
+            }
+        }
+        "set_actor_sprite" => {
+            expect_argc(ctx, line, name, &args, 2)?;
+            ScriptOp::SetActorSprite {
+                actor_id: unquote(ctx, line, args[0])?,
+                sprite_id: unquote(ctx, line, args[1])?,
             }
         }
         "set_actor_solid" => {

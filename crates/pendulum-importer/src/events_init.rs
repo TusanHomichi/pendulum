@@ -7,6 +7,83 @@ struct ActorInitTarget<'a> {
     obj_idx: usize,
     actor_id: &'a str,
     first_spawn_pos: Option<usize>,
+    conditional_sprite: bool,
+}
+
+/// Returns `true` when an actor's slot-0 `init` only loads a sprite (`0x81`/`0x82`/`0x83`)
+/// inside a conditional branch while an alternate branch positions the actor (`0x8B`/`0x8D`)
+/// without loading any sprite (e.g., `loc_002` `obj_11` bed trigger vs dark-room overlay).
+pub(crate) fn init_has_spriteless_path(ev: &[u8], start: usize, end: usize) -> bool {
+    let mut pos = start;
+    while pos < end {
+        let op = ev[pos];
+        let ln = op_len(ev, pos, end).min(end - pos).max(1);
+        if matches!(op, 0x00 | 0x11) {
+            break;
+        }
+        if matches!(op, 0x81..=0x83) {
+            return false;
+        }
+        let branch_span = match op {
+            0xCC if ln >= 4 => {
+                let target = pos + 3 + usize::from(ev[pos + 3]);
+                (target >= pos + 4 && target <= end).then_some((pos + 4, target))
+            }
+            0xCF | 0xD2 if ln >= 3 => {
+                let target = pos + 2 + usize::from(ev[pos + 2]);
+                (target >= pos + 3 && target <= end).then_some((pos + 3, target))
+            }
+            0x12..=0x16 | 0x18 | 0x1A => {
+                decode_branch_opcode(ev, pos, ln, end).map(|br| (br.body_start, br.target))
+            }
+            _ => None,
+        };
+        if let Some((body_start, target)) = branch_span {
+            let (then_end, else_range, after_branch) =
+                split_then_else_branch(ev, body_start, target, end);
+            if let Some((else_start, else_end)) = else_range {
+                let then_sprite = slice_contains_sprite_load(ev, body_start, then_end);
+                let else_sprite = slice_contains_sprite_load(ev, else_start, else_end);
+                let then_pos = slice_contains_pos(ev, body_start, then_end);
+                let else_pos = slice_contains_pos(ev, else_start, else_end);
+                if (then_sprite && !else_sprite && else_pos)
+                    || (else_sprite && !then_sprite && then_pos)
+                {
+                    return true;
+                }
+            }
+            pos = after_branch;
+            continue;
+        }
+        pos += ln;
+    }
+    false
+}
+
+fn slice_contains_sprite_load(ev: &[u8], start: usize, end: usize) -> bool {
+    let mut pos = start;
+    while pos < end {
+        let op = ev[pos];
+        let ln = op_len(ev, pos, end).min(end - pos).max(1);
+        if matches!(op, 0x81..=0x83) {
+            return true;
+        }
+        pos += ln;
+    }
+    false
+}
+
+fn slice_contains_pos(ev: &[u8], start: usize, end: usize) -> bool {
+    let mut pos = start;
+    while pos < end {
+        let op = ev[pos];
+        let ln = op_len(ev, pos, end).min(end - pos).max(1);
+        if matches!(op, 0x8B | 0x8D) {
+            return true;
+        }
+        pos += ln;
+    }
+    false
 }
 
 /// Decompiles conditional spawn-visibility, initial facing, conditional positioning, and
@@ -18,12 +95,14 @@ pub(crate) fn decompile_actor_init_setup(
     actor_id: &str,
     start: usize,
     end: usize,
+    conditional_sprite: bool,
     mut tile_copy: TileCopySink<'_>,
 ) -> Vec<Stmt> {
     let target = ActorInitTarget {
         obj_idx,
         actor_id,
         first_spawn_pos: find_first_spawn_pos(ctx.ev, start, end),
+        conditional_sprite,
     };
     let (mut stmts, stop_pos) =
         decompile_actor_init_slice(ctx, &target, start, end, 0, &mut tile_copy);
@@ -168,6 +247,27 @@ fn decompile_actor_init_slice(
                 let dir = decode_dir_byte(ev[pos + 1]);
                 out.push(Stmt::Leaf(LeafStmt::actor_sync(
                     format!("face_actor(\"{actor_id}\", \"{dir}\")"),
+                    actor_id.to_string(),
+                )));
+            }
+            0x81 if ln >= 2 && branch_depth > 0 && target.conditional_sprite && ev[pos + 1] < 7 => {
+                let pc_id = usize::from(ev[pos + 1]);
+                out.push(Stmt::Leaf(LeafStmt::actor_sync(
+                    format!("set_actor_sprite(\"{actor_id}\", \"pc_{pc_id}\")"),
+                    actor_id.to_string(),
+                )));
+            }
+            0x82 if ln >= 2 && branch_depth > 0 && target.conditional_sprite => {
+                let npc_id = usize::from(ev[pos + 1]);
+                out.push(Stmt::Leaf(LeafStmt::actor_sync(
+                    format!("set_actor_sprite(\"{actor_id}\", \"npc_{npc_id:03}\")"),
+                    actor_id.to_string(),
+                )));
+            }
+            0x83 if ln >= 3 && branch_depth > 0 && target.conditional_sprite => {
+                let enemy_id = usize::from(ev[pos + 1]);
+                out.push(Stmt::Leaf(LeafStmt::actor_sync(
+                    format!("set_actor_sprite(\"{actor_id}\", \"enemy_{enemy_id:03}\")"),
                     actor_id.to_string(),
                 )));
             }

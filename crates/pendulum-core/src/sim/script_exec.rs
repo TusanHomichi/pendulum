@@ -606,6 +606,19 @@ impl WorldSim {
                         actor.visible = visible;
                     }
                 }
+                ScriptOp::SetActorSprite {
+                    actor_id,
+                    sprite_id,
+                } => {
+                    if let Some(actor) = self.actors.iter_mut().find(|a| a.id == actor_id) {
+                        actor.sprite = sprite_id;
+                        if actor.sprite == "trigger" {
+                            actor.tint = [0, 0, 0, 0];
+                        } else if actor.tint[3] == 0 {
+                            actor.tint = [255, 255, 255, 255];
+                        }
+                    }
+                }
                 ScriptOp::SetActorSolid { actor_id, solid } => {
                     if let Some(actor) = self.actors.iter_mut().find(|a| a.id == actor_id) {
                         actor.solid = solid;
