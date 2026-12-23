@@ -581,6 +581,9 @@ impl SoftwareFrameCompositor {
         }
 
         // Deterministic fallback silhouette when a pack/test omits sprite PNG sheets.
+        if sprite.tint[3] == 0 {
+            return;
+        }
         let sx = origin_x + sprite.x_px;
         let sy = origin_y + sprite.y_px;
         draw_filled_rect_rgba(
@@ -925,6 +928,43 @@ mod tests {
         assert!(
             frame[..blank_start].iter().any(|&b| b != 0),
             "visible scanlines above blanked region must be non-black"
+        );
+    }
+
+    #[test]
+    fn transparent_trigger_actor_draws_nothing_until_set_actor_sprite_runs() {
+        let pack = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join("packs/sandbox");
+        let stack = ContentStack::mount([&pack]).expect("mount sandbox");
+        let base_db = stack.load_database().expect("load sandbox db");
+
+        let baseline_sim = WorldSim::new(base_db.clone()).expect("boot baseline");
+        let mut comp_base = SoftwareFrameCompositor::from_tilesets(BTreeMap::new());
+        let baseline_rgb = comp_base.render_rgb24(&baseline_sim);
+
+        let mut db_with_trigger = base_db;
+        db_with_trigger
+            .maps
+            .get_mut("clockwork_square")
+            .expect("clockwork_square")
+            .actors
+            .push(pendulum_schema::ActorSpawn {
+                id: "invisible_trigger".to_string(),
+                name: "Invisible Trigger".to_string(),
+                sprite: "trigger".to_string(),
+                tile_x: 3,
+                tile_y: 3,
+                solid: false,
+                tint: [0, 0, 0, 0],
+            });
+        let sim_trig = WorldSim::new(db_with_trigger).expect("boot with trigger");
+        let mut comp_trig = SoftwareFrameCompositor::from_tilesets(BTreeMap::new());
+        let trig_rgb = comp_trig.render_rgb24(&sim_trig);
+
+        assert_eq!(
+            baseline_rgb, trig_rgb,
+            "zero-alpha trigger actor must not alter any rendered pixel"
         );
     }
 }

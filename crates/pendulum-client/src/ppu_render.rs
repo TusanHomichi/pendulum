@@ -554,23 +554,28 @@ fn sync_animated_sprites(
     }
 
     for (marker, mut sprite, mut transform) in &mut actor_q {
-        if let Some(actor) = sim_res.sim.actors().iter().find(|a| a.id == marker.id)
-            && let Some(anim) = db.sprite_anims.get(&actor.sprite).cloned()
-        {
-            let clip = clip_for_motion(
-                actor.facing,
-                actor.pos_px() != actor.pos_interpolated_px(0.0),
-            );
-            apply_anim_to_sprite(
-                &sim_res,
-                &mut images,
-                &mut state.sprite_handles,
-                &anim,
-                &clip,
-                tick,
-                &mut sprite,
-                &mut transform,
-            );
+        if let Some(actor) = sim_res.sim.actors().iter().find(|a| a.id == marker.id) {
+            if let Some(anim) = db.sprite_anims.get(&actor.sprite).cloned() {
+                let clip = clip_for_motion(
+                    actor.facing,
+                    actor.pos_px() != actor.pos_interpolated_px(0.0),
+                );
+                apply_anim_to_sprite(
+                    &sim_res,
+                    &mut images,
+                    &mut state.sprite_handles,
+                    &anim,
+                    &clip,
+                    tick,
+                    &mut sprite,
+                    &mut transform,
+                );
+            } else {
+                let [r, g, b, a] = actor.tint;
+                sprite.image = Handle::default();
+                sprite.rect = None;
+                sprite.color = Color::srgba_u8(r, g, b, a);
+            }
         }
     }
 

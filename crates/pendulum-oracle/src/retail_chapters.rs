@@ -115,6 +115,66 @@ pub(crate) fn run_retail_chapters(
         ),
     });
 
+    // Chapter 2b: `ow_00` -> Guardia Forest (`loc_019`) -> live `start_field_battle` on `obj_24`
+    // (2x `enemy_141` in slots 1 & 2 -> +30 Gold = 430, +6 EXP, `rom_7f01ee = 6`) -> return `ow_00`.
+    let ch2b_start = driver.recorded_inputs.len();
+    let ch2b_maps_start = driver.visited_maps.len();
+    let forest_exit = find_exit_center(driver, "loc_019").unwrap_or((48, 25));
+    let entered_forest = driver.walk_to_tile(forest_exit.0, forest_exit.1, true, 1_500)?;
+    driver.drain_cutscene_with_defaults(240)?;
+    let mut forest_won = false;
+    if entered_forest && driver.sim().current_map().id == "loc_019" {
+        let _ = driver.walk_to_tile(40, 38, false, 2_400)?;
+        driver.drain_cutscene_with_defaults(600)?;
+        if driver.sim().active_battle().is_some() {
+            forest_won = driver.fight_active_battle(2_400)?;
+            driver.drain_cutscene_with_defaults(240)?;
+        }
+    }
+    let gold_after_forest = driver.sim().gold();
+    let exp_after_forest = driver.sim().party_vitals("pc_0").map_or(0, |v| v.exp);
+    let removed_slots_after_forest = driver.sim().var("rom_7f01ee");
+    let flag_140_b0 = driver.sim().flag("rom_7f0140_b0");
+    let south_ow = find_exit_center(driver, "ow_00").unwrap_or((42, 95));
+    let returned_ow = forest_won && driver.walk_to_tile(south_ow.0, south_ow.1, true, 3_600)?;
+    driver.drain_cutscene_with_defaults(120)?;
+    // Walk east to x=40 then north to y=29 across open grass to bypass Guardia Forest's north
+    // entrance (34, 31) and Truce Village exits (46..52, 31..35) before Chapter 3 enters Leene Square.
+    if returned_ow && driver.sim().current_map().id == "ow_00" {
+        let _ = driver.walk_to_tile(40, 35, false, 600)?;
+        let _ = driver.walk_to_tile(40, 29, false, 600)?;
+    }
+    let (ch2b_rt, ch2b_sha) = driver.verify_save_round_trip()?;
+    let ch2b_ok = entered_forest
+        && forest_won
+        && returned_ow
+        && driver.sim().current_map().id == "ow_00"
+        && flag_140_b0
+        && gold_after_forest == 430
+        && exp_after_forest == 6
+        && removed_slots_after_forest == 6;
+    if !ch2b_ok {
+        issues.push(format!(
+            "retail chapter 2b Guardia Forest field battle failed: entered={entered_forest}, won={forest_won}, returned={returned_ow}, map={}, flag_140_b0={flag_140_b0}, gold={gold_after_forest}, exp={exp_after_forest}, rom_7f01ee={removed_slots_after_forest}",
+            driver.sim().current_map().id
+        ));
+    }
+    chapters.push(ChapterResult {
+        name: "ch2b_guardia_forest_live_field_battle".to_string(),
+        passed: ch2b_ok,
+        ticks: driver.recorded_inputs.len() - ch2b_start,
+        maps_visited: driver.visited_maps[ch2b_maps_start.saturating_sub(1)..].to_vec(),
+        save_round_trip_ok: ch2b_rt,
+        frame_sha256: ch2b_sha,
+        details: format!(
+            "map={}, gold={}, pc0_exp={}, rom_7f01ee={}",
+            driver.sim().current_map().id,
+            gold_after_forest,
+            exp_after_forest,
+            removed_slots_after_forest
+        ),
+    });
+
     // Chapter 3: `ow_00` -> Leene Square (`loc_005`) -> Leene's Bell (`loc_439`) ->
     // bump into `obj_03` (`pc_1`), pick up dropped key item (`obj_15`), return it & recruit `pc_1`.
     let ch3_start = driver.recorded_inputs.len();

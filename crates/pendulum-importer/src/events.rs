@@ -17,7 +17,7 @@ use self::phase::{
     Stmt, assemble_init_handler_audited, collect_referenced_flags, contains_copy_tiles,
     render_stmts,
 };
-use crate::events_init::decompile_actor_init_setup;
+use crate::events_init::{decompile_actor_init_setup, init_has_spriteless_path};
 use crate::events_mem::op_len;
 use crate::events_ops::{
     ActorTarget, DecompileCtx, DecompileState, LocInfo, MAX_INLINED_CALLS_PER_HANDLER,
@@ -290,7 +290,7 @@ pub fn extract_location_events_with_context(
             .filter(|_| !has_dynamic_enemy(ev, &fn_starts, n_objs));
         let coord_vars = detect_player_coord_vars(ev, &fn_starts);
         let mut handler_blocks: BTreeMap<(&'static str, String), Vec<String>> = BTreeMap::new();
-        let mut spawned_obj_indices: Vec<(usize, String)> = Vec::new();
+        let mut spawned_obj_indices: Vec<(usize, String, bool)> = Vec::new();
         let mut coord_trigger_objs = BTreeSet::new();
         let mut coord_init_followups: Vec<(usize, Vec<self::phase::CondExpr>, usize, usize)> =
             Vec::new();
@@ -408,10 +408,10 @@ pub fn extract_location_events_with_context(
                                 tile_x: trig_x,
                                 tile_y: trig_y,
                                 solid: false,
-                                tint: [120, 210, 250, 120],
+                                tint: [0, 0, 0, 0],
                             });
                             actor_spawns += 1;
-                            spawned_obj_indices.push((obj_idx, trig_actor_id.clone()));
+                            spawned_obj_indices.push((obj_idx, trig_actor_id.clone(), false));
                             if let Some((f_conds, f_start, f_end)) = trig.init_followup {
                                 coord_init_followups.push((obj_idx, f_conds, f_start, f_end));
                             }
@@ -486,54 +486,57 @@ pub fn extract_location_events_with_context(
                     render_stmts(&touch_stmts, 1, &mut touch_body);
                 }
 
-                let spawn = if let Some(npc_id) = probe.npc_id {
+                let cond_sprite = fn_range(ev, &fn_starts, f_init)
+                    .is_some_and(|(s, e)| init_has_spriteless_path(ev, s, e));
+                let (name, default_sprite, solid, default_tint) = if let Some(npc_id) = probe.npc_id
+                {
                     npc_indices.insert(npc_id);
-                    ActorSpawn {
-                        id: actor_id.clone(),
-                        name: format!("NPC {npc_id:03}"),
-                        sprite: format!("npc_{npc_id:03}"),
-                        tile_x,
-                        tile_y,
-                        solid: probe.solid.unwrap_or(true),
-                        tint: [235, 195, 95, 255],
-                    }
+                    (
+                        format!("NPC {npc_id:03}"),
+                        format!("npc_{npc_id:03}"),
+                        probe.solid.unwrap_or(true),
+                        [235, 195, 95, 255],
+                    )
                 } else if let Some(enemy_id) = probe.enemy_id {
-                    ActorSpawn {
-                        id: actor_id.clone(),
-                        name: format!("Enemy {enemy_id:03}"),
-                        sprite: format!("enemy_{enemy_id:03}"),
-                        tile_x,
-                        tile_y,
-                        solid: probe.solid.unwrap_or(true),
-                        tint: [225, 115, 110, 255],
-                    }
+                    (
+                        format!("Enemy {enemy_id:03}"),
+                        format!("enemy_{enemy_id:03}"),
+                        probe.solid.unwrap_or(true),
+                        [225, 115, 110, 255],
+                    )
                 } else if let Some(pc_id) = probe.npc_pc_id {
-                    ActorSpawn {
-                        id: actor_id.clone(),
-                        name: format!("PC {pc_id}"),
-                        sprite: format!("pc_{pc_id}"),
-                        tile_x,
-                        tile_y,
-                        solid: probe.solid.unwrap_or(true),
-                        tint: [255, 255, 255, 255],
-                    }
+                    (
+                        format!("PC {pc_id}"),
+                        format!("pc_{pc_id}"),
+                        probe.solid.unwrap_or(true),
+                        [255, 255, 255, 255],
+                    )
                 } else if !act_body.is_empty() || !touch_body.is_empty() {
-                    ActorSpawn {
-                        id: actor_id.clone(),
-                        name: format!("Trigger {obj_idx:02}"),
-                        sprite: "trigger".to_string(),
-                        tile_x,
-                        tile_y,
-                        solid: false,
-                        tint: [120, 210, 250, 120],
-                    }
+                    (
+                        format!("Trigger {obj_idx:02}"),
+                        "trigger".to_string(),
+                        false,
+                        [0, 0, 0, 0],
+                    )
                 } else {
                     continue;
                 };
-
-                map.actors.push(spawn);
+                let (sprite, tint) = if cond_sprite {
+                    ("trigger".to_string(), [0, 0, 0, 0])
+                } else {
+                    (default_sprite, default_tint)
+                };
+                map.actors.push(ActorSpawn {
+                    id: actor_id.clone(),
+                    name,
+                    sprite,
+                    tile_x,
+                    tile_y,
+                    solid,
+                    tint,
+                });
                 actor_spawns += 1;
-                spawned_obj_indices.push((obj_idx, actor_id.clone()));
+                spawned_obj_indices.push((obj_idx, actor_id.clone(), cond_sprite));
 
                 if !act_body.is_empty() {
                     handler_blocks.insert(("activate", actor_id.clone()), act_body);
@@ -546,7 +549,7 @@ pub fn extract_location_events_with_context(
 
         // Now that all spawned actors (including trigger zones) are finalized, include them in
         // `guaranteed_actors` for `init("<map_id>")` so conditional init & `obj_00` can target them.
-        for &(obj_idx, _) in &spawned_obj_indices {
+        for &(obj_idx, _, _) in &spawned_obj_indices {
             guaranteed_actors.insert(obj_idx);
         }
 
@@ -571,7 +574,7 @@ pub fn extract_location_events_with_context(
         };
 
         let mut actor_inits = Vec::new();
-        for (obj_idx, actor_id) in &spawned_obj_indices {
+        for (obj_idx, actor_id, cond_sprite) in &spawned_obj_indices {
             if *obj_idx == 0 {
                 continue;
             }
@@ -583,6 +586,7 @@ pub fn extract_location_events_with_context(
                     actor_id,
                     i_start,
                     i_end,
+                    *cond_sprite,
                     TileCopySink::new(&mut map_tile_copy_reqs, &mut tile_copy_audit),
                 );
                 if !stmts.is_empty() {
@@ -3912,6 +3916,80 @@ mod tests {
         assert!(
             !src.contains("} else {\n        start_battle"),
             "post-spin-wait battle must not be trapped inside an unreachable else branch:\n{src}"
+        );
+    }
+
+    #[test]
+    fn conditional_npc_sprite_load_spawns_invisible_trigger_and_emits_set_actor_sprite() {
+        let mut rom_bytes = vec![0u8; crate::HIROM_4MB_SIZE];
+        let loc0 = LOCATION_TABLE_OFFSET;
+        rom_bytes[loc0 + 8..loc0 + 10].copy_from_slice(&0u16.to_le_bytes());
+        rom_bytes[loc0 + 10..loc0 + 14].copy_from_slice(&[0, 0, 7, 7]);
+
+        let n_objs = 3usize;
+        let mut ev = vec![0u8; 1 + n_objs * OBJ_SLOT_TABLE_BYTES];
+        ev[0] = n_objs as u8;
+        let set_slot = |ev_buf: &mut [u8], obj: usize, slot: usize, abs_idx: usize| {
+            let rel = (abs_idx - 1) as u16;
+            let off = 1 + obj * OBJ_SLOT_TABLE_BYTES + slot * 2;
+            ev_buf[off..off + 2].copy_from_slice(&rel.to_le_bytes());
+        };
+
+        let o0_init = ev.len();
+        ev.push(0x00);
+
+        // obj_01: conditional NPC sprite load (`loc_002` `obj_11` bed pattern):
+        // if rom_7f02_0d == 1 { pos(2, 2); load_npc(150); } else { pos_fixed8(2, 3); }
+        let o1_init = ev.len();
+        ev.extend_from_slice(&[
+            0x12, 0x0D, 0x01, 0x00,
+            0x08, // if local[0x0d] == 1 else skip 7B (`8b 02 02 82 96 10 06`)
+            0x8B, 0x02, 0x02, // metatile (2, 2)
+            0x82, 0x96, // load npc_150
+            0x10, 0x06, // skip `8d 00 02 80 02` (5B + 1B operand)
+            0x8D, 0x00, 0x02, 0x80, 0x02, // fixed8 (2, 2.5) without sprite
+            0x00,
+        ]);
+        let o1_act = ev.len();
+        ev.extend_from_slice(&[0xE8, 0x01, 0x00]);
+
+        // obj_02: plain invisible trigger.
+        let o2_init = ev.len();
+        ev.extend_from_slice(&[0x8B, 0x03, 0x03, 0x00]);
+        let o2_act = ev.len();
+        ev.extend_from_slice(&[0xE8, 0x02, 0x00]);
+
+        for slot in 0..16 {
+            set_slot(&mut ev, 0, slot, o0_init);
+            set_slot(&mut ev, 1, slot, o1_init);
+            set_slot(&mut ev, 2, slot, o2_init);
+        }
+        set_slot(&mut ev, 1, 1, o1_act);
+        set_slot(&mut ev, 2, 1, o2_act);
+
+        let lz = wrap_lzss_literals(&ev);
+        rom_bytes[0x37_0000..0x37_0000 + lz.len()].copy_from_slice(&lz);
+        rom_bytes[EVENT_PTR_TABLE_OFFSET..EVENT_PTR_TABLE_OFFSET + 3]
+            .copy_from_slice(&[0x00, 0x00, 0xF7]);
+
+        let rom = RomImage::from_bytes(rom_bytes).expect("synthetic rom");
+        let mut maps = vec![make_empty_map("loc_000", 16, 16)];
+        let extracted = extract_location_events(&rom, &mut maps, &BTreeMap::new())
+            .expect("extract conditional npc sprite");
+
+        assert!(extracted.npc_indices.contains(&150));
+        let obj1 = maps[0].actors.iter().find(|a| a.id == "obj_01").unwrap();
+        assert_eq!(obj1.sprite, "trigger");
+        assert_eq!(obj1.tint, [0, 0, 0, 0]);
+        let obj2 = maps[0].actors.iter().find(|a| a.id == "obj_02").unwrap();
+        assert_eq!(obj2.sprite, "trigger");
+        assert_eq!(obj2.tint, [0, 0, 0, 0]);
+
+        let src = &extracted.scripts[0].source;
+        ScriptProgram::parse(src).expect("generated script parses");
+        assert!(
+            src.contains("set_actor_sprite(\"obj_01\", \"npc_150\")"),
+            "{src}"
         );
     }
 

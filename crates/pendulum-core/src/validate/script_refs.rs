@@ -292,6 +292,7 @@ fn check_op(
             }
             ScriptOp::FaceActor { actor_id, .. }
             | ScriptOp::SetActorVisible { actor_id, .. }
+            | ScriptOp::SetActorSprite { actor_id, .. }
             | ScriptOp::SetActorSolid { actor_id, .. }
             | ScriptOp::PlayActorAnim { actor_id, .. }
             | ScriptOp::SetActorPose { actor_id, .. }
