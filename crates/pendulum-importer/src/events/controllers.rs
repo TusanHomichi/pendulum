@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 
 use pendulum_schema::MapDef;
 
@@ -13,6 +13,9 @@ use crate::events_ops::{LocInfo, fn_range, obj_slot};
 pub(crate) struct CoordPollTrigger {
     pub(crate) tile_x: u16,
     pub(crate) tile_y: u16,
+    /// Inclusive 8px tile `(min_x, max_x)` and `(min_y, max_y)` predicate bounds when known.
+    pub(crate) x_bounds: (Option<u16>, Option<u16>),
+    pub(crate) y_bounds: (Option<u16>, Option<u16>),
     pub(crate) pre_conds: Vec<CondExpr>,
     pub(crate) body_start: usize,
     pub(crate) body_end: usize,
@@ -23,10 +26,20 @@ pub(crate) struct CoordPollTrigger {
 
 /// If `(tx, ty)` lies on a solid collision cell (e.g., Giant's Claw `loc_197` Rust Tyrano's
 /// skull at `(14, 62)` where `< 32` stops inside the solid boss silhouette), snaps to the
-/// closest walkable tile within radius 6 so the player can step onto the trigger.
-pub(crate) fn snap_to_nearest_walkable(map: &MapDef, tx: u16, ty: u16) -> (u16, u16) {
+/// closest reachable walkable tile within radius 6, preferring tiles inside `(x_bounds, y_bounds)`
+/// and never crossing solid walls into an unreachable room when `map.spawns` are present.
+pub(crate) fn snap_to_nearest_walkable(
+    map: &MapDef,
+    tx: u16,
+    ty: u16,
+    x_bounds: (Option<u16>, Option<u16>),
+    y_bounds: (Option<u16>, Option<u16>),
+) -> (u16, u16) {
     let w = usize::from(map.width);
     let h = usize::from(map.height);
+    if w == 0 || h == 0 {
+        return (tx, ty);
+    }
     let is_free = |x: i32, y: i32| -> bool {
         if x < 0 || y < 0 || x >= w as i32 || y >= h as i32 {
             return false;
@@ -36,26 +49,88 @@ pub(crate) fn snap_to_nearest_walkable(map: &MapDef, tx: u16, ty: u16) -> (u16, 
             .copied()
             .unwrap_or(true)
     };
-    let ix = i32::from(tx);
-    let iy = i32::from(ty);
-    if is_free(ix, iy) {
-        return (tx, ty);
-    }
-    for radius in 1..=6i32 {
-        // Check cardinal directions first (south, north, west, east) before diagonals.
-        for (dx, dy) in [(0, radius), (0, -radius), (-radius, 0), (radius, 0)] {
-            if is_free(ix + dx, iy + dy) {
-                return ((ix + dx) as u16, (iy + dy) as u16);
+    let reachable: Option<Vec<bool>> = if map.spawns.is_empty() {
+        None
+    } else {
+        let mut vis = vec![false; w * h];
+        let mut q = VecDeque::new();
+        for sp in &map.spawns {
+            let sx = i32::from(sp.tile_x);
+            let sy = i32::from(sp.tile_y);
+            if is_free(sx, sy) {
+                let idx = (sy as usize) * w + (sx as usize);
+                if !vis[idx] {
+                    vis[idx] = true;
+                    q.push_back((sx, sy));
+                }
             }
         }
-        for dy in -radius..=radius {
-            let rem = radius - dy.abs();
-            if rem == 0 {
-                continue;
+        if q.is_empty() {
+            None
+        } else {
+            while let Some((cx, cy)) = q.pop_front() {
+                for (dx, dy) in [(0, 1), (0, -1), (-1, 0), (1, 0)] {
+                    let nx = cx + dx;
+                    let ny = cy + dy;
+                    if is_free(nx, ny) {
+                        let idx = (ny as usize) * w + (nx as usize);
+                        if !vis[idx] {
+                            vis[idx] = true;
+                            q.push_back((nx, ny));
+                        }
+                    }
+                }
             }
-            for dx in [-rem, rem] {
-                if is_free(ix + dx, iy + dy) {
-                    return ((ix + dx) as u16, (iy + dy) as u16);
+            Some(vis)
+        }
+    };
+    let is_valid = |x: i32, y: i32| -> bool {
+        if !is_free(x, y) {
+            return false;
+        }
+        reachable
+            .as_ref()
+            .is_none_or(|vis| vis[(y as usize) * w + (x as usize)])
+    };
+    let in_bounds = |x: i32, y: i32| -> bool {
+        let ux = x as u16;
+        let uy = y as u16;
+        x_bounds.0.is_none_or(|lo| ux >= lo)
+            && x_bounds.1.is_none_or(|hi| ux <= hi)
+            && y_bounds.0.is_none_or(|lo| uy >= lo)
+            && y_bounds.1.is_none_or(|hi| uy <= hi)
+    };
+    let ix = i32::from(tx);
+    let iy = i32::from(ty);
+    if is_valid(ix, iy) {
+        return (tx, ty);
+    }
+    let has_bounds = x_bounds.0.is_some()
+        || x_bounds.1.is_some()
+        || y_bounds.0.is_some()
+        || y_bounds.1.is_some();
+    for require_bounds in [true, false] {
+        if require_bounds && !has_bounds {
+            continue;
+        }
+        for radius in 1..=6i32 {
+            // Check cardinal directions first (south, north, west, east) before diagonals.
+            for (dx, dy) in [(0, radius), (0, -radius), (-radius, 0), (radius, 0)] {
+                let (nx, ny) = (ix + dx, iy + dy);
+                if is_valid(nx, ny) && (!require_bounds || in_bounds(nx, ny)) {
+                    return (nx as u16, ny as u16);
+                }
+            }
+            for dy in -radius..=radius {
+                let rem = radius - dy.abs();
+                if rem == 0 {
+                    continue;
+                }
+                for dx in [-rem, rem] {
+                    let (nx, ny) = (ix + dx, iy + dy);
+                    if is_valid(nx, ny) && (!require_bounds || in_bounds(nx, ny)) {
+                        return (nx as u16, ny as u16);
+                    }
                 }
             }
         }
@@ -123,16 +198,6 @@ fn is_pure_exit_op(ev: &[u8], start: usize, end: usize) -> bool {
 /// Returns `true` when `[start..end]` unconditionally exits the current handler via `0x00`,
 /// `0xB2`, or `0x11` (with no branching over it), enabling early-return `if not cond` folding.
 pub(crate) fn is_early_exit_slice(ev: &[u8], start: usize, end: usize) -> bool {
-    is_early_exit_slice_inner(ev, start, end, true)
-}
-
-/// Returns `true` when `[start..end]` unconditionally returns (`0x00` or `0xB2`, excluding
-/// backward spin-wait loops `0x11` on local vars like `loc_107` Queen Zeal's `rom_7f02_0b` wait).
-pub(crate) fn is_early_return_slice(ev: &[u8], start: usize, end: usize) -> bool {
-    is_early_exit_slice_inner(ev, start, end, false)
-}
-
-fn is_early_exit_slice_inner(ev: &[u8], start: usize, end: usize, allow_loop_back: bool) -> bool {
     if start >= end {
         return false;
     }
@@ -140,14 +205,62 @@ fn is_early_exit_slice_inner(ev: &[u8], start: usize, end: usize, allow_loop_bac
     while pos < end {
         let op = ev[pos];
         let ln = op_len(ev, pos, end).min(end - pos).max(1);
-        if matches!(op, 0x00 | 0xB2) || (allow_loop_back && op == 0x11) {
+        if matches!(op, 0x00 | 0xB2 | 0x11) {
             pos += ln;
             return pos == end;
         }
         // Any conditional jump or unconditional jump inside the short slice makes it non-trivial.
         if matches!(
             op,
-            0x10 | 0x11 | 0x12..=0x16 | 0x18 | 0x1A | 0xCC | 0xCF | 0xD2 | 0xD7
+            0x10 | 0x12..=0x16 | 0x18 | 0x1A | 0xCC | 0xCF | 0xD2 | 0xD7
+        ) {
+            return false;
+        }
+        pos += ln;
+    }
+    false
+}
+
+/// Returns `true` when `[body_start..end]` is a pure backward spin-wait body ending in `0x11`
+/// jumping back to `[branch_pos.saturating_sub(8)..=branch_pos]` (with only optional timing or
+/// color-pulse opcodes before the loop-back jump and no `0x00`/`0xB2`).
+pub(crate) fn is_backward_spin_wait_slice(
+    ev: &[u8],
+    branch_pos: usize,
+    body_start: usize,
+    end: usize,
+) -> bool {
+    if body_start >= end {
+        return false;
+    }
+    let mut pos = body_start;
+    while pos < end {
+        let op = ev[pos];
+        let ln = op_len(ev, pos, end).min(end - pos).max(1);
+        if op == 0x11 {
+            if pos + ln != end || ln < 2 {
+                return false;
+            }
+            let back = usize::from(ev[pos + 1]);
+            let Some(loop_target) = (pos + 1).checked_sub(back) else {
+                return false;
+            };
+            return loop_target <= branch_pos && branch_pos - loop_target <= 8;
+        }
+        if !matches!(
+            op,
+            0x2E | 0x47
+                | 0x88
+                | 0xAD
+                | 0xAF
+                | 0xB1
+                | 0xB5
+                | 0xB6
+                | 0xB9
+                | 0xBA
+                | 0xBC
+                | 0xBD
+                | 0xFE
         ) {
             return false;
         }
@@ -616,10 +729,29 @@ fn extract_one_coord_poll_trigger(
         return None;
     }
 
+    let x_bounds = (
+        found_x.and_then(|mx| bounds.metatile_to_tile(mx, bounds.y0 as u8).map(|(x, _)| x)),
+        x_max.and_then(|mx| {
+            bounds
+                .metatile_to_tile(mx, bounds.y0 as u8)
+                .map(|(x, _)| x.saturating_add(1))
+        }),
+    );
+    let y_bounds = (
+        found_y.and_then(|my| bounds.metatile_to_tile(bounds.x0 as u8, my).map(|(_, y)| y)),
+        y_max.and_then(|my| {
+            bounds
+                .metatile_to_tile(bounds.x0 as u8, my)
+                .map(|(_, y)| y.saturating_add(1))
+        }),
+    );
+
     Some((
         CoordPollTrigger {
             tile_x,
             tile_y,
+            x_bounds,
+            y_bounds,
             pre_conds,
             body_start: pos,
             body_end,
@@ -823,10 +955,71 @@ mod tests {
             actors: Vec::new(),
         };
         // Already walkable stays put.
-        assert_eq!(snap_to_nearest_walkable(&map, 4, 6), (4, 6));
+        assert_eq!(
+            snap_to_nearest_walkable(&map, 4, 6, (None, None), (None, None)),
+            (4, 6)
+        );
         // Inside solid boss geometry at (4, 4) snaps to nearest cardinal walkable floor (4, 6).
-        assert_eq!(snap_to_nearest_walkable(&map, 4, 4), (4, 6));
-        // Closer to the top edge (4, 2) snaps to (4, 1).
-        assert_eq!(snap_to_nearest_walkable(&map, 4, 2), (4, 1));
+        assert_eq!(
+            snap_to_nearest_walkable(&map, 4, 4, (None, None), (None, None)),
+            (4, 6)
+        );
+        // Closer to the top edge (4, 2) snaps to (4, 1) when unbounded, but prefers (4, 6) when
+        // constrained by predicate bounds `y >= 4`.
+        assert_eq!(
+            snap_to_nearest_walkable(&map, 4, 2, (None, None), (None, None)),
+            (4, 1)
+        );
+        assert_eq!(
+            snap_to_nearest_walkable(&map, 4, 2, (None, None), (Some(4), None)),
+            (4, 6)
+        );
+    }
+
+    #[test]
+    fn snap_refuses_to_cross_solid_wall_into_unreachable_room() {
+        let mut collision = vec![false; 12 * 12];
+        // Solid horizontal wall across y=4 splitting map into unreachable top room (y < 4)
+        // and reachable bottom room (y >= 5) containing the player spawn.
+        for x in 0..12 {
+            collision[4 * 12 + x] = true;
+            collision[5 * 12 + x] = true;
+        }
+        let map = MapDef {
+            id: "wall_test".to_string(),
+            name: "wall_test".to_string(),
+            width: 12,
+            height: 12,
+            tile_size: 8,
+            bottom_blank_rows: 0,
+            kind: pendulum_schema::MapKind::Interior,
+            era: None,
+            mode7: None,
+            wind_hazard: None,
+            hdma: None,
+            tileset: None,
+            palette: None,
+            music: None,
+            script: None,
+            tile_animations: Vec::new(),
+            tile_copy: None,
+            layers: Vec::new(),
+            collision,
+            spawns: vec![pendulum_schema::MapSpawn {
+                anchor: pendulum_schema::SpawnAnchor::Center,
+                id: "default".to_string(),
+                tile_x: 6,
+                tile_y: 8,
+                facing: "up".to_string(),
+            }],
+            exits: Vec::new(),
+            actors: Vec::new(),
+        };
+        // Trigger inside top wall row (6, 4) is 1 tile from unreachable (6, 3) and 2 tiles
+        // from reachable (6, 6); reachability must snap to (6, 6) instead of crossing the wall.
+        assert_eq!(
+            snap_to_nearest_walkable(&map, 6, 4, (None, None), (None, None)),
+            (6, 6)
+        );
     }
 }

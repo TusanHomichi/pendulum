@@ -64,6 +64,7 @@ pub(crate) fn inline_object_call(
         remaining_calls: &mut *state.remaining_calls,
         call_stack: &mut *state.call_stack,
         extra_spawns: state.extra_spawns.as_deref_mut(),
+        dropped_wake_ops: state.dropped_wake_ops.as_deref_mut(),
         current_actor_enemy: state.current_actor_enemy,
         in_map_load_slot: state.in_map_load_slot,
         copies: state.copies.branch(),
@@ -162,6 +163,9 @@ pub(crate) fn inline_object_wake(
     let should_inline = slice_reaches_battle(ctx, post_start, i_end, 4)
         || (state.call_depth > 0 && slice_is_cleanup_coroutine(ev, post_start, i_end));
     if !should_inline {
+        if let Some(dropped) = state.dropped_wake_ops.as_deref_mut() {
+            *dropped += 1;
+        }
         return;
     }
     let call_key = (target_obj, post_start);
@@ -190,6 +194,7 @@ pub(crate) fn inline_object_wake(
         remaining_calls: &mut *state.remaining_calls,
         call_stack: &mut *state.call_stack,
         extra_spawns: state.extra_spawns.as_deref_mut(),
+        dropped_wake_ops: state.dropped_wake_ops.as_deref_mut(),
         current_actor_enemy: state.current_actor_enemy,
         in_map_load_slot: false,
         copies: state.copies.branch(),
@@ -255,7 +260,7 @@ pub(crate) fn try_decode_ext_branch(
         return Some(target);
     };
 
-    let next_pos = emit_branch_with_early_exit(ctx, cond, body_start, target, end, state, out);
+    let next_pos = emit_branch_with_early_exit(ctx, cond, pos, body_start, target, end, state, out);
     Some(next_pos)
 }
 

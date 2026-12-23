@@ -96,6 +96,7 @@ pub(crate) struct DecompileCtx<'a> {
     pub(crate) pc_objs: &'a BTreeSet<usize>,
     pub(crate) pc_obj_by_char: &'a BTreeMap<usize, usize>,
     pub(crate) guaranteed_actors: &'a BTreeSet<usize>,
+    pub(crate) written_local_vars: &'a BTreeSet<u8>,
     pub(crate) map_enemies: &'a [String],
     pub(crate) field_candidates: Option<&'a str>,
     pub(crate) valid_dialogue: &'a BTreeMap<&'a str, &'a DialogueEntry>,
@@ -152,6 +153,7 @@ pub(crate) struct DecompileState<'a> {
     pub(crate) remaining_calls: &'a mut usize,
     pub(crate) call_stack: &'a mut BTreeSet<(usize, usize)>,
     pub(crate) extra_spawns: Option<&'a mut BTreeMap<String, BTreeMap<String, MapSpawn>>>,
+    pub(crate) dropped_wake_ops: Option<&'a mut usize>,
     pub(crate) current_actor_enemy: Option<&'a str>,
     /// True while decompiling `obj_00` slot 1 (`$C0:595C` map-load hook) so only
     /// synchronous tile-copy commands, their branches/helpers, and local scratch
@@ -491,6 +493,7 @@ pub(super) fn decompile_slice_with_stop(
                         pos = emit_branch_with_early_exit(
                             ctx,
                             cond,
+                            pos,
                             br.body_start,
                             br.target,
                             end,
@@ -889,6 +892,7 @@ pub(crate) fn decompile_two_way_branch(
         remaining_calls: &mut *state.remaining_calls,
         call_stack: &mut *state.call_stack,
         extra_spawns: state.extra_spawns.as_deref_mut(),
+        dropped_wake_ops: state.dropped_wake_ops.as_deref_mut(),
         current_actor_enemy: state.current_actor_enemy,
         in_map_load_slot: state.in_map_load_slot,
         copies: state.copies.branch(),
@@ -912,6 +916,7 @@ pub(crate) fn decompile_two_way_branch(
             remaining_calls: &mut *state.remaining_calls,
             call_stack: &mut *state.call_stack,
             extra_spawns: state.extra_spawns.as_deref_mut(),
+            dropped_wake_ops: state.dropped_wake_ops.as_deref_mut(),
             current_actor_enemy: state.current_actor_enemy,
             in_map_load_slot: state.in_map_load_slot,
             copies: state.copies.branch(),

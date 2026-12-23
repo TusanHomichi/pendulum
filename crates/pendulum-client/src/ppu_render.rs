@@ -555,26 +555,44 @@ fn sync_animated_sprites(
 
     for (marker, mut sprite, mut transform) in &mut actor_q {
         if let Some(actor) = sim_res.sim.actors().iter().find(|a| a.id == marker.id) {
+            let eff_tint = pendulum_core::effective_actor_tint(actor.tint, actor.palette_override);
+            transform.translation.z =
+                12.0 + pendulum_core::actor_priority_z_offset(actor.sprite_priority);
             if let Some(anim) = db.sprite_anims.get(&actor.sprite).cloned() {
-                let clip = clip_for_motion(
-                    actor.facing,
-                    actor.pos_px() != actor.pos_interpolated_px(0.0),
-                );
-                apply_anim_to_sprite(
-                    &sim_res,
-                    &mut images,
-                    &mut state.sprite_handles,
-                    &anim,
-                    &clip,
-                    tick,
-                    &mut sprite,
-                    &mut transform,
-                );
+                let moving = actor.pos_px() != actor.pos_interpolated_px(0.0);
+                if let Some(handle) =
+                    ensure_sprite_image(&sim_res, &mut images, &mut state.sprite_handles, &anim)
+                    && let Some(frame) = pendulum_core::resolve_actor_sprite_frame(
+                        &anim,
+                        actor.facing,
+                        moving,
+                        actor.anim_override,
+                        actor.anim_looping,
+                        actor.pose_override,
+                        tick,
+                    )
+                {
+                    sprite.image = handle;
+                    sprite.color =
+                        Color::srgba_u8(eff_tint[0], eff_tint[1], eff_tint[2], eff_tint[3]);
+                    sprite.flip_x = frame.flip_x;
+                    sprite.flip_y = frame.flip_y;
+                    sprite.rect = Some(Rect::new(
+                        f32::from(frame.x),
+                        f32::from(frame.y),
+                        f32::from(frame.x.saturating_add(frame.width)),
+                        f32::from(frame.y.saturating_add(frame.height)),
+                    ));
+                    sprite.custom_size =
+                        Some(Vec2::new(f32::from(frame.width), f32::from(frame.height)));
+                    let offset = sprite_frame_world_offset(frame);
+                    transform.translation.x += offset.x;
+                    transform.translation.y += offset.y;
+                }
             } else {
-                let [r, g, b, a] = actor.tint;
                 sprite.image = Handle::default();
                 sprite.rect = None;
-                sprite.color = Color::srgba_u8(r, g, b, a);
+                sprite.color = Color::srgba_u8(eff_tint[0], eff_tint[1], eff_tint[2], eff_tint[3]);
             }
         }
     }

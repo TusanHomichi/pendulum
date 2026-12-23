@@ -23,6 +23,22 @@ pub struct MisalignedJumpSample {
     pub span_ops: Vec<(usize, u8, usize)>,
 }
 
+/// Truthful lowering outcome classification for a single Bank `$C0` event instruction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpcodeLoweringClass {
+    /// Emits concrete script IR, control flow, or state/actor mutations.
+    Implemented,
+    /// Emits an approximate visual/timed cue (e.g. CGRAM flash or Mode 7 vignette).
+    Approximated,
+    /// Intentionally metadata/engine-lifecycle only (e.g. `0x00`/`0xB2` return or
+    /// `0x80`..`0x83` sprite-load metadata consumed by the spawn extractor).
+    MetadataOnly,
+    /// Parsed for instruction length only; lowering currently emits no behavior.
+    Unsupported,
+    /// Truncated or malformed operand bytes.
+    Malformed,
+}
+
 /// Strictly numeric clean-room coverage and boundary-alignment report for ROM event scripts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EventAuditSummary {
@@ -33,15 +49,23 @@ pub struct EventAuditSummary {
     pub total_instructions: usize,
     pub decoded_instructions: usize,
     pub skipped_instructions: usize,
+    pub implemented_instructions: usize,
+    pub approximated_instructions: usize,
+    pub metadata_only_instructions: usize,
+    pub unsupported_instructions: usize,
+    pub malformed_instructions: usize,
     pub jump_targets_checked: usize,
     pub jump_targets_aligned: usize,
     pub jump_targets_misaligned: usize,
+    pub jump_targets_out_of_range: usize,
+    pub jump_targets_truncated: usize,
     pub opcode_counts: [usize; 256],
     pub skipped_opcode_counts: [usize; 256],
     pub misaligned_by_opcode: [usize; 256],
     pub opcodes_in_misaligned_spans: [usize; 256],
     pub misaligned_samples: Vec<MisalignedJumpSample>,
     pub special_screen_args: std::collections::BTreeMap<u8, usize>,
+    pub special_ff_args: std::collections::BTreeMap<u8, usize>,
 }
 
 impl Default for EventAuditSummary {
@@ -54,15 +78,23 @@ impl Default for EventAuditSummary {
             total_instructions: 0,
             decoded_instructions: 0,
             skipped_instructions: 0,
+            implemented_instructions: 0,
+            approximated_instructions: 0,
+            metadata_only_instructions: 0,
+            unsupported_instructions: 0,
+            malformed_instructions: 0,
             jump_targets_checked: 0,
             jump_targets_aligned: 0,
             jump_targets_misaligned: 0,
+            jump_targets_out_of_range: 0,
+            jump_targets_truncated: 0,
             opcode_counts: [0; 256],
             skipped_opcode_counts: [0; 256],
             misaligned_by_opcode: [0; 256],
             opcodes_in_misaligned_spans: [0; 256],
             misaligned_samples: Vec::new(),
             special_screen_args: std::collections::BTreeMap::new(),
+            special_ff_args: std::collections::BTreeMap::new(),
         }
     }
 }
@@ -108,15 +140,24 @@ impl EventAuditSummary {
                 self.total_handlers
             ),
             format!(
-                "  instructions: total={} decoded={} ({:.1}%) skipped={}",
+                "  instructions: total={} decoded={} ({:.1}%) skipped={} [implemented={} approximated={} metadata_only={} unsupported={} malformed={}]",
                 self.total_instructions,
                 self.decoded_instructions,
                 self.decoded_pct(),
-                self.skipped_instructions
+                self.skipped_instructions,
+                self.implemented_instructions,
+                self.approximated_instructions,
+                self.metadata_only_instructions,
+                self.unsupported_instructions,
+                self.malformed_instructions
             ),
             format!(
-                "  jump_alignment: checked={} aligned={} misaligned={}",
-                self.jump_targets_checked, self.jump_targets_aligned, self.jump_targets_misaligned
+                "  jump_alignment: checked={} aligned={} misaligned={} out_of_range={} truncated={}",
+                self.jump_targets_checked,
+                self.jump_targets_aligned,
+                self.jump_targets_misaligned,
+                self.jump_targets_out_of_range,
+                self.jump_targets_truncated
             ),
         ];
 
@@ -185,17 +226,150 @@ impl EventAuditSummary {
                 lines.push(format!("    0x{arg:02X}: {cnt}"));
             }
         }
+        if verbose && !self.special_ff_args.is_empty() {
+            lines.push("  special_0xFF_args:".to_string());
+            for (arg, cnt) in &self.special_ff_args {
+                lines.push(format!("    0x{arg:02X}: {cnt}"));
+            }
+        }
 
         lines.join("\n")
     }
 }
 
-/// Returns whether `opcode` is currently modeled by the clean-room event decompiler.
+/// Classifies one Bank `$C0` event instruction at `ev[pos..pos+ln]` by its actual lowering
+/// outcome instead of a static opcode allowlist.
+pub fn classify_event_instruction(ev: &[u8], pos: usize, ln: usize) -> OpcodeLoweringClass {
+    let Some(&op) = ev.get(pos) else {
+        return OpcodeLoweringClass::Malformed;
+    };
+    if pos + ln > ev.len() || ln == 0 {
+        return OpcodeLoweringClass::Malformed;
+    }
+    match op {
+        // Intentional lifecycle / actor-table / string-table metadata ops.
+        0x00 | 0x0B | 0x80..=0x83 | 0xB2 | 0xB8 | 0xE3 => OpcodeLoweringClass::MetadataOnly,
+        // Special-screen dispatch `0xC8 <arg>`: classify only actually lowered modes as implemented.
+        0xC8 => {
+            if ln < 2 {
+                OpcodeLoweringClass::Malformed
+            } else if matches!(ev[pos + 1], 0x00 | 0x40 | 0x41 | 0x80..=0xBF | 0xC0..=0xC7) {
+                OpcodeLoweringClass::Implemented
+            } else {
+                OpcodeLoweringClass::Unsupported
+            }
+        }
+        // Volume fade `0xEB`: only fade-to-silence is lowered.
+        0xEB => {
+            if ln < 3 {
+                OpcodeLoweringClass::Malformed
+            } else if ev[pos + 2] == 0 {
+                OpcodeLoweringClass::Implemented
+            } else {
+                OpcodeLoweringClass::Unsupported
+            }
+        }
+        // Sound command `0xEC`: only music (`0x10`, `0x11`, `0x14`) and SFX (`0x18..=0x1A`) lower.
+        0xEC => {
+            if ln < 4 {
+                OpcodeLoweringClass::Malformed
+            } else if matches!(ev[pos + 1], 0x10 | 0x11 | 0x14 | 0x18..=0x1A) {
+                OpcodeLoweringClass::Implemented
+            } else {
+                OpcodeLoweringClass::Unsupported
+            }
+        }
+        // Inline WRAM copy `0x4E`: only bank `$7F` offsets `< 0x0200` lower.
+        0x4E => {
+            if ln < 6 {
+                OpcodeLoweringClass::Malformed
+            } else if ev[pos + 3] == 0x7F && u16::from_le_bytes([ev[pos + 1], ev[pos + 2]]) < 0x0200
+            {
+                OpcodeLoweringClass::Implemented
+            } else {
+                OpcodeLoweringClass::Unsupported
+            }
+        }
+        // Color-math / PPU effect opcodes: only specific modes actually emit fades.
+        0x88 => {
+            if ln >= 5 && matches!(ev[pos + 1] & 0xF0, 0x40 | 0x50) {
+                OpcodeLoweringClass::Approximated
+            } else {
+                OpcodeLoweringClass::Unsupported
+            }
+        }
+        0x2E => {
+            if ln >= 6 && matches!(ev[pos + 1] & 0xF0, 0x40 | 0x50) {
+                OpcodeLoweringClass::Approximated
+            } else {
+                OpcodeLoweringClass::Unsupported
+            }
+        }
+        0xFE => {
+            if ln >= 18 {
+                OpcodeLoweringClass::Approximated
+            } else {
+                OpcodeLoweringClass::Malformed
+            }
+        }
+        // Explicitly unimplemented PPU/brightness opcodes (length parsed only).
+        0x29 | 0x2F | 0xF9 | 0xFA => OpcodeLoweringClass::Unsupported,
+        // Special `0xFF <subop>` dispatch: distinguish implemented vs approximated vs unsupported.
+        0xFF => {
+            if ln < 2 {
+                OpcodeLoweringClass::Malformed
+            } else {
+                match ev[pos + 1] {
+                    0x00 | 0x02 | 0x60 | 0x9F => OpcodeLoweringClass::Implemented,
+                    0x07 | 0x09 | 0x23..=0x2F | 0x61 | 0x63 | 0x80..=0x83 | 0x90..=0x9E => {
+                        OpcodeLoweringClass::Approximated
+                    }
+                    _ => OpcodeLoweringClass::Unsupported,
+                }
+            }
+        }
+        // Concrete implemented control-flow, state, movement, dialogue, battle, and audio ops.
+        0x02..=0x0A
+        | 0x0C..=0x28
+        | 0x2A..=0x2D
+        | 0x30..=0x39
+        | 0x3B..=0x3C
+        | 0x3F..=0x44
+        | 0x47..=0x4D
+        | 0x4F..=0x6D
+        | 0x6F
+        | 0x71..=0x73
+        | 0x75..=0x77
+        | 0x7A
+        | 0x7C..=0x7F
+        | 0x84
+        | 0x87
+        | 0x89..=0x92
+        | 0x94..=0x9A
+        | 0x9C..=0xA1
+        | 0xA6..=0xB1
+        | 0xB3..=0xB7
+        | 0xB9..=0xBD
+        | 0xC0..=0xC4
+        | 0xC7
+        | 0xC9..=0xDA
+        | 0xDC..=0xE2
+        | 0xE4..=0xE8
+        | 0xEA
+        | 0xED..=0xEE
+        | 0xF0..=0xF4
+        | 0xF8 => OpcodeLoweringClass::Implemented,
+        _ => OpcodeLoweringClass::Unsupported,
+    }
+}
+
+/// Returns whether `opcode` has a non-unsupported lowering path for its base form.
 pub const fn is_decoded_event_opcode(opcode: u8) -> bool {
     matches!(
         opcode,
-        0x00 | 0x02..=0x26
-            | 0x27..=0x39
+        0x00 | 0x02..=0x28
+            | 0x2A..=0x2E
+            | 0x30..=0x39
             | 0x3B..=0x3C
             | 0x3F..=0x44
             | 0x47..=0x6D
@@ -213,7 +387,7 @@ pub const fn is_decoded_event_opcode(opcode: u8) -> bool {
             | 0xDC..=0xE8
             | 0xEA..=0xEE
             | 0xF0..=0xF4
-            | 0xF8..=0xFA
+            | 0xF8
             | 0xFE..=0xFF
     )
 }
@@ -288,60 +462,94 @@ fn audit_fn_slice(
         let idx = usize::from(op);
         summary.total_instructions += 1;
         summary.opcode_counts[idx] += 1;
-        if is_decoded_event_opcode(op) {
-            summary.decoded_instructions += 1;
-        } else {
-            summary.skipped_instructions += 1;
-            summary.skipped_opcode_counts[idx] += 1;
+        match classify_event_instruction(ev, pos, ln) {
+            OpcodeLoweringClass::Implemented => {
+                summary.implemented_instructions += 1;
+                summary.decoded_instructions += 1;
+            }
+            OpcodeLoweringClass::Approximated => {
+                summary.approximated_instructions += 1;
+                summary.decoded_instructions += 1;
+            }
+            OpcodeLoweringClass::MetadataOnly => {
+                summary.metadata_only_instructions += 1;
+                summary.decoded_instructions += 1;
+            }
+            OpcodeLoweringClass::Unsupported => {
+                summary.unsupported_instructions += 1;
+                summary.skipped_instructions += 1;
+                summary.skipped_opcode_counts[idx] += 1;
+            }
+            OpcodeLoweringClass::Malformed => {
+                summary.malformed_instructions += 1;
+                summary.skipped_instructions += 1;
+                summary.skipped_opcode_counts[idx] += 1;
+            }
         }
         if op == 0xC8 && ln >= 2 {
             *summary.special_screen_args.entry(ev[pos + 1]).or_insert(0) += 1;
         }
+        if op == 0xFF && ln >= 2 {
+            *summary.special_ff_args.entry(ev[pos + 1]).or_insert(0) += 1;
+        }
 
-        if let Some(target) = jump_target(ev, pos, ln, start, end) {
-            summary.jump_targets_checked += 1;
-            if boundaries.contains(&target) {
-                summary.jump_targets_aligned += 1;
-            } else {
-                summary.jump_targets_misaligned += 1;
+        match classify_jump_target(ev, pos, ln, start, end) {
+            JumpTargetCheck::NotAJump => {}
+            JumpTargetCheck::OutOfRange => {
+                summary.jump_targets_checked += 1;
+                summary.jump_targets_out_of_range += 1;
                 summary.misaligned_by_opcode[idx] += 1;
-                let (lo, hi) = if target >= pos {
-                    (pos + ln, target)
+            }
+            JumpTargetCheck::Truncated => {
+                summary.jump_targets_checked += 1;
+                summary.jump_targets_truncated += 1;
+                summary.misaligned_by_opcode[idx] += 1;
+            }
+            JumpTargetCheck::InRange(target) => {
+                summary.jump_targets_checked += 1;
+                if boundaries.contains(&target) {
+                    summary.jump_targets_aligned += 1;
                 } else {
-                    (target, pos)
-                };
-                let mut cur = lo;
-                let mut span_ops = Vec::new();
-                while cur < hi && cur < end {
-                    let span_op = ev[cur];
-                    summary.opcodes_in_misaligned_spans[usize::from(span_op)] += 1;
-                    let sln = op_len(ev, cur, end).min(end - cur).max(1);
-                    if summary.misaligned_samples.len() < 32 && span_ops.len() < 16 {
-                        span_ops.push((cur, span_op, sln));
+                    summary.jump_targets_misaligned += 1;
+                    summary.misaligned_by_opcode[idx] += 1;
+                    let (lo, hi) = if target >= pos {
+                        (pos + ln, target)
+                    } else {
+                        (target, pos)
+                    };
+                    let mut cur = lo;
+                    let mut span_ops = Vec::new();
+                    while cur < hi && cur < end {
+                        let span_op = ev[cur];
+                        summary.opcodes_in_misaligned_spans[usize::from(span_op)] += 1;
+                        let sln = op_len(ev, cur, end).min(end - cur).max(1);
+                        if summary.misaligned_samples.len() < 32 && span_ops.len() < 16 {
+                            span_ops.push((cur, span_op, sln));
+                        }
+                        cur += sln;
                     }
-                    cur += sln;
-                }
-                if summary.misaligned_samples.len() < 32 {
-                    let mut prefix_ops = Vec::new();
-                    let mut p = start;
-                    while p < pos && p < end {
-                        let pop = ev[p];
-                        let pln = op_len(ev, p, end).min(end - p).max(1);
-                        prefix_ops.push((p, pop, pln));
-                        p += pln;
+                    if summary.misaligned_samples.len() < 32 {
+                        let mut prefix_ops = Vec::new();
+                        let mut p = start;
+                        while p < pos && p < end {
+                            let pop = ev[p];
+                            let pln = op_len(ev, p, end).min(end - p).max(1);
+                            prefix_ops.push((p, pop, pln));
+                            p += pln;
+                        }
+                        if prefix_ops.len() > 24 {
+                            prefix_ops = prefix_ops.split_off(prefix_ops.len() - 24);
+                        }
+                        summary.misaligned_samples.push(MisalignedJumpSample {
+                            ev_id,
+                            fn_start: start,
+                            jump_pos: pos,
+                            opcode: op,
+                            target,
+                            prefix_ops,
+                            span_ops,
+                        });
                     }
-                    if prefix_ops.len() > 24 {
-                        prefix_ops = prefix_ops.split_off(prefix_ops.len() - 24);
-                    }
-                    summary.misaligned_samples.push(MisalignedJumpSample {
-                        ev_id,
-                        fn_start: start,
-                        jump_pos: pos,
-                        opcode: op,
-                        target,
-                        prefix_ops,
-                        span_ops,
-                    });
                 }
             }
         }
@@ -350,25 +558,65 @@ fn audit_fn_slice(
     }
 }
 
-fn jump_target(ev: &[u8], pos: usize, ln: usize, start: usize, end: usize) -> Option<usize> {
+enum JumpTargetCheck {
+    NotAJump,
+    InRange(usize),
+    OutOfRange,
+    Truncated,
+}
+
+fn classify_jump_target(
+    ev: &[u8],
+    pos: usize,
+    ln: usize,
+    start: usize,
+    end: usize,
+) -> JumpTargetCheck {
     let op = ev[pos];
-    match op {
-        0x10 | 0x2D | 0x30 | 0x31 | 0x34..=0x39 | 0x3B | 0x3C | 0x3F..=0x44 if ln == 2 => {
+    let target = match op {
+        0x10 | 0x2D | 0x30 | 0x31 | 0x34..=0x39 | 0x3B | 0x3C | 0x3F..=0x44 => {
+            if ln != 2 {
+                return JumpTargetCheck::Truncated;
+            }
             Some(pos + 1 + usize::from(ev[pos + 1]))
         }
-        0x11 if ln == 2 => {
+        0x11 => {
+            if ln != 2 {
+                return JumpTargetCheck::Truncated;
+            }
             let back = usize::from(ev[pos + 1]);
             (pos + 1 >= back && pos + 1 - back >= start).then(|| pos + 1 - back)
         }
-        0x12 | 0x14 | 0x15 | 0x16 if ln == 5 => Some(pos + 4 + usize::from(ev[pos + 4])),
-        0x13 if ln == 6 => Some(pos + 5 + usize::from(ev[pos + 5])),
-        0xCC if ln == 4 => Some(pos + 3 + usize::from(ev[pos + 3])),
-        0x18 | 0x1A | 0x27 | 0x28 | 0xCF | 0xD2 if ln == 3 => {
+        0x12 | 0x14 | 0x15 | 0x16 => {
+            if ln != 5 {
+                return JumpTargetCheck::Truncated;
+            }
+            Some(pos + 4 + usize::from(ev[pos + 4]))
+        }
+        0x13 => {
+            if ln != 6 {
+                return JumpTargetCheck::Truncated;
+            }
+            Some(pos + 5 + usize::from(ev[pos + 5]))
+        }
+        0xCC => {
+            if ln != 4 {
+                return JumpTargetCheck::Truncated;
+            }
+            Some(pos + 3 + usize::from(ev[pos + 3]))
+        }
+        0x18 | 0x1A | 0x27 | 0x28 | 0xCF | 0xD2 => {
+            if ln != 3 {
+                return JumpTargetCheck::Truncated;
+            }
             Some(pos + 2 + usize::from(ev[pos + 2]))
         }
-        _ => None,
+        _ => return JumpTargetCheck::NotAJump,
+    };
+    match target {
+        Some(t) if t >= start && t <= end => JumpTargetCheck::InRange(t),
+        _ => JumpTargetCheck::OutOfRange,
     }
-    .filter(|&target| target >= start && target <= end)
 }
 
 #[cfg(test)]
@@ -498,5 +746,24 @@ mod tests {
         assert_eq!(summary.jump_targets_checked, 4);
         assert_eq!(summary.jump_targets_aligned, 4);
         assert_eq!(summary.jump_targets_misaligned, 0);
+    }
+
+    #[test]
+    fn audit_counts_unimplemented_color_and_ff_ops_as_unsupported_and_tracks_bad_jumps() {
+        let ev = [
+            0x29, 0x01, // 2B unsupported PPU op
+            0x2F, 0x02, 0x00, // 3B unsupported color-math op
+            0xFF, 0xAA, // 2B unsupported 0xFF subcommand
+            0x10, 0xFF, // 2B out-of-range forward jump
+            0x11, 0xFF, // 2B underflowing backward jump
+            0x16, 0x00, // truncated 5B jump at end of slice
+        ];
+        let mut summary = EventAuditSummary::default();
+        audit_fn_slice(99, &ev, 0, ev.len(), &mut summary);
+        assert_eq!(summary.unsupported_instructions, 3);
+        assert_eq!(summary.skipped_instructions, 3);
+        assert_eq!(summary.jump_targets_checked, 3);
+        assert_eq!(summary.jump_targets_out_of_range, 2);
+        assert_eq!(summary.jump_targets_truncated, 1);
     }
 }

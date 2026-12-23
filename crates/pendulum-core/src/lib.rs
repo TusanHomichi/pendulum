@@ -5,6 +5,7 @@ pub mod hdma;
 pub mod inspect;
 pub mod mode7;
 pub mod ppu;
+pub mod ppu_actor;
 mod ppu_gpu;
 mod ppu_overlay;
 mod ppu_png;
@@ -44,6 +45,11 @@ pub use ppu::{
     half_add_rgb5, palette_cycle_signature, rasterize_map_planes, rasterize_map_planes_with_clocks,
     rasterize_sprite_sheet_rgba, render_portal_distortion_rgba, resolve_animated_tile,
     resolve_sprite_frame, tile_animation_signature, u8_to_rgb5,
+};
+pub use ppu_actor::{
+    actor_palette_slot_tint, actor_priority_band, actor_priority_z_offset,
+    apply_actor_palette_override, directional_clip_name, effective_actor_tint,
+    resolve_actor_sprite_frame,
 };
 pub use ppu_gpu::{rasterize_map_planes_for_gpu, rasterize_map_planes_for_gpu_with_clocks};
 pub use ppu_overlay::{

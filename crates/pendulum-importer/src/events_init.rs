@@ -1,7 +1,136 @@
+use std::collections::BTreeSet;
+
 use crate::events::copies::TileCopySink;
-use crate::events::phase::{CondExpr, LeafStmt, Stmt, push_conditional_stmt};
-use crate::events_mem::{decode_branch_opcode, op_len, split_then_else_branch};
-use crate::events_ops::{DecompileCtx, MAX_BRANCH_DEPTH, SNAP_MOVE_SPEED_SUBPX, decode_dir_byte};
+use crate::events::phase::{CondExpr, LeafStmt, StateKey, Stmt, push_conditional_stmt};
+use crate::events_mem::{
+    decode_branch_opcode, decode_memory_mutation_stmt, op_len, split_then_else_branch,
+};
+use crate::events_ops::{
+    DecompileCtx, LocInfo, MAX_BRANCH_DEPTH, SNAP_MOVE_SPEED_SUBPX, decode_dir_byte,
+};
+
+#[derive(Debug, Default)]
+pub(crate) struct InitProbe {
+    pub(crate) is_pc: bool,
+    pub(crate) pc_id: Option<usize>,
+    /// Out-of-party PC sprite loaded via `0x81 <pc_id>` (`$C0:4476`), which spawns as a map NPC.
+    pub(crate) npc_pc_id: Option<usize>,
+    pub(crate) npc_id: Option<usize>,
+    pub(crate) enemy_id: Option<usize>,
+    pub(crate) enemy_slot: Option<u8>,
+    pub(crate) pos: Option<(u16, u16)>,
+    pub(crate) solid: Option<bool>,
+}
+
+pub(crate) fn probe_object_init(ev: &[u8], start: usize, end: usize, bounds: LocInfo) -> InitProbe {
+    let mut probe = InitProbe::default();
+    let mut pos = start;
+    while pos < end {
+        let op = ev[pos];
+        let ln = op_len(ev, pos, end).min(end - pos).max(1);
+        match op {
+            0x57 => {
+                probe.is_pc = true;
+                probe.pc_id.get_or_insert(0);
+            }
+            0x5C => {
+                probe.is_pc = true;
+                probe.pc_id.get_or_insert(1);
+            }
+            0x62 => {
+                probe.is_pc = true;
+                probe.pc_id.get_or_insert(2);
+            }
+            0x68 => {
+                probe.is_pc = true;
+                probe.pc_id.get_or_insert(3);
+            }
+            0x6A => {
+                probe.is_pc = true;
+                probe.pc_id.get_or_insert(4);
+            }
+            0x6C => {
+                probe.is_pc = true;
+                probe.pc_id.get_or_insert(5);
+            }
+            0x6D => {
+                probe.is_pc = true;
+                probe.pc_id.get_or_insert(6);
+            }
+            0x80 => {
+                probe.is_pc = true;
+                if ln >= 2 && ev[pos + 1] < 7 {
+                    probe.pc_id.get_or_insert(usize::from(ev[pos + 1]));
+                }
+            }
+            0x81 if ln >= 2 && ev[pos + 1] < 7 && probe.npc_pc_id.is_none() => {
+                probe.npc_pc_id = Some(usize::from(ev[pos + 1]));
+            }
+            0x82 if ln >= 2 && probe.npc_id.is_none() => {
+                probe.npc_id = Some(usize::from(ev[pos + 1]));
+            }
+            0x83 => {
+                if ln >= 3 && probe.enemy_id.is_none() {
+                    probe.enemy_id = Some(usize::from(ev[pos + 1]));
+                    probe.enemy_slot = Some(ev[pos + 2]);
+                } else {
+                    probe.enemy_slot = None;
+                }
+            }
+            0x8B if ln >= 3 && probe.pos.is_none() => {
+                probe.pos = bounds.metatile_to_tile(ev[pos + 1], ev[pos + 2]);
+            }
+            0x8D if ln >= 5 && probe.pos.is_none() => {
+                probe.pos =
+                    bounds.fixed8_to_tile(ev[pos + 1], ev[pos + 2], ev[pos + 3], ev[pos + 4]);
+            }
+            0x84 if ln >= 2 => {
+                probe.solid = Some(!matches!(ev[pos + 1], 0x00 | 0x08 | 0x09));
+            }
+            _ => {}
+        }
+        pos += ln;
+    }
+    probe
+}
+
+/// Scans every handler slice in `ev` and collects local `$7F:0200` variable slots written by
+/// memory mutations or coordinate/facing/item-count queries (used to distinguish genuine
+/// multi-object coroutine handshake spin-waits from unwritten local-var guards).
+pub(crate) fn collect_written_local_vars(ev: &[u8], fn_starts: &[usize]) -> BTreeSet<u8> {
+    let mut written = BTreeSet::new();
+    for (i, &start) in fn_starts.iter().enumerate() {
+        let end = fn_starts.get(i + 1).copied().unwrap_or(ev.len());
+        let mut pos = start;
+        while pos < end {
+            let op = ev[pos];
+            let ln = op_len(ev, pos, end).min(end - pos).max(1);
+            if let Some(leaf) = decode_memory_mutation_stmt(ev, pos, ln) {
+                for key in leaf.writes {
+                    if let StateKey::RomLocal(slot) = key {
+                        written.insert(slot);
+                    }
+                }
+            } else {
+                match op {
+                    0x21 | 0x22 if ln >= 4 => {
+                        written.insert(ev[pos + 2]);
+                        written.insert(ev[pos + 3]);
+                    }
+                    0x23 | 0x24 | 0xC9 if ln >= 3 => {
+                        written.insert(ev[pos + 2]);
+                    }
+                    0x7F if ln >= 2 => {
+                        written.insert(ev[pos + 1]);
+                    }
+                    _ => {}
+                }
+            }
+            pos += ln;
+        }
+    }
+    written
+}
 
 struct ActorInitTarget<'a> {
     obj_idx: usize,
