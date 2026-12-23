@@ -555,7 +555,6 @@ fn sync_animated_sprites(
 
     for (marker, mut sprite, mut transform) in &mut actor_q {
         if let Some(actor) = sim_res.sim.actors().iter().find(|a| a.id == marker.id) {
-            let eff_tint = pendulum_core::effective_actor_tint(actor.tint, actor.palette_override);
             transform.translation.z =
                 12.0 + pendulum_core::actor_priority_z_offset(actor.sprite_priority);
             if let Some(anim) = db.sprite_anims.get(&actor.sprite).cloned() {
@@ -572,9 +571,17 @@ fn sync_animated_sprites(
                         tick,
                     )
                 {
+                    let sprite_tint = pendulum_core::effective_actor_tint(
+                        [255, 255, 255, 255],
+                        actor.palette_override,
+                    );
                     sprite.image = handle;
-                    sprite.color =
-                        Color::srgba_u8(eff_tint[0], eff_tint[1], eff_tint[2], eff_tint[3]);
+                    sprite.color = Color::srgba_u8(
+                        sprite_tint[0],
+                        sprite_tint[1],
+                        sprite_tint[2],
+                        sprite_tint[3],
+                    );
                     sprite.flip_x = frame.flip_x;
                     sprite.flip_y = frame.flip_y;
                     sprite.rect = Some(Rect::new(
@@ -590,6 +597,8 @@ fn sync_animated_sprites(
                     transform.translation.y += offset.y;
                 }
             } else {
+                let eff_tint =
+                    pendulum_core::effective_actor_tint(actor.tint, actor.palette_override);
                 sprite.image = Handle::default();
                 sprite.rect = None;
                 sprite.color = Color::srgba_u8(eff_tint[0], eff_tint[1], eff_tint[2], eff_tint[3]);
