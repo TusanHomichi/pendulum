@@ -1,0 +1,85 @@
+{
+  "conary": "note v1",
+  "change": "0v4rpcm4vfr5sferv4d5y5qw0h",
+  "repo": {
+    "owner": "TusanHomichi",
+    "name": "pendulum"
+  },
+  "pr": 126,
+  "url": "https://github.com/TusanHomichi/pendulum/pull/126",
+  "summary": "oracle: extend pad-driven retail chapters through 600 AD, End of Time, and Lavos",
+  "task": null,
+  "author": {
+    "kind": "person",
+    "login": "TusanHomichi",
+    "id": 41281403,
+    "session": null
+  },
+  "landing": {
+    "revision": "c21d62ac581f3759ebebd1f62aa85b267748da8b4b21b8eb95f4bc7761c1d3ee",
+    "before": "fc6fb9dbc6e92320cd8b04b540c1dc407d61292a",
+    "after": "b71cea9ef9355055e8dcd49a898ecfca6d3bec15",
+    "by": {
+      "kind": "merge",
+      "login": "TusanHomichi",
+      "id": 41281403
+    },
+    "at": 1797991119000
+  },
+  "evidence": [
+    {
+      "kind": "ci",
+      "check": "attest / attest",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51222878554/job/158218746017"
+    },
+    {
+      "kind": "ci",
+      "check": "rust",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51222878554/job/158217080699"
+    },
+    {
+      "kind": "ci",
+      "check": "changes",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51222878554/job/158216977225"
+    },
+    {
+      "kind": "ci",
+      "check": "links",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51222878554/job/158216976701"
+    },
+    {
+      "kind": "ci",
+      "check": "house",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51222877635/job/158216973798"
+    },
+    {
+      "kind": "ci",
+      "check": "house/title (#126)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51222877635"
+    },
+    {
+      "kind": "ci",
+      "check": "house/file-size (#126)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51222877635"
+    },
+    {
+      "kind": "ci",
+      "check": "house/branch (#126)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51222877635"
+    },
+    {
+      "kind": "ci",
+      "check": "house/mention (#126)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51222877635"
+    }
+  ]
+}
