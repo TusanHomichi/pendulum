@@ -1,0 +1,85 @@
+{
+  "conary": "note v1",
+  "change": "20htm1jxsf4cpnjdeknv9qhtre",
+  "repo": {
+    "owner": "TusanHomichi",
+    "name": "pendulum"
+  },
+  "pr": 127,
+  "url": "https://github.com/TusanHomichi/pendulum/pull/127",
+  "summary": "client: polish SNES window chrome, battle HUD gauges, and ROM name extraction",
+  "task": null,
+  "author": {
+    "kind": "person",
+    "login": "TusanHomichi",
+    "id": 41281403,
+    "session": null
+  },
+  "landing": {
+    "revision": "9c8a8fbe9b1429f65abef3dcf70540bdd7a04ff225b8b7c61c77526083b30ec1",
+    "before": "b71cea9ef9355055e8dcd49a898ecfca6d3bec15",
+    "after": "1e51323db9a0dc45183eb03cdb07a9096938df2e",
+    "by": {
+      "kind": "merge",
+      "login": "TusanHomichi",
+      "id": 41281403
+    },
+    "at": 1797992100000
+  },
+  "evidence": [
+    {
+      "kind": "ci",
+      "check": "changes",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51225539217/job/158225848163"
+    },
+    {
+      "kind": "ci",
+      "check": "links",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51225539217/job/158225847480"
+    },
+    {
+      "kind": "ci",
+      "check": "house",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51225538507/job/158225845793"
+    },
+    {
+      "kind": "ci",
+      "check": "house/title (#127)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51225538507"
+    },
+    {
+      "kind": "ci",
+      "check": "house/file-size (#127)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51225538507"
+    },
+    {
+      "kind": "ci",
+      "check": "house/branch (#127)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51225538507"
+    },
+    {
+      "kind": "ci",
+      "check": "house/mention (#127)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51225538507"
+    },
+    {
+      "kind": "ci",
+      "check": "attest / attest",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51225539217/job/158227538799"
+    },
+    {
+      "kind": "ci",
+      "check": "rust",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51225539217/job/158225954292"
+    }
+  ]
+}
