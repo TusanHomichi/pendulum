@@ -50,8 +50,12 @@ pub(super) const KNOWN_COMMANDS: &[&str] = &[
     "reset_actor_anim",
     "set_actor_priority",
     "face_actor_player",
+    "face_actor_actor",
     "move_actor_vector",
     "move_player_vector",
+    "move_actor_to_actor",
+    "move_actor_to_player",
+    "move_actor_vars",
     "regroup_party",
     "copy_tiles",
     "camera_pan",
@@ -351,6 +355,13 @@ pub(super) fn parse_statement(
                 actor_id: unquote(ctx, line, args[0])?,
             }
         }
+        "face_actor_actor" => {
+            expect_argc(ctx, line, name, &args, 2)?;
+            ScriptOp::FaceActorActor {
+                actor_id: unquote(ctx, line, args[0])?,
+                target_actor_id: unquote(ctx, line, args[1])?,
+            }
+        }
         "move_actor_vector" => {
             expect_argc_range(ctx, line, name, &args, 3, 4)?;
             ScriptOp::MoveActorVector {
@@ -366,6 +377,30 @@ pub(super) fn parse_statement(
                 angle: parse_u8(ctx, line, "angle", args[0])?,
                 steps: parse_u8(ctx, line, "steps", args[1])?,
                 speed_subpx: parse_speed_opt(ctx, line, args.get(2).copied())?,
+            }
+        }
+        "move_actor_to_actor" => {
+            expect_argc_range(ctx, line, name, &args, 2, 3)?;
+            ScriptOp::MoveActorToActor {
+                actor_id: unquote(ctx, line, args[0])?,
+                target_actor_id: unquote(ctx, line, args[1])?,
+                speed_subpx: parse_speed_opt(ctx, line, args.get(2).copied())?,
+            }
+        }
+        "move_actor_to_player" => {
+            expect_argc_range(ctx, line, name, &args, 1, 2)?;
+            ScriptOp::MoveActorToPlayer {
+                actor_id: unquote(ctx, line, args[0])?,
+                speed_subpx: parse_speed_opt(ctx, line, args.get(1).copied())?,
+            }
+        }
+        "move_actor_vars" => {
+            expect_argc_range(ctx, line, name, &args, 3, 4)?;
+            ScriptOp::MoveActorVars {
+                actor_id: unquote(ctx, line, args[0])?,
+                x_var: unquote(ctx, line, args[1])?,
+                y_var: unquote(ctx, line, args[2])?,
+                speed_subpx: parse_speed_opt(ctx, line, args.get(3).copied())?,
             }
         }
         "regroup_party" => {

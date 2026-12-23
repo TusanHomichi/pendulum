@@ -1,5 +1,7 @@
 //! Extended script VM helpers for vector movement, coordinate queries, and RNG.
 
+use crate::script::ScriptOp;
+
 use super::WorldSim;
 use super::types::{ActiveMove, Direction, MoveTarget, SUBPIXELS_PER_PIXEL};
 
@@ -82,6 +84,125 @@ impl WorldSim {
             speed_subpx: i32::from(speed_subpx.max(1)),
         })
     }
+
+    /// Executes extended actor facing/movement script opcodes; returns `true` if the op yields
+    /// to an active movement animation.
+    pub(super) fn exec_extended_actor_op(&mut self, op: ScriptOp) -> bool {
+        match op {
+            ScriptOp::FaceActorPlayer { actor_id } => {
+                self.script_face_actor_toward_player(&actor_id);
+                false
+            }
+            ScriptOp::FaceActorActor {
+                actor_id,
+                target_actor_id,
+            } => {
+                if let Some((tx, ty)) = self
+                    .actors
+                    .iter()
+                    .find(|a| a.id == target_actor_id)
+                    .map(|a| (a.x_subpx, a.y_subpx))
+                    && let Some(actor) = self.actors.iter_mut().find(|a| a.id == actor_id)
+                {
+                    actor.facing =
+                        Direction::from_delta(tx - actor.x_subpx, ty - actor.y_subpx, actor.facing);
+                }
+                false
+            }
+            ScriptOp::MoveActorVector {
+                actor_id,
+                angle,
+                steps,
+                speed_subpx,
+            } => {
+                if let Some(mv) =
+                    self.script_vector_move(MoveTarget::Actor(actor_id), angle, steps, speed_subpx)
+                {
+                    self.active_move = Some(mv);
+                    return true;
+                }
+                false
+            }
+            ScriptOp::MovePlayerVector {
+                angle,
+                steps,
+                speed_subpx,
+            } => {
+                if let Some(mv) =
+                    self.script_vector_move(MoveTarget::Player, angle, steps, speed_subpx)
+                {
+                    self.active_move = Some(mv);
+                    return true;
+                }
+                false
+            }
+            ScriptOp::MoveActorToActor {
+                actor_id,
+                target_actor_id,
+                speed_subpx,
+            } => {
+                if let Some((tx, ty)) = self
+                    .actors
+                    .iter()
+                    .find(|a| a.id == target_actor_id)
+                    .map(|a| (a.x_subpx, a.y_subpx))
+                    && self.actors.iter().any(|a| a.id == actor_id)
+                {
+                    self.active_move = Some(ActiveMove {
+                        target: MoveTarget::Actor(actor_id),
+                        target_x_subpx: tx,
+                        target_y_subpx: ty,
+                        speed_subpx: i32::from(speed_subpx.max(1)),
+                    });
+                    return true;
+                }
+                false
+            }
+            ScriptOp::MoveActorToPlayer {
+                actor_id,
+                speed_subpx,
+            } => {
+                if self.actors.iter().any(|a| a.id == actor_id) {
+                    self.active_move = Some(ActiveMove {
+                        target: MoveTarget::Actor(actor_id),
+                        target_x_subpx: self.player_x_subpx,
+                        target_y_subpx: self.player_y_subpx,
+                        speed_subpx: i32::from(speed_subpx.max(1)),
+                    });
+                    return true;
+                }
+                false
+            }
+            ScriptOp::MoveActorVars {
+                actor_id,
+                x_var,
+                y_var,
+                speed_subpx,
+            } => {
+                if self.actors.iter().any(|a| a.id == actor_id) {
+                    let map = self.current_map();
+                    let tx = self.var(&x_var).min(map.width.saturating_sub(1));
+                    let ty = self.var(&y_var).min(map.height.saturating_sub(1));
+                    let tile_size = map.tile_size;
+                    self.active_move = Some(ActiveMove {
+                        target: MoveTarget::Actor(actor_id),
+                        target_x_subpx: super::types::tile_center_subpx(
+                            i32::from(tx),
+                            i32::from(tile_size),
+                        ),
+                        target_y_subpx: super::types::tile_center_subpx(
+                            i32::from(ty),
+                            i32::from(tile_size),
+                        ),
+                        speed_subpx: i32::from(speed_subpx.max(1)),
+                    });
+                    return true;
+                }
+                false
+            }
+            _ => false,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -161,5 +282,49 @@ handler activate("clockmaker") {
         assert!(cm.anim_looping);
         assert_eq!(cm.sprite_priority, 3);
         assert_eq!(cm.facing, Direction::Down);
+    }
+
+    #[test]
+    fn extended_actor_facing_and_dynamic_move_ops_execute_deterministically() {
+        let pack = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join("packs/sandbox");
+        let mut db = ContentStack::mount([&pack])
+            .expect("mount sandbox")
+            .load_database()
+            .expect("load sandbox");
+
+        let src = r#"
+handler init("clockwork_square") {
+  face_actor_actor("clockmaker", "warden")
+  set_var("rom_7f02_00", 6)
+  set_var("rom_7f02_02", 5)
+  move_actor_vars("clockmaker", "rom_7f02_00", "rom_7f02_02", 256)
+  move_actor_to_actor("warden", "clockmaker", 256)
+  move_actor_to_player("clockmaker", 256)
+}
+"#;
+        let program = ScriptProgram::parse(src).expect("parse extended actor move script");
+        db.scripts.insert("clockwork_square".to_string(), program);
+
+        let mut sim = WorldSim::new(db).expect("boot sim");
+        for _ in 0..40 {
+            sim.tick(InputFrame::default());
+        }
+
+        let (px, py) = sim.player_pos_px();
+        let cm = sim
+            .actors()
+            .iter()
+            .find(|a| a.id == "clockmaker")
+            .expect("clockmaker");
+        assert!((cm.pos_px().0 - px).abs() < 1.0 && (cm.pos_px().1 - py).abs() < 1.0);
+        let warden = sim
+            .actors()
+            .iter()
+            .find(|a| a.id == "warden")
+            .expect("warden");
+        assert!((warden.pos_px().0 - 6.5 * 16.0).abs() < 1.0);
+        assert!((warden.pos_px().1 - 5.5 * 16.0).abs() < 1.0);
     }
 }

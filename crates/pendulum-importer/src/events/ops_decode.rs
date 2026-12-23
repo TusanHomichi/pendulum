@@ -374,13 +374,171 @@ pub(crate) fn emit_extended_event_op(
                 None,
             )));
         }
-        // $C0:2E67 / $C0:2E9A — play looping (0xAA) or one-shot (0xAB) actor animation.
-        0xAA | 0xAB if ln >= 2 => {
+        // $C0:2E87 (`0xB3` anim 0) / $C0:2E8B (`0xB4` anim 1) / $C0:2F01 (`0xB7` finite loop) /
+        // $C0:2E67 (`0xAA`) / $C0:2E9A (`0xAB`) — play actor animation.
+        0xB3 | 0xB4 => {
+            if let ActorTarget::Actor(obj_id) = state.actor_target {
+                let anim_id = u8::from(op == 0xB4);
+                out.push(Stmt::Leaf(LeafStmt::actor_sync(
+                    format!("play_actor_anim(\"{obj_id}\", {anim_id}, true)"),
+                    obj_id.to_string(),
+                )));
+            }
+        }
+        0xAA | 0xAB | 0xB7 if ln >= 2 => {
             if let ActorTarget::Actor(obj_id) = state.actor_target {
                 let looping = op == 0xAA;
                 out.push(Stmt::Leaf(LeafStmt::actor_sync(
                     format!("play_actor_anim(\"{obj_id}\", {}, {looping})", ev[pos + 1]),
                     obj_id.to_string(),
+                )));
+            }
+        }
+        // $C0:2FC6..$C0:2FD2 — 1-byte shorthand frame waits (`4`, `8`, `16`, `32` ticks).
+        0xB9 | 0xBA | 0xBC | 0xBD => {
+            let ticks: u16 = match op {
+                0xB9 => 4,
+                0xBA => 8,
+                0xBC => 16,
+                _ => 32,
+            };
+            out.push(Stmt::Leaf(LeafStmt::wait(format!("wait({ticks})"), ticks)));
+        }
+        // $C0:556C..$C0:5593 — set another spawned object's cardinal facing.
+        0x1E | 0x1F | 0x25 | 0x26 if ln >= 2 && (ev[pos + 1] & 1) == 0 => {
+            let target_obj = usize::from(ev[pos + 1] >> 1);
+            if target_obj < ctx.n_objs && ctx.is_spawned_actor(target_obj, state.root_obj_idx) {
+                let dir = match op {
+                    0x1E => "up",
+                    0x1F => "down",
+                    0x25 => "left",
+                    _ => "right",
+                };
+                let actor_id = format!("obj_{target_obj:02}");
+                out.push(Stmt::Leaf(LeafStmt::actor_sync(
+                    format!("face_actor(\"{actor_id}\", \"{dir}\")"),
+                    actor_id,
+                )));
+            }
+        }
+        // $C0:55A0 — turn current actor toward another spawned object.
+        0xA8 if ln >= 2 && (ev[pos + 1] & 1) == 0 => {
+            let target_obj = usize::from(ev[pos + 1] >> 1);
+            if let ActorTarget::Actor(obj_id) = state.actor_target
+                && target_obj < ctx.n_objs
+                && ctx.is_spawned_actor(target_obj, state.root_obj_idx)
+            {
+                let target_id = format!("obj_{target_obj:02}");
+                out.push(Stmt::Leaf(LeafStmt::actor_sync(
+                    format!("face_actor_actor(\"{obj_id}\", \"{target_id}\")"),
+                    obj_id.to_string(),
+                )));
+            }
+        }
+        // $C0:4D06 (`0x7A` arc jump) & $C0:4FEA (`0x9A` move toward metatile).
+        0x7A | 0x9A if ln >= 3 => {
+            if let Some((tx, ty)) = ctx.bounds.metatile_to_tile(ev[pos + 1], ev[pos + 2]) {
+                let speed = if op == 0x7A {
+                    Some(128u16)
+                } else {
+                    state.move_speed_subpx
+                };
+                match (state.actor_target, speed) {
+                    (ActorTarget::Actor(obj_id), Some(spd)) => {
+                        out.push(Stmt::Leaf(LeafStmt::actor_move(
+                            format!("move_actor(\"{obj_id}\", {tx}, {ty}, {spd})"),
+                            obj_id.to_string(),
+                        )));
+                    }
+                    (ActorTarget::Actor(obj_id), None) => {
+                        out.push(Stmt::Leaf(LeafStmt::actor_move(
+                            format!("move_actor(\"{obj_id}\", {tx}, {ty})"),
+                            obj_id.to_string(),
+                        )));
+                    }
+                    (ActorTarget::Player, Some(spd)) => {
+                        out.push(Stmt::Leaf(LeafStmt::player_move(format!(
+                            "move_player({tx}, {ty}, {spd})"
+                        ))));
+                    }
+                    (ActorTarget::Player, None) => {
+                        out.push(Stmt::Leaf(LeafStmt::player_move(format!(
+                            "move_player({tx}, {ty})"
+                        ))));
+                    }
+                    (ActorTarget::None, _) => {}
+                }
+            }
+        }
+        // $C0:4BC3 (`0x8C` snap) & $C0:5191 (`0xA1` walk) to metatile coords in local vars.
+        0x8C | 0xA1 if ln >= 3 => {
+            if let ActorTarget::Actor(obj_id) = state.actor_target {
+                let vx = rom_local_var_name(ev[pos + 1]);
+                let vy = rom_local_var_name(ev[pos + 2]);
+                let speed = if op == 0x8C {
+                    crate::events_ops::SNAP_MOVE_SPEED_SUBPX
+                } else {
+                    state.move_speed_subpx.unwrap_or(24)
+                };
+                out.push(Stmt::Leaf(LeafStmt::actor_move(
+                    format!("move_actor_vars(\"{obj_id}\", \"{vx}\", \"{vy}\", {speed})"),
+                    obj_id.to_string(),
+                )));
+            }
+        }
+        // $C0:5215 (`0x94`), $C0:534A (`0x98`), $C0:52C0 (`0x9E`) — move actor toward target actor.
+        0x94 | 0x98 | 0x9E if ln >= 2 && (ev[pos + 1] & 1) == 0 => {
+            let target_obj = usize::from(ev[pos + 1] >> 1);
+            if let ActorTarget::Actor(obj_id) = state.actor_target
+                && target_obj < ctx.n_objs
+                && ctx.is_spawned_actor(target_obj, state.root_obj_idx)
+            {
+                let target_id = format!("obj_{target_obj:02}");
+                let line = match state.move_speed_subpx {
+                    Some(spd) => {
+                        format!("move_actor_to_actor(\"{obj_id}\", \"{target_id}\", {spd})")
+                    }
+                    None => format!("move_actor_to_actor(\"{obj_id}\", \"{target_id}\")"),
+                };
+                out.push(Stmt::Leaf(LeafStmt::actor_move(line, obj_id.to_string())));
+            }
+        }
+        // $C0:5410 (`0x95`), $C0:550E (`0x99`), $C0:54F5 (`0x9F`) — move actor toward player.
+        0x95 | 0x99 | 0x9F if ln >= 2 => {
+            if let ActorTarget::Actor(obj_id) = state.actor_target {
+                let line = match state.move_speed_subpx {
+                    Some(spd) => format!("move_actor_to_player(\"{obj_id}\", {spd})"),
+                    None => format!("move_actor_to_player(\"{obj_id}\")"),
+                };
+                out.push(Stmt::Leaf(LeafStmt::actor_move(line, obj_id.to_string())));
+            }
+        }
+        // $C0:6D09 — write random byte from `$FE00,X` RNG table into local variable.
+        0x7F if ln >= 2 => {
+            let dst_idx = ev[pos + 1];
+            let dst = rom_local_var_name(dst_idx);
+            out.push(Stmt::Leaf(LeafStmt::sync_state(
+                format!("random_var(\"{dst}\")"),
+                Vec::new(),
+                vec![StateKey::RomLocal(dst_idx)],
+                None,
+            )));
+        }
+        // $C0:4CE6 — set offscreen/invisible flag on current actor.
+        0x7E => {
+            if let ActorTarget::Actor(obj_id) = state.actor_target {
+                out.push(Stmt::Leaf(LeafStmt::actor_sync(
+                    format!("set_actor_visible(\"{obj_id}\", false)"),
+                    obj_id.to_string(),
+                )));
+            }
+        }
+        // $C0:3EE6 — BG scroll target in 8px tile units.
+        0x2C if ln >= 3 => {
+            if let Some((tx, ty)) = ctx.bounds.metatile_to_tile(ev[pos + 1], ev[pos + 2]) {
+                out.push(Stmt::Leaf(LeafStmt::visual_timed(
+                    format!("camera_scroll({tx}, {ty}, 30)"),
+                    30,
                 )));
             }
         }

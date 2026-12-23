@@ -196,46 +196,33 @@ pub const fn is_decoded_event_opcode(opcode: u8) -> bool {
         opcode,
         0x00 | 0x02..=0x07
             | 0x0A..=0x0F
-            | 0x10..=0x18
-            | 0x1B
-            | 0x1D
-            | 0x20..=0x24
+            | 0x10..=0x1B
+            | 0x1D..=0x26
+            | 0x2A..=0x2C
+            | 0x32
             | 0x48..=0x4D
             | 0x4F..=0x61
             | 0x62..=0x6D
             | 0x6F
             | 0x71..=0x73
             | 0x75..=0x77
-            | 0x7C
-            | 0x7D
-            | 0x80
-            | 0x82..=0x84
+            | 0x7A
+            | 0x7C..=0x7F
+            | 0x80..=0x84
             | 0x87
             | 0x89
-            | 0x8B
-            | 0x8D
-            | 0x8E
+            | 0x8B..=0x8E
             | 0x90..=0x92
-            | 0x96
-            | 0x97
-            | 0x9C
-            | 0x9D
-            | 0xA0
-            | 0xA6
-            | 0xA7
-            | 0xA9..=0xAE
-            | 0xB0..=0xB2
-            | 0xB5
-            | 0xB6
-            | 0xB8
-            | 0xBB
+            | 0x94..=0x9A
+            | 0x9C..=0xA1
+            | 0xA6..=0xAE
+            | 0xB0..=0xBD
             | 0xC0..=0xC4
             | 0xC8..=0xD4
             | 0xD6..=0xDA
             | 0xDC..=0xE8
-            | 0xEA..=0xEC
-            | 0xF0..=0xF2
-            | 0xF4
+            | 0xEA..=0xEE
+            | 0xF0..=0xF4
             | 0xF8
     )
 }
@@ -405,8 +392,8 @@ mod tests {
         let mut ev = vec![0u8; code_base];
         ev[0] = 1;
         let fn0 = ev.len();
-        // 0x16 (5B, jumps +2 over 1B 0x00? rel=2 -> pos+4+2 = pos+6), 0xB9 (1B skipped), 0x00 (1B decoded)
-        ev.extend_from_slice(&[0x16, 0x00, 0x01, 0x06, 0x02, 0xB9, 0x00]);
+        // 0x16 (5B, jumps +2 over 1B 0xFC), 0xFC (1B skipped), 0x00 (1B decoded)
+        ev.extend_from_slice(&[0x16, 0x00, 0x01, 0x06, 0x02, 0xFC, 0x00]);
         let rel = (fn0 - 1) as u16;
         for slot in 0..16 {
             let off = 1 + slot * 2;
@@ -427,7 +414,7 @@ mod tests {
         assert_eq!(summary.jump_targets_checked, 1);
         assert_eq!(summary.jump_targets_aligned, 1);
         assert_eq!(summary.jump_targets_misaligned, 0);
-        assert_eq!(summary.top_skipped_opcodes(5), vec![(0xB9, 1)]);
+        assert_eq!(summary.top_skipped_opcodes(5), vec![(0xFC, 1)]);
     }
 
     #[test]

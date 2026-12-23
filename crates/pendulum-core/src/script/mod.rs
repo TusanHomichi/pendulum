@@ -301,6 +301,10 @@ pub enum ScriptOp {
     FaceActorPlayer {
         actor_id: String,
     },
+    FaceActorActor {
+        actor_id: String,
+        target_actor_id: String,
+    },
     MoveActorVector {
         actor_id: String,
         angle: u8,
@@ -310,6 +314,21 @@ pub enum ScriptOp {
     MovePlayerVector {
         angle: u8,
         steps: u8,
+        speed_subpx: u16,
+    },
+    MoveActorToActor {
+        actor_id: String,
+        target_actor_id: String,
+        speed_subpx: u16,
+    },
+    MoveActorToPlayer {
+        actor_id: String,
+        speed_subpx: u16,
+    },
+    MoveActorVars {
+        actor_id: String,
+        x_var: String,
+        y_var: String,
         speed_subpx: u16,
     },
     RegroupParty,

@@ -291,9 +291,23 @@ fn check_op(
             | ScriptOp::SetActorPriority { actor_id, .. }
             | ScriptOp::FaceActorPlayer { actor_id }
             | ScriptOp::MoveActorVector { actor_id, .. }
+            | ScriptOp::MoveActorToPlayer { actor_id, .. }
+            | ScriptOp::MoveActorVars { actor_id, .. }
             | ScriptOp::GetActorPos { actor_id, .. }
             | ScriptOp::GetActorFacing { actor_id, .. } => {
                 check_bound_actor(ctx, span_for(0), actor_id, diags);
+            }
+            ScriptOp::FaceActorActor {
+                actor_id,
+                target_actor_id,
+            }
+            | ScriptOp::MoveActorToActor {
+                actor_id,
+                target_actor_id,
+                ..
+            } => {
+                check_bound_actor(ctx, span_for(0), actor_id, diags);
+                check_bound_actor(ctx, span_for(1), target_actor_id, diags);
             }
             ScriptOp::CopyTiles(copy) => {
                 check_bound_copy_tiles(ctx, handler, op.span, &op.arg_spans, *copy, diags);

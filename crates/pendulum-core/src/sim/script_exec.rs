@@ -620,34 +620,14 @@ impl WorldSim {
                         actor.sprite_priority = priority;
                     }
                 }
-                ScriptOp::FaceActorPlayer { actor_id } => {
-                    self.script_face_actor_toward_player(&actor_id);
-                }
-                ScriptOp::MoveActorVector {
-                    actor_id,
-                    angle,
-                    steps,
-                    speed_subpx,
-                } => {
-                    if let Some(mv) = self.script_vector_move(
-                        MoveTarget::Actor(actor_id),
-                        angle,
-                        steps,
-                        speed_subpx,
-                    ) {
-                        self.active_move = Some(mv);
-                        return ScriptDrainOutcome::Yielded;
-                    }
-                }
-                ScriptOp::MovePlayerVector {
-                    angle,
-                    steps,
-                    speed_subpx,
-                } => {
-                    if let Some(mv) =
-                        self.script_vector_move(MoveTarget::Player, angle, steps, speed_subpx)
-                    {
-                        self.active_move = Some(mv);
+                op @ (ScriptOp::FaceActorPlayer { .. }
+                | ScriptOp::FaceActorActor { .. }
+                | ScriptOp::MoveActorVector { .. }
+                | ScriptOp::MovePlayerVector { .. }
+                | ScriptOp::MoveActorToActor { .. }
+                | ScriptOp::MoveActorToPlayer { .. }
+                | ScriptOp::MoveActorVars { .. }) => {
+                    if self.exec_extended_actor_op(op) {
                         return ScriptDrainOutcome::Yielded;
                     }
                 }
