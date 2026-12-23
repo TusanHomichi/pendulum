@@ -3,10 +3,13 @@
 
 use std::collections::VecDeque;
 use std::num::NonZeroU32;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
 
-use kit_audio::StereoStream;
+use kit_audio::{
+    LiveAudioEngine, LiveSendError, LiveStreamConfig, LiveStreamHandle, LiveStreamStats,
+    StereoStream, live_stereo_stream,
+};
 use s_apu::{
     DSP_SAMPLE_RATE, SPC_FILE_SIZE, SPC_HEADER_MAGIC, SnesApu, SpcError, VOICE_COUNT, VoiceState,
 };
@@ -445,43 +448,53 @@ impl LiveNspcSession {
     }
 }
 
-/// Thread-safe control handle for a streaming [`LiveNspcSession`].
+impl LiveAudioEngine for LiveNspcSession {
+    type Command = LiveNspcCommand;
+
+    fn apply(&mut self, cmd: Self::Command) {
+        let _ = LiveNspcSession::apply(self, cmd);
+    }
+
+    fn render_stereo(&mut self, interleaved_out: &mut [f32]) {
+        LiveNspcSession::render_stereo(self, interleaved_out);
+    }
+}
+
+/// Thread-safe control handle for a streaming [`LiveNspcSession`] backed by
+/// [`kit_audio::LiveStreamHandle`].
 #[derive(Clone, Debug)]
 pub struct LiveNspcHandle {
-    tx: Arc<Mutex<mpsc::Sender<LiveNspcCommand>>>,
+    inner: LiveStreamHandle<LiveNspcCommand>,
     shared_sfx_flag: Arc<AtomicBool>,
 }
 
 impl LiveNspcHandle {
-    /// Sends a command to the live N-SPC audio stream. Returns `false` if the stream was dropped.
-    pub fn send(&self, command: LiveNspcCommand) -> bool {
-        self.tx
-            .lock()
-            .ok()
-            .is_some_and(|sender| sender.send(command).is_ok())
+    /// Attempts to enqueue a command without blocking the audio callback.
+    ///
+    /// Returns [`LiveSendError::Full`] if the bounded queue is saturated or
+    /// [`LiveSendError::Disconnected`] if the stream was shut down or dropped.
+    pub fn try_send(&self, command: LiveNspcCommand) -> Result<(), LiveSendError<LiveNspcCommand>> {
+        self.inner.try_send(command)
     }
 
     /// Loads a music `.spc` snapshot into the live session.
-    pub fn load_music(&self, spc_bytes: Arc<[u8]>, driver_spc: Option<Arc<[u8]>>) -> bool {
-        let supports = driver_spc.as_deref().is_some_and(|drv| {
-            supports_shared_nspc_sfx(
-                &spc_bytes,
-                drv,
-                DEFAULT_SFX_BANK_ARAM,
-                DEFAULT_SFX_BANK_MAX_LEN,
-            )
-        });
-        self.shared_sfx_flag.store(supports, Ordering::Release);
-        self.send(LiveNspcCommand::LoadMusic {
+    ///
+    /// Shared-SFX eligibility (`accepts_shared_bank_sfx`) is owned exclusively
+    /// by the callback session and updated in command order when applied.
+    pub fn load_music(
+        &self,
+        spc_bytes: Arc<[u8]>,
+        driver_spc: Option<Arc<[u8]>>,
+    ) -> Result<(), LiveSendError<LiveNspcCommand>> {
+        self.try_send(LiveNspcCommand::LoadMusic {
             spc_bytes,
             driver_spc,
         })
     }
 
     /// Stops music playback on the live session.
-    pub fn stop_music(&self) -> bool {
-        self.shared_sfx_flag.store(true, Ordering::Release);
-        self.send(LiveNspcCommand::StopMusic)
+    pub fn stop_music(&self) -> Result<(), LiveSendError<LiveNspcCommand>> {
+        self.try_send(LiveNspcCommand::StopMusic)
     }
 
     /// Triggers an N-SPC bank SFX on the live session via CPUIO `$18`.
@@ -493,8 +506,8 @@ impl LiveNspcHandle {
         sfx_id: u8,
         pan: u8,
         volume: u8,
-    ) -> bool {
-        self.send(LiveNspcCommand::PlayBankSfx {
+    ) -> Result<(), LiveSendError<LiveNspcCommand>> {
+        self.try_send(LiveNspcCommand::PlayBankSfx {
             driver_spc,
             bank_bytes,
             bank_aram_addr,
@@ -505,9 +518,19 @@ impl LiveNspcHandle {
     }
 
     /// Resets the live session (used on pack switch / hot reload).
-    pub fn reset(&self) -> bool {
-        self.shared_sfx_flag.store(true, Ordering::Release);
-        self.send(LiveNspcCommand::Reset)
+    pub fn reset(&self) -> Result<(), LiveSendError<LiveNspcCommand>> {
+        self.try_send(LiveNspcCommand::Reset)
+    }
+
+    /// Requests clean stream shutdown (silencing subsequent blocks immediately).
+    pub fn shutdown(&self) {
+        self.inner.shutdown();
+    }
+
+    /// Returns live stream transport telemetry.
+    #[must_use]
+    pub fn stats(&self) -> LiveStreamStats {
+        self.inner.stats()
     }
 
     /// Whether the currently loaded track allows live `$2F00` SFX bank sharing.
@@ -519,17 +542,12 @@ impl LiveNspcHandle {
 /// Spawns one persistent [`StereoStream`] backed by a single [`LiveNspcSession`] and
 /// returns its thread-safe [`LiveNspcHandle`].
 pub fn live_nspc_stream() -> (LiveNspcHandle, StereoStream) {
-    let (tx, rx) = mpsc::channel::<LiveNspcCommand>();
+    let rate = NonZeroU32::new(DSP_SAMPLE_RATE).expect("non-zero DSP sample rate");
     let shared_sfx_flag = Arc::new(AtomicBool::new(true));
-    let mut session = LiveNspcSession::with_shared_flag(Arc::clone(&shared_sfx_flag));
-    let stream = StereoStream::new(NonZeroU32::new(DSP_SAMPLE_RATE).unwrap(), move |out| {
-        while let Ok(cmd) = rx.try_recv() {
-            let _ = session.apply(cmd);
-        }
-        session.render_stereo(out);
-    });
+    let session = LiveNspcSession::with_shared_flag(Arc::clone(&shared_sfx_flag));
+    let (inner, stream) = live_stereo_stream(session, LiveStreamConfig::new(rate));
     let handle = LiveNspcHandle {
-        tx: Arc::new(Mutex::new(tx)),
+        inner,
         shared_sfx_flag,
     };
     (handle, stream)
@@ -764,20 +782,57 @@ mod tests {
 
         let (handle, mut stream) = live_nspc_stream();
         assert!(handle.accepts_shared_bank_sfx());
-        assert!(handle.play_bank_sfx(
-            Arc::clone(&driver),
-            Arc::clone(&bank),
-            DEFAULT_SFX_BANK_ARAM,
-            1,
-            0x80,
-            0x7F,
-        ));
+        assert!(
+            handle
+                .play_bank_sfx(
+                    Arc::clone(&driver),
+                    Arc::clone(&bank),
+                    DEFAULT_SFX_BANK_ARAM,
+                    1,
+                    0x80,
+                    0x7F,
+                )
+                .is_ok()
+        );
 
         let samples: Vec<f32> = (&mut stream).take(3_000 * 2).collect();
-        let peak = samples.iter().fold(0.0f32, |m, &s| m.max(s.abs()));
+        let metrics = kit_audio::verify::analyze_stereo_pcm(&samples).expect("stereo frames");
         assert!(
-            peak > 0.05,
-            "expected audible SFX from live stream, peak={peak}"
+            metrics.is_audible(0.05),
+            "expected audible SFX from live stream, metrics={metrics:?}"
         );
+    }
+
+    #[test]
+    fn live_nspc_session_render_is_invariant_across_callback_and_irregular_block_sizes() {
+        let driver: Arc<[u8]> = build_clean_room_driver_spc(true).into();
+        let mut bank = vec![0u8; 32];
+        bank[4..6].copy_from_slice(&0x1000u16.to_le_bytes());
+        let bank: Arc<[u8]> = bank.into();
+
+        let rendered =
+            kit_audio::verify::verify_block_size_invariance(3_000, &[1, 13, 127, 512, 513], || {
+                let mut session = LiveNspcSession::new();
+                session
+                    .apply(LiveNspcCommand::LoadMusic {
+                        spc_bytes: Arc::clone(&driver),
+                        driver_spc: Some(Arc::clone(&driver)),
+                    })
+                    .unwrap();
+                session
+                    .apply(LiveNspcCommand::PlayBankSfx {
+                        driver_spc: Arc::clone(&driver),
+                        bank_bytes: Arc::clone(&bank),
+                        bank_aram_addr: DEFAULT_SFX_BANK_ARAM,
+                        sfx_id: 1,
+                        pan: 0x80,
+                        volume: 0x7F,
+                    })
+                    .unwrap();
+                move |out: &mut [f32]| session.render_stereo(out)
+            })
+            .expect("LiveNspcSession::render_stereo must be block-size invariant");
+        let metrics = kit_audio::verify::analyze_stereo_pcm(&rendered).expect("stereo frames");
+        assert!(metrics.is_audible(0.05));
     }
 }
