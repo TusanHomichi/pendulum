@@ -1,0 +1,85 @@
+{
+  "conary": "note v1",
+  "change": "4gfwwxyrpv9g3gq6ak2whjpmaf",
+  "repo": {
+    "owner": "TusanHomichi",
+    "name": "pendulum"
+  },
+  "pr": 139,
+  "url": "https://github.com/TusanHomichi/pendulum/pull/139",
+  "summary": "core: harden input edges, restore determinism, live audio bounds, and pack tooling",
+  "task": null,
+  "author": {
+    "kind": "person",
+    "login": "TusanHomichi",
+    "id": 41281403,
+    "session": null
+  },
+  "landing": {
+    "revision": "ebeb63a8b33c0c1967e72161b7835f3c4aac0edbc6c576ec241717d9fc8b9a80",
+    "before": "5d5faa5c7140daa5942a9c4d63caa16923ba29cf",
+    "after": "676cda32edeeff41c8c2d9117cc63b1a9582543e",
+    "by": {
+      "kind": "merge",
+      "login": "TusanHomichi",
+      "id": 41281403
+    },
+    "at": 1798037059000
+  },
+  "evidence": [
+    {
+      "kind": "ci",
+      "check": "attest / attest",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51358413235/job/158674504109"
+    },
+    {
+      "kind": "ci",
+      "check": "rust",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51358413235/job/158672106926"
+    },
+    {
+      "kind": "ci",
+      "check": "changes",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51358413235/job/158671961953"
+    },
+    {
+      "kind": "ci",
+      "check": "links",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51358413235/job/158671961426"
+    },
+    {
+      "kind": "ci",
+      "check": "house",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51358412054/job/158671957527"
+    },
+    {
+      "kind": "ci",
+      "check": "house/title (#139)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51358412054"
+    },
+    {
+      "kind": "ci",
+      "check": "house/file-size (#139)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51358412054"
+    },
+    {
+      "kind": "ci",
+      "check": "house/branch (#139)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51358412054"
+    },
+    {
+      "kind": "ci",
+      "check": "house/mention (#139)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51358412054"
+    }
+  ]
+}
