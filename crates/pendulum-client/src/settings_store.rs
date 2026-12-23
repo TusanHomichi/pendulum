@@ -146,7 +146,10 @@ impl SettingsState {
     /// Notice shown in the Settings overlay footer while saving is locked or
     /// failing, else the load notice.
     pub fn persistence_notice(&self) -> Option<String> {
-        self.store.status_note().or_else(|| self.load_notice())
+        if self.store.last_save_error().is_some() {
+            return self.store.status_note();
+        }
+        self.load_notice().or_else(|| self.store.status_note())
     }
 
     /// Hands pending changes to the store and writes them. When saving is
@@ -427,6 +430,29 @@ mod tests {
 
         assert_eq!(files_holding(&dir, damaged).len(), 1, "original bytes kept");
         assert_eq!(saved(&path)["game"]["audio"]["master_volume"], 10);
+    }
+
+    #[test]
+    fn a_late_boot_lock_preserves_prior_damaged_file_notice_in_footer() {
+        let dir = scratch_dir("damaged-then-locked");
+        let path = dir.join("settings.json");
+        let damaged = b"{\"version\": 1, \"input\": {\"confirm\": \"KeyZ\",}}";
+        std::fs::write(&path, damaged).unwrap();
+
+        let mut state = SettingsState::open(&path, &packs(), None);
+        let prior_notice = state.load_notice().expect("damaged file notice");
+        state.finish_initial_mods(&packs(), Some("packs dir unreadable".to_owned()));
+
+        let footer = state
+            .persistence_notice()
+            .expect("footer shows lock and damaged notice");
+        assert!(
+            footer.contains("packs dir unreadable") && footer.contains(&prior_notice),
+            "{footer}"
+        );
+        state.settings.audio.master_volume = 10;
+        state.dirty = true;
+        assert!(matches!(state.save_if_dirty(), SaveOutcome::Locked(_)));
     }
 
     #[test]

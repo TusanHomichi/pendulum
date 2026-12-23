@@ -105,7 +105,23 @@ mod tests {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../..")
             .join("schemas");
-        if let Err(err) = schema_set().check(&root) {
+        let set = schema_set();
+        let mut committed: Vec<String> = std::fs::read_dir(&root)
+            .expect("schemas/ exists")
+            .map(|e| {
+                e.expect("list schemas/")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        committed.sort();
+        let expected_names: Vec<String> = set.render().into_keys().collect();
+        assert_eq!(
+            committed, expected_names,
+            "schemas/ holds an unexpected, stale, or missing file; run `cargo run -p pendulum-schema --bin gen-schemas`"
+        );
+        if let Err(err) = set.check(&root) {
             panic!(
                 "schemas/ is out of date ({err:?}); run `cargo run -p pendulum-schema --bin gen-schemas`"
             );

@@ -2,9 +2,7 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use bevy::prelude::*;
-use kit_watch_notify::{
-    DEFAULT_DEBOUNCE_WINDOW, HotReloadAction, HotReloadController, WatchFilter,
-};
+use kit_watch_notify::{DEFAULT_DEBOUNCE_WINDOW, DebouncedDirWatcher, WatchFilter};
 use pendulum_core::{WorldSim, validate_and_mount};
 
 use crate::launcher::{LauncherInputSet, LauncherState};
@@ -25,11 +23,14 @@ pub struct ReloadOutcome {
 /// Event-driven live filesystem reload controller for `--dev` mode.
 #[derive(Resource)]
 pub struct DevHotReloadState {
-    controller: HotReloadController,
+    pub enabled: bool,
+    pub auto_reload: bool,
+    pub reload_count: u64,
     pub last_status: String,
     pub last_error: Option<String>,
     watched_generation: Option<u64>,
     requested_dirs: Vec<PathBuf>,
+    watcher: DebouncedDirWatcher,
 }
 
 #[derive(Component)]
@@ -46,35 +47,29 @@ impl DevHotReloadState {
             String::new()
         };
         Self {
-            controller: HotReloadController::new(enabled, DEFAULT_DEBOUNCE_WINDOW),
+            enabled,
+            auto_reload: true,
+            reload_count: 0,
             last_status,
             last_error: None,
             watched_generation: None,
             requested_dirs: Vec::new(),
+            watcher: DebouncedDirWatcher::new(DEFAULT_DEBOUNCE_WINDOW),
         }
     }
 
     pub fn is_enabled(&self) -> bool {
-        self.controller.is_enabled()
-    }
-
-    pub fn is_auto_reload(&self) -> bool {
-        self.controller.is_auto_reload()
-    }
-
-    #[cfg(test)]
-    pub fn reload_count(&self) -> u64 {
-        self.controller.reload_count()
+        self.enabled
     }
 
     /// Ensures the OS filesystem watcher tracks the currently mounted `pack_dirs`.
     pub fn sync_watch_roots(&mut self, pack_dirs: &[PathBuf], pack_generation: u64) {
-        if !self.controller.is_enabled() {
+        if !self.enabled {
             return;
         }
         if self.watched_generation == Some(pack_generation)
             && self.requested_dirs == pack_dirs
-            && !self.controller.watched_roots().is_empty()
+            && self.watcher.is_active()
         {
             return;
         }
@@ -82,17 +77,17 @@ impl DevHotReloadState {
         // Any pack generation change (including relaunching the same pack roots
         // from the launcher) invalidates stale deferred reload readiness.
         if self.watched_generation != Some(pack_generation) {
-            self.controller.acknowledge();
+            self.watcher.acknowledge();
         }
 
-        match self.controller.sync_roots(pack_dirs) {
+        match self.watcher.sync_roots(pack_dirs) {
             Ok(()) => {
                 self.requested_dirs = pack_dirs.to_vec();
                 self.watched_generation = Some(pack_generation);
                 self.last_error = None;
             }
             Err(errors) => {
-                if !self.controller.watched_roots().is_empty() {
+                if self.watcher.is_active() {
                     self.requested_dirs = pack_dirs.to_vec();
                     self.watched_generation = Some(pack_generation);
                 }
@@ -103,16 +98,23 @@ impl DevHotReloadState {
 
     /// Drains OS events and returns `true` once a coalesced burst has settled
     /// past [`DEFAULT_DEBOUNCE_WINDOW`] and reloads are not blocked by an active overlay.
-    #[cfg(test)]
     pub fn poll_debounced_reload(&mut self, now: Instant, overlay_blocking: bool) -> bool {
-        let action =
-            self.controller
-                .poll_step(now, overlay_blocking, false, false, &WatchFilter::DEFAULT);
-        let errors = self.controller.take_errors();
-        if !errors.is_empty() {
-            self.last_error = Some(format!("Watcher notification error: {}", errors.join("; ")));
+        let outcome = self.watcher.poll(now, &WatchFilter::DEFAULT);
+        if !outcome.errors.is_empty() {
+            self.last_error = Some(format!(
+                "Watcher notification error: {}",
+                outcome.errors.join("; ")
+            ));
         }
-        matches!(action, HotReloadAction::Reload { .. })
+        if !self.auto_reload {
+            self.watcher.acknowledge();
+            return false;
+        }
+        if !overlay_blocking && outcome.ready {
+            self.watcher.acknowledge();
+            return true;
+        }
+        false
     }
 
     /// Validates, remounts, and hot-swaps the active packs while keeping gameplay crash-proof.
@@ -125,7 +127,7 @@ impl DevHotReloadState {
         let pack_dirs = sim_res.mounted_pack_dirs();
         match reload_sim_preserving_state(&pack_dirs, sim_res, menu) {
             Ok(outcome) => {
-                let count = self.controller.record_reload_success();
+                self.reload_count += 1;
                 self.last_error = None;
                 self.sync_watch_roots(&sim_res.mounted_pack_dirs(), sim_res.pack_generation);
                 let preserve_label = if outcome.state_preserved {
@@ -133,7 +135,10 @@ impl DevHotReloadState {
                 } else {
                     "reset to entry map"
                 };
-                let mut parts = vec![format!("{reason} -> reloaded #{count} ({preserve_label})")];
+                let mut parts = vec![format!(
+                    "{reason} -> reloaded #{} ({preserve_label})",
+                    self.reload_count
+                )];
                 if outcome.warnings > 0 {
                     parts.push(format!("{} warning(s)", outcome.warnings));
                 }
@@ -228,44 +233,34 @@ fn handle_dev_hot_reload(
     mut sim_res: ResMut<SimResource>,
     mut menu: ResMut<FieldMenuState>,
 ) {
-    if !hot_reload.is_enabled() {
+    if !hot_reload.enabled {
         return;
     }
 
     hot_reload.sync_watch_roots(&sim_res.mounted_pack_dirs(), sim_res.pack_generation);
 
-    let overlay_blocking = mod_manager.blocks_other_input() || launcher.open || settings.menu_open;
-    let action = hot_reload.controller.poll_step(
-        Instant::now(),
-        overlay_blocking,
-        keys.pressed(KeyCode::F5),
-        keys.pressed(KeyCode::F6),
-        &WatchFilter::DEFAULT,
-    );
-    let errors = hot_reload.controller.take_errors();
-    if !errors.is_empty() {
-        hot_reload.last_error = Some(format!("Watcher notification error: {}", errors.join("; ")));
+    let keys_active = !mod_manager.blocks_other_input() && !launcher.open && !settings.menu_open;
+    if keys_active && keys.just_pressed(KeyCode::F6) {
+        hot_reload.auto_reload = !hot_reload.auto_reload;
+        hot_reload.watcher.acknowledge();
+        hot_reload.last_status = format!(
+            "Auto hot-reload {}.",
+            if hot_reload.auto_reload {
+                "enabled"
+            } else {
+                "paused (press F5 to reload manually)"
+            }
+        );
     }
 
-    match action {
-        HotReloadAction::ToggleAutoReload { enabled } => {
-            hot_reload.last_status = format!(
-                "Auto hot-reload {}.",
-                if enabled {
-                    "enabled"
-                } else {
-                    "paused (press F5 to reload manually)"
-                }
-            );
-        }
-        HotReloadAction::Reload { reason } => {
-            let label = match reason {
-                "F5" => "Manual [F5]",
-                _ => "File change",
-            };
-            hot_reload.trigger_reload(&mut sim_res, &mut menu, label);
-        }
-        HotReloadAction::None => {}
+    let manual_reload = keys_active && keys.just_pressed(KeyCode::F5);
+    let debounced_ready = hot_reload.poll_debounced_reload(Instant::now(), !keys_active);
+
+    if manual_reload {
+        hot_reload.watcher.acknowledge();
+        hot_reload.trigger_reload(&mut sim_res, &mut menu, "Manual [F5]");
+    } else if debounced_ready {
+        hot_reload.trigger_reload(&mut sim_res, &mut menu, "File change");
     }
 }
 
@@ -277,17 +272,13 @@ fn sync_dev_toast_overlay(
     let Ok((mut vis, mut border)) = overlay_q.single_mut() else {
         return;
     };
-    if !hot_reload.is_enabled() {
+    if !hot_reload.enabled {
         *vis = Visibility::Hidden;
         return;
     }
     *vis = Visibility::Visible;
 
-    let mode = if hot_reload.is_auto_reload() {
-        "ON"
-    } else {
-        "OFF"
-    };
+    let mode = if hot_reload.auto_reload { "ON" } else { "OFF" };
     if let Some(err) = &hot_reload.last_error {
         *border = BorderColor::all(Color::srgb(0.92, 0.36, 0.34));
         if let Ok(mut text) = text_q.single_mut() {
@@ -477,7 +468,7 @@ mod tests {
         write_test_pack(&root, 6, 6, "Updated dialogue!");
         hot_reload.trigger_reload(&mut sim_res, &mut menu, "Test edit");
         assert!(hot_reload.last_error.is_none());
-        assert_eq!(hot_reload.reload_count(), 1);
+        assert_eq!(hot_reload.reload_count, 1);
         assert_eq!(sim_res.pack_generation, 1);
         assert_eq!(sim_res.sim.gold(), 777);
         assert!(sim_res.sim.party_vitals("unused").is_none());
@@ -495,7 +486,7 @@ mod tests {
         fs::write(root.join("data/dialogue/intro.json"), "{broken json").unwrap();
         hot_reload.trigger_reload(&mut sim_res, &mut menu, "Broken edit");
         assert!(hot_reload.last_error.is_some());
-        assert_eq!(hot_reload.reload_count(), 1);
+        assert_eq!(hot_reload.reload_count, 1);
         assert_eq!(sim_res.pack_generation, 1);
         assert_eq!(
             sim_res.sim.db().dialogue["dlg.greet"].lines,
@@ -506,7 +497,7 @@ mod tests {
         write_test_pack(&root, 2, 2, "Smaller room");
         hot_reload.trigger_reload(&mut sim_res, &mut menu, "Shrink map");
         assert!(hot_reload.last_error.is_none());
-        assert_eq!(hot_reload.reload_count(), 2);
+        assert_eq!(hot_reload.reload_count, 2);
         assert_eq!(sim_res.pack_generation, 2);
         assert_eq!(
             sim_res.sim.to_save_data().player_x_subpx,
@@ -617,7 +608,7 @@ mod tests {
         );
 
         assert_eq!(
-            hot_reload.controller.watched_roots(),
+            hot_reload.watcher.watched_roots(),
             [root.canonicalize().unwrap()]
         );
         assert_eq!(hot_reload.watched_generation, Some(1));
@@ -641,7 +632,7 @@ mod tests {
         let mut dev = DevHotReloadState::new(true);
         dev.sync_watch_roots(&[requested, scratch.join("missing")], 1);
         let root = root.canonicalize().unwrap();
-        let watched = dev.controller.watched_roots();
+        let watched = dev.watcher.watched_roots();
         assert_eq!(watched, std::slice::from_ref(&root));
         let removed = |name: &str| {
             Event::new(EventKind::Remove(notify::event::RemoveKind::File)).add_path(root.join(name))
