@@ -1,0 +1,85 @@
+{
+  "conary": "note v1",
+  "change": "6pw6ds61g3k9vqbczavxyamktg",
+  "repo": {
+    "owner": "TusanHomichi",
+    "name": "pendulum"
+  },
+  "pr": 133,
+  "url": "https://github.com/TusanHomichi/pendulum/pull/133",
+  "summary": "importer: hide non-sprite triggers, add set_actor_sprite, and verify Guardia Forest battle",
+  "task": null,
+  "author": {
+    "kind": "person",
+    "login": "TusanHomichi",
+    "id": 41281403,
+    "session": null
+  },
+  "landing": {
+    "revision": "74c4c4550b9ac443a25c4e9daf29c00b0c8f76034bd5334381369d2da79c9701",
+    "before": "1440ad5a84bf2949b8ce2a3e758c7b21aed99f5e",
+    "after": "cac92efb5ce617d14f5033f72f03b68cd7849881",
+    "by": {
+      "kind": "merge",
+      "login": "TusanHomichi",
+      "id": 41281403
+    },
+    "at": 1798007657000
+  },
+  "evidence": [
+    {
+      "kind": "ci",
+      "check": "attest / attest",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51266222064/job/158361431280"
+    },
+    {
+      "kind": "ci",
+      "check": "rust",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51266222064/job/158360006660"
+    },
+    {
+      "kind": "ci",
+      "check": "changes",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51266222064/job/158359908701"
+    },
+    {
+      "kind": "ci",
+      "check": "links",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51266222064/job/158359908389"
+    },
+    {
+      "kind": "ci",
+      "check": "house",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51266221166/job/158359905824"
+    },
+    {
+      "kind": "ci",
+      "check": "house/title (#133)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51266221166"
+    },
+    {
+      "kind": "ci",
+      "check": "house/file-size (#133)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51266221166"
+    },
+    {
+      "kind": "ci",
+      "check": "house/branch (#133)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51266221166"
+    },
+    {
+      "kind": "ci",
+      "check": "house/mention (#133)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/51266221166"
+    }
+  ]
+}
