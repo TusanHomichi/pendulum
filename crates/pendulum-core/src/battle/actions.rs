@@ -14,7 +14,9 @@ use super::types::{
     ACTION_ANIM_TICKS, BattleCombatant, BattlePhase, CombatantSide, DamagePopup, POPUP_MAX_TICKS,
     PendingPartyAction, PopupKind,
 };
-use super::{BattleState, resolve_physical_attack_damage_with_runtime};
+use super::{
+    BattleState, dispatch_battle_damage_hook, resolve_physical_attack_damage_with_runtime,
+};
 
 /// Returns all single techs known by `def` at `tech_points` (`starting_techs` + unlocked `learnable_techs`).
 pub fn learned_single_techs(
@@ -327,7 +329,7 @@ impl BattleState {
         target_idx: usize,
         db: &GameDatabase,
         queued_sfx: &mut Vec<String>,
-        mod_runtime: Option<&mut PendulumModRuntime>,
+        mut mod_runtime: Option<&mut PendulumModRuntime>,
     ) {
         let Some(target) = self.enemies.get(target_idx).filter(|e| e.is_alive()) else {
             queued_sfx.push("sfx.buzzer".to_string());
@@ -336,13 +338,13 @@ impl BattleState {
         let primary_pos = (target.x_subpx, target.y_subpx);
         let primary_px = target.pos_px();
         let mut actor_name = self.party[party_idx].name.clone();
+        let attacker_def_id = self.party[party_idx].def_id.clone();
         let caster_px = self.party[party_idx].pos_px();
         let caster_power = self.party[party_idx].power;
 
         let (label, hit_element, hit_tech_id, hits) = match action {
             PendingPartyAction::Attack => {
                 let attacker = &self.party[party_idx];
-                let attacker_def_id = attacker.def_id.clone();
                 let blind_miss = is_blind_miss(attacker, Element::Physical, self.turn_counter);
                 let attacker_hit = attacker.hit;
                 let attacker_crit_rate = attacker.crit_rate;
@@ -369,7 +371,7 @@ impl BattleState {
                     is_crit,
                     attacker_crit_rate,
                     &db.rules,
-                    mod_runtime,
+                    mod_runtime.as_deref_mut(),
                 );
                 let popup_start = self.popups.len();
                 let connected = !canceled
@@ -513,7 +515,7 @@ impl BattleState {
                         }
                         applied
                     } else {
-                        let raw = if is_magic {
+                        let base_raw = if is_magic {
                             db.rules.tech_magic_damage(
                                 tech_power,
                                 sum_magic,
@@ -528,17 +530,24 @@ impl BattleState {
                                 hit_count,
                             )
                         };
-                        apply_offensive_hit_with_rules(
-                            target,
-                            core_protected,
-                            raw,
-                            element,
-                            &inflicts,
-                            blind_miss,
-                            &db.rules,
-                            &mut self.popups,
-                            queued_sfx,
-                        )
+                        let (raw, canceled) = dispatch_battle_damage_hook(
+                            &attacker_def_id,
+                            &target.def_id,
+                            base_raw,
+                            mod_runtime.as_deref_mut(),
+                        );
+                        !canceled
+                            && apply_offensive_hit_with_rules(
+                                target,
+                                core_protected,
+                                raw,
+                                element,
+                                &inflicts,
+                                blind_miss,
+                                &db.rules,
+                                &mut self.popups,
+                                queued_sfx,
+                            )
                     };
                     if connected {
                         target.times_hit = target.times_hit.saturating_add(1);
@@ -560,13 +569,14 @@ impl BattleState {
                 continue;
             };
             let defeated = !enemy.is_alive();
-            self.trigger_enemy_counter(
+            self.trigger_enemy_counter_with_runtime(
                 idx,
                 hit_element,
                 hit_tech_id.as_deref(),
                 defeated,
                 db,
                 queued_sfx,
+                mod_runtime.as_deref_mut(),
             );
         }
         self.finish_party_action(party_idx, actor_name, label, primary_pos);

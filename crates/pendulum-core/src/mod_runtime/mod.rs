@@ -29,7 +29,7 @@ use kit_script::{
     CoroutineId, SchedulerBudget, SchedulerError, SchedulerLimits, ScriptBudget, ScriptProgram,
     ScriptScheduler, ScriptVal, SignalReport, TickReport,
 };
-use kit_state::{ModStateFile, StateError, StateKey};
+use kit_state::{ModStateFile, StateError, StateKey, StateLimits};
 
 use crate::sim::WorldSim;
 use crate::vfs::ContentStack;
@@ -174,6 +174,17 @@ impl fmt::Debug for PendulumProvider {
     }
 }
 
+/// Error returned when cloning a [`PendulumModRuntime`] would drop active
+/// `kit-script` coroutine state.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum RuntimeCloneError {
+    /// Active coroutines exist in `kit-script::ScriptScheduler` (which cannot
+    /// be cloned); reset transient state first or use
+    /// [`PendulumModRuntime::clone_with_reset_transient`].
+    #[error("cannot clone mod runtime while {active_coroutines} coroutine(s) are active")]
+    ActiveCoroutines { active_coroutines: usize },
+}
+
 /// Deterministic mod runtime coordinating `kit-runtime`, `kit-script`, and
 /// `kit-state` over one mounted Pendulum pack stack.
 #[derive(Debug)]
@@ -186,13 +197,49 @@ pub struct PendulumModRuntime {
     command_limit: usize,
     tracker: DispatchTracker,
     budget: RuntimeBudget,
+    state_limits: StateLimits,
     scheduler: ScriptScheduler<PendulumScriptOp>,
     mod_state: ModStateFile,
     notices: Vec<String>,
 }
 
-impl Clone for PendulumModRuntime {
-    fn clone(&self) -> Self {
+impl PendulumModRuntime {
+    /// Clones this runtime while preserving pending commands, dispatch
+    /// tracker, mod state, notices, hooks, and providers.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RuntimeCloneError::ActiveCoroutines`] if any `kit-script`
+    /// coroutines are currently active, preventing silent divergence.
+    pub fn try_clone(&self) -> Result<Self, RuntimeCloneError> {
+        let active = self.scheduler.active_count();
+        if active > 0 {
+            return Err(RuntimeCloneError::ActiveCoroutines {
+                active_coroutines: active,
+            });
+        }
+        Ok(Self {
+            order: self.order.clone(),
+            grants: self.grants.clone(),
+            hooks: Arc::clone(&self.hooks),
+            providers: Arc::clone(&self.providers),
+            commands: self.commands.clone(),
+            command_limit: self.command_limit,
+            tracker: self.tracker,
+            budget: self.budget,
+            state_limits: self.state_limits,
+            scheduler: ScriptScheduler::new(SchedulerLimits::default()),
+            mod_state: self.mod_state.clone(),
+            notices: self.notices.clone(),
+        })
+    }
+
+    /// Clones this runtime with an explicit reset of transient execution state
+    /// (empty command queue, empty coroutine scheduler, fresh dispatch tracker,
+    /// cleared notices), preserving hooks, providers, order, grants, and
+    /// persistent `mod_state`.
+    #[must_use]
+    pub fn clone_with_reset_transient(&self) -> Self {
         Self {
             order: self.order.clone(),
             grants: self.grants.clone(),
@@ -202,14 +249,34 @@ impl Clone for PendulumModRuntime {
             command_limit: self.command_limit,
             tracker: DispatchTracker::new(),
             budget: self.budget,
+            state_limits: self.state_limits,
             scheduler: ScriptScheduler::new(SchedulerLimits::default()),
             mod_state: self.mod_state.clone(),
-            notices: self.notices.clone(),
+            notices: Vec::new(),
         }
     }
-}
 
-impl PendulumModRuntime {
+    /// Clears transient execution state (active coroutines, pending commands,
+    /// dispatch tracker, and transient notices) while preserving registered
+    /// hooks, providers, pack order, capability grants, and persistent
+    /// `mod_state`.
+    pub fn reset_transient_state(&mut self) {
+        self.commands.clear();
+        self.tracker = DispatchTracker::new();
+        self.scheduler = ScriptScheduler::new(SchedulerLimits::default());
+        self.notices.clear();
+    }
+
+    /// Discards all pending uncommitted commands without resetting coroutines.
+    pub fn clear_pending_commands(&mut self) {
+        self.commands.clear();
+    }
+
+    /// Overrides the [`StateLimits`] enforced when committing `ModStateFile`
+    /// writes.
+    pub fn set_state_limits(&mut self, limits: StateLimits) {
+        self.state_limits = limits;
+    }
     /// Builds a runtime directly from a mounted [`ContentStack`], granting each
     /// pack the intersection of `host_caps` and its declared `mod.json`
     /// capabilities.
@@ -248,6 +315,7 @@ impl PendulumModRuntime {
             command_limit: DEFAULT_COMMAND_LIMIT,
             tracker: DispatchTracker::new(),
             budget: RuntimeBudget::default(),
+            state_limits: StateLimits::default(),
             scheduler: ScriptScheduler::new(SchedulerLimits::default()),
             mod_state: ModStateFile::empty(),
             notices: Vec::new(),
@@ -668,40 +736,60 @@ impl PendulumModRuntime {
         self.commands.entries()
     }
 
-    /// Atomically drains pending commands, applies `SetFlag` / `SetVar` to
-    /// [`ModStateFile`], records `EmitNotice`, and forwards simulation commands
-    /// (`QueueSfx`, `GrantGold`, `GrantItem`) to `sim` when provided.
+    /// Atomically stages and validates `SetFlag` / `SetVar` against
+    /// [`StateLimits`] before draining pending commands, publishing updated
+    /// [`ModStateFile`], recording `EmitNotice`, and forwarding simulation
+    /// commands (`QueueSfx`, `GrantGold`, `GrantItem`) to `sim` when provided.
+    ///
+    /// On error, [`ModStateFile`], notices, pending commands, and `sim` remain
+    /// unchanged.
     ///
     /// # Errors
     ///
-    /// Returns [`StateError`] if any state key is invalid.
+    /// Returns [`StateError`] if any state key is invalid or the resulting
+    /// `ModStateFile` would exceed [`StateLimits`].
     pub fn commit_commands(
         &mut self,
         sim: Option<&mut WorldSim>,
     ) -> Result<Vec<CommandEnvelope<PendulumModCommand>>, StateError> {
-        let drained = self.commands.drain();
-        for env in &drained {
+        let mut staged_state = self.mod_state.clone();
+        let mut state_touched = false;
+        for env in self.commands.entries() {
             match &env.command {
                 PendulumModCommand::SetFlag { key, value } => {
                     let parsed = StateKey::parse(key).map_err(|reason| StateError::InvalidKey {
                         key: key.clone(),
                         reason,
                     })?;
-                    self.mod_state.set_flag(&parsed, *value);
+                    staged_state.set_flag(&parsed, *value);
+                    state_touched = true;
                 }
                 PendulumModCommand::SetVar { key, value } => {
                     let parsed = StateKey::parse(key).map_err(|reason| StateError::InvalidKey {
                         key: key.clone(),
                         reason,
                     })?;
-                    self.mod_state.set_var(&parsed, *value);
+                    staged_state.set_var(&parsed, *value);
+                    state_touched = true;
                 }
-                PendulumModCommand::EmitNotice { text } => {
-                    self.notices.push(text.clone());
-                }
-                PendulumModCommand::QueueSfx { .. }
+                PendulumModCommand::EmitNotice { .. }
+                | PendulumModCommand::QueueSfx { .. }
                 | PendulumModCommand::GrantGold { .. }
                 | PendulumModCommand::GrantItem { .. } => {}
+            }
+        }
+        if state_touched {
+            staged_state.validate(&self.state_limits)?;
+            let _ = staged_state.to_json_bytes(&self.state_limits)?;
+        }
+
+        let drained = self.commands.drain();
+        if state_touched {
+            self.mod_state = staged_state;
+        }
+        for env in &drained {
+            if let PendulumModCommand::EmitNotice { text } = &env.command {
+                self.notices.push(text.clone());
             }
         }
         if let Some(sim) = sim {

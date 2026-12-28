@@ -27,6 +27,7 @@ thiserror.workspace = true
 
 [dev-dependencies]
 jsonschema.workspace = true
+kit-runtime.workspace = true
 png.workspace = true
 
 [lints]

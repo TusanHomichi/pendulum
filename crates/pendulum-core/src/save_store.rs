@@ -141,15 +141,17 @@ impl SaveStore {
     }
 
     /// Loads `slot` (and its paired `ModStateFile` sidecar, if present) from disk
-    /// and restores `sim` cleanly.
+    /// and restores `sim` cleanly, resetting transient mod runtime state.
     pub fn load_slot(&self, slot: u8, sim: &mut WorldSim) -> Result<(), SaveStoreError> {
         let (data, sidecar) = self.read_slot_paired(slot)?;
         sim.restore_save(&data)?;
+        sim.reset_mod_runtime_transient_state();
         *sim.mod_state_mut() = sidecar.unwrap_or_default();
         Ok(())
     }
 
-    /// Starts New Game+ from cleared `slot`, carrying progression while resetting campaign state.
+    /// Starts New Game+ from cleared `slot`, carrying progression while resetting campaign state
+    /// and transient mod runtime state.
     pub fn load_slot_new_game_plus(
         &self,
         slot: u8,
@@ -161,6 +163,7 @@ impl SaveStore {
         }
         let ng_plus = sim.create_new_game_plus_save(&cleared)?;
         sim.restore_save(&ng_plus)?;
+        sim.reset_mod_runtime_transient_state();
         *sim.mod_state_mut() = ModStateFile::empty();
         Ok(())
     }

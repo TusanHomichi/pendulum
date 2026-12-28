@@ -307,9 +307,16 @@ pub fn parse_sram_slot_checkpoint(
     })
 }
 
-/// Captures a [`CheckpointSnapshot`] directly from a live Pendulum [`WorldSim`].
+/// Captures a [`CheckpointSnapshot`] directly from a live Pendulum [`WorldSim`],
+/// honoring both mounted pack rules and any attached progression provider.
 pub fn checkpoint_from_world_sim(label: impl Into<String>, sim: &WorldSim) -> CheckpointSnapshot {
-    checkpoint_from_save_data(label, &sim.to_save_data(), sim.db())
+    let mut snapshot = checkpoint_from_save_data(label, &sim.to_save_data(), sim.db());
+    for (id, ch) in &mut snapshot.characters {
+        if let Some(exp) = sim.character_cumulative_exp(id) {
+            ch.exp = Some(exp);
+        }
+    }
+    snapshot
 }
 
 /// Captures a [`CheckpointSnapshot`] from a serialized Pendulum [`SaveData`] and its [`GameDatabase`].

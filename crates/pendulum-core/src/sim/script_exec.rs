@@ -897,6 +897,9 @@ impl WorldSim {
                     encounter_id,
                     enemies,
                 } => {
+                    if self.dispatch_battle_start_hook(&encounter_id) {
+                        continue;
+                    }
                     for id in &self.party.clone() {
                         self.ensure_party_vitals(id);
                     }
@@ -923,7 +926,6 @@ impl WorldSim {
                             self.pre_battle_music = self.active_music.clone();
                             self.active_music = Some("battle_theme".to_string());
                             self.active_battle = Some(battle);
-                            self.dispatch_battle_start_hook(&encounter_id);
                             return ScriptDrainOutcome::Yielded;
                         }
                         Err(_) => {

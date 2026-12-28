@@ -71,3 +71,50 @@ fn checkpoint_experience_counts_completed_levels_and_current_progress() {
         assert_eq!(save.party_vitals["pc_0"].exp, progress);
     }
 }
+
+#[test]
+fn live_checkpoint_honors_attached_progression_provider() {
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    use kit_pack::manifest::PackId;
+    use kit_runtime::{CapabilitySet, PackOrderGraph, ProviderSlotId, ProviderSource};
+    use pendulum_core::{
+        CAP_SIM_PROGRESSION, PROVIDER_PROGRESSION, PendulumModRuntime, PendulumProvider,
+    };
+
+    let (mut sim, _) = build_parity_world_sim();
+    let mut save = sim.to_save_data();
+    {
+        let vitals = save.party_vitals.get_mut("pc_0").unwrap();
+        vitals.level = 4;
+        vitals.exp = 5;
+    }
+    sim.restore_save(&save).expect("restore level 4");
+
+    let pack_a = PackId::new("mod_a").unwrap();
+    let order =
+        PackOrderGraph::from_layers(vec![PackId::new("base").unwrap(), pack_a.clone()], &[])
+            .expect("order");
+    let mut caps = CapabilitySet::new();
+    caps.insert(CAP_SIM_PROGRESSION);
+    let mut grants = BTreeMap::new();
+    grants.insert(pack_a.clone(), caps);
+    let mut runtime = PendulumModRuntime::from_order_and_grants(order, grants);
+    runtime
+        .install_providers([(
+            ProviderSlotId::new(PROVIDER_PROGRESSION).unwrap(),
+            ProviderSource {
+                layer: 1,
+                pack: pack_a,
+                provider_id: "ten_per_level".to_owned(),
+            },
+            PendulumProvider::Progression(Arc::new(|lvl, _| u32::from(lvl) * 10)),
+        )])
+        .expect("install progression provider");
+    sim.attach_mod_runtime(runtime);
+
+    // Levels 1->2 (10) + 2->3 (20) + 3->4 (30) + 5 current EXP = 65.
+    let live = checkpoint_from_world_sim("live", &sim);
+    assert_eq!(live.characters["pc_0"].exp, Some(65));
+}

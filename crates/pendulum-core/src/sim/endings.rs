@@ -304,7 +304,10 @@ impl WorldSim {
         let ng_plus = self.create_new_game_plus_save(&current)?;
         self.active_ending = None;
         self.pre_ending_music = None;
-        self.restore_save(&ng_plus)
+        self.restore_save(&ng_plus)?;
+        self.reset_mod_runtime_transient_state();
+        *self.mod_state_mut() = kit_state::ModStateFile::empty();
+        Ok(())
     }
 }
 

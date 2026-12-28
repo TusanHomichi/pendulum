@@ -46,7 +46,7 @@ pub use mod_runtime::{
     HookInstallError, PROVIDER_AI_POLICY, PROVIDER_BATTLE_DAMAGE, PROVIDER_PROGRESSION,
     PendulumHook, PendulumHookContext, PendulumHookEvent, PendulumModCommand, PendulumModRuntime,
     PendulumProvider, PendulumScriptHost, PendulumScriptOp, ProviderInstallError, PushCommandError,
-    pendulum_host_capabilities, provider_matches_slot, required_hook_capability,
+    RuntimeCloneError, pendulum_host_capabilities, provider_matches_slot, required_hook_capability,
     required_provider_capability,
 };
 pub use mode7::{

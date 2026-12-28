@@ -4879,6 +4879,7 @@ dependencies = [
  "kit-io",
  "kit-oracle",
  "kit-pack",
+ "kit-runtime",
  "pendulum-audio",
  "pendulum-core",
  "pendulum-importer",

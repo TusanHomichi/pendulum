@@ -55,7 +55,7 @@ const FOLLOWER_TRAIL_CAPACITY: usize = 48;
 pub(super) const MAX_PARTY_SIZE: usize = 3;
 
 /// Pure-Rust, deterministic 60Hz world simulation decoupled from rendering.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct WorldSim {
     pub(super) db: GameDatabase,
     pub(super) tick: u64,
@@ -467,7 +467,9 @@ impl WorldSim {
                 rt.as_deref_mut(),
             );
             if let Some(mut runtime) = rt {
-                let _ = runtime.commit_commands(Some(self));
+                if runtime.commit_commands(Some(self)).is_err() {
+                    runtime.clear_pending_commands();
+                }
                 self.mod_runtime = Some(runtime);
             }
             match outcome {
@@ -480,8 +482,7 @@ impl WorldSim {
                     }
                     self.active_battle = Some(battle);
                 }
-                BattleTickOutcome::FinishedVictory(mut rewards) => {
-                    self.dispatch_battle_victory_hook(&mut rewards);
+                BattleTickOutcome::FinishedVictory(rewards) => {
                     self.apply_battle_victory(&battle, &rewards);
                     self.active_music = self.pre_battle_music.take();
                     self.drain_script_queue();

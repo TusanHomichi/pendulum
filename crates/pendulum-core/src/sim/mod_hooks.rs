@@ -5,13 +5,93 @@ use kit_script::SchedulerBudget;
 use kit_state::ModStateFile;
 use pendulum_schema::CharacterDef;
 
-use crate::battle::{BattleRewards, exp_for_next_level_with_runtime};
+use crate::battle::exp_for_next_level_with_runtime;
 use crate::mod_runtime::{
-    HOOK_BATTLE_START, HOOK_BATTLE_VICTORY, HOOK_FIELD_TICK, HOOK_MAP_ENTER, PendulumHookEvent,
-    PendulumModRuntime,
+    HOOK_BATTLE_START, HOOK_FIELD_TICK, HOOK_MAP_ENTER, PendulumHookEvent, PendulumModRuntime,
 };
 
 use super::WorldSim;
+
+impl Clone for WorldSim {
+    fn clone(&self) -> Self {
+        let mod_runtime = self.mod_runtime.as_deref().map(|rt| {
+            Box::new(rt.try_clone().expect(
+                "cannot clone WorldSim while kit-script coroutines are active; reset transient state or use hot_reload_snapshot first",
+            ))
+        });
+        Self {
+            db: self.db.clone(),
+            tick: self.tick,
+            map_tick: self.map_tick,
+            map_entry_generation: self.map_entry_generation,
+            overlay_cam_delta_px: self.overlay_cam_delta_px,
+            overlay_last_cam_px: self.overlay_last_cam_px,
+            map_id: self.map_id.clone(),
+            active_map: self.active_map.clone(),
+            active_tile_canvas: self.active_tile_canvas.clone(),
+            map_tile_revision: self.map_tile_revision,
+            map_tile_copies: self.map_tile_copies.clone(),
+            map_tile_copy_provenance: self.map_tile_copy_provenance,
+            in_init_drain: self.in_init_drain,
+            current_era: self.current_era.clone(),
+            player_x_subpx: self.player_x_subpx,
+            player_y_subpx: self.player_y_subpx,
+            prev_player_x_subpx: self.prev_player_x_subpx,
+            prev_player_y_subpx: self.prev_player_y_subpx,
+            facing: self.facing,
+            actors: self.actors.clone(),
+            party: self.party.clone(),
+            roster: self.roster.clone(),
+            followers: self.followers.clone(),
+            trail: self.trail.clone(),
+            flags: self.flags.clone(),
+            vars: self.vars.clone(),
+            opening_story: self.opening_story.clone(),
+            inventory: self.inventory.clone(),
+            gold: self.gold,
+            party_vitals: self.party_vitals.clone(),
+            equipment: self.equipment.clone(),
+            custom_names: self.custom_names.clone(),
+            vehicle_name_override: self.vehicle_name_override.clone(),
+            active_music: self.active_music.clone(),
+            pre_battle_music: self.pre_battle_music.clone(),
+            active_dialogue: self.active_dialogue.clone(),
+            active_choice: self.active_choice.clone(),
+            active_choice_branches: self.active_choice_branches.clone(),
+            active_shop: self.active_shop.clone(),
+            active_special_screen: self.active_special_screen.clone(),
+            active_battle: self.active_battle.clone(),
+            active_game_over: self.active_game_over.clone(),
+            battle_mode: self.battle_mode,
+            pending_ops: self.pending_ops.clone(),
+            wait_ticks: self.wait_ticks,
+            active_move: self.active_move.clone(),
+            camera_override: self.camera_override,
+            camera_pan: self.camera_pan,
+            screen_effect: self.screen_effect,
+            fade_tween: self.fade_tween,
+            queued_sfx: self.queued_sfx.clone(),
+            last_touched_actor: self.last_touched_actor.clone(),
+            latched_doorway_guards: self.latched_doorway_guards.clone(),
+            suppressed_exit_ids: self.suppressed_exit_ids.clone(),
+            prev_move_x: self.prev_move_x,
+            prev_move_y: self.prev_move_y,
+            prev_input: self.prev_input,
+            last_input: self.last_input,
+            parked_vehicles: self.parked_vehicles.clone(),
+            overworld_flight: self.overworld_flight.clone(),
+            wind_hazard: self.wind_hazard,
+            active_minigame: self.active_minigame.clone(),
+            pre_minigame_music: self.pre_minigame_music.clone(),
+            clear_count: self.clear_count,
+            unlocked_endings: self.unlocked_endings.clone(),
+            active_ending: self.active_ending.clone(),
+            pre_ending_music: self.pre_ending_music.clone(),
+            mod_state: self.mod_state.clone(),
+            mod_runtime,
+        }
+    }
+}
 
 impl WorldSim {
     /// Attaches a [`PendulumModRuntime`] to this world simulation.
@@ -37,6 +117,15 @@ impl WorldSim {
     /// Returns a mutable reference to the attached [`PendulumModRuntime`], if any.
     pub fn mod_runtime_mut(&mut self) -> Option<&mut PendulumModRuntime> {
         self.mod_runtime.as_deref_mut()
+    }
+
+    /// Resets transient execution state (active coroutines, pending commands,
+    /// notices) on the attached mod runtime, if any. Called on save load, New
+    /// Game, and New Game+ so stale coroutines/commands never cross save slots.
+    pub fn reset_mod_runtime_transient_state(&mut self) {
+        if let Some(rt) = self.mod_runtime.as_deref_mut() {
+            rt.reset_transient_state();
+        }
     }
 
     /// Returns the authoritative per-mod save state for this simulation.
@@ -72,47 +161,29 @@ impl WorldSim {
         })
     }
 
-    /// Dispatches `battle.start` hooks when an encounter starts and commits any
-    /// resulting mod commands.
-    pub(super) fn dispatch_battle_start_hook(&mut self, encounter_id: &str) {
+    /// Dispatches `battle.start` hooks before starting an encounter and commits
+    /// any resulting mod commands. Returns `true` if a `Before` hook canceled
+    /// starting the battle.
+    pub(super) fn dispatch_battle_start_hook(&mut self, encounter_id: &str) -> bool {
         let Some(mut rt) = self.mod_runtime.take() else {
-            return;
+            return false;
         };
+        let mut canceled = false;
         if let Ok(hook_id) = HookId::new(HOOK_BATTLE_START)
             && rt.has_hooks_for(&hook_id)
         {
             let mut event = PendulumHookEvent::BattleStart {
                 encounter_id: encounter_id.to_string(),
             };
-            let _ = rt.dispatch_with_default(&hook_id, &mut event, |_| {});
-        }
-        let _ = rt.commit_commands(Some(self));
-        self.mod_runtime = Some(rt);
-    }
-
-    /// Dispatches `battle.victory` hooks before applying rewards to the party,
-    /// allowing hooks to adjust EXP/gold or emit capability-gated commands.
-    pub(super) fn dispatch_battle_victory_hook(&mut self, rewards: &mut BattleRewards) {
-        let Some(mut rt) = self.mod_runtime.take() else {
-            return;
-        };
-        if let Ok(hook_id) = HookId::new(HOOK_BATTLE_VICTORY)
-            && rt.has_hooks_for(&hook_id)
-        {
-            let mut event = PendulumHookEvent::BattleVictory {
-                exp: rewards.exp,
-                gold: rewards.gold,
-            };
-            if let Ok(outcome) = rt.dispatch_with_default(&hook_id, &mut event, |_| {})
-                && !outcome.canceled
-                && let PendulumHookEvent::BattleVictory { exp, gold } = event
-            {
-                rewards.exp = exp;
-                rewards.gold = gold;
+            if let Ok(outcome) = rt.dispatch_with_default(&hook_id, &mut event, |_| {}) {
+                canceled = outcome.canceled;
             }
         }
-        let _ = rt.commit_commands(Some(self));
+        if rt.commit_commands(Some(self)).is_err() {
+            rt.clear_pending_commands();
+        }
         self.mod_runtime = Some(rt);
+        canceled
     }
 
     /// Advances attached mod runtime hooks (`field.map_enter` / `field.tick`),
@@ -139,7 +210,9 @@ impl WorldSim {
         if rt.active_coroutines() > 0 {
             let _ = rt.tick_coroutines(self.tick, SchedulerBudget::default());
         }
-        let _ = rt.commit_commands(Some(self));
+        if rt.commit_commands(Some(self)).is_err() {
+            rt.clear_pending_commands();
+        }
         self.mod_runtime = Some(rt);
     }
 }

@@ -19,9 +19,10 @@ pub use actions::{
 };
 pub use stats::effective_character_stats;
 pub(crate) use stats::{
-    collect_equipment_passives, compute_party_vitals, effective_combat_precision,
-    exp_for_next_level_for_rules, exp_for_next_level_with_runtime, max_level_for,
-    resolve_enemy_ai_policy_override, resolve_physical_attack_damage_with_runtime,
+    collect_equipment_passives, compute_party_vitals, dispatch_battle_damage_hook,
+    dispatch_battle_turn_hook, effective_combat_precision, exp_for_next_level_for_rules,
+    exp_for_next_level_with_runtime, max_level_for, resolve_enemy_ai_policy_override,
+    resolve_enemy_attack_damage_with_runtime, resolve_physical_attack_damage_with_runtime,
     tech_heal_amount_with_rules,
 };
 use stats::{first_alive, first_matching, step_alive, step_matching, step_wrap};
@@ -425,7 +426,7 @@ impl BattleState {
                         return BattleTickOutcome::Ongoing;
                     }
                     if self.enemies.iter().all(|e| !e.is_alive()) {
-                        let rewards = self.compute_rewards_with_runtime(db, mod_runtime.as_deref());
+                        let rewards = self.compute_rewards_with_runtime(db, mod_runtime);
                         queued_sfx.push("sfx.victory".to_string());
                         self.active_turn_party_idx = None;
                         self.menu = None;
@@ -541,7 +542,7 @@ impl BattleState {
         }
         self.collapse_orphaned_multipart_parts();
         if self.enemies.iter().all(|e| !e.is_alive()) {
-            let rewards = self.compute_rewards_with_runtime(db, mod_runtime.as_deref());
+            let rewards = self.compute_rewards_with_runtime(db, mod_runtime);
             queued_sfx.push("sfx.victory".to_string());
             self.active_turn_party_idx = None;
             self.menu = None;
@@ -571,6 +572,12 @@ impl BattleState {
         if self.active_turn_party_idx.is_none()
             && let Some(idx) = self.party.iter().position(BattleCombatant::is_ready)
         {
+            let actor_id = self.party[idx].def_id.clone();
+            if dispatch_battle_turn_hook(self.turn_counter, &actor_id, mod_runtime.as_deref_mut()) {
+                self.party[idx].atb = 0;
+                self.turn_counter = self.turn_counter.saturating_add(1);
+                return;
+            }
             if self.party[idx].is_confused() {
                 self.execute_confused_party_turn(idx, db, queued_sfx);
                 return;
@@ -607,7 +614,7 @@ impl BattleState {
             && !self.is_wait_paused()
             && let Some(enemy_idx) = self.enemies.iter().position(BattleCombatant::is_ready)
         {
-            self.execute_enemy_turn_with_runtime(enemy_idx, db, queued_sfx, mod_runtime.as_deref());
+            self.execute_enemy_turn_with_runtime(enemy_idx, db, queued_sfx, mod_runtime);
         }
     }
 
