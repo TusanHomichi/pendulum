@@ -120,14 +120,20 @@ pub(crate) struct PadDriver {
 
 impl PadDriver {
     pub(crate) fn from_mounted(stack: Arc<ContentStack>, db: GameDatabase) -> Result<Self, String> {
-        let sim = WorldSim::new(db.clone()).map_err(|e| format!("boot WorldSim: {e}"))?;
+        let sim = stack
+            .boot_world_sim(db.clone())
+            .map_err(|e| format!("boot WorldSim: {e}"))?;
         let start_map = sim.current_map().id.clone();
         let backend = WorldSimBackend::new(
             sim,
             SoftwareFrameCompositor::with_shared_stack(Arc::clone(&stack)).with_strict_assets(true),
         );
-        let sim_a = WorldSim::new(db.clone()).map_err(|e| format!("boot verify_a: {e}"))?;
-        let sim_b = WorldSim::new(db).map_err(|e| format!("boot verify_b: {e}"))?;
+        let sim_a = stack
+            .boot_world_sim(db.clone())
+            .map_err(|e| format!("boot verify_a: {e}"))?;
+        let sim_b = stack
+            .boot_world_sim(db)
+            .map_err(|e| format!("boot verify_b: {e}"))?;
         let verify_a = WorldSimBackend::new(
             sim_a,
             SoftwareFrameCompositor::with_shared_stack(Arc::clone(&stack)).with_strict_assets(true),
@@ -584,7 +590,9 @@ impl PadDriver {
         let Ok(ng_save) = self.sim().create_new_game_plus_save(cleared_save) else {
             return Ok(false);
         };
-        let mut fresh = WorldSim::new(self.sim().db().clone())
+        let mut fresh = self
+            .stack
+            .boot_world_sim(self.sim().db().clone())
             .map_err(|e| format!("boot fresh NG+ sim: {e}"))?;
         if fresh.restore_save(&ng_save).is_err() {
             return Ok(false);
@@ -744,8 +752,10 @@ pub fn run_campaign_chapters_with_mounted(
     let (determinism_frames_checked, determinism_passed) = if tape.is_empty() {
         (0, false)
     } else {
-        let sim_l = WorldSim::new(base_db.clone()).map_err(|e| e.to_string())?;
-        let sim_r = WorldSim::new(base_db).map_err(|e| e.to_string())?;
+        let sim_l = stack
+            .boot_world_sim(base_db.clone())
+            .map_err(|e| e.to_string())?;
+        let sim_r = stack.boot_world_sim(base_db).map_err(|e| e.to_string())?;
         let mut left = WorldSimBackend::new(
             sim_l,
             SoftwareFrameCompositor::with_shared_stack(Arc::clone(&stack)),

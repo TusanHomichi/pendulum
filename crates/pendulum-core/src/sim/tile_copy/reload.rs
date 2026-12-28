@@ -200,9 +200,18 @@ impl WorldSim {
         ))
     }
 
-    fn reset_after_reload(self, reason: String) -> Result<(Self, HotReloadRestore), SimError> {
+    fn reset_after_reload(mut self, reason: String) -> Result<(Self, HotReloadRestore), SimError> {
+        let preserved_runtime = self.mod_runtime.take().map(|mut rt| {
+            rt.reset_transient_state();
+            *rt.mod_state_mut() = kit_state::ModStateFile::empty();
+            rt
+        });
+        let mut fresh = Self::new(self.db)?;
+        if let Some(rt) = preserved_runtime {
+            fresh.attach_mod_runtime(*rt);
+        }
         Ok((
-            Self::new(self.db)?,
+            fresh,
             HotReloadRestore {
                 state_preserved: false,
                 note: Some(reason),

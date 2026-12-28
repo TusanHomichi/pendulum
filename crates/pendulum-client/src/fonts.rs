@@ -3,6 +3,7 @@ use std::path::PathBuf;
 
 use bevy::prelude::*;
 use bevy::text::{FontCx, FontSmoothing, FontSource};
+use kit_bevy_shell::presentation::ThemePalette;
 use pendulum_core::ContentStack;
 use pendulum_schema::FontStyle;
 
@@ -12,6 +13,15 @@ use crate::world::SimResource;
 
 const PIXEL_FONT_CANDIDATES: &[&str] = &["fonts/pixel.ttf", "fonts/pixel.otf"];
 const HD_FONT_CANDIDATES: &[&str] = &["fonts/hd.ttf", "fonts/hd.otf"];
+
+/// Marker for text belonging to protected [`kit_ui::UiTrustZone::TrustedOverlay`]
+/// screens (launcher, mod manager, dev/recovery overlays).
+///
+/// Entities with this component ALWAYS use built-in engine font handles and
+/// ignore pack-supplied font overrides so a mod can never render unreadable or
+/// misleading text inside recovery or mod-management overlays.
+#[derive(Component, Debug, Default, Clone, Copy)]
+pub struct TrustedOverlayText;
 
 /// Runtime font handles backing `FontStyle::ClassicPixel` and `FontStyle::ModernHd`.
 #[derive(Resource, Debug, Clone)]
@@ -23,6 +33,8 @@ pub(crate) struct FontLibrary {
 }
 
 impl FontLibrary {
+    /// Font source for [`kit_ui::UiTrustZone::Moddable`] gameplay UI (honors
+    /// validated pack font overrides).
     pub(crate) fn font_source(&self, style: FontStyle) -> FontSource {
         match style {
             FontStyle::ClassicPixel => FontSource::Handle(
@@ -38,6 +50,15 @@ impl FontLibrary {
         }
     }
 
+    /// Immutable built-in engine font source for
+    /// [`kit_ui::UiTrustZone::TrustedOverlay`] text (ignores pack overrides).
+    pub(crate) fn trusted_font_source(&self, style: FontStyle) -> FontSource {
+        match style {
+            FontStyle::ClassicPixel => FontSource::Handle(self.builtin_pixel.clone()),
+            FontStyle::ModernHd => FontSource::default(),
+        }
+    }
+
     pub(crate) const fn font_smoothing(style: FontStyle) -> FontSmoothing {
         match style {
             FontStyle::ClassicPixel => FontSmoothing::None,
@@ -49,12 +70,50 @@ impl FontLibrary {
         &mut self,
         stack: &ContentStack,
         pack_generation: u64,
+        palette: Option<&ThemePalette>,
         fonts: &mut Assets<Font>,
     ) {
-        self.pixel_override = load_pack_font_override(stack, PIXEL_FONT_CANDIDATES, fonts);
-        self.hd_override = load_pack_font_override(stack, HD_FONT_CANDIDATES, fonts);
+        let pixel_candidates = build_font_candidates(
+            palette.and_then(|p| {
+                p.moddable_font_stem("pixel")
+                    .or_else(|| p.moddable_font_stem("body"))
+            }),
+            PIXEL_FONT_CANDIDATES,
+        );
+        let hd_candidates = build_font_candidates(
+            palette.and_then(|p| {
+                p.moddable_font_stem("hd")
+                    .or_else(|| p.moddable_font_stem("body"))
+            }),
+            HD_FONT_CANDIDATES,
+        );
+        let pixel_refs: Vec<&str> = pixel_candidates.iter().map(String::as_str).collect();
+        let hd_refs: Vec<&str> = hd_candidates.iter().map(String::as_str).collect();
+        self.pixel_override = load_pack_font_override(stack, &pixel_refs, fonts);
+        self.hd_override = load_pack_font_override(stack, &hd_refs, fonts);
         self.loaded_pack_generation = Some(pack_generation);
     }
+}
+
+fn build_font_candidates(theme_stem: Option<&str>, defaults: &[&str]) -> Vec<String> {
+    let mut out = Vec::with_capacity(defaults.len() + 2);
+    if let Some(stem) = theme_stem {
+        let trimmed = stem.trim().trim_start_matches('/');
+        if !trimmed.is_empty() {
+            if trimmed.ends_with(".ttf") || trimmed.ends_with(".otf") {
+                out.push(trimmed.to_owned());
+            } else {
+                out.push(format!("{trimmed}.ttf"));
+                out.push(format!("{trimmed}.otf"));
+            }
+        }
+    }
+    for &default_path in defaults {
+        if !out.iter().any(|existing| existing == default_path) {
+            out.push(default_path.to_owned());
+        }
+    }
+    out
 }
 
 pub fn plugin(app: &mut App) {
@@ -74,22 +133,30 @@ fn setup_font_library(mut commands: Commands, mut fonts: ResMut<Assets<Font>>) {
 
 fn sync_pack_fonts(
     sim_res: Option<Res<SimResource>>,
+    palette: Option<Res<ThemePalette>>,
     mut fonts: ResMut<Assets<Font>>,
     mut font_lib: Option<ResMut<FontLibrary>>,
 ) {
     let (Some(sim_res), Some(font_lib)) = (sim_res, font_lib.as_deref_mut()) else {
         return;
     };
-    if font_lib.loaded_pack_generation == Some(sim_res.pack_generation) {
+    let palette_changed = palette.as_ref().is_some_and(|p| p.is_changed());
+    if font_lib.loaded_pack_generation == Some(sim_res.pack_generation) && !palette_changed {
         return;
     }
-    font_lib.reload_from_stack(&sim_res.stack, sim_res.pack_generation, &mut fonts);
+    font_lib.reload_from_stack(
+        &sim_res.stack,
+        sim_res.pack_generation,
+        palette.as_deref(),
+        &mut fonts,
+    );
 }
 
 fn apply_active_font_style(
     settings: Option<Res<SettingsState>>,
     font_lib: Option<Res<FontLibrary>>,
-    mut text_fonts: Query<&mut TextFont>,
+    mut moddable_fonts: Query<&mut TextFont, Without<TrustedOverlayText>>,
+    mut trusted_fonts: Query<&mut TextFont, With<TrustedOverlayText>>,
 ) {
     let Some(font_lib) = font_lib else {
         return;
@@ -97,12 +164,21 @@ fn apply_active_font_style(
     let style = settings
         .map(|s| s.settings.graphics.font_style)
         .unwrap_or_default();
-    let target_source = font_lib.font_source(style);
+    let moddable_source = font_lib.font_source(style);
+    let trusted_source = font_lib.trusted_font_source(style);
     let target_smoothing = FontLibrary::font_smoothing(style);
 
-    for mut text_font in &mut text_fonts {
-        if text_font.font != target_source {
-            text_font.font = target_source.clone();
+    for mut text_font in &mut moddable_fonts {
+        if text_font.font != moddable_source {
+            text_font.font = moddable_source.clone();
+        }
+        if text_font.font_smoothing != target_smoothing {
+            text_font.font_smoothing = target_smoothing;
+        }
+    }
+    for mut text_font in &mut trusted_fonts {
+        if text_font.font != trusted_source {
+            text_font.font = trusted_source.clone();
         }
         if text_font.font_smoothing != target_smoothing {
             text_font.font_smoothing = target_smoothing;
@@ -263,7 +339,7 @@ mod tests {
             hd_override: None,
             loaded_pack_generation: None,
         };
-        lib.reload_from_stack(&stack, 1, &mut fonts);
+        lib.reload_from_stack(&stack, 1, None, &mut fonts);
         assert_eq!(lib.loaded_pack_generation, Some(1));
         assert!(lib.pixel_override.is_none());
         assert!(lib.hd_override.is_none());
@@ -279,7 +355,7 @@ mod tests {
         fs::write(fonts_dir.join("pixel.ttf"), build_classic_pixel_ttf()).expect("write pixel.ttf");
         fs::write(fonts_dir.join("hd.ttf"), build_classic_pixel_ttf()).expect("write hd.ttf");
         let stack = ContentStack::mount([&sandbox, &dir]).expect("remount stack");
-        lib.reload_from_stack(&stack, 2, &mut fonts);
+        lib.reload_from_stack(&stack, 2, None, &mut fonts);
         assert_eq!(lib.loaded_pack_generation, Some(2));
         let px_ov = lib.pixel_override.clone().expect("pixel override");
         let hd_ov = lib.hd_override.clone().expect("hd override");
@@ -330,5 +406,70 @@ mod tests {
         assert_eq!(fallback_path, low_dir.join("assets/fonts/pixel.ttf"));
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn trusted_overlay_text_ignores_pack_font_override_while_moddable_text_updates() {
+        let dir = temp_dir("trusted-isolation");
+        let fonts_dir = dir.join("assets/fonts");
+        fs::create_dir_all(&fonts_dir).expect("create fonts dir");
+        fs::write(dir.join("mod.json"), overlay_manifest("font-trust-mod"))
+            .expect("write manifest");
+        fs::write(fonts_dir.join("pixel.ttf"), build_classic_pixel_ttf())
+            .expect("write pack pixel font");
+
+        let sandbox = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packs/sandbox");
+        let stack = ContentStack::mount([&sandbox, &dir]).expect("mount stack");
+
+        let mut app = App::new();
+        app.insert_resource(Assets::<Font>::default());
+        let mut settings = PlayerSettings::default();
+        settings.graphics.font_style = FontStyle::ClassicPixel;
+        app.insert_resource(SettingsState::in_memory(settings, "settings.json"));
+        app.add_systems(Startup, setup_font_library);
+        app.add_systems(Update, apply_active_font_style);
+
+        let moddable_entity = app
+            .world_mut()
+            .spawn((Text::new("Gameplay HUD"), TextFont::from_font_size(14.0)))
+            .id();
+        let trusted_entity = app
+            .world_mut()
+            .spawn((
+                TrustedOverlayText,
+                Text::new("Mod Manager Recovery"),
+                TextFont::from_font_size(14.0),
+            ))
+            .id();
+
+        app.update();
+        let builtin_pixel = app.world().resource::<FontLibrary>().builtin_pixel.clone();
+
+        // Install pack font override into FontLibrary and run font sync system.
+        app.world_mut()
+            .resource_scope(|world, mut fonts: Mut<Assets<Font>>| {
+                world
+                    .resource_mut::<FontLibrary>()
+                    .reload_from_stack(&stack, 1, None, &mut fonts);
+            });
+        let pack_pixel = app
+            .world()
+            .resource::<FontLibrary>()
+            .pixel_override
+            .clone()
+            .expect("pack pixel font override loaded");
+        assert_ne!(pack_pixel, builtin_pixel);
+
+        app.update();
+
+        // Moddable gameplay text switches to the pack font.
+        let moddable_font = app.world().get::<TextFont>(moddable_entity).unwrap();
+        assert_eq!(moddable_font.font, FontSource::Handle(pack_pixel));
+
+        // Trusted overlay text MUST stay strictly on the built-in engine font.
+        let trusted_font = app.world().get::<TextFont>(trusted_entity).unwrap();
+        assert_eq!(trusted_font.font, FontSource::Handle(builtin_pixel));
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

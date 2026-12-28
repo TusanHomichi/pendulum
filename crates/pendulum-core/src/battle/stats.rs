@@ -8,7 +8,7 @@ use pendulum_schema::{
 
 use crate::mod_runtime::{
     HOOK_BATTLE_DAMAGE, HOOK_BATTLE_TURN, HOOK_BATTLE_VICTORY, PendulumHookEvent,
-    PendulumModRuntime,
+    PendulumModRuntime, ProviderEvalOutcome,
 };
 use crate::rules::CompiledRules;
 use crate::sim::{EquipmentLoadout, PartyVitals};
@@ -30,6 +30,8 @@ pub(crate) fn exp_for_next_level_for(def: Option<&CharacterDef>, level: u8) -> u
 
 /// EXP required for `def` to gain the next level from `level`, honoring any
 /// mounted `progression.curve` provider or `progression.exp_for_next_level` rule override.
+/// When a WASM provider faults/poisons, falls back straight to native vanilla EXP
+/// (never silently executing a competing `kit-expr` rule formula).
 pub(crate) fn exp_for_next_level_with_runtime(
     def: Option<&CharacterDef>,
     level: u8,
@@ -37,8 +39,18 @@ pub(crate) fn exp_for_next_level_with_runtime(
     mod_runtime: Option<&PendulumModRuntime>,
 ) -> u32 {
     let table_exp = table_exp_for(def, level);
-    if let Some(req) = mod_runtime.and_then(|rt| rt.progression_exp_override(level, table_exp)) {
-        return req;
+    if let Some(rt) = mod_runtime {
+        match rt.progression_exp_provider_eval(level, table_exp) {
+            ProviderEvalOutcome::Value(req) => return req,
+            ProviderEvalOutcome::Faulted => {
+                return if table_exp > 0 {
+                    table_exp
+                } else {
+                    exp_for_next_level(level)
+                };
+            }
+            ProviderEvalOutcome::Absent => {}
+        }
     }
     exp_for_next_level_for_rules(def, level, rules)
 }
@@ -157,10 +169,19 @@ pub(crate) fn resolve_physical_attack_damage_with_runtime(
     rules: &CompiledRules,
     mod_runtime: Option<&mut PendulumModRuntime>,
 ) -> (u32, bool) {
-    let mut base_raw = mod_runtime
+    let mut base_raw = match mod_runtime
         .as_deref()
-        .and_then(|rt| rt.battle_damage_override(attacker_power, target_defense))
-        .unwrap_or_else(|| rules.physical_damage(attacker_power, target_defense));
+        .map_or(ProviderEvalOutcome::Absent, |rt| {
+            rt.battle_damage_provider_eval(attacker_power, target_defense)
+        }) {
+        ProviderEvalOutcome::Value(v) => v,
+        // Faulted/poisoned WASM falls straight back to native compiled Rust
+        // vanilla damage without falling through to a competing `kit-expr` rule.
+        ProviderEvalOutcome::Faulted => {
+            crate::battle::physical_attack_raw_damage(attacker_power, target_defense)
+        }
+        ProviderEvalOutcome::Absent => rules.physical_damage(attacker_power, target_defense),
+    };
     if is_crit {
         base_raw = rules.crit_damage(base_raw, attacker_power, crit_rate);
     }
@@ -181,15 +202,19 @@ pub(crate) fn resolve_enemy_attack_damage_with_runtime(
     mod_runtime: Option<&mut PendulumModRuntime>,
 ) -> (u32, bool) {
     let raw = if element == Element::Physical {
-        if let Some(provider_dmg) = mod_runtime
+        match mod_runtime
             .as_deref()
-            .and_then(|rt| rt.battle_damage_override(attacker_power, target_defense))
-        {
-            (provider_dmg.saturating_mul(u32::from(power_pct)) / 100).max(1)
-        } else {
-            let base = u32::from(attacker_power) * 2 * u32::from(power_pct) / 100;
-            let mit = 256u32.saturating_sub(u32::from(target_defense).min(255));
-            ((base.saturating_mul(mit)) >> 8).max(1)
+            .map_or(ProviderEvalOutcome::Absent, |rt| {
+                rt.battle_damage_provider_eval(attacker_power, target_defense)
+            }) {
+            ProviderEvalOutcome::Value(provider_dmg) => {
+                (provider_dmg.saturating_mul(u32::from(power_pct)) / 100).max(1)
+            }
+            ProviderEvalOutcome::Faulted | ProviderEvalOutcome::Absent => {
+                let base = u32::from(attacker_power) * 2 * u32::from(power_pct) / 100;
+                let mit = 256u32.saturating_sub(u32::from(target_defense).min(255));
+                ((base.saturating_mul(mit)) >> 8).max(1)
+            }
         }
     } else {
         let base = u32::from(attacker_power) * 2 * u32::from(power_pct) / 100;

@@ -181,6 +181,7 @@ impl PackSet {
             manifest_files,
             content,
             sources,
+            staged_wasm: std::sync::OnceLock::new(),
         })
     }
 }

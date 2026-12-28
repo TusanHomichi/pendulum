@@ -1,16 +1,22 @@
 //! Bevy client adapter for Phase 4 (`kit-ui` + `kit-bevy-shell::presentation`):
 //! mounts [`ThemePalette`] (with strict [`UiTrustZone::TrustedOverlay`]
-//! isolation for recovery/launcher/mod-manager screens) and [`ShaderOverrides`]
-//! (with fail-closed fallback to Pendulum's built-in WGSL shaders).
+//! isolation for recovery/launcher/mod-manager screens), syncs live
+//! [`UiTrustZone::Moddable`] SNES window chrome, and builds [`ShaderOverrides`]
+//! backed by bounded reads, real I/O/UTF-8 diagnostics, and `naga` WGSL parse
+//! validation with fail-closed fallback to built-in shaders.
 
 use bevy::prelude::*;
 use kit_bevy_shell::presentation::{ShaderOverrides, ThemePalette};
-use kit_pack::source::RelPath;
 use kit_ui::{Rgba8, ShaderLimits, ThemeLimits, ThemeSpec, UiTrustZone};
 use pendulum_core::{
-    ContentStack, SHADER_SLOT_BATTLE_EFFECT, SHADER_SLOT_POST_CRT, WorldSim, pendulum_shader_slots,
+    ContentStack, SHADER_SLOT_BATTLE_EFFECT, SHADER_SLOT_POST_CRT, ShaderLoadError, WorldSim,
+    load_stack_shader_overrides_bounded, pendulum_default_moddable_theme, pendulum_shader_slots,
 };
 
+use crate::snes_chrome::{
+    BATTLE_INNER_BG, INNER_BG, INNER_BORDER, ModdableChromeInner, ModdableChromeOuter, OUTER_BG,
+    OUTER_BORDER,
+};
 use crate::world::SimResource;
 
 /// Built-in Pendulum CRT post-process WGSL source embedded in the binary.
@@ -46,52 +52,10 @@ pub fn trusted_overlay_theme() -> ThemeSpec {
 }
 
 /// Default moddable SNES JRPG window chrome palette for [`UiTrustZone::Moddable`]
-/// gameplay UI (HUD, dialogue, menus, battle windows).
+/// gameplay UI (shared with `pendulum-core` validation).
 #[must_use]
 pub fn default_moddable_theme() -> ThemeSpec {
-    let mut theme = ThemeSpec::default();
-    theme
-        .colors
-        .insert("panel.outer_bg".to_owned(), Rgba8::new(8, 13, 36, 245));
-    theme.colors.insert(
-        "panel.outer_border".to_owned(),
-        Rgba8::new(235, 224, 189, 255),
-    );
-    theme
-        .colors
-        .insert("panel.inner_bg".to_owned(), Rgba8::new(18, 31, 77, 245));
-    theme.colors.insert(
-        "panel.inner_border".to_owned(),
-        Rgba8::new(112, 153, 224, 255),
-    );
-    theme.colors.insert(
-        "panel.battle_inner_bg".to_owned(),
-        Rgba8::new(15, 28, 69, 242),
-    );
-    theme
-        .colors
-        .insert("text.header".to_owned(), Rgba8::new(250, 219, 117, 255));
-    theme
-        .colors
-        .insert("text.body".to_owned(), Rgba8::new(245, 247, 252, 255));
-    theme
-        .colors
-        .insert("text.hint".to_owned(), Rgba8::new(194, 209, 232, 255));
-    theme
-        .colors
-        .insert("hp.ok".to_owned(), Rgba8::new(242, 247, 252, 255));
-    theme
-        .colors
-        .insert("hp.low".to_owned(), Rgba8::new(255, 194, 71, 255));
-    theme
-        .colors
-        .insert("hp.ko".to_owned(), Rgba8::new(240, 97, 92, 255));
-    theme
-        .colors
-        .insert("mp.accent".to_owned(), Rgba8::new(158, 224, 255, 255));
-    theme.spacing.insert("panel.padding".to_owned(), 8);
-    theme.borders.insert("panel.frame".to_owned(), 2);
-    theme
+    pendulum_default_moddable_theme()
 }
 
 /// Builds a Bevy [`ThemePalette`] resource for `sim`, applying validated
@@ -101,50 +65,102 @@ pub fn default_moddable_theme() -> ThemeSpec {
 pub fn build_theme_palette(sim: &WorldSim) -> ThemePalette {
     let mut palette = ThemePalette::new(trusted_overlay_theme(), default_moddable_theme());
     let overlay = &sim.db().presentation.theme;
-    if !overlay.colors.is_empty()
+    let has_overrides = !overlay.colors.is_empty()
         || !overlay.spacing.is_empty()
         || !overlay.borders.is_empty()
-        || !overlay.fonts.is_empty()
+        || !overlay.fonts.is_empty();
+    if has_overrides && let Err(errs) = palette.apply_mod_overlay(overlay, &ThemeLimits::default())
     {
-        let _ = palette.apply_mod_overlay(overlay, &ThemeLimits::default());
+        for err in errs {
+            warn!("rejected moddable theme overlay; keeping default theme: {err}");
+        }
     }
     palette
 }
 
-/// Builds a Bevy [`ShaderOverrides`] resource populated with Pendulum's
-/// built-in shader slots (`"post.crt"` and `"battle.effect"`) and validates any
-/// pack `shaders/<slot>.wgsl` overrides with fail-closed fallback + diagnostics.
+/// Real I/O, size-cap, or UTF-8 shader loading failures surfaced alongside
+/// [`ShaderOverrides::diagnostics`].
+#[derive(Resource, Debug, Default, Clone)]
+pub struct ShaderLoadDiagnostics {
+    pub errors: Vec<ShaderLoadError>,
+}
+
+/// Builds a Bevy [`ShaderOverrides`] resource plus real asset-load errors for
+/// Pendulum's built-in shader slots (`"post.crt"` and `"battle.effect"`):
+/// 1. Reads pack `shaders/<slot>.wgsl` bounded by `ShaderLimits::max_wgsl_bytes`
+///    before allocation, reporting real I/O/size/UTF-8 errors cleanly.
+/// 2. Runs `kit-ui` static WGSL validation (comment-aware, stage-isolated).
+/// 3. Parses accepted WGSL through `naga::front::wgsl::parse_str`, calling
+///    [`ShaderOverrides::mark_compile_failed`] on syntax/parse failure so
+///    broken shaders always fall back fail-closed to built-in WGSL.
 #[must_use]
-pub fn build_shader_overrides(stack: &ContentStack) -> ShaderOverrides {
-    let mut overrides = ShaderOverrides::new();
+pub fn build_shader_overrides_with_diagnostics(
+    stack: &ContentStack,
+) -> (ShaderOverrides, Vec<ShaderLoadError>) {
     let slots = pendulum_shader_slots(BUILTIN_POST_CRT_WGSL);
     let slot_ids: Vec<String> = slots.iter().map(|s| s.slot_id.clone()).collect();
+    let outcome =
+        load_stack_shader_overrides_bounded(stack.content(), stack.packs(), slots.clone());
+
+    let mut overrides = ShaderOverrides::new();
     for spec in slots {
         overrides.register_slot(spec);
     }
     let limits = ShaderLimits::default();
-    let content = stack.content();
-    for slot_id in slot_ids {
-        let rel_str = format!("shaders/{slot_id}.wgsl");
-        let Ok(rel) = RelPath::parse(&rel_str) else {
+
+    for slot_id in &slot_ids {
+        let Some(resolved) = outcome.registry.resolve(slot_id) else {
             continue;
         };
-        let Some(asset) = content.asset(&rel) else {
-            continue;
-        };
-        let Some(owner) = content.packs.get(asset.layer).map(|p| p.id.clone()) else {
-            continue;
-        };
-        let wgsl_source = match asset.read() {
-            Ok(bytes) => match String::from_utf8(bytes) {
-                Ok(text) => text,
-                Err(_) => "\0invalid utf-8".to_owned(),
-            },
-            Err(_) => "\0unreadable shader file".to_owned(),
-        };
-        let _ = overrides.apply_override(&slot_id, owner, wgsl_source, &limits);
+        if let Some(owner) = resolved.owner
+            && overrides
+                .apply_override(slot_id, owner.clone(), resolved.wgsl.to_owned(), &limits)
+                .is_ok()
+            && let Err(parse_err) = naga::front::wgsl::parse_str(resolved.wgsl)
+        {
+            let detail = parse_err.emit_to_string(resolved.wgsl);
+            warn!(
+                "shader override `{slot_id}` from pack `{owner}` failed WGSL parse; falling back to built-in: {detail}"
+            );
+            let _ = overrides.mark_compile_failed(slot_id, detail);
+        }
     }
-    overrides
+
+    // Also mirror static `kit-ui` validation rejections so `ShaderOverrides::diagnostics()`
+    // contains both static rejections and `naga` parse failures.
+    for diag in outcome.registry.diagnostics() {
+        let already_recorded = overrides
+            .diagnostics()
+            .iter()
+            .any(|d| d.slot_id == diag.slot_id && d.owner == diag.owner);
+        if !already_recorded {
+            // Re-apply through ShaderOverrides to record the exact structured diagnostic.
+            if let Ok(rel) =
+                kit_pack::source::RelPath::parse(&format!("shaders/{}.wgsl", diag.slot_id))
+                && let Some(asset) = stack.content().asset(&rel)
+                && let Ok(bytes) = asset.read()
+                && let Ok(text) = String::from_utf8(bytes)
+            {
+                let _ = overrides.apply_override(&diag.slot_id, diag.owner.clone(), text, &limits);
+            }
+        }
+    }
+
+    for err in &outcome.load_errors {
+        warn!(
+            "shader override `{}` ({}) from pack `{}` could not be loaded; falling back to built-in: {}",
+            err.slot_id, err.asset_path, err.owner, err.message
+        );
+    }
+
+    (overrides, outcome.load_errors)
+}
+
+/// Builds a Bevy [`ShaderOverrides`] resource populated with Pendulum's
+/// built-in shader slots (`"post.crt"` and `"battle.effect"`).
+#[must_use]
+pub fn build_shader_overrides(stack: &ContentStack) -> ShaderOverrides {
+    build_shader_overrides_with_diagnostics(stack).0
 }
 
 /// Resolves a UI color token from `palette` respecting `zone` trust boundaries.
@@ -166,22 +182,95 @@ struct PresentationSyncState {
 /// Refreshes [`ThemePalette`] and [`ShaderOverrides`] whenever the mounted pack
 /// stack changes (mod-manager apply or dev hot reload).
 fn sync_presentation_on_pack_swap(
-    sim_res: Res<SimResource>,
+    sim_res: Option<Res<SimResource>>,
     mut sync_state: ResMut<PresentationSyncState>,
     mut palette: ResMut<ThemePalette>,
     mut shaders: ResMut<ShaderOverrides>,
+    mut load_diags: ResMut<ShaderLoadDiagnostics>,
 ) {
+    let Some(sim_res) = sim_res else {
+        return;
+    };
     if sync_state.last_pack_generation == sim_res.pack_generation {
         return;
     }
     sync_state.last_pack_generation = sim_res.pack_generation;
     *palette = build_theme_palette(&sim_res.sim);
-    *shaders = build_shader_overrides(&sim_res.stack);
+    let (next_shaders, next_errors) = build_shader_overrides_with_diagnostics(&sim_res.stack);
+    *shaders = next_shaders;
+    load_diags.errors = next_errors;
+}
+
+type OuterChromeQuery<'w, 's> = Query<
+    'w,
+    's,
+    (&'static mut BackgroundColor, &'static mut BorderColor),
+    (With<ModdableChromeOuter>, Without<ModdableChromeInner>),
+>;
+type InnerChromeQuery<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static ModdableChromeInner,
+        &'static mut BackgroundColor,
+        &'static mut BorderColor,
+    ),
+    Without<ModdableChromeOuter>,
+>;
+
+/// Applies [`UiTrustZone::Moddable`] theme colors from [`ThemePalette`] to all
+/// live double-framed SNES gameplay windows (`ModdableChromeOuter` /
+/// `ModdableChromeInner`) on startup and whenever packs swap.
+fn sync_moddable_chrome_theme(
+    palette: Option<Res<ThemePalette>>,
+    mut outer_q: OuterChromeQuery,
+    mut inner_q: InnerChromeQuery,
+) {
+    let Some(palette) = palette else {
+        return;
+    };
+    let outer_bg = palette.color(UiTrustZone::Moddable, "panel.outer_bg", OUTER_BG);
+    let outer_border = palette.color(UiTrustZone::Moddable, "panel.outer_border", OUTER_BORDER);
+    let inner_bg = palette.color(UiTrustZone::Moddable, "panel.inner_bg", INNER_BG);
+    let battle_inner_bg = palette.color(
+        UiTrustZone::Moddable,
+        "panel.battle_inner_bg",
+        BATTLE_INNER_BG,
+    );
+    let inner_border = palette.color(UiTrustZone::Moddable, "panel.inner_border", INNER_BORDER);
+
+    for (mut bg, mut border) in &mut outer_q {
+        if bg.0 != outer_bg {
+            bg.0 = outer_bg;
+        }
+        let target_border = BorderColor::all(outer_border);
+        if *border != target_border {
+            *border = target_border;
+        }
+    }
+    for (chrome, mut bg, mut border) in &mut inner_q {
+        let target_bg = if chrome.is_battle {
+            battle_inner_bg
+        } else {
+            inner_bg
+        };
+        if bg.0 != target_bg {
+            bg.0 = target_bg;
+        }
+        let target_border = BorderColor::all(inner_border);
+        if *border != target_border {
+            *border = target_border;
+        }
+    }
 }
 
 pub fn plugin(app: &mut App) {
     app.init_resource::<PresentationSyncState>()
-        .add_systems(Update, sync_presentation_on_pack_swap);
+        .init_resource::<ShaderLoadDiagnostics>()
+        .add_systems(
+            Update,
+            (sync_presentation_on_pack_swap, sync_moddable_chrome_theme).chain(),
+        );
 }
 
 /// Returns the registered built-in shader slot IDs exposed to packs.
@@ -201,6 +290,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::snes_chrome::spawn_snes_window;
 
     struct TempOverlay(PathBuf);
 
@@ -268,8 +358,6 @@ mod tests {
         );
 
         let stack = ContentStack::mount([sandbox_dir(), overlay.0.clone()]).expect("mount");
-        // Pure theme + shader overlay is art-only (note: sandbox root itself is non-Base,
-        // so check `art_only` list includes `theme_and_shaders`!).
         let plan = stack.save_plan();
         assert!(
             plan.art_only
@@ -308,7 +396,8 @@ mod tests {
         );
 
         // 2. ShaderOverrides activates valid battle.effect.wgsl and falls back fail-closed on bad post.crt.wgsl.
-        let shaders = build_shader_overrides(&stack);
+        let (shaders, load_errors) = build_shader_overrides_with_diagnostics(&stack);
+        assert!(load_errors.is_empty());
         let battle_shader = shaders.resolve(SHADER_SLOT_BATTLE_EFFECT).unwrap();
         assert_eq!(battle_shader.wgsl, valid_battle_wgsl);
         assert_eq!(
@@ -324,5 +413,100 @@ mod tests {
         assert_eq!(shaders.diagnostics().len(), 1);
         assert_eq!(shaders.diagnostics()[0].slot_id, SHADER_SLOT_POST_CRT);
         assert_eq!(shaders.diagnostics()[0].owner.as_str(), "theme_and_shaders");
+    }
+
+    #[test]
+    fn naga_parse_failure_marks_shader_compile_failed_and_falls_back_to_builtin() {
+        // Passes static `kit-ui` fragment-entry check, but contains invalid WGSL syntax.
+        let broken_syntax_wgsl = "@fragment fn fs_main(@location(0) color: vec4<f32>) -> @location(0) vec4<f32> { return color + ; }";
+        let overlay = TempOverlay::new(
+            "broken_wgsl_syntax",
+            &[("assets/shaders/battle.effect.wgsl", broken_syntax_wgsl)],
+        );
+        let stack = ContentStack::mount([sandbox_dir(), overlay.0.clone()]).expect("mount");
+        let (shaders, load_errors) = build_shader_overrides_with_diagnostics(&stack);
+        assert!(load_errors.is_empty());
+
+        let resolved = shaders.resolve(SHADER_SLOT_BATTLE_EFFECT).unwrap();
+        assert!(resolved.used_fallback);
+        assert!(resolved.owner.is_none());
+        assert_eq!(resolved.wgsl, pendulum_core::BUILTIN_BATTLE_EFFECT_WGSL);
+        assert_eq!(shaders.diagnostics().len(), 1);
+        assert_eq!(shaders.diagnostics()[0].slot_id, SHADER_SLOT_BATTLE_EFFECT);
+        assert_eq!(
+            shaders.diagnostics()[0].owner.as_str(),
+            "broken_wgsl_syntax"
+        );
+    }
+
+    #[test]
+    fn non_utf8_shader_reports_real_load_error_without_nul_fabrication() {
+        let overlay = TempOverlay::new("bad_utf8_shader", &[]);
+        let shader_path = overlay.0.join("assets/shaders/battle.effect.wgsl");
+        fs::create_dir_all(shader_path.parent().unwrap()).unwrap();
+        fs::write(&shader_path, [0xFFu8, 0xFE, 0xFD]).unwrap();
+
+        let stack = ContentStack::mount([sandbox_dir(), overlay.0.clone()]).expect("mount");
+        let (shaders, load_errors) = build_shader_overrides_with_diagnostics(&stack);
+        assert_eq!(load_errors.len(), 1);
+        assert_eq!(load_errors[0].slot_id, SHADER_SLOT_BATTLE_EFFECT);
+        assert_eq!(load_errors[0].owner.as_str(), "bad_utf8_shader");
+        assert!(
+            load_errors[0].message.contains("UTF-8"),
+            "expected real UTF-8 error, got: {}",
+            load_errors[0].message
+        );
+        let resolved = shaders.resolve(SHADER_SLOT_BATTLE_EFFECT).unwrap();
+        assert_eq!(resolved.wgsl, pendulum_core::BUILTIN_BATTLE_EFFECT_WGSL);
+    }
+
+    #[derive(Component)]
+    struct DummyWindow;
+
+    #[test]
+    fn moddable_snes_chrome_updates_live_from_theme_palette() {
+        let mut app = App::new();
+        let mut palette = ThemePalette::new(trusted_overlay_theme(), default_moddable_theme());
+        let mut overlay = ThemeSpec::default();
+        overlay.colors.insert(
+            "panel.inner_bg".to_owned(),
+            Rgba8::new(0x11, 0x44, 0x22, 255),
+        );
+        overlay.colors.insert(
+            "panel.outer_border".to_owned(),
+            Rgba8::new(0xee, 0xcc, 0x00, 255),
+        );
+        palette
+            .apply_mod_overlay(&overlay, &ThemeLimits::default())
+            .expect("apply overlay");
+        app.insert_resource(palette);
+        app.add_systems(Startup, |mut commands: Commands| {
+            spawn_snes_window(
+                &mut commands,
+                DummyWindow,
+                Node::default(),
+                Node::default(),
+                INNER_BG,
+                10,
+                |_| {},
+            );
+        });
+        app.add_systems(Update, sync_moddable_chrome_theme);
+        app.update();
+
+        let world = app.world_mut();
+        let mut outer_q = world.query_filtered::<&BorderColor, With<ModdableChromeOuter>>();
+        let outer_border = outer_q.single(world).expect("outer chrome");
+        assert_eq!(
+            *outer_border,
+            BorderColor::all(rgba8_to_color(Rgba8::new(0xee, 0xcc, 0x00, 255)))
+        );
+
+        let mut inner_q = world.query_filtered::<&BackgroundColor, With<ModdableChromeInner>>();
+        let inner_bg = inner_q.single(world).expect("inner chrome");
+        assert_eq!(
+            inner_bg.0,
+            rgba8_to_color(Rgba8::new(0x11, 0x44, 0x22, 255))
+        );
     }
 }

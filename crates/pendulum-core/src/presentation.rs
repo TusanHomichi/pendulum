@@ -10,15 +10,16 @@ use std::collections::BTreeMap;
 use kit_pack::error::Seg;
 use kit_pack::key::Key;
 use kit_pack::loader::{Content, FileRole, SemanticClaim};
+use kit_pack::manifest::PackId;
 use kit_pack::report::KitPackErrorKind;
 use kit_pack::source::RelPath;
 use kit_ui::{
-    AudioBus, AudioCueLimits, AudioCueSpec, AudioCueTable, ResolvedAudioCue, Rgba8, ShaderLimits,
-    ShaderRegistry, ShaderSlotSpec, ShaderStage, ThemeLimits, ThemeSpec,
+    AudioBus, AudioCueError, AudioCueLimits, AudioCueSpec, AudioCueTable, ResolvedAudioCue, Rgba8,
+    ShaderLimits, ShaderRegistry, ShaderSlotSpec, ShaderStage, ThemeError, ThemeLimits, ThemeSpec,
 };
 use pendulum_schema::{AudioCueBusDef, AudioCuesFileDef, ThemeFileDef};
 
-use crate::vfs::family_docs;
+use crate::vfs::{MountedPack, family_docs, read_asset_bounded};
 
 /// Built-in post-processing CRT shader slot (`assets/shaders/post.crt.wgsl`).
 pub const SHADER_SLOT_POST_CRT: &str = "post.crt";
@@ -45,6 +46,56 @@ fn fragment(@builtin(position) frag_coord: vec4<f32>, @location(2) uv: vec2<f32>
 }
 "#;
 
+/// Default moddable SNES JRPG window chrome palette for
+/// [`kit_ui::UiTrustZone::Moddable`] gameplay UI (shared between headless
+/// merged-theme validation and the Bevy client).
+#[must_use]
+pub fn pendulum_default_moddable_theme() -> ThemeSpec {
+    let mut theme = ThemeSpec::default();
+    theme
+        .colors
+        .insert("panel.outer_bg".to_owned(), Rgba8::new(8, 13, 36, 245));
+    theme.colors.insert(
+        "panel.outer_border".to_owned(),
+        Rgba8::new(235, 224, 189, 255),
+    );
+    theme
+        .colors
+        .insert("panel.inner_bg".to_owned(), Rgba8::new(18, 31, 77, 245));
+    theme.colors.insert(
+        "panel.inner_border".to_owned(),
+        Rgba8::new(112, 153, 224, 255),
+    );
+    theme.colors.insert(
+        "panel.battle_inner_bg".to_owned(),
+        Rgba8::new(15, 28, 69, 242),
+    );
+    theme
+        .colors
+        .insert("text.header".to_owned(), Rgba8::new(250, 219, 117, 255));
+    theme
+        .colors
+        .insert("text.body".to_owned(), Rgba8::new(245, 247, 252, 255));
+    theme
+        .colors
+        .insert("text.hint".to_owned(), Rgba8::new(194, 209, 232, 255));
+    theme
+        .colors
+        .insert("hp.ok".to_owned(), Rgba8::new(242, 247, 252, 255));
+    theme
+        .colors
+        .insert("hp.low".to_owned(), Rgba8::new(255, 194, 71, 255));
+    theme
+        .colors
+        .insert("hp.ko".to_owned(), Rgba8::new(240, 97, 92, 255));
+    theme
+        .colors
+        .insert("mp.accent".to_owned(), Rgba8::new(158, 224, 255, 255));
+    theme.spacing.insert("panel.padding".to_owned(), 8);
+    theme.borders.insert("panel.frame".to_owned(), 2);
+    theme
+}
+
 /// One validation or semantic-conflict issue in `themes/*.json` or `audio_cues/*.json`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PresentationIssue {
@@ -58,6 +109,30 @@ pub struct PresentationIssue {
     pub message: String,
 }
 
+/// One real I/O, size-cap, or UTF-8 failure encountered while reading a pack
+/// shader override before static WGSL validation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShaderLoadError {
+    /// Target shader slot id (e.g. `"post.crt"`).
+    pub slot_id: String,
+    /// Owning pack id of the rejected asset.
+    pub owner: PackId,
+    /// Pack-relative asset path (e.g. `"shaders/post.crt.wgsl"`).
+    pub asset_path: String,
+    /// Real I/O, size-cap, or UTF-8 decode error message.
+    pub message: String,
+}
+
+/// Result of loading pack shader overrides: the resolved [`ShaderRegistry`]
+/// plus any real I/O, size-cap, or UTF-8 errors encountered before WGSL parsing.
+#[derive(Debug)]
+pub struct ShaderLoadOutcome {
+    /// Populated registry (rejected slots remain on their built-in fallback).
+    pub registry: ShaderRegistry,
+    /// Real asset read / size-cap / UTF-8 errors (never fabricated WGSL text).
+    pub load_errors: Vec<ShaderLoadError>,
+}
+
 /// Composed, validated presentation overrides for one mounted pack stack.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CompiledPresentation {
@@ -65,7 +140,8 @@ pub struct CompiledPresentation {
     pub theme: ThemeSpec,
     /// Merged, validated `kit-ui` logical audio cue routing table.
     pub audio_cues: AudioCueTable,
-    /// Per-token owning pack IDs for theme tokens (`"color:<k>"`, `"spacing:<k>"`, etc.).
+    /// Per-token owning pack IDs for theme tokens (`"theme:color:<k>"`,
+    /// `"theme:spacing:<k>"`, `"theme:border:<k>"`, `"theme:font:<k>"`).
     pub theme_owners: BTreeMap<String, String>,
     /// Per-cue owning pack IDs for logical audio cues.
     pub audio_cue_owners: BTreeMap<String, String>,
@@ -138,7 +214,8 @@ enum ThemeEntry {
 }
 
 /// Decodes, conflict-classifies, and validates all `themes/*.json` and
-/// `audio_cues/*.json` documents in `content`.
+/// `audio_cues/*.json` documents in `content`, including validation of the
+/// merged `(default_moddable + pack_overlay)` theme against [`ThemeLimits`].
 ///
 /// # Errors
 ///
@@ -157,6 +234,51 @@ pub fn compile_stack_presentation(
         Ok(out)
     } else {
         Err(issues)
+    }
+}
+
+fn lookup_theme_source(
+    sources: &BTreeMap<String, (String, usize)>,
+    err: &ThemeError,
+    fallback: Option<&(String, usize)>,
+) -> (Option<String>, Option<usize>) {
+    let key = match err {
+        ThemeError::InvalidTokenKey { key }
+        | ThemeError::InvalidFontStem { key, .. }
+        | ThemeError::MetricOutOfRange { key, .. } => Some(key.as_str()),
+        _ => None,
+    };
+    if let Some(k) = key
+        && let Some((doc, layer)) = sources.get(k)
+    {
+        return (Some(doc.clone()), Some(*layer));
+    }
+    match fallback {
+        Some((doc, layer)) => (Some(doc.clone()), Some(*layer)),
+        None => (None, None),
+    }
+}
+
+fn lookup_cue_source(
+    sources: &BTreeMap<String, (String, usize)>,
+    err: &AudioCueError,
+    fallback: Option<&(String, usize)>,
+) -> (Option<String>, Option<usize>) {
+    let key = match err {
+        AudioCueError::InvalidCueId { cue_id }
+        | AudioCueError::InvalidAssetStem { cue_id, .. }
+        | AudioCueError::VolumeOutOfRange { cue_id, .. }
+        | AudioCueError::PitchOutOfRange { cue_id, .. } => Some(cue_id.as_str()),
+        _ => None,
+    };
+    if let Some(k) = key
+        && let Some((doc, layer)) = sources.get(k)
+    {
+        return (Some(doc.clone()), Some(*layer));
+    }
+    match fallback {
+        Some((doc, layer)) => (Some(doc.clone()), Some(*layer)),
+        None => (None, None),
     }
 }
 
@@ -183,10 +305,12 @@ fn compile_themes(
 
     let mut claims = Vec::new();
     let mut entries: Vec<(ThemeEntry, String, usize)> = Vec::new();
+    let mut last_source: Option<(String, usize)> = None;
 
     for (doc_name, theme_file) in docs {
         for (key, raw_hex) in &theme_file.colors {
             let layer = slot_owning_layer(content, &doc_name, "colors", key);
+            last_source = Some((doc_name.clone(), layer));
             match Rgba8::parse_hex(raw_hex) {
                 Ok(rgba) => {
                     claims.push(SemanticClaim::from_bytes(
@@ -211,6 +335,7 @@ fn compile_themes(
         }
         for (key, &val) in &theme_file.spacing {
             let layer = slot_owning_layer(content, &doc_name, "spacing", key);
+            last_source = Some((doc_name.clone(), layer));
             claims.push(SemanticClaim::from_bytes(
                 format!("theme:spacing:{key}"),
                 layer,
@@ -225,6 +350,7 @@ fn compile_themes(
         }
         for (key, &val) in &theme_file.borders {
             let layer = slot_owning_layer(content, &doc_name, "borders", key);
+            last_source = Some((doc_name.clone(), layer));
             claims.push(SemanticClaim::from_bytes(
                 format!("theme:border:{key}"),
                 layer,
@@ -239,6 +365,7 @@ fn compile_themes(
         }
         for (key, stem) in &theme_file.fonts {
             let layer = slot_owning_layer(content, &doc_name, "fonts", key);
+            last_source = Some((doc_name.clone(), layer));
             claims.push(SemanticClaim::from_bytes(
                 format!("theme:font:{key}"),
                 layer,
@@ -256,8 +383,9 @@ fn compile_themes(
     let classified = content.classify_semantic_resources(&claims);
     collect_semantic_errors("vfs.theme", content, classified.errors, issues);
 
+    let mut key_sources: BTreeMap<String, (String, usize)> = BTreeMap::new();
     for (resource, winner) in classified.winners {
-        let (entry, _, layer) = &entries[winner.claim_index];
+        let (entry, doc_name, layer) = &entries[winner.claim_index];
         let owner_id = content
             .packs
             .get(*layer)
@@ -266,27 +394,54 @@ fn compile_themes(
         out.theme_owners.insert(resource, owner_id);
         match entry {
             ThemeEntry::Color(k, v) => {
+                key_sources.insert(k.clone(), (doc_name.clone(), *layer));
                 out.theme.colors.insert(k.clone(), *v);
             }
             ThemeEntry::Spacing(k, v) => {
+                key_sources.insert(k.clone(), (doc_name.clone(), *layer));
                 out.theme.spacing.insert(k.clone(), *v);
             }
             ThemeEntry::Border(k, v) => {
+                key_sources.insert(k.clone(), (doc_name.clone(), *layer));
                 out.theme.borders.insert(k.clone(), *v);
             }
             ThemeEntry::Font(k, v) => {
+                key_sources.insert(k.clone(), (doc_name.clone(), *layer));
                 out.theme.fonts.insert(k.clone(), v.clone());
             }
         }
     }
 
-    if let Err(errs) = out.theme.validate(&ThemeLimits::default()) {
+    let limits = ThemeLimits::default();
+    if let Err(errs) = out.theme.validate(&limits) {
         for err in errs {
+            let (doc, layer) = lookup_theme_source(&key_sources, &err, last_source.as_ref());
             issues.push(PresentationIssue {
                 code: "vfs.theme",
-                doc: None,
-                layer: None,
+                doc,
+                layer,
                 message: err.to_string(),
+            });
+        }
+        return;
+    }
+
+    // Also validate merged (default moddable + pack overlay) so a theme that
+    // fits alone cannot overflow ThemeLimits when merged onto Pendulum's
+    // built-in moddable defaults in the client.
+    let mut merged = pendulum_default_moddable_theme();
+    merged.colors.extend(out.theme.colors.clone());
+    merged.spacing.extend(out.theme.spacing.clone());
+    merged.borders.extend(out.theme.borders.clone());
+    merged.fonts.extend(out.theme.fonts.clone());
+    if let Err(errs) = merged.validate(&limits) {
+        for err in errs {
+            let (doc, layer) = lookup_theme_source(&key_sources, &err, last_source.as_ref());
+            issues.push(PresentationIssue {
+                code: "vfs.theme",
+                doc,
+                layer,
+                message: format!("merged moddable theme: {err}"),
             });
         }
     }
@@ -314,11 +469,13 @@ fn compile_audio_cues(
     }
 
     let mut claims = Vec::new();
-    let mut specs: Vec<(String, AudioCueSpec, usize)> = Vec::new();
+    let mut specs: Vec<(String, AudioCueSpec, String, usize)> = Vec::new();
+    let mut last_source: Option<(String, usize)> = None;
 
     for (doc_name, cues_file) in docs {
         for (cue_id, def) in &cues_file.cues {
             let layer = slot_owning_layer(content, &doc_name, "cues", cue_id);
+            last_source = Some((doc_name.clone(), layer));
             let spec = AudioCueSpec {
                 bus: convert_bus(def.bus),
                 asset_stem: def.asset_stem.clone(),
@@ -334,30 +491,33 @@ fn compile_audio_cues(
                 doc_name.clone(),
                 &bytes,
             ));
-            specs.push((cue_id.clone(), spec, layer));
+            specs.push((cue_id.clone(), spec, doc_name.clone(), layer));
         }
     }
 
     let classified = content.classify_semantic_resources(&claims);
     collect_semantic_errors("vfs.audio_cues", content, classified.errors, issues);
 
+    let mut cue_sources: BTreeMap<String, (String, usize)> = BTreeMap::new();
     for (_, winner) in classified.winners {
-        let (cue_id, spec, layer) = &specs[winner.claim_index];
+        let (cue_id, spec, doc_name, layer) = &specs[winner.claim_index];
         let owner_id = content
             .packs
             .get(*layer)
             .map_or("unknown", |p| p.id.as_str())
             .to_owned();
         out.audio_cue_owners.insert(cue_id.clone(), owner_id);
+        cue_sources.insert(cue_id.clone(), (doc_name.clone(), *layer));
         out.audio_cues.cues.insert(cue_id.clone(), spec.clone());
     }
 
     if let Err(errs) = out.audio_cues.validate(&AudioCueLimits::default()) {
         for err in errs {
+            let (doc, layer) = lookup_cue_source(&cue_sources, &err, last_source.as_ref());
             issues.push(PresentationIssue {
                 code: "vfs.audio_cues",
-                doc: None,
-                layer: None,
+                doc,
+                layer,
                 message: err.to_string(),
             });
         }
@@ -414,14 +574,17 @@ pub fn pendulum_shader_slots(builtin_post_crt_wgsl: &str) -> Vec<ShaderSlotSpec>
 }
 
 /// Loads and statically validates pack `shaders/<slot_id>.wgsl` asset overrides
-/// against `slots`, falling back fail-closed to each slot's built-in WGSL and
-/// recording structured [`kit_ui::ShaderDiagnostic`]s for rejected overrides.
+/// using bounded non-blocking asset reads, preserving real I/O, size-cap, and
+/// UTF-8 errors in [`ShaderLoadOutcome::load_errors`] without fabricating
+/// synthetic WGSL source strings.
 #[must_use]
-pub fn load_stack_shader_overrides(
+pub fn load_stack_shader_overrides_bounded(
     content: &Content,
+    packs: &[MountedPack],
     slots: Vec<ShaderSlotSpec>,
-) -> ShaderRegistry {
+) -> ShaderLoadOutcome {
     let mut registry = ShaderRegistry::new();
+    let mut load_errors = Vec::new();
     let limits = ShaderLimits::default();
     let slot_ids: Vec<String> = slots.iter().map(|s| s.slot_id.clone()).collect();
     for spec in slots {
@@ -438,14 +601,44 @@ pub fn load_stack_shader_overrides(
         let Some(owner) = content.packs.get(asset.layer).map(|p| p.id.clone()) else {
             continue;
         };
-        let wgsl_source = match asset.read() {
-            Ok(bytes) => match String::from_utf8(bytes) {
-                Ok(text) => text,
-                Err(_) => "\0invalid utf-8".to_owned(),
-            },
-            Err(_) => "\0unreadable shader file".to_owned(),
+        let bytes = match read_asset_bounded(packs, &asset, limits.max_wgsl_bytes) {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                load_errors.push(ShaderLoadError {
+                    slot_id,
+                    owner,
+                    asset_path: rel_str,
+                    message: err.to_string(),
+                });
+                continue;
+            }
+        };
+        let wgsl_source = match String::from_utf8(bytes) {
+            Ok(text) => text,
+            Err(err) => {
+                load_errors.push(ShaderLoadError {
+                    slot_id,
+                    owner,
+                    asset_path: rel_str,
+                    message: format!("invalid UTF-8 in WGSL shader: {err}"),
+                });
+                continue;
+            }
         };
         let _ = registry.apply_override(&slot_id, owner, wgsl_source, &limits);
     }
-    registry
+    ShaderLoadOutcome {
+        registry,
+        load_errors,
+    }
+}
+
+/// Loads and statically validates pack `shaders/<slot_id>.wgsl` asset overrides
+/// against `slots`, falling back fail-closed to each slot's built-in WGSL.
+#[must_use]
+pub fn load_stack_shader_overrides(
+    content: &Content,
+    slots: Vec<ShaderSlotSpec>,
+) -> ShaderRegistry {
+    load_stack_shader_overrides_bounded(content, &[], slots).registry
 }

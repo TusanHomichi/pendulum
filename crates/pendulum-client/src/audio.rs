@@ -234,10 +234,19 @@ fn sync_music_playback(
     state.flush_live_outbox();
 
     let gains = AudioRouter::gains(&settings.settings.audio);
-    let desired = sim_res
+    let (desired, cue_scale) = sim_res
         .sim
         .active_music()
-        .and_then(|id| AudioRouter::resolve_music(&sim_res.stack, id, &settings.settings.audio));
+        .and_then(|id| {
+            resolve_music_with_cues(
+                &sim_res.stack,
+                sim_res.sim.db(),
+                id,
+                &settings.settings.audio,
+            )
+        })
+        .map_or((None, 1.0), |(track, scale)| (Some(track), scale));
+    let effective_music_gain = (gains.music * cue_scale).clamp(0.0, 2.0);
 
     if desired != state.active_resolved {
         let shared_driver = sim_res
@@ -246,7 +255,7 @@ fn sync_music_playback(
             .and_then(|p| read_cached_audio_blob(&p, &mut state.brr_bank_cache));
 
         if let (Some(ResolvedTrack::Spc(path)), Some(driver)) = (&desired, shared_driver)
-            && gains.music > 0.0
+            && effective_music_gain > 0.0
             && let Ok(song_bytes) = fs::read(path)
             && supports_shared_nspc_sfx(
                 &song_bytes,
@@ -258,16 +267,16 @@ fn sync_music_playback(
             if let Some(prev) = state.music_entity.take() {
                 commands.entity(prev).despawn();
             }
-            let _ = state.ensure_live_nspc(&mut commands, &mut live_assets, gains.music);
+            let _ = state.ensure_live_nspc(&mut commands, &mut live_assets, effective_music_gain);
             state.set_live_music(PendingLiveMusic::Load {
                 spc_bytes: song_bytes.into(),
                 driver_spc: Some(driver),
             });
             state.live_nspc_playing_music = true;
             state.active_resolved = desired;
-            state.last_music_gain = gains.music;
+            state.last_music_gain = effective_music_gain;
             for mut sink in &mut live_sinks {
-                sink.set_volume(Volume::Linear(gains.music));
+                sink.set_volume(Volume::Linear(effective_music_gain));
             }
             return;
         }
@@ -279,7 +288,7 @@ fn sync_music_playback(
         switch_music_track(
             &mut commands,
             desired,
-            gains.music,
+            effective_music_gain,
             &mut spc_assets,
             &mut ext_music_assets,
             &mut state,
@@ -287,19 +296,19 @@ fn sync_music_playback(
         return;
     }
 
-    if (gains.music - state.last_music_gain).abs() > 1e-4 {
-        state.last_music_gain = gains.music;
+    if (effective_music_gain - state.last_music_gain).abs() > 1e-4 {
+        state.last_music_gain = effective_music_gain;
         for mut sink in &mut music_sinks {
-            sink.set_volume(Volume::Linear(gains.music));
+            sink.set_volume(Volume::Linear(effective_music_gain));
         }
         if state.live_nspc_playing_music {
-            if gains.music <= 0.0 {
+            if effective_music_gain <= 0.0 {
                 state.set_live_music(PendingLiveMusic::Stop);
                 state.live_nspc_playing_music = false;
                 state.active_resolved = None;
             } else {
                 for mut sink in &mut live_sinks {
-                    sink.set_volume(Volume::Linear(gains.music));
+                    sink.set_volume(Volume::Linear(effective_music_gain));
                 }
             }
         }
@@ -500,18 +509,21 @@ fn drain_and_play_sfx(
 
     let queued = sim_res.sim.take_queued_sfx();
     for sfx_id in queued {
-        let Some(resolved) =
-            state
-                .sfx_resolver_cache
-                .resolve(&sim_res.stack, &sfx_id, &settings.settings.audio)
-        else {
+        let Some((resolved, cue_scale)) = resolve_sfx_with_cues(
+            &sim_res.stack,
+            sim_res.sim.db(),
+            &sfx_id,
+            &settings.settings.audio,
+            &mut state.sfx_resolver_cache,
+        ) else {
             continue;
         };
-        let target_gain = if is_ambient_sfx_id(&sfx_id) {
+        let base_gain = if is_ambient_sfx_id(&sfx_id) {
             gains.ambient
         } else {
             gains.sfx
         };
+        let target_gain = (base_gain * cue_scale).clamp(0.0, 2.0);
 
         if let ResolvedSfx::SpcBank {
             driver_path,
@@ -568,17 +580,76 @@ fn drain_and_play_sfx(
                 commands.spawn((
                     AmbientSfxPlaybackEntity,
                     AudioPlayer(handle),
-                    PlaybackSettings::DESPAWN.with_volume(Volume::Linear(gains.ambient)),
+                    PlaybackSettings::DESPAWN.with_volume(Volume::Linear(target_gain)),
                 ));
             } else {
                 commands.spawn((
                     SfxPlaybackEntity,
                     AudioPlayer(handle),
-                    PlaybackSettings::DESPAWN.with_volume(Volume::Linear(gains.sfx)),
+                    PlaybackSettings::DESPAWN.with_volume(Volume::Linear(target_gain)),
                 ));
             }
         }
     }
+}
+
+/// Resolves a music track ID through pack `audio_cues/*.json` (`<id>` or
+/// `bgm.<id>`) before falling back to [`AudioRouter::resolve_music`].
+pub(crate) fn resolve_music_with_cues(
+    stack: &pendulum_core::ContentStack,
+    db: &pendulum_core::GameDatabase,
+    track_id: &str,
+    audio: &AudioSettings,
+) -> Option<(ResolvedTrack, f32)> {
+    let cue = db
+        .presentation
+        .resolve_audio_cue(track_id, stack.content())
+        .or_else(|| {
+            db.presentation
+                .resolve_audio_cue(&format!("bgm.{track_id}"), stack.content())
+        });
+    if let Some(resolved) = cue
+        && let Some(path) = stack.resolve_file(resolved.asset_path.as_str())
+    {
+        let scale = f32::from(resolved.volume_pct) / 100.0;
+        let track = if resolved.asset_path.as_str().ends_with(".spc") {
+            ResolvedTrack::Spc(path)
+        } else {
+            ResolvedTrack::External(path)
+        };
+        return Some((track, scale));
+    }
+    AudioRouter::resolve_music(stack, track_id, audio).map(|track| (track, 1.0))
+}
+
+/// Resolves an SFX ID through pack `audio_cues/*.json` (`<id>` or `sfx.<id>`)
+/// before falling back to [`SfxResolverCache::resolve`].
+pub(crate) fn resolve_sfx_with_cues(
+    stack: &pendulum_core::ContentStack,
+    db: &pendulum_core::GameDatabase,
+    sfx_id: &str,
+    audio: &AudioSettings,
+    cache: &mut SfxResolverCache,
+) -> Option<(ResolvedSfx, f32)> {
+    let cue = db
+        .presentation
+        .resolve_audio_cue(sfx_id, stack.content())
+        .or_else(|| {
+            db.presentation
+                .resolve_audio_cue(&format!("sfx.{sfx_id}"), stack.content())
+        });
+    if let Some(resolved) = cue
+        && let Some(path) = stack.resolve_file(resolved.asset_path.as_str())
+    {
+        let scale = f32::from(resolved.volume_pct) / 100.0;
+        let sfx = if resolved.asset_path.as_str().ends_with(".spc") {
+            ResolvedSfx::Spc(path)
+        } else {
+            ResolvedSfx::External(path)
+        };
+        return Some((sfx, scale));
+    }
+    cache.resolve(stack, sfx_id, audio).map(|sfx| (sfx, 1.0))
 }
 
 /// Computes `(sink_gain, hw_vol)` when an N-SPC bank SFX can share the live APU without
@@ -1132,5 +1203,68 @@ mod tests {
         assert_eq!(live_nspc_sfx_routing(true, 0.8, 0.8), Some((0.8, 127)));
         // Idle (no music playing): use live APU directly at target SFX gain.
         assert_eq!(live_nspc_sfx_routing(false, 0.0, 0.7), Some((0.7, 127)));
+    }
+
+    #[test]
+    fn logical_audio_cues_resolve_primary_fallback_and_volume_in_client_router() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock after epoch")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("pendulum-audio-cues-{nanos}"));
+        fs::create_dir_all(dir.join("patches/audio_cues")).unwrap();
+        fs::create_dir_all(dir.join("assets/audio/custom")).unwrap();
+        fs::write(
+            dir.join("mod.json"),
+            r#"{"schema_version":1,"id":"cue_mod","name":"Cue Mod","version":"0.1.0","kind":"overlay","requires":{"sandbox":"*"}}"#,
+        )
+        .unwrap();
+        fs::write(
+            dir.join("patches/audio_cues/cues.json"),
+            r#"{
+                "cues": {
+                    "bgm.clockwork_town": {
+                        "bus": "music",
+                        "asset_stem": "audio/custom/town_theme",
+                        "volume_pct": 80,
+                        "looping": true
+                    },
+                    "sfx.confirm": {
+                        "bus": "sfx",
+                        "asset_stem": "audio/custom/missing_confirm",
+                        "fallback_stem": "audio/custom/confirm_fallback",
+                        "volume_pct": 60
+                    }
+                }
+            }"#,
+        )
+        .unwrap();
+        let wav = pendulum_audio::sandbox_synth::encode_wav_pcm16_mono(&[1_000, -1_000], 22_050);
+        fs::write(dir.join("assets/audio/custom/town_theme.wav"), &wav).unwrap();
+        fs::write(dir.join("assets/audio/custom/confirm_fallback.wav"), &wav).unwrap();
+
+        let sandbox = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packs/sandbox");
+        let stack = pendulum_core::ContentStack::mount([&sandbox, &dir]).expect("mount");
+        let db = stack.load_database().expect("load db");
+        let audio = AudioSettings::default();
+
+        let (music, music_scale) =
+            resolve_music_with_cues(&stack, &db, "clockwork_town", &audio).expect("music cue");
+        assert_eq!(
+            music,
+            ResolvedTrack::External(dir.join("assets/audio/custom/town_theme.wav"))
+        );
+        assert!((music_scale - 0.80).abs() < 1e-4);
+
+        let mut cache = SfxResolverCache::default();
+        let (sfx, sfx_scale) =
+            resolve_sfx_with_cues(&stack, &db, "confirm", &audio, &mut cache).expect("sfx cue");
+        assert_eq!(
+            sfx,
+            ResolvedSfx::External(dir.join("assets/audio/custom/confirm_fallback.wav"))
+        );
+        assert!((sfx_scale - 0.60).abs() < 1e-4);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -15,8 +15,10 @@ mod packs;
 #[cfg(test)]
 mod tests;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
 
 use kit_diag::SourceMap;
 use kit_pack::loader::{AssetFile, Content, StackFingerprint};
@@ -43,7 +45,7 @@ use crate::vfs_validate::{
     validate_map_tile_animations, validate_map_wind_hazard, validate_map_wind_hazard_targets,
     validate_minigames, validate_script_references,
 };
-use crate::wasm_providers::{WasmProviderIssue, validate_stack_wasm_providers};
+use crate::wasm_providers::{StagedWasmProvider, WasmProviderIssue, stage_stack_wasm_providers};
 
 pub use packs::{FoundPack, PackSet, describe_adjustments, describe_plan, has_unreadable_packs};
 
@@ -320,6 +322,85 @@ pub struct ContentStack {
     manifest_files: Vec<kit_diag::FileId>,
     content: Content,
     sources: SourceMap,
+    staged_wasm: OnceLock<Arc<Vec<Arc<StagedWasmProvider>>>>,
+}
+
+/// Failure reading a pack asset within a hard byte cap.
+#[derive(Debug, Error)]
+pub enum AssetReadError {
+    /// Asset exceeded `limit` bytes (detected via metadata before allocation or
+    /// during bounded streaming read).
+    #[error("asset `{path}` is {size} bytes, exceeding maximum of {limit} bytes")]
+    TooLarge {
+        path: String,
+        size: u64,
+        limit: usize,
+    },
+    /// Opening or reading the asset failed (including non-regular files/symlinks).
+    #[error("failed to read asset `{path}`: {message}")]
+    Io { path: String, message: String },
+}
+
+/// Reads `asset` strictly bounded to `max_bytes`, rejecting symlinks, special
+/// files (FIFOs/sockets/devices), and oversized files *before* allocating a
+/// full buffer on disk-backed packs.
+pub(crate) fn read_asset_bounded(
+    packs: &[MountedPack],
+    asset: &AssetFile<'_>,
+    max_bytes: usize,
+) -> Result<Vec<u8>, AssetReadError> {
+    let display_path = asset.file.as_str().to_owned();
+    if let Some(pack) = packs.get(asset.layer)
+        && pack.root.is_dir()
+    {
+        let segments: Vec<&str> = asset.file.as_str().split('/').collect();
+        let file = kit_io::open_regular_under_root(&pack.root, &segments).map_err(|err| {
+            AssetReadError::Io {
+                path: display_path.clone(),
+                message: err.to_string(),
+            }
+        })?;
+        let meta = file.metadata().map_err(|err| AssetReadError::Io {
+            path: display_path.clone(),
+            message: err.to_string(),
+        })?;
+        let max_u64 = max_bytes as u64;
+        if meta.len() > max_u64 {
+            return Err(AssetReadError::TooLarge {
+                path: display_path,
+                size: meta.len(),
+                limit: max_bytes,
+            });
+        }
+        let mut buf = Vec::with_capacity((meta.len() as usize).min(max_bytes));
+        file.take(max_u64.saturating_add(1))
+            .read_to_end(&mut buf)
+            .map_err(|err| AssetReadError::Io {
+                path: display_path.clone(),
+                message: err.to_string(),
+            })?;
+        if buf.len() > max_bytes {
+            return Err(AssetReadError::TooLarge {
+                path: display_path,
+                size: buf.len() as u64,
+                limit: max_bytes,
+            });
+        }
+        return Ok(buf);
+    }
+
+    let bytes = asset.read().map_err(|err| AssetReadError::Io {
+        path: display_path.clone(),
+        message: err.to_string(),
+    })?;
+    if bytes.len() > max_bytes {
+        return Err(AssetReadError::TooLarge {
+            path: display_path,
+            size: bytes.len() as u64,
+            limit: max_bytes,
+        });
+    }
+    Ok(bytes)
 }
 
 /// Merged, ready-to-simulate database produced by [`ContentStack::load_database`].
@@ -605,6 +686,28 @@ impl ContentStack {
         kit_pack::saves::save_dir(saves_root, &self.save_plan().scope)
     }
 
+    /// Stages, validates, and caches compiled WASM providers for this stack so
+    /// boot activates the exact verified modules staged during validation
+    /// without re-reading `.wasm` files from disk.
+    pub(crate) fn stage_and_cache_wasm_providers(
+        &self,
+        host_caps: &BTreeSet<String>,
+    ) -> Result<Arc<Vec<Arc<StagedWasmProvider>>>, Vec<WasmProviderIssue>> {
+        let is_default_caps = *host_caps == pendulum_host_capabilities();
+        if is_default_caps && let Some(cached) = self.staged_wasm.get() {
+            return Ok(Arc::clone(cached));
+        }
+        let staged = Arc::new(stage_stack_wasm_providers(
+            &self.content,
+            &self.packs,
+            host_caps,
+        )?);
+        if is_default_caps {
+            let _ = self.staged_wasm.set(Arc::clone(&staged));
+        }
+        Ok(staged)
+    }
+
     /// Decodes every composed document and runs Pendulum's rules on them.
     pub fn load_database(&self) -> Result<GameDatabase, ContentError> {
         let c = &self.content;
@@ -633,7 +736,7 @@ impl ContentStack {
                     .map_err(|issues| ContentError::Presentation { issues })
             },
             || {
-                validate_stack_wasm_providers(c, &self.packs, &pendulum_host_capabilities())
+                self.stage_and_cache_wasm_providers(&pendulum_host_capabilities())
                     .map(|_| ())
                     .map_err(|issues| ContentError::Wasm { issues })
             },

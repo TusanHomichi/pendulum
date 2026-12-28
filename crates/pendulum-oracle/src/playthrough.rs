@@ -173,7 +173,7 @@ pub fn verify_campaign_playthrough_with_mounted(
     let pack_count = stack.packs().len();
     let total_maps = db.maps.len();
 
-    let mut sim = WorldSim::new(db).map_err(|err| err.to_string())?;
+    let mut sim = stack.boot_world_sim(db).map_err(|err| err.to_string())?;
     for _ in 0..60 {
         sim.tick(InputFrame::default());
     }

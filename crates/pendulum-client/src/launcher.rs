@@ -6,6 +6,7 @@ use bevy::prelude::*;
 use pendulum_core::{ContentStack, PackSet, WorldSim};
 use pendulum_importer::{ExportOptions, RomImage, export_base_pack};
 
+use crate::fonts::TrustedOverlayText;
 use crate::input_map::GamepadInputState;
 use crate::menu_state::FieldMenuState;
 use crate::mod_manager::ModManagerState;
@@ -372,7 +373,35 @@ pub fn plugin(app: &mut App) {
     );
 }
 
-fn setup_launcher_ui(mut commands: Commands) {
+fn setup_launcher_ui(
+    mut commands: Commands,
+    palette: Option<Res<kit_bevy_shell::presentation::ThemePalette>>,
+) {
+    let trusted_fallback = kit_bevy_shell::presentation::ThemePalette::new(
+        crate::presentation::trusted_overlay_theme(),
+        pendulum_core::pendulum_default_moddable_theme(),
+    );
+    let palette = palette.as_deref().unwrap_or(&trusted_fallback);
+    let bg = palette.color(
+        kit_ui::UiTrustZone::TrustedOverlay,
+        "overlay.backdrop",
+        Color::srgba(0.05, 0.07, 0.13, 0.97),
+    );
+    let border = palette.color(
+        kit_ui::UiTrustZone::TrustedOverlay,
+        "overlay.border",
+        Color::srgb(0.84, 0.72, 0.42),
+    );
+    let header = palette.color(
+        kit_ui::UiTrustZone::TrustedOverlay,
+        "overlay.header",
+        Color::srgb(0.96, 0.82, 0.45),
+    );
+    let body = palette.color(
+        kit_ui::UiTrustZone::TrustedOverlay,
+        "overlay.text",
+        Color::srgb(0.93, 0.94, 0.97),
+    );
     commands
         .spawn((
             LauncherOverlay,
@@ -387,25 +416,28 @@ fn setup_launcher_ui(mut commands: Commands) {
                 border: UiRect::all(Val::Px(2.0)),
                 ..default()
             },
-            BackgroundColor(Color::srgba(0.05, 0.07, 0.13, 0.97)),
-            BorderColor::all(Color::srgb(0.84, 0.72, 0.42)),
+            BackgroundColor(bg),
+            BorderColor::all(border),
             Visibility::Hidden,
             GlobalZIndex(40),
         ))
         .with_children(|panel| {
             panel.spawn((
+                TrustedOverlayText,
                 Text::new("PENDULUM — CAMPAIGN LAUNCHER & ROM IMPORTER"),
                 TextFont::from_font_size(19.0),
-                TextColor(Color::srgb(0.96, 0.82, 0.45)),
+                TextColor(header),
             ));
             panel.spawn((
                 LauncherListText,
+                TrustedOverlayText,
                 Text::new(""),
                 TextFont::from_font_size(16.0),
-                TextColor(Color::srgb(0.93, 0.94, 0.97)),
+                TextColor(body),
             ));
             panel.spawn((
                 LauncherStatusText,
+                TrustedOverlayText,
                 Text::new(""),
                 TextFont::from_font_size(13.0),
                 TextColor(Color::srgb(0.74, 0.80, 0.88)),

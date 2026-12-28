@@ -48,9 +48,9 @@ pub use mod_runtime::{
     HookInstallError, ModRuntimeInitError, PROVIDER_AI_POLICY, PROVIDER_BATTLE_DAMAGE,
     PROVIDER_PROGRESSION, PROVIDER_PROGRESSION_EXP, PendulumHook, PendulumHookContext,
     PendulumHookEvent, PendulumModCommand, PendulumModRuntime, PendulumProvider,
-    PendulumScriptHost, PendulumScriptOp, ProviderInstallError, PushCommandError,
-    RuntimeCloneError, pendulum_host_capabilities, provider_matches_slot, required_hook_capability,
-    required_provider_capability, required_provider_capability_for,
+    PendulumScriptHost, PendulumScriptOp, ProviderEvalOutcome, ProviderInstallError,
+    PushCommandError, RuntimeCloneError, pendulum_host_capabilities, provider_matches_slot,
+    required_hook_capability, required_provider_capability, required_provider_capability_for,
 };
 pub use mode7::{
     FLIGHT_TRANSITION_TICKS, FlightPhase, MODE7_CRAFT_SCREEN_V, Mode7Camera, OverworldFlightState,
@@ -78,8 +78,9 @@ pub use ppu_png::decode_tile_sheet_png;
 pub use presentation::{
     BUILTIN_BATTLE_EFFECT_WGSL, CompiledPresentation, DEFAULT_AUDIO_CUE_EXTENSIONS,
     HEADLESS_POST_CRT_FALLBACK_WGSL, PresentationIssue, SHADER_SLOT_BATTLE_EFFECT,
-    SHADER_SLOT_POST_CRT, compile_stack_presentation, load_stack_shader_overrides,
-    pendulum_shader_slots,
+    SHADER_SLOT_POST_CRT, ShaderLoadError, ShaderLoadOutcome, compile_stack_presentation,
+    load_stack_shader_overrides, load_stack_shader_overrides_bounded,
+    pendulum_default_moddable_theme, pendulum_shader_slots,
 };
 pub use rules::{
     CompiledRules, RULE_TABLE_AI_POLICY, RULE_TABLE_ELEMENTAL_MODIFIER_PCT, RulesIssue,
@@ -89,7 +90,8 @@ pub use rules::{
 };
 pub use save_store::{SAVE_SLOT_COUNT, SaveSlotSummary, SaveStore, SaveStoreError};
 pub use scaffold::{
-    ScaffoldError, ScaffoldOptions, ScaffoldOutcome, scaffold_pack, vscode_settings_json,
+    ScaffoldError, ScaffoldOptions, ScaffoldOutcome, scaffold_pack, schema_mappings,
+    vscode_settings_json,
 };
 pub use script::{
     ScriptChoiceOption, ScriptCondition, ScriptError, ScriptHandlerKind, ScriptOp, ScriptProgram,

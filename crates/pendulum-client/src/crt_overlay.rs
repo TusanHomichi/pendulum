@@ -4,9 +4,11 @@ use bevy::camera::{ClearColorConfig, ScalingMode, Viewport};
 use bevy::image::ImageSampler;
 use bevy::prelude::*;
 use bevy::render::render_resource::{AsBindGroup, Extent3d, ShaderType, TextureFormat};
-use bevy::shader::ShaderRef;
+use bevy::shader::{Shader, ShaderRef};
 use bevy::sprite_render::{AlphaMode2d, Material2d, Material2dPlugin};
 use kit_bevy_host::DisplayOutputTarget;
+use kit_bevy_shell::presentation::ShaderOverrides;
+use pendulum_core::SHADER_SLOT_POST_CRT;
 use pendulum_core::viewport::{
     SNES_LOGICAL_HEIGHT, SNES_LOGICAL_WIDTH, ViewportMetrics, ViewportRect,
     compute_local_bottom_blank_rows, resolve_bottom_blank_rows,
@@ -104,11 +106,13 @@ pub(crate) struct CrtPostMaterial {
     params: CrtPostUniform,
 }
 
+fn crt_post_shader_asset_path() -> AssetPath<'static> {
+    AssetPath::from_path_buf(embedded_path!("crt_post.wgsl")).with_source("embedded")
+}
+
 impl Material2d for CrtPostMaterial {
     fn fragment_shader() -> ShaderRef {
-        ShaderRef::Path(
-            AssetPath::from_path_buf(embedded_path!("crt_post.wgsl")).with_source("embedded"),
-        )
+        ShaderRef::Path(crt_post_shader_asset_path())
     }
 
     fn alpha_mode(&self) -> AlphaMode2d {
@@ -128,6 +132,10 @@ struct UiCamera;
 #[derive(Resource, Default)]
 pub(crate) struct PostProcessState {
     pub(crate) material: Option<Handle<CrtPostMaterial>>,
+    pub(crate) crt_shader: Option<Handle<Shader>>,
+    pub(crate) applied_crt_wgsl: Option<String>,
+    pub(crate) active_crt_override_owner: Option<String>,
+    pub(crate) used_crt_fallback: bool,
 }
 
 type PostProcessInputs<'w> = (
@@ -283,13 +291,17 @@ fn setup_post_process_stage(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn sync_post_process_stage(
     mut scene_rt: ResMut<SceneRenderTarget>,
     inputs: PostProcessInputs,
-    state: Res<PostProcessState>,
+    mut state: ResMut<PostProcessState>,
     mut images: ResMut<Assets<Image>>,
     mut materials: ResMut<Assets<CrtPostMaterial>>,
     mut display_cam_q: Query<&mut Camera, With<DisplayCamera>>,
+    shader_overrides: Option<Res<ShaderOverrides>>,
+    mut shader_assets: Option<ResMut<Assets<Shader>>>,
+    asset_server: Option<Res<AssetServer>>,
 ) {
     let viewport = &inputs.0;
     let target_w = viewport.metrics.logical_width.round().max(1.0) as u32;
@@ -319,6 +331,25 @@ fn sync_post_process_stage(
         && let Some(mut mat) = materials.get_mut(handle)
     {
         mat.params = post_process_uniform_from_inputs(&inputs);
+    }
+
+    if let Some(overrides) = shader_overrides
+        && let Some(resolved) = overrides.resolve(SHADER_SLOT_POST_CRT)
+        && state.applied_crt_wgsl.as_deref() != Some(resolved.wgsl)
+    {
+        state.applied_crt_wgsl = Some(resolved.wgsl.to_owned());
+        state.active_crt_override_owner = resolved.owner.map(|o| o.as_str().to_owned());
+        state.used_crt_fallback = resolved.used_fallback;
+        if let (Some(shaders), Some(server)) = (shader_assets.as_deref_mut(), asset_server) {
+            let handle = state
+                .crt_shader
+                .get_or_insert_with(|| server.load(crt_post_shader_asset_path()))
+                .clone();
+            let _ = shaders.insert(
+                &handle,
+                Shader::from_wgsl(resolved.wgsl.to_owned(), "crt_post.wgsl"),
+            );
+        }
     }
 }
 

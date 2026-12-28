@@ -22,8 +22,8 @@ use serde::de::DeserializeOwned;
 use crate::diagnostics::{Diagnostic, ValidationReport, suggest_closest};
 use crate::mod_runtime::pendulum_host_capabilities;
 use crate::presentation::{
-    HEADLESS_POST_CRT_FALLBACK_WGSL, compile_stack_presentation, load_stack_shader_overrides,
-    pendulum_shader_slots,
+    HEADLESS_POST_CRT_FALLBACK_WGSL, compile_stack_presentation,
+    load_stack_shader_overrides_bounded, pendulum_shader_slots,
 };
 use crate::rules::compile_stack_rules;
 use crate::script::{
@@ -33,7 +33,6 @@ use crate::script::{
 use crate::vfs::{
     ContentError, ContentStack, DecodedTables, GameDatabase, PackFinding, PackSet, family_docs,
 };
-use crate::wasm_providers::validate_stack_wasm_providers;
 
 use locate::{AttrCandidate, JsonStep, SourceLocator};
 use maps::{validate_entry_points, validate_maps};
@@ -387,11 +386,7 @@ pub(crate) fn validate_rules(
             Err(ContentError::Rules { issues })
         }
     };
-    let wasm_check = match validate_stack_wasm_providers(
-        stack.content(),
-        stack.packs(),
-        &pendulum_host_capabilities(),
-    ) {
+    let wasm_check = match stack.stage_and_cache_wasm_providers(&pendulum_host_capabilities()) {
         Ok(_) => Ok(()),
         Err(issues) => {
             for issue in &issues {
@@ -421,11 +416,25 @@ pub(crate) fn validate_rules(
             Err(ContentError::Presentation { issues })
         }
     };
-    let shader_reg = load_stack_shader_overrides(
+    let shader_outcome = load_stack_shader_overrides_bounded(
         stack.content(),
+        stack.packs(),
         pendulum_shader_slots(HEADLESS_POST_CRT_FALLBACK_WGSL),
     );
-    for shader_diag in shader_reg.diagnostics() {
+    for load_err in &shader_outcome.load_errors {
+        let mut diag = Diagnostic::warning(
+            "vfs.shader",
+            format!(
+                "shader override `{}` from pack `{}` fell back to built-in shader: {}",
+                load_err.slot_id, load_err.owner, load_err.message
+            ),
+        );
+        if let Some(path) = stack.resolve_file(&load_err.asset_path) {
+            diag = diag.with_file(path);
+        }
+        diags.push(diag);
+    }
+    for shader_diag in shader_outcome.registry.diagnostics() {
         let reasons: Vec<String> = shader_diag.errors.iter().map(ToString::to_string).collect();
         let mut diag = Diagnostic::warning(
             "vfs.shader",

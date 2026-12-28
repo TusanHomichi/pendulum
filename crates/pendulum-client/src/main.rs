@@ -434,22 +434,32 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             );
             return Ok(());
         }
-        Some(Command::Mods { action }) => match run_mods_command(action) {
-            Ok(out) => {
-                print!("{out}");
-                if !out.ends_with('\n') {
-                    println!();
+        Some(Command::Mods { action }) => {
+            let is_json = action.is_json();
+            match run_mods_command(action) {
+                Ok(out) => {
+                    print!("{out}");
+                    if !out.ends_with('\n') {
+                        println!();
+                    }
+                    return Ok(());
                 }
-                return Ok(());
-            }
-            Err(out) => {
-                eprint!("{out}");
-                if !out.ends_with('\n') {
-                    eprintln!();
+                Err(out) => {
+                    if is_json {
+                        print!("{out}");
+                        if !out.ends_with('\n') {
+                            println!();
+                        }
+                    } else {
+                        eprint!("{out}");
+                        if !out.ends_with('\n') {
+                            eprintln!();
+                        }
+                    }
+                    return Err("mod command failed".into());
                 }
-                return Err("mod command failed".into());
             }
-        },
+        }
         None => {}
     }
 

@@ -1,6 +1,7 @@
 use bevy::prelude::*;
 
 use crate::ending_ui::EndingInputSet;
+use crate::fonts::TrustedOverlayText;
 use crate::input_map::GamepadInputState;
 use crate::launcher::LauncherInputSet;
 use crate::menu_state::FieldMenuState;
@@ -37,7 +38,35 @@ pub fn plugin(app: &mut App) {
     );
 }
 
-fn setup_mod_manager_ui(mut commands: Commands) {
+fn setup_mod_manager_ui(
+    mut commands: Commands,
+    palette: Option<Res<kit_bevy_shell::presentation::ThemePalette>>,
+) {
+    let trusted_fallback = kit_bevy_shell::presentation::ThemePalette::new(
+        crate::presentation::trusted_overlay_theme(),
+        pendulum_core::pendulum_default_moddable_theme(),
+    );
+    let palette = palette.as_deref().unwrap_or(&trusted_fallback);
+    let bg = palette.color(
+        kit_ui::UiTrustZone::TrustedOverlay,
+        "overlay.panel_bg",
+        Color::srgba(0.04, 0.06, 0.12, 0.97),
+    );
+    let border = palette.color(
+        kit_ui::UiTrustZone::TrustedOverlay,
+        "overlay.border",
+        Color::srgb(0.45, 0.78, 0.92),
+    );
+    let header = palette.color(
+        kit_ui::UiTrustZone::TrustedOverlay,
+        "overlay.header",
+        Color::srgb(0.55, 0.88, 0.98),
+    );
+    let body = palette.color(
+        kit_ui::UiTrustZone::TrustedOverlay,
+        "overlay.text",
+        Color::WHITE,
+    );
     commands
         .spawn((
             ModManagerOverlay,
@@ -52,18 +81,20 @@ fn setup_mod_manager_ui(mut commands: Commands) {
                 border: UiRect::all(Val::Px(2.0)),
                 ..default()
             },
-            BackgroundColor(Color::srgba(0.04, 0.06, 0.12, 0.97)),
-            BorderColor::all(Color::srgb(0.45, 0.78, 0.92)),
+            BackgroundColor(bg),
+            BorderColor::all(border),
             Visibility::Hidden,
             GlobalZIndex(45),
         ))
         .with_children(|panel| {
             panel.spawn((
+                TrustedOverlayText,
                 Text::new("PENDULUM — MOD & LOAD-ORDER MANAGER"),
                 TextFont::from_font_size(18.0),
-                TextColor(Color::srgb(0.55, 0.88, 0.98)),
+                TextColor(header),
             ));
             panel.spawn((
+                TrustedOverlayText,
                 Text::new(
                     "Load order runs top-to-bottom (higher slots override earlier packs; dependencies go above dependents).",
                 ),
@@ -72,12 +103,14 @@ fn setup_mod_manager_ui(mut commands: Commands) {
             ));
             panel.spawn((
                 ModManagerListText,
+                TrustedOverlayText,
                 Text::new(""),
                 TextFont::from_font_size(14.0),
-                TextColor(Color::WHITE),
+                TextColor(body),
             ));
             panel.spawn((
                 ModManagerStatusText,
+                TrustedOverlayText,
                 Text::new(""),
                 TextFont::from_font_size(13.0),
                 TextColor(Color::srgb(0.92, 0.85, 0.56)),

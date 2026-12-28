@@ -17,43 +17,47 @@
 //!
 //! Security & determinism invariants enforced fail-closed at mount/validate time:
 //! - **Single-owner executable provenance:** every field (`module`, `export`,
-//!   `call_fuel`) of a `wasm_providers[slot]` entry must come from a single pack
-//!   layer (no partial cross-pack field hijacking).
+//!   `call_fuel` — including `$unset`/`null` removals of `call_fuel`) must come
+//!   from a single pack layer.
+//! - **Save-scope isolation:** `base` root packs cannot declare executable WASM
+//!   providers (use `overlay`, `sandbox`, or `total_conversion` so saves stay
+//!   isolated).
 //! - **Strict owner-asset binding:** the referenced `.wasm` asset MUST be
-//!   supplied by the exact same pack layer that declared the provider (no
-//!   cross-pack asset shadowing or hijacking).
-//! - **Capability gating:** `battle.damage_model` requires `wasm_battle` and
-//!   `progression.curve` requires `wasm_progression` in `mod.json` `capabilities`.
-//! - **Semantic conflict classification:** cross-overlay claims on the same
-//!   provider slot require explicit `load_after` ordering; unordered claims fail.
-//! - **Deterministic sandbox:** no floats, no `start` function, no WASI,
-//!   allowlisted `"pendulum"` import namespace, mandatory non-zero host call
-//!   fuel costs, bounded memory/fuel/IO, and fail-closed trap poisoning with
-//!   bounded deduplicated runtime notices and safe fallback to vanilla defaults.
+//!   supplied by the exact same pack layer that declared the provider and read
+//!   within hard byte caps before allocation.
+//! - **Complete staging-time ABI verification:** `export` must be a WASM
+//!   function with exact signature `(i32, i32) -> i32`, verified via
+//!   `wasmparser` before any guest code runs.
+//! - **Pure deterministic per-call execution:** each invocation instantiates a
+//!   fresh sandboxed `WasmInstance` from the immutable staged `CompiledModule`
+//!   so mutable guest globals/memory can never leak across calls, UI queries,
+//!   clones, or save restores. Per-runtime poisoning is independent across
+//!   clones and resets cleanly on save load / New Game, falling back straight
+//!   to native compiled Rust vanilla defaults on fault.
+
+mod host;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use kit_diag::suggest::closest;
 use kit_pack::error::Seg;
 use kit_pack::key::Key;
 use kit_pack::loader::{Content, FileRole, SemanticClaim};
-use kit_pack::manifest::PackId;
+use kit_pack::manifest::{PackId, PackKind};
 use kit_pack::report::KitPackErrorKind;
 use kit_pack::source::RelPath;
-use kit_runtime::{CapabilitySet, ProviderSlotId, ProviderSource};
-use kit_state::ModStateFile;
-use kit_wasm::{
-    HostCaller, HostLinker, WasmEngine, WasmHostTrap, WasmInstance, WasmLimits, WasmPolicy,
+use kit_runtime::{
+    CapabilitySet, PackOrderGraph, ProviderRegistry, ProviderSlotId, ProviderSource,
 };
+use kit_wasm::{WasmEngine, WasmInstance, WasmLimits, WasmPolicy};
 use pendulum_schema::RulesFileDef;
 
-use crate::mod_runtime::{
-    CAP_MOD_STATE_READ, PROVIDER_BATTLE_DAMAGE, PROVIDER_PROGRESSION, PendulumProvider,
-    authorize_read_state_key,
-};
-use crate::vfs::{MountedPack, family_docs};
+use crate::mod_runtime::{PROVIDER_BATTLE_DAMAGE, PROVIDER_PROGRESSION, PendulumProvider};
+use crate::vfs::{MountedPack, family_docs, read_asset_bounded};
+
+pub use host::{StagedWasmProvider, WasmHostCtx, WasmProviderHandle};
+use host::{build_pendulum_host_linker, verify_export_i32_pair_abi};
 
 /// Capability required to register a WASM provider for `battle.damage_model`.
 pub const CAP_WASM_BATTLE: &str = "wasm_battle";
@@ -62,10 +66,7 @@ pub const CAP_WASM_PROGRESSION: &str = "wasm_progression";
 /// Sole allowlisted WASM host import namespace for Pendulum mods.
 pub const WASM_HOST_MODULE: &str = "pendulum";
 
-const MAX_WASM_NOTICES: usize = 64;
-const SLOT_KIND_BATTLE_DAMAGE: i32 = 1;
-const SLOT_KIND_PROGRESSION: i32 = 2;
-
+const MAX_PROVIDER_ID_BYTES: usize = 128;
 const KNOWN_WASM_SLOTS: &[&str] = &[PROVIDER_BATTLE_DAMAGE, PROVIDER_PROGRESSION];
 
 /// Returns Pendulum's deterministic [`WasmPolicy`]: no floats, no `start` fn,
@@ -105,242 +106,6 @@ pub struct WasmProviderIssue {
     pub message: String,
 }
 
-/// Per-call host context stored inside [`WasmInstance`] for Pendulum's
-/// `"pendulum"` host ABI.
-#[derive(Debug, Default)]
-pub struct WasmHostCtx {
-    arg0: i32,
-    arg1: i32,
-    slot_kind: i32,
-    mod_state: Option<ModStateFile>,
-}
-
-struct WasmProviderCell {
-    instance: WasmInstance<WasmHostCtx>,
-    disabled: bool,
-}
-
-/// Live sandboxed WASM provider bound to one Pendulum provider slot.
-pub struct WasmProviderHandle {
-    owner: PackId,
-    layer: usize,
-    slot_id: String,
-    export: String,
-    call_fuel: u64,
-    reads_mod_state: bool,
-    cell: Mutex<WasmProviderCell>,
-    notices: Mutex<BTreeSet<String>>,
-}
-
-impl fmt::Debug for WasmProviderHandle {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("WasmProviderHandle")
-            .field("owner", &self.owner)
-            .field("layer", &self.layer)
-            .field("slot_id", &self.slot_id)
-            .field("export", &self.export)
-            .field("call_fuel", &self.call_fuel)
-            .field("poisoned", &self.is_poisoned())
-            .finish()
-    }
-}
-
-impl WasmProviderHandle {
-    /// Owning pack id of this WASM provider.
-    #[must_use]
-    pub fn owner(&self) -> &PackId {
-        &self.owner
-    }
-
-    /// Mounted load-order layer index of this WASM provider.
-    #[must_use]
-    pub const fn layer(&self) -> usize {
-        self.layer
-    }
-
-    /// Whether this WASM instance has been poisoned or disabled after a trap,
-    /// fuel exhaustion, or signature mismatch.
-    #[must_use]
-    pub fn is_poisoned(&self) -> bool {
-        self.cell
-            .lock()
-            .map_or(true, |guard| guard.disabled || guard.instance.is_poisoned())
-    }
-
-    /// Bounded deduplicated runtime notices recorded when this provider trapped,
-    /// exhausted fuel, or failed signature checking.
-    #[must_use]
-    pub fn notices(&self) -> Vec<String> {
-        self.notices
-            .lock()
-            .map_or_else(|_| Vec::new(), |set| set.iter().cloned().collect())
-    }
-
-    fn record_notice(&self, detail: &str) {
-        if let Ok(mut set) = self.notices.lock()
-            && set.len() < MAX_WASM_NOTICES
-        {
-            set.insert(format!(
-                "wasm provider `{}` (pack `{}`) disabled after runtime fault; falling back to default: {detail}",
-                self.slot_id, self.owner
-            ));
-        }
-    }
-
-    /// Invokes the WASM battle damage provider `(power, defense) -> damage`.
-    /// Returns `None` if the instance is poisoned or traps (caller falls back to
-    /// rules/vanilla default).
-    #[must_use]
-    pub fn invoke_battle_damage(
-        &self,
-        power: u16,
-        defense: u16,
-        mod_state: &ModStateFile,
-    ) -> Option<u32> {
-        self.invoke_i32_pair(
-            i32::from(power),
-            i32::from(defense),
-            SLOT_KIND_BATTLE_DAMAGE,
-            mod_state,
-        )
-    }
-
-    /// Invokes the WASM progression provider `(level, table_exp) -> exp_for_next_level`.
-    /// Returns `None` if the instance is poisoned or traps (caller falls back to
-    /// rules/vanilla default).
-    #[must_use]
-    pub fn invoke_progression_exp(
-        &self,
-        level: u8,
-        table_exp: u32,
-        mod_state: &ModStateFile,
-    ) -> Option<u32> {
-        let clamped_table = i32::try_from(table_exp).unwrap_or(i32::MAX);
-        self.invoke_i32_pair(
-            i32::from(level),
-            clamped_table,
-            SLOT_KIND_PROGRESSION,
-            mod_state,
-        )
-    }
-
-    fn invoke_i32_pair(
-        &self,
-        arg0: i32,
-        arg1: i32,
-        slot_kind: i32,
-        mod_state: &ModStateFile,
-    ) -> Option<u32> {
-        let Ok(mut guard) = self.cell.lock() else {
-            self.record_notice("instance lock poisoned");
-            return None;
-        };
-        if guard.disabled || guard.instance.is_poisoned() {
-            return None;
-        }
-        {
-            let ctx = guard.instance.user_mut();
-            ctx.arg0 = arg0;
-            ctx.arg1 = arg1;
-            ctx.slot_kind = slot_kind;
-            ctx.mod_state = self.reads_mod_state.then(|| mod_state.clone());
-        }
-        let result = guard.instance.call_with_fuel::<(i32, i32), i32>(
-            &self.export,
-            (arg0, arg1),
-            self.call_fuel,
-        );
-        guard.instance.user_mut().mod_state = None;
-        match result {
-            Ok(outcome) => Some(outcome.value.max(1) as u32),
-            Err(err) => {
-                guard.disabled = true;
-                self.record_notice(&err.to_string());
-                None
-            }
-        }
-    }
-}
-
-fn build_pendulum_host_linker(engine: &WasmEngine) -> Result<HostLinker<WasmHostCtx>, String> {
-    let mut linker = HostLinker::<WasmHostCtx>::new(engine);
-
-    linker
-        .func_wrap(
-            WASM_HOST_MODULE,
-            "read_context_field",
-            1,
-            |caller: HostCaller<'_, WasmHostCtx>, field_id: i32| -> Result<i32, WasmHostTrap> {
-                let ctx = caller.user();
-                Ok(match field_id {
-                    0 => ctx.arg0,
-                    1 => ctx.arg1,
-                    2 => ctx.slot_kind,
-                    _ => 0,
-                })
-            },
-        )
-        .map_err(|e| e.to_string())?;
-
-    linker
-        .func_wrap_capable(
-            WASM_HOST_MODULE,
-            "read_flag",
-            CAP_MOD_STATE_READ,
-            4,
-            |mut caller: HostCaller<'_, WasmHostCtx>,
-             ptr: i32,
-             len: i32|
-             -> Result<i32, WasmHostTrap> {
-                let (Ok(ptr_u32), Ok(len_u32)) = (u32::try_from(ptr), u32::try_from(len)) else {
-                    return Err(WasmHostTrap::Message(
-                        "negative pointer or length in read_flag".to_owned(),
-                    ));
-                };
-                let key = caller.read_utf8("memory", ptr_u32, len_u32)?;
-                let parsed = authorize_read_state_key(caller.owner(), caller.granted(), &key)
-                    .map_err(WasmHostTrap::Message)?;
-                let val = caller
-                    .user()
-                    .mod_state
-                    .as_ref()
-                    .is_some_and(|st| st.flag(&parsed));
-                Ok(i32::from(val))
-            },
-        )
-        .map_err(|e| e.to_string())?;
-
-    linker
-        .func_wrap_capable(
-            WASM_HOST_MODULE,
-            "read_var",
-            CAP_MOD_STATE_READ,
-            4,
-            |mut caller: HostCaller<'_, WasmHostCtx>,
-             ptr: i32,
-             len: i32|
-             -> Result<i32, WasmHostTrap> {
-                let (Ok(ptr_u32), Ok(len_u32)) = (u32::try_from(ptr), u32::try_from(len)) else {
-                    return Err(WasmHostTrap::Message(
-                        "negative pointer or length in read_var".to_owned(),
-                    ));
-                };
-                let key = caller.read_utf8("memory", ptr_u32, len_u32)?;
-                let parsed = authorize_read_state_key(caller.owner(), caller.granted(), &key)
-                    .map_err(WasmHostTrap::Message)?;
-                let val = caller
-                    .user()
-                    .mod_state
-                    .as_ref()
-                    .map_or(0, |st| st.var(&parsed));
-                Ok(val.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32)
-            },
-        )
-        .map_err(|e| e.to_string())?;
-
-    Ok(linker)
-}
-
 fn doc_introducing_layer(content: &Content, doc_name: &str) -> usize {
     for (layer, pack_files) in content.packs.iter().enumerate() {
         if pack_files.files.iter().any(|file| {
@@ -352,23 +117,36 @@ fn doc_introducing_layer(content: &Content, doc_name: &str) -> usize {
     0
 }
 
+fn wasm_field_ledger_writer(
+    content: &Content,
+    doc_name: &str,
+    slot_id: &str,
+    field: &str,
+) -> Option<usize> {
+    let ledger = content.ledger()?;
+    let path = [
+        Seg::Doc(doc_name.to_owned()),
+        Seg::Field("wasm_providers".to_owned()),
+        Seg::Key(Key::str(slot_id)),
+        Seg::Field(field.to_owned()),
+    ];
+    ledger.last_writer(&path).map(|mod_ix| mod_ix as usize + 1)
+}
+
 fn wasm_field_owning_layer(content: &Content, doc_name: &str, slot_id: &str, field: &str) -> usize {
-    if let Some(ledger) = content.ledger() {
-        let path = [
-            Seg::Doc(doc_name.to_owned()),
-            Seg::Field("wasm_providers".to_owned()),
-            Seg::Key(Key::str(slot_id)),
-            Seg::Field(field.to_owned()),
-        ];
-        if let Some(mod_ix) = ledger.last_writer(&path) {
-            return mod_ix as usize + 1;
-        }
-    }
-    doc_introducing_layer(content, doc_name)
+    wasm_field_ledger_writer(content, doc_name, slot_id, field)
+        .unwrap_or_else(|| doc_introducing_layer(content, doc_name))
+}
+
+fn pack_label(packs: &[MountedPack], layer: usize) -> &str {
+    packs
+        .get(layer)
+        .map_or("unknown", |p| p.manifest.id.as_str())
 }
 
 struct PendingWasmProvider {
     slot_id: String,
+    provider_id: String,
     owner_layer: usize,
     owner_pack: PackId,
     doc_name: String,
@@ -379,19 +157,25 @@ struct PendingWasmProvider {
     wasm_bytes: Vec<u8>,
 }
 
-/// Validates, conflict-classifies, compiles, and instantiates all
-/// `wasm_providers` declared across `rules/*.json` in `content`.
+/// Validates, conflict-classifies, ABI-checks, compiles, and verifies
+/// provider-registry installation for all `wasm_providers` declared across
+/// `rules/*.json` in `content`.
+///
+/// The returned [`StagedWasmProvider`] values retain the compiled modules so
+/// boot activates the exact staged artifacts without re-reading disk.
 ///
 /// # Errors
 ///
-/// Collects all unknown slots, split-ownership provenance violations, missing
-/// capabilities, cross-pack asset hijacks, unordered semantic conflicts, and
-/// `kit-wasm` compile/instantiation errors in one pass.
-pub fn compile_stack_wasm_providers(
+/// Collects all unknown slots, base-root prohibitions, split-ownership
+/// provenance violations (including cross-pack `call_fuel` `$unset`/`null`),
+/// missing capabilities, bounded asset read failures, cross-pack asset hijacks,
+/// unordered semantic conflicts, ABI mismatches, and `kit-wasm` compile/init
+/// errors in one pass.
+pub fn stage_stack_wasm_providers(
     content: &Content,
     packs: &[MountedPack],
     host_caps: &BTreeSet<String>,
-) -> Result<Vec<(ProviderSlotId, ProviderSource, PendulumProvider)>, Vec<WasmProviderIssue>> {
+) -> Result<Vec<Arc<StagedWasmProvider>>, Vec<WasmProviderIssue>> {
     let docs = family_docs::<RulesFileDef>(content, "rules").map_err(|err| {
         vec![WasmProviderIssue {
             code: "vfs.schema",
@@ -414,9 +198,15 @@ pub fn compile_stack_wasm_providers(
         for (slot_id, def) in &rules_file.wasm_providers {
             let module_layer = wasm_field_owning_layer(content, &doc_name, slot_id, "module");
             let export_layer = wasm_field_owning_layer(content, &doc_name, slot_id, "export");
-            let fuel_layer = def
-                .call_fuel
-                .map(|_| wasm_field_owning_layer(content, &doc_name, slot_id, "call_fuel"));
+            // Check ledger writer for `call_fuel` even when composed value is
+            // `None`, catching cross-pack `$unset` or `null` fuel removals.
+            let fuel_ledger_layer =
+                wasm_field_ledger_writer(content, &doc_name, slot_id, "call_fuel");
+            let fuel_layer = match (def.call_fuel, fuel_ledger_layer) {
+                (_, Some(layer)) => Some(layer),
+                (Some(_), None) => Some(doc_introducing_layer(content, &doc_name)),
+                (None, None) => None,
+            };
             let owner_layer = module_layer;
 
             let Some(owner_pack_entry) = packs.get(owner_layer) else {
@@ -433,21 +223,58 @@ pub fn compile_stack_wasm_providers(
             let owner_pack = owner_pack_entry.manifest.id.clone();
 
             // 1. Single-owner executable provenance across every declaration field.
-            let split_owner = module_layer != export_layer
-                || fuel_layer.is_some_and(|layer| layer != module_layer);
-            if split_owner {
+            let export_split = export_layer != module_layer;
+            let fuel_split = fuel_layer.is_some_and(|layer| layer != module_layer);
+            if export_split || fuel_split {
+                let mut offenders = Vec::new();
+                let mut offending_layer = module_layer;
+                if export_split {
+                    offending_layer = offending_layer.max(export_layer);
+                    offenders.push(format!(
+                        "`export` written by pack `{}` (layer {export_layer})",
+                        pack_label(packs, export_layer)
+                    ));
+                }
+                if let Some(fl) = fuel_layer
+                    && fl != module_layer
+                {
+                    offending_layer = offending_layer.max(fl);
+                    let action = if def.call_fuel.is_none() {
+                        "cleared"
+                    } else {
+                        "written"
+                    };
+                    offenders.push(format!(
+                        "`call_fuel` {action} by pack `{}` (layer {fl})",
+                        pack_label(packs, fl)
+                    ));
+                }
                 issues.push(WasmProviderIssue {
                     code: "vfs.wasm",
                     doc: Some(doc_name.clone()),
-                    layer: Some(export_layer.max(module_layer)),
+                    layer: Some(offending_layer),
                     message: format!(
-                        "WASM provider `{slot_id}` has split-layer field ownership (module layer {module_layer}, export layer {export_layer}); executable provider declarations must be owned wholly by one pack (use `$replace`)"
+                        "WASM provider `{slot_id}` owned by pack `{owner_pack}` (layer {module_layer}) has split-layer field ownership ({}); executable provider declarations must be owned wholly by one pack (use `$replace`)",
+                        offenders.join(", ")
                     ),
                 });
                 continue;
             }
 
-            // 2. Known provider slot + capability requirement.
+            // 2. Forbid executable WASM in `base` roots (vanilla save isolation).
+            if owner_pack_entry.manifest.kind == PackKind::Base {
+                issues.push(WasmProviderIssue {
+                    code: "vfs.wasm",
+                    doc: Some(doc_name.clone()),
+                    layer: Some(owner_layer),
+                    message: format!(
+                        "base root pack `{owner_pack}` cannot declare executable WASM provider `{slot_id}`; declare WASM providers in an overlay, sandbox, or total conversion pack so saves remain isolated"
+                    ),
+                });
+                continue;
+            }
+
+            // 3. Known provider slot + capability requirement.
             let Some(req_cap) = required_wasm_provider_capability(slot_id) else {
                 let mut msg = format!(
                     "unknown WASM provider slot `{slot_id}` (supported: {})",
@@ -479,7 +306,21 @@ pub fn compile_stack_wasm_providers(
                 continue;
             }
 
-            // 3. Validate module path + strict owner-asset binding.
+            // 4. Validate provider ID length, module path, strict owner-asset binding,
+            //    and bounded pre-allocation asset read.
+            let provider_id = format!("wasm:{}:{}", def.module, def.export);
+            if provider_id.len() > MAX_PROVIDER_ID_BYTES {
+                issues.push(WasmProviderIssue {
+                    code: "vfs.wasm",
+                    doc: Some(doc_name.clone()),
+                    layer: Some(owner_layer),
+                    message: format!(
+                        "WASM provider `{slot_id}` identifier `{provider_id}` is {} bytes, exceeding maximum of {MAX_PROVIDER_ID_BYTES} bytes",
+                        provider_id.len()
+                    ),
+                });
+                continue;
+            }
             if !def.module.ends_with(".wasm") {
                 issues.push(WasmProviderIssue {
                     code: "vfs.wasm",
@@ -517,9 +358,7 @@ pub fn compile_stack_wasm_providers(
                 continue;
             };
             if asset.layer != owner_layer {
-                let supplier = packs
-                    .get(asset.layer)
-                    .map_or("unknown", |p| p.manifest.id.as_str());
+                let supplier = pack_label(packs, asset.layer);
                 issues.push(WasmProviderIssue {
                     code: "vfs.wasm",
                     doc: Some(doc_name.clone()),
@@ -531,7 +370,7 @@ pub fn compile_stack_wasm_providers(
                 });
                 continue;
             }
-            let wasm_bytes = match asset.read() {
+            let wasm_bytes = match read_asset_bounded(packs, &asset, policy.max_module_bytes) {
                 Ok(bytes) => bytes,
                 Err(err) => {
                     issues.push(WasmProviderIssue {
@@ -551,13 +390,14 @@ pub fn compile_stack_wasm_providers(
                 f.clamp(1, default_limits.call_fuel)
             });
 
-            let mut claim_sig = Vec::new();
-            claim_sig.extend_from_slice(def.module.as_bytes());
-            claim_sig.push(0);
-            claim_sig.extend_from_slice(def.export.as_bytes());
-            claim_sig.push(0);
-            claim_sig.extend_from_slice(&call_fuel.to_le_bytes());
-            claim_sig.push(0);
+            // Canonical self-delimiting JSON header + exact length-prefixed payload.
+            let mut claim_sig = serde_json::to_vec(&(
+                def.module.as_str(),
+                def.export.as_str(),
+                call_fuel,
+                wasm_bytes.len(),
+            ))
+            .unwrap_or_default();
             claim_sig.extend_from_slice(&wasm_bytes);
 
             claims.push(SemanticClaim::from_bytes(
@@ -568,6 +408,7 @@ pub fn compile_stack_wasm_providers(
             ));
             pending.push(Some(PendingWasmProvider {
                 slot_id: slot_id.clone(),
+                provider_id,
                 owner_layer,
                 owner_pack,
                 doc_name: doc_name.clone(),
@@ -580,7 +421,7 @@ pub fn compile_stack_wasm_providers(
         }
     }
 
-    // 4. Semantic conflict classification across overlays.
+    // 5. Semantic conflict classification across overlays.
     let classified = content.classify_semantic_resources(&claims);
     for err in classified.errors {
         let (code, doc, layer) = match &*err.kind {
@@ -610,7 +451,8 @@ pub fn compile_stack_wasm_providers(
         return Ok(Vec::new());
     }
 
-    // 5. Eagerly compile and instantiate every winning WASM provider under strict policy.
+    // 6. Eagerly validate ABI, compile, dry-run instantiate, and dry-run
+    //    ProviderRegistry registration for every winning WASM provider.
     let engine = WasmEngine::new(policy).map_err(|err| {
         vec![WasmProviderIssue {
             code: "vfs.wasm",
@@ -619,16 +461,25 @@ pub fn compile_stack_wasm_providers(
             message: format!("failed to initialize WASM sandbox engine: {err}"),
         }]
     })?;
-    let linker = build_pendulum_host_linker(&engine).map_err(|msg| {
+    let linker = Arc::new(build_pendulum_host_linker(&engine).map_err(|msg| {
         vec![WasmProviderIssue {
             code: "vfs.wasm",
             doc: None,
             layer: None,
             message: format!("failed to configure WASM host ABI linker: {msg}"),
         }]
+    })?);
+    let order = PackOrderGraph::from_content(content).map_err(|err| {
+        vec![WasmProviderIssue {
+            code: "vfs.wasm",
+            doc: None,
+            layer: None,
+            message: format!("failed to build pack order graph for WASM providers: {err}"),
+        }]
     })?;
 
-    let mut installed = Vec::new();
+    let mut staged = Vec::new();
+    let mut reg_builder = ProviderRegistry::<()>::builder();
     let mut winning_indices: BTreeMap<String, usize> = BTreeMap::new();
     for (resource, winner) in classified.winners {
         winning_indices.insert(resource, winner.claim_index);
@@ -638,11 +489,12 @@ pub fn compile_stack_wasm_providers(
         let Some(spec) = pending[idx].take() else {
             continue;
         };
-        let compiled =
-            match engine.compile(spec.owner_pack.clone(), spec.owner_layer, &spec.wasm_bytes) {
-                Ok(m) => m,
-                Err(err) => {
-                    issues.push(WasmProviderIssue {
+        let compiled_res =
+            engine.compile(spec.owner_pack.clone(), spec.owner_layer, &spec.wasm_bytes);
+        let compiled = match compiled_res {
+            Ok(m) => m,
+            Err(err) => {
+                issues.push(WasmProviderIssue {
                     code: "vfs.wasm",
                     doc: Some(spec.doc_name),
                     layer: Some(spec.owner_layer),
@@ -651,17 +503,17 @@ pub fn compile_stack_wasm_providers(
                         spec.module_path, spec.slot_id
                     ),
                 });
-                    continue;
-                }
-            };
-        if !compiled.has_export(&spec.export) {
+                continue;
+            }
+        };
+        if let Err(abi_err) = verify_export_i32_pair_abi(&spec.wasm_bytes, &spec.export) {
             issues.push(WasmProviderIssue {
                 code: "vfs.wasm",
                 doc: Some(spec.doc_name),
                 layer: Some(spec.owner_layer),
                 message: format!(
-                    "WASM module `{}` for provider `{}` does not export function `{}`",
-                    spec.module_path, spec.slot_id, spec.export
+                    "WASM module `{}` for provider `{}` failed export ABI check: {abi_err}",
+                    spec.module_path, spec.slot_id
                 ),
             });
             continue;
@@ -673,67 +525,115 @@ pub fn compile_stack_wasm_providers(
             call_fuel: spec.call_fuel,
             ..default_limits
         };
-        let instance = match WasmInstance::instantiate(
+        if let Err(err) = WasmInstance::instantiate(
             &engine,
             &compiled,
             &linker,
-            spec.granted,
+            spec.granted.clone(),
             limits,
             WasmHostCtx::default(),
         ) {
-            Ok(inst) => inst,
+            issues.push(WasmProviderIssue {
+                code: "vfs.wasm",
+                doc: Some(spec.doc_name),
+                layer: Some(spec.owner_layer),
+                message: format!(
+                    "WASM module `{}` for provider `{}` failed instantiation: {err}",
+                    spec.module_path, spec.slot_id
+                ),
+            });
+            continue;
+        }
+
+        let slot = match ProviderSlotId::new(spec.slot_id.clone()) {
+            Ok(slot) => slot,
             Err(err) => {
                 issues.push(WasmProviderIssue {
                     code: "vfs.wasm",
                     doc: Some(spec.doc_name),
                     layer: Some(spec.owner_layer),
-                    message: format!(
-                        "WASM module `{}` for provider `{}` failed instantiation: {err}",
-                        spec.module_path, spec.slot_id
-                    ),
+                    message: err.to_string(),
                 });
                 continue;
             }
         };
-
-        let slot = ProviderSlotId::new(spec.slot_id.clone()).map_err(|err| {
-            vec![WasmProviderIssue {
-                code: "vfs.wasm",
-                doc: Some(spec.doc_name.clone()),
-                layer: Some(spec.owner_layer),
-                message: err.to_string(),
-            }]
-        })?;
-        let source = ProviderSource {
-            layer: spec.owner_layer,
-            pack: spec.owner_pack.clone(),
-            provider_id: format!("wasm:{}:{}", spec.module_path, spec.export),
-        };
-        let handle = Arc::new(WasmProviderHandle {
+        reg_builder.register(
+            slot,
+            ProviderSource {
+                layer: spec.owner_layer,
+                pack: spec.owner_pack.clone(),
+                provider_id: spec.provider_id.clone(),
+            },
+            (),
+        );
+        staged.push(Arc::new(StagedWasmProvider {
+            engine: engine.clone(),
+            linker: Arc::clone(&linker),
+            compiled,
             owner: spec.owner_pack,
             layer: spec.owner_layer,
-            slot_id: spec.slot_id.clone(),
+            slot_id: spec.slot_id,
+            provider_id: spec.provider_id,
             export: spec.export,
             call_fuel: spec.call_fuel,
+            granted: spec.granted,
             reads_mod_state,
-            cell: Mutex::new(WasmProviderCell {
-                instance,
-                disabled: false,
-            }),
-            notices: Mutex::new(BTreeSet::new()),
-        });
-        let provider = match spec.slot_id.as_str() {
-            PROVIDER_BATTLE_DAMAGE => PendulumProvider::WasmBattleDamage(handle),
-            PROVIDER_PROGRESSION => PendulumProvider::WasmProgression(handle),
-            _ => continue,
-        };
-        installed.push((slot, source, provider));
+        }));
+    }
+
+    if let Err(reg_errs) = reg_builder.build(&order) {
+        for err in reg_errs {
+            issues.push(WasmProviderIssue {
+                code: "vfs.wasm",
+                doc: None,
+                layer: None,
+                message: err.to_string(),
+            });
+        }
     }
 
     if !issues.is_empty() {
         return Err(issues);
     }
-    Ok(installed)
+    Ok(staged)
+}
+
+/// Activates previously staged [`StagedWasmProvider`] modules into live
+/// per-runtime [`WasmProviderHandle`] registrations without re-reading disk.
+#[must_use]
+pub(crate) fn instantiate_staged_wasm_providers(
+    staged: &[Arc<StagedWasmProvider>],
+) -> Vec<(ProviderSlotId, ProviderSource, PendulumProvider)> {
+    let mut out = Vec::with_capacity(staged.len());
+    for entry in staged {
+        let Ok(slot) = ProviderSlotId::new(entry.slot_id.clone()) else {
+            continue;
+        };
+        let source = ProviderSource {
+            layer: entry.layer,
+            pack: entry.owner.clone(),
+            provider_id: entry.provider_id.clone(),
+        };
+        let handle = WasmProviderHandle::from_staged(Arc::clone(entry));
+        let provider = match entry.slot_id.as_str() {
+            PROVIDER_BATTLE_DAMAGE => PendulumProvider::WasmBattleDamage(handle),
+            PROVIDER_PROGRESSION => PendulumProvider::WasmProgression(handle),
+            _ => continue,
+        };
+        out.push((slot, source, provider));
+    }
+    out
+}
+
+/// Validates, compiles, and instantiates all `wasm_providers` declared across
+/// `rules/*.json` in `content`.
+pub fn compile_stack_wasm_providers(
+    content: &Content,
+    packs: &[MountedPack],
+    host_caps: &BTreeSet<String>,
+) -> Result<Vec<(ProviderSlotId, ProviderSource, PendulumProvider)>, Vec<WasmProviderIssue>> {
+    let staged = stage_stack_wasm_providers(content, packs, host_caps)?;
+    Ok(instantiate_staged_wasm_providers(&staged))
 }
 
 /// Validates all `wasm_providers` declared across `rules/*.json` without
@@ -743,5 +643,5 @@ pub fn validate_stack_wasm_providers(
     packs: &[MountedPack],
     host_caps: &BTreeSet<String>,
 ) -> Result<usize, Vec<WasmProviderIssue>> {
-    compile_stack_wasm_providers(content, packs, host_caps).map(|v| v.len())
+    stage_stack_wasm_providers(content, packs, host_caps).map(|v| v.len())
 }

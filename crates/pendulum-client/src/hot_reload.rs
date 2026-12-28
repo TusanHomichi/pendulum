@@ -5,6 +5,7 @@ use bevy::prelude::*;
 use kit_watch_notify::{DEFAULT_DEBOUNCE_WINDOW, DebouncedDirWatcher, WatchFilter};
 use pendulum_core::validate_and_mount;
 
+use crate::fonts::TrustedOverlayText;
 use crate::launcher::{LauncherInputSet, LauncherState};
 use crate::menu_state::FieldMenuState;
 use crate::mod_manager::{ModManagerState, summarize_report_failure};
@@ -217,6 +218,7 @@ fn setup_dev_toast_ui(mut commands: Commands) {
         .with_children(|panel| {
             panel.spawn((
                 DevToastText,
+                TrustedOverlayText,
                 Text::new(""),
                 TextFont::from_font_size(12.0),
                 TextColor(Color::WHITE),
