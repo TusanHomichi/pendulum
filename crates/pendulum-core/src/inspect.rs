@@ -702,6 +702,7 @@ mod tests {
             assert!(
                 report.diagnostics.iter().any(|d| {
                     d.code == "vfs.io"
+                        && d.file.as_deref() == Some(fifo_asset.as_path())
                         && d.message.contains("non-regular files are not allowed")
                         && d.message.contains("pipe.wav")
                 }),

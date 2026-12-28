@@ -238,14 +238,15 @@ fn validate_plan_inner(
 fn content_error_diagnostics(err: ContentError) -> Vec<Diagnostic> {
     match err {
         ContentError::Open { dir, error } => {
-            let file = match *error.kind {
-                KitPackErrorKind::LegacyManifest { found } => found,
-                _ => kit_pack::manifest::MANIFEST_FILE,
+            let file = match &*error.kind {
+                KitPackErrorKind::LegacyManifest { found } => dir.join(found),
+                KitPackErrorKind::Source(source) => match source.path.as_deref() {
+                    Some(rel) if !rel.is_empty() => dir.join(rel),
+                    _ => dir.join(kit_pack::manifest::MANIFEST_FILE),
+                },
+                _ => dir.join(kit_pack::manifest::MANIFEST_FILE),
             };
-            vec![
-                Diagnostic::error(pack_code(&error.kind), error.to_string())
-                    .with_file(dir.join(file)),
-            ]
+            vec![Diagnostic::error(pack_code(&error.kind), error.to_string()).with_file(file)]
         }
         ContentError::NestedDocuments { files } => files
             .into_iter()
