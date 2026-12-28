@@ -8,6 +8,7 @@
 //! [`ContentStack::load_database`] decodes the composed documents and runs
 //! Pendulum's own rules (`vfs_validate`) on the merged tables.
 
+mod bounded_source;
 mod decode;
 #[cfg(test)]
 mod kit_tests;
@@ -15,8 +16,9 @@ mod packs;
 #[cfg(test)]
 mod tests;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
 
 use kit_diag::SourceMap;
 use kit_pack::loader::{AssetFile, Content, StackFingerprint};
@@ -31,17 +33,23 @@ use pendulum_schema::{
 };
 use thiserror::Error;
 
+use crate::mod_runtime::{PendulumModRuntime, pendulum_host_capabilities};
 use crate::ppu_overlay::validate_map_layer_configs;
+use crate::presentation::{CompiledPresentation, PresentationIssue, compile_stack_presentation};
 use crate::rules::{CompiledRules, RulesIssue, compile_stack_rules};
 use crate::script::{ScriptError, ScriptProgram};
-use crate::sim::validate_map_tile_copy;
+use crate::sim::{SimError, WorldSim, validate_map_tile_copy};
 use crate::vfs_validate::{
     validate_database_tables, validate_endings, validate_eras_and_maps,
     validate_map_bottom_blank_rows, validate_map_exits, validate_map_hdma, validate_map_mode7,
     validate_map_tile_animations, validate_map_wind_hazard, validate_map_wind_hazard_targets,
     validate_minigames, validate_script_references,
 };
+use crate::wasm_providers::{StagedWasmProvider, WasmProviderIssue, stage_stack_wasm_providers};
 
+pub use bounded_source::{
+    BoundedPackSource, BoundedPlanError, MAX_PACK_ASSET_BYTES, load_bounded_plan,
+};
 pub use packs::{FoundPack, PackSet, describe_adjustments, describe_plan, has_unreadable_packs};
 
 #[cfg(test)]
@@ -97,6 +105,15 @@ pub enum ContentError {
     /// One or more `rules/*.json` `kit-expr` formula or rule table errors.
     #[error("{}", format_rules_issues(issues))]
     Rules { issues: Vec<RulesIssue> },
+    /// One or more `rules/*.json` `wasm_providers` errors.
+    #[error("{}", format_wasm_issues(issues))]
+    Wasm { issues: Vec<WasmProviderIssue> },
+    /// One or more `themes/*.json` or `audio_cues/*.json` presentation errors.
+    #[error("{}", format_presentation_issues(issues))]
+    Presentation { issues: Vec<PresentationIssue> },
+    /// World simulation initialization failed while booting a mounted stack.
+    #[error(transparent)]
+    Sim(#[from] SimError),
     #[error("entry map '{0}' was not found in any mounted pack")]
     MissingEntryMap(String),
     #[error("character '{character}' references missing tech '{tech}'")]
@@ -235,6 +252,28 @@ fn format_rules_issues(issues: &[RulesIssue]) -> String {
         .join("; ")
 }
 
+fn format_wasm_issues(issues: &[WasmProviderIssue]) -> String {
+    issues
+        .iter()
+        .map(|issue| match &issue.doc {
+            Some(doc) => format!("{doc}: {}", issue.message),
+            None => issue.message.clone(),
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+fn format_presentation_issues(issues: &[PresentationIssue]) -> String {
+    issues
+        .iter()
+        .map(|issue| match &issue.doc {
+            Some(doc) => format!("{doc}: {}", issue.message),
+            None => issue.message.clone(),
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
 /// One error of the pack engine with the file, line and column it names.
 #[derive(Debug, Clone)]
 pub struct PackFinding {
@@ -286,6 +325,7 @@ pub struct ContentStack {
     manifest_files: Vec<kit_diag::FileId>,
     content: Content,
     sources: SourceMap,
+    staged_wasm: OnceLock<Arc<Vec<Arc<StagedWasmProvider>>>>,
 }
 
 /// Merged, ready-to-simulate database produced by [`ContentStack::load_database`].
@@ -310,10 +350,14 @@ pub struct GameDatabase {
     pub palettes: BTreeMap<String, PaletteDef>,
     pub sprite_anims: BTreeMap<String, SpriteAnimDef>,
     pub rules: CompiledRules,
+    pub presentation: CompiledPresentation,
 }
 
 /// Assets that only change how the game looks or sounds: an overlay made
 /// of nothing else keeps the player's vanilla save folder.
+///
+/// Note: `wasm/*.wasm` is deliberately excluded so any WASM gameplay provider
+/// always isolates saves (`SaveScope::Profile`).
 pub const PRESENTATION: PresentationPolicy = PresentationPolicy {
     patterns: &[
         AssetPattern {
@@ -327,6 +371,10 @@ pub const PRESENTATION: PresentationPolicy = PresentationPolicy {
         AssetPattern {
             dir: "fonts",
             extensions: &["ttf", "otf", "png"],
+        },
+        AssetPattern {
+            dir: "shaders",
+            extensions: &["wgsl"],
         },
         AssetPattern {
             dir: "audio/music",
@@ -535,6 +583,110 @@ impl ContentStack {
             .collect()
     }
 
+    /// Reads every `(layer, file, bytes_result)` supplying any of `candidates`
+    /// through this stack's bounded [`BoundedPackSource`] (no raw `fs::read`).
+    pub fn read_all_candidate_assets<S: AsRef<str>>(
+        &self,
+        candidates: &[S],
+    ) -> Vec<(usize, PathBuf, Result<Vec<u8>, SourceError>)> {
+        let parsed: Vec<RelPath> = candidates
+            .iter()
+            .filter_map(|rel| RelPath::parse(rel.as_ref()).ok())
+            .collect();
+        let refs: Vec<&RelPath> = parsed.iter().collect();
+        self.content
+            .resolve_all_candidates(&refs)
+            .into_iter()
+            .map(|asset| (asset.layer, self.asset_path(&asset), asset.read()))
+            .collect()
+    }
+
+    /// Reads an asset at pack path `rel_path` through this stack's bounded
+    /// [`BoundedPackSource`].
+    pub fn read_asset_bytes(
+        &self,
+        rel_path: impl AsRef<Path>,
+    ) -> Option<Result<Vec<u8>, SourceError>> {
+        let rel = RelPath::parse(rel_path.as_ref().to_str()?).ok()?;
+        let asset = self.content.asset(&rel)?;
+        Some(asset.read())
+    }
+
+    /// Reads a resolved on-disk file belonging to one of this stack's mounted
+    /// packs through `kit_io::open_regular_under_root` bounded by
+    /// [`MAX_PACK_ASSET_BYTES`], or falls back to a bounded nonblocking regular
+    /// file read when `path` is outside mounted pack roots (e.g. unit test tmp
+    /// fixtures).
+    pub fn read_bounded_regular_file(
+        &self,
+        path: &Path,
+        max_bytes: usize,
+    ) -> Result<Vec<u8>, std::io::Error> {
+        use std::io::Read as _;
+        let file = self
+            .packs
+            .iter()
+            .find_map(|pack| {
+                let rel = path.strip_prefix(&pack.root).ok()?;
+                let segs: Option<Vec<&str>> = rel
+                    .components()
+                    .map(|c| match c {
+                        std::path::Component::Normal(s) => s.to_str(),
+                        _ => None,
+                    })
+                    .collect();
+                let segs = segs?;
+                (!segs.is_empty()).then(|| kit_io::open_regular_under_root(&pack.root, &segs))
+            })
+            .unwrap_or_else(|| kit_io::open_regular_nonblocking(path))
+            .map_err(|err| std::io::Error::other(err.to_string()))?;
+        let meta = file.metadata()?;
+        if meta.len() > max_bytes as u64 {
+            return Err(std::io::Error::other(format!(
+                "file '{}' is {} bytes, exceeding maximum of {max_bytes} bytes",
+                path.display(),
+                meta.len()
+            )));
+        }
+        let mut buf = Vec::with_capacity((meta.len() as usize).min(max_bytes));
+        file.take(max_bytes as u64 + 1).read_to_end(&mut buf)?;
+        if buf.len() > max_bytes {
+            return Err(std::io::Error::other(format!(
+                "file '{}' is {} bytes, exceeding maximum of {max_bytes} bytes",
+                path.display(),
+                buf.len()
+            )));
+        }
+        Ok(buf)
+    }
+
+    /// Reads every `.script` asset under `scripts/` through this stack's
+    /// bounded [`BoundedPackSource`].
+    pub(crate) fn read_script_sources(
+        &self,
+    ) -> Vec<(String, PathBuf, Result<String, std::io::Error>)> {
+        let Ok(dir) = RelPath::parse(SCRIPTS_DIR) else {
+            return Vec::new();
+        };
+        self.content
+            .assets_in_dir(&dir)
+            .into_iter()
+            .filter_map(|(rel, asset)| {
+                let stem = rel.file_name().strip_suffix("script")?.strip_suffix('.')?;
+                let path = self.asset_path(&asset);
+                let text = asset
+                    .read()
+                    .map_err(|err| std::io::Error::other(err.to_string()))
+                    .and_then(|bytes| {
+                        String::from_utf8(bytes).map_err(|err| {
+                            std::io::Error::new(std::io::ErrorKind::InvalidData, err)
+                        })
+                    });
+                Some((stem.to_owned(), path, text))
+            })
+            .collect()
+    }
+
     /// Every asset directly under `dir` with extension `ext`, by file stem,
     /// each from the latest pack that supplies it.
     pub fn asset_files(&self, dir: &str, ext: &str) -> BTreeMap<String, PathBuf> {
@@ -563,6 +715,28 @@ impl ContentStack {
         kit_pack::saves::save_dir(saves_root, &self.save_plan().scope)
     }
 
+    /// Stages, validates, and caches compiled WASM providers for this stack so
+    /// boot activates the exact verified modules staged during validation
+    /// without re-reading `.wasm` files from disk.
+    pub(crate) fn stage_and_cache_wasm_providers(
+        &self,
+        host_caps: &BTreeSet<String>,
+    ) -> Result<Arc<Vec<Arc<StagedWasmProvider>>>, Vec<WasmProviderIssue>> {
+        let is_default_caps = *host_caps == pendulum_host_capabilities();
+        if is_default_caps && let Some(cached) = self.staged_wasm.get() {
+            return Ok(Arc::clone(cached));
+        }
+        let staged = Arc::new(stage_stack_wasm_providers(
+            &self.content,
+            &self.packs,
+            host_caps,
+        )?);
+        if is_default_caps {
+            let _ = self.staged_wasm.set(Arc::clone(&staged));
+        }
+        Ok(staged)
+    }
+
     /// Decodes every composed document and runs Pendulum's rules on them.
     pub fn load_database(&self) -> Result<GameDatabase, ContentError> {
         let c = &self.content;
@@ -586,13 +760,45 @@ impl ContentStack {
             || decode::family_values(c, "palettes", |p: &PaletteDef| p.id.clone()),
             || decode::family_values(c, "sprite_anims", |a: &SpriteAnimDef| a.id.clone()),
             || compile_stack_rules(c).map_err(|issues| ContentError::Rules { issues }),
+            || {
+                compile_stack_presentation(c)
+                    .map_err(|issues| ContentError::Presentation { issues })
+            },
+            || {
+                self.stage_and_cache_wasm_providers(&pendulum_host_capabilities())
+                    .map(|_| ())
+                    .map_err(|issues| ContentError::Wasm { issues })
+            },
         )
+    }
+
+    /// Boots a [`WorldSim`] from `db` and attaches a [`PendulumModRuntime`]
+    /// constructed from this mounted pack stack (including any declared
+    /// sandboxed WASM providers).
+    pub fn boot_world_sim(&self, db: GameDatabase) -> Result<WorldSim, ContentError> {
+        let mut sim = WorldSim::new(db)?;
+        let runtime = PendulumModRuntime::from_content_stack(self, &pendulum_host_capabilities())
+            .map_err(|err| match err {
+            crate::mod_runtime::ModRuntimeInitError::Wasm { issues } => {
+                ContentError::Wasm { issues }
+            }
+            other => ContentError::Wasm {
+                issues: vec![WasmProviderIssue {
+                    code: "vfs.wasm",
+                    doc: None,
+                    layer: None,
+                    message: other.to_string(),
+                }],
+            },
+        })?;
+        sim.attach_mod_runtime(runtime);
+        Ok(sim)
     }
 
     fn load_script_programs(&self) -> Result<BTreeMap<String, ScriptProgram>, ContentError> {
         let mut scripts = BTreeMap::new();
-        for (stem, path) in self.asset_files(SCRIPTS_DIR, "script") {
-            let src = std::fs::read_to_string(&path).map_err(|source| ContentError::Io {
+        for (stem, path, src_res) in self.read_script_sources() {
+            let src = src_res.map_err(|source| ContentError::Io {
                 path: path.clone(),
                 source,
             })?;
@@ -605,6 +811,7 @@ impl ContentStack {
 
     /// Keep a single boot path and error order. A direct load decodes each
     /// family on demand. The validator supplies its already decoded values.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn assemble_database(
         &self,
         tables: DecodedTables,
@@ -613,6 +820,8 @@ impl ContentStack {
         palettes: impl FnOnce() -> Result<BTreeMap<String, PaletteDef>, ContentError>,
         sprite_anims: impl FnOnce() -> Result<BTreeMap<String, SpriteAnimDef>, ContentError>,
         rules: impl FnOnce() -> Result<CompiledRules, ContentError>,
+        presentation: impl FnOnce() -> Result<CompiledPresentation, ContentError>,
+        wasm_check: impl FnOnce() -> Result<(), ContentError>,
     ) -> Result<GameDatabase, ContentError> {
         tables.validate()?;
         let maps = maps()?;
@@ -622,6 +831,8 @@ impl ContentStack {
         let palettes = palettes()?;
         let sprite_anims = sprite_anims()?;
         let rules = rules()?;
+        let presentation = presentation()?;
+        wasm_check()?;
 
         let entry_map = self
             .packs
@@ -663,6 +874,7 @@ impl ContentStack {
             palettes,
             sprite_anims,
             rules,
+            presentation,
         })
     }
 }

@@ -1355,6 +1355,7 @@ mod tests {
             palettes: BTreeMap::new(),
             sprite_anims: BTreeMap::new(),
             rules: Default::default(),
+            presentation: Default::default(),
         };
 
         let mut sim = WorldSim::new(db).expect("boot extracted sim");
@@ -2303,6 +2304,7 @@ mod tests {
             palettes: BTreeMap::new(),
             sprite_anims: BTreeMap::new(),
             rules: Default::default(),
+            presentation: Default::default(),
         };
 
         let mut sim = WorldSim::new(db).expect("boot memory sim");
@@ -2525,6 +2527,7 @@ mod tests {
             palettes: BTreeMap::new(),
             sprite_anims: BTreeMap::new(),
             rules: Default::default(),
+            presentation: Default::default(),
         };
 
         let mut sim = WorldSim::new(db).expect("boot conditional init sim");
@@ -2908,6 +2911,7 @@ mod tests {
             palettes: BTreeMap::new(),
             sprite_anims: BTreeMap::new(),
             rules: Default::default(),
+            presentation: Default::default(),
         };
 
         let mut sim = WorldSim::new(db).expect("boot sim");
@@ -3051,6 +3055,7 @@ mod tests {
             palettes: BTreeMap::new(),
             sprite_anims: BTreeMap::new(),
             rules: Default::default(),
+            presentation: Default::default(),
         };
 
         let mut sim = WorldSim::new(db).expect("boot sim");
@@ -3185,6 +3190,7 @@ mod tests {
             palettes: BTreeMap::new(),
             sprite_anims: BTreeMap::new(),
             rules: Default::default(),
+            presentation: Default::default(),
         };
 
         let mut sim = WorldSim::new(db).expect("boot sim");
@@ -3324,6 +3330,7 @@ mod tests {
             palettes: BTreeMap::new(),
             sprite_anims: BTreeMap::new(),
             rules: Default::default(),
+            presentation: Default::default(),
         };
 
         let mut sim = WorldSim::new(db).expect("boot sim");

@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
+use pendulum_client::mods_cli::{ModsCommand, run_mods_command};
 use pendulum_client::{ClientDisplayOptions, ResolvedRuntimePaths, run_pack_smoke, run_windowed};
 use pendulum_core::{
     ScaffoldOptions, export_map_file_to_tmj, export_maps_dir_to_tmj, import_tmj_dir_to_maps,
@@ -165,6 +166,11 @@ enum Command {
         /// Override base path or URL to `schemas/*.schema.json` written into `.vscode/settings.json`.
         #[arg(long)]
         schemas_path: Option<String>,
+    },
+    /// Unified mod catalog commands (`inspect`, `validate`, `scaffold`) via reborn-kit.
+    Mods {
+        #[command(subcommand)]
+        action: ModsCommand,
     },
 }
 
@@ -427,6 +433,32 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 )?
             );
             return Ok(());
+        }
+        Some(Command::Mods { action }) => {
+            let is_json = action.is_json();
+            match run_mods_command(action) {
+                Ok(out) => {
+                    print!("{out}");
+                    if !out.ends_with('\n') {
+                        println!();
+                    }
+                    return Ok(());
+                }
+                Err(out) => {
+                    if is_json {
+                        print!("{out}");
+                        if !out.ends_with('\n') {
+                            println!();
+                        }
+                    } else {
+                        eprint!("{out}");
+                        if !out.ends_with('\n') {
+                            eprintln!();
+                        }
+                    }
+                    return Err("mod command failed".into());
+                }
+            }
         }
         None => {}
     }

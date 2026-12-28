@@ -1352,7 +1352,7 @@ dependencies = [
  "portable-atomic",
  "portable-atomic-util",
  "serde",
- "spin",
+ "spin 0.12.3",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-time",
@@ -3098,6 +3098,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9229cfe53dfd69f0609a49f65461bd93001ea1ef889cd5529dd176593f5338a1"
 dependencies = [
  "foldhash 0.1.5",
+ "serde",
 ]
 
 [[package]]
@@ -3555,7 +3556,7 @@ checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 [[package]]
 name = "kit-audio"
 version = "0.4.0"
-source = "git+https://github.com/TusanHomichi/reborn-kit.git?rev=b4bbda7bcb7a68425a69c9341f3e1e5bf2a2bc30#b4bbda7bcb7a68425a69c9341f3e1e5bf2a2bc30"
+source = "git+https://github.com/TusanHomichi/reborn-kit.git?rev=9cab2d66aa093009ba1ad849e207bdab0025e52a#9cab2d66aa093009ba1ad849e207bdab0025e52a"
 dependencies = [
  "hound",
  "rodio",
@@ -3566,7 +3567,7 @@ dependencies = [
 [[package]]
 name = "kit-bevy-host"
 version = "0.4.0"
-source = "git+https://github.com/TusanHomichi/reborn-kit.git?rev=b4bbda7bcb7a68425a69c9341f3e1e5bf2a2bc30#b4bbda7bcb7a68425a69c9341f3e1e5bf2a2bc30"
+source = "git+https://github.com/TusanHomichi/reborn-kit.git?rev=9cab2d66aa093009ba1ad849e207bdab0025e52a#9cab2d66aa093009ba1ad849e207bdab0025e52a"
 dependencies = [
  "bevy",
  "serde",
@@ -3576,16 +3577,17 @@ dependencies = [
 [[package]]
 name = "kit-bevy-shell"
 version = "0.4.0"
-source = "git+https://github.com/TusanHomichi/reborn-kit.git?rev=b4bbda7bcb7a68425a69c9341f3e1e5bf2a2bc30#b4bbda7bcb7a68425a69c9341f3e1e5bf2a2bc30"
+source = "git+https://github.com/TusanHomichi/reborn-kit.git?rev=9cab2d66aa093009ba1ad849e207bdab0025e52a#9cab2d66aa093009ba1ad849e207bdab0025e52a"
 dependencies = [
  "bevy",
  "kit-audio",
+ "kit-ui",
 ]
 
 [[package]]
 name = "kit-diag"
 version = "0.4.0"
-source = "git+https://github.com/TusanHomichi/reborn-kit.git?rev=b4bbda7bcb7a68425a69c9341f3e1e5bf2a2bc30#b4bbda7bcb7a68425a69c9341f3e1e5bf2a2bc30"
+source = "git+https://github.com/TusanHomichi/reborn-kit.git?rev=9cab2d66aa093009ba1ad849e207bdab0025e52a#9cab2d66aa093009ba1ad849e207bdab0025e52a"
 dependencies = [
  "serde",
  "serde_json",
@@ -3594,7 +3596,7 @@ dependencies = [
 [[package]]
 name = "kit-expr"
 version = "0.4.0"
-source = "git+https://github.com/TusanHomichi/reborn-kit.git?rev=b4bbda7bcb7a68425a69c9341f3e1e5bf2a2bc30#b4bbda7bcb7a68425a69c9341f3e1e5bf2a2bc30"
+source = "git+https://github.com/TusanHomichi/reborn-kit.git?rev=9cab2d66aa093009ba1ad849e207bdab0025e52a#9cab2d66aa093009ba1ad849e207bdab0025e52a"
 dependencies = [
  "kit-diag",
  "serde",
@@ -3604,7 +3606,7 @@ dependencies = [
 [[package]]
 name = "kit-io"
 version = "0.4.0"
-source = "git+https://github.com/TusanHomichi/reborn-kit.git?rev=b4bbda7bcb7a68425a69c9341f3e1e5bf2a2bc30#b4bbda7bcb7a68425a69c9341f3e1e5bf2a2bc30"
+source = "git+https://github.com/TusanHomichi/reborn-kit.git?rev=9cab2d66aa093009ba1ad849e207bdab0025e52a#9cab2d66aa093009ba1ad849e207bdab0025e52a"
 dependencies = [
  "rustix 1.1.6",
 ]
@@ -3612,7 +3614,7 @@ dependencies = [
 [[package]]
 name = "kit-oracle"
 version = "0.4.0"
-source = "git+https://github.com/TusanHomichi/reborn-kit.git?rev=b4bbda7bcb7a68425a69c9341f3e1e5bf2a2bc30#b4bbda7bcb7a68425a69c9341f3e1e5bf2a2bc30"
+source = "git+https://github.com/TusanHomichi/reborn-kit.git?rev=9cab2d66aa093009ba1ad849e207bdab0025e52a#9cab2d66aa093009ba1ad849e207bdab0025e52a"
 dependencies = [
  "schemars",
  "serde",
@@ -3622,7 +3624,7 @@ dependencies = [
 [[package]]
 name = "kit-pack"
 version = "0.4.0"
-source = "git+https://github.com/TusanHomichi/reborn-kit.git?rev=b4bbda7bcb7a68425a69c9341f3e1e5bf2a2bc30#b4bbda7bcb7a68425a69c9341f3e1e5bf2a2bc30"
+source = "git+https://github.com/TusanHomichi/reborn-kit.git?rev=9cab2d66aa093009ba1ad849e207bdab0025e52a#9cab2d66aa093009ba1ad849e207bdab0025e52a"
 dependencies = [
  "kit-diag",
  "kit-io",
@@ -3635,7 +3637,7 @@ dependencies = [
 [[package]]
 name = "kit-runtime"
 version = "0.4.0"
-source = "git+https://github.com/TusanHomichi/reborn-kit.git?rev=b4bbda7bcb7a68425a69c9341f3e1e5bf2a2bc30#b4bbda7bcb7a68425a69c9341f3e1e5bf2a2bc30"
+source = "git+https://github.com/TusanHomichi/reborn-kit.git?rev=9cab2d66aa093009ba1ad849e207bdab0025e52a#9cab2d66aa093009ba1ad849e207bdab0025e52a"
 dependencies = [
  "kit-pack",
  "kit-state",
@@ -3645,7 +3647,7 @@ dependencies = [
 [[package]]
 name = "kit-script"
 version = "0.4.0"
-source = "git+https://github.com/TusanHomichi/reborn-kit.git?rev=b4bbda7bcb7a68425a69c9341f3e1e5bf2a2bc30#b4bbda7bcb7a68425a69c9341f3e1e5bf2a2bc30"
+source = "git+https://github.com/TusanHomichi/reborn-kit.git?rev=9cab2d66aa093009ba1ad849e207bdab0025e52a#9cab2d66aa093009ba1ad849e207bdab0025e52a"
 dependencies = [
  "kit-expr",
  "kit-pack",
@@ -3655,7 +3657,7 @@ dependencies = [
 [[package]]
 name = "kit-settings"
 version = "0.4.0"
-source = "git+https://github.com/TusanHomichi/reborn-kit.git?rev=b4bbda7bcb7a68425a69c9341f3e1e5bf2a2bc30#b4bbda7bcb7a68425a69c9341f3e1e5bf2a2bc30"
+source = "git+https://github.com/TusanHomichi/reborn-kit.git?rev=9cab2d66aa093009ba1ad849e207bdab0025e52a#9cab2d66aa093009ba1ad849e207bdab0025e52a"
 dependencies = [
  "kit-diag",
  "kit-io",
@@ -3668,7 +3670,7 @@ dependencies = [
 [[package]]
 name = "kit-state"
 version = "0.4.0"
-source = "git+https://github.com/TusanHomichi/reborn-kit.git?rev=b4bbda7bcb7a68425a69c9341f3e1e5bf2a2bc30#b4bbda7bcb7a68425a69c9341f3e1e5bf2a2bc30"
+source = "git+https://github.com/TusanHomichi/reborn-kit.git?rev=9cab2d66aa093009ba1ad849e207bdab0025e52a#9cab2d66aa093009ba1ad849e207bdab0025e52a"
 dependencies = [
  "kit-diag",
  "kit-io",
@@ -3681,26 +3683,51 @@ dependencies = [
 [[package]]
 name = "kit-tiled"
 version = "0.4.0"
-source = "git+https://github.com/TusanHomichi/reborn-kit.git?rev=b4bbda7bcb7a68425a69c9341f3e1e5bf2a2bc30#b4bbda7bcb7a68425a69c9341f3e1e5bf2a2bc30"
+source = "git+https://github.com/TusanHomichi/reborn-kit.git?rev=9cab2d66aa093009ba1ad849e207bdab0025e52a#9cab2d66aa093009ba1ad849e207bdab0025e52a"
 dependencies = [
  "serde",
  "serde_json",
 ]
 
 [[package]]
+name = "kit-ui"
+version = "0.4.0"
+source = "git+https://github.com/TusanHomichi/reborn-kit.git?rev=9cab2d66aa093009ba1ad849e207bdab0025e52a#9cab2d66aa093009ba1ad849e207bdab0025e52a"
+dependencies = [
+ "kit-diag",
+ "kit-pack",
+ "semver",
+ "serde",
+ "serde_json",
+ "unicode-ident",
+]
+
+[[package]]
 name = "kit-viewport"
 version = "0.4.0"
-source = "git+https://github.com/TusanHomichi/reborn-kit.git?rev=b4bbda7bcb7a68425a69c9341f3e1e5bf2a2bc30#b4bbda7bcb7a68425a69c9341f3e1e5bf2a2bc30"
+source = "git+https://github.com/TusanHomichi/reborn-kit.git?rev=9cab2d66aa093009ba1ad849e207bdab0025e52a#9cab2d66aa093009ba1ad849e207bdab0025e52a"
+
+[[package]]
+name = "kit-wasm"
+version = "0.4.0"
+source = "git+https://github.com/TusanHomichi/reborn-kit.git?rev=9cab2d66aa093009ba1ad849e207bdab0025e52a#9cab2d66aa093009ba1ad849e207bdab0025e52a"
+dependencies = [
+ "kit-pack",
+ "kit-runtime",
+ "sha2",
+ "wasmi",
+ "wasmparser",
+]
 
 [[package]]
 name = "kit-watch"
 version = "0.4.0"
-source = "git+https://github.com/TusanHomichi/reborn-kit.git?rev=b4bbda7bcb7a68425a69c9341f3e1e5bf2a2bc30#b4bbda7bcb7a68425a69c9341f3e1e5bf2a2bc30"
+source = "git+https://github.com/TusanHomichi/reborn-kit.git?rev=9cab2d66aa093009ba1ad849e207bdab0025e52a#9cab2d66aa093009ba1ad849e207bdab0025e52a"
 
 [[package]]
 name = "kit-watch-notify"
 version = "0.4.0"
-source = "git+https://github.com/TusanHomichi/reborn-kit.git?rev=b4bbda7bcb7a68425a69c9341f3e1e5bf2a2bc30#b4bbda7bcb7a68425a69c9341f3e1e5bf2a2bc30"
+source = "git+https://github.com/TusanHomichi/reborn-kit.git?rev=9cab2d66aa093009ba1ad849e207bdab0025e52a#9cab2d66aa093009ba1ad849e207bdab0025e52a"
 dependencies = [
  "kit-watch",
  "notify",
@@ -4823,7 +4850,9 @@ dependencies = [
  "kit-io",
  "kit-pack",
  "kit-settings",
+ "kit-ui",
  "kit-watch-notify",
+ "naga",
  "notify",
  "pendulum-audio",
  "pendulum-core",
@@ -4847,12 +4876,15 @@ dependencies = [
  "kit-script",
  "kit-state",
  "kit-tiled",
+ "kit-ui",
  "kit-viewport",
+ "kit-wasm",
  "pendulum-schema",
  "png",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "wasmparser",
 ]
 
 [[package]]
@@ -5623,6 +5655,12 @@ dependencies = [
 
 [[package]]
 name = "spin"
+version = "0.9.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3763264f6b73151db08c50ff20d7d8a0b8796e021cdea7ceedad07b80155fa0e"
+
+[[package]]
+name = "spin"
 version = "0.12.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0134f9043ed38b087ac4f7d4af44c79e2c9e5094421fe3164f435ce585953b10"
@@ -5665,6 +5703,16 @@ name = "strict-num"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6637bab7722d379c8b41ba849228d680cc12d0a45ba1fa2b48f2a30577a06731"
+
+[[package]]
+name = "string-interner"
+version = "0.19.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "23de088478b31c349c9ba67816fa55d9355232d63c3afea8bf513e31f0f1d2c0"
+dependencies = [
+ "hashbrown 0.15.5",
+ "serde",
+]
 
 [[package]]
 name = "strsim"
@@ -6244,6 +6292,59 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3b1f9c3798725016c6ee5f2f57869ec0831e8bbc0ab0310a86e787e97f41389e"
 dependencies = [
  "unicode-ident",
+]
+
+[[package]]
+name = "wasmi"
+version = "2.0.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f3f534336d3e3b8dbb46536709482591cfecfc1efa060424242c2a7b0ad1a5ce"
+dependencies = [
+ "spin 0.9.9",
+ "wasmi_collections",
+ "wasmi_core",
+ "wasmi_ir",
+ "wasmparser",
+]
+
+[[package]]
+name = "wasmi_collections"
+version = "2.0.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8b07dc3cdaeec8e0502b5fb00e92dbf1db10ee8c5324972b7045e68f896289f3"
+dependencies = [
+ "string-interner",
+]
+
+[[package]]
+name = "wasmi_core"
+version = "2.0.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "330754f7444461731da70bfb6f675be079745f1489effa33050907dda71a0a4e"
+dependencies = [
+ "libm",
+]
+
+[[package]]
+name = "wasmi_ir"
+version = "2.0.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1087dd09108e51ea829e584f80443c1c424b811898eda4a832c660294051a3b0"
+dependencies = [
+ "wasmi_core",
+]
+
+[[package]]
+name = "wasmparser"
+version = "0.228.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4abf1132c1fdf747d56bbc1bb52152400c70f336870f968b85e89ea422198ae3"
+dependencies = [
+ "bitflags 2.13.2",
+ "hashbrown 0.15.5",
+ "indexmap",
+ "semver",
+ "serde",
 ]
 
 [[package]]

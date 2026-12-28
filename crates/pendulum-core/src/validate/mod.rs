@@ -7,7 +7,6 @@ mod tests;
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use kit_diag::FileId;
@@ -20,6 +19,11 @@ use pendulum_schema::{
 use serde::de::DeserializeOwned;
 
 use crate::diagnostics::{Diagnostic, ValidationReport, suggest_closest};
+use crate::mod_runtime::pendulum_host_capabilities;
+use crate::presentation::{
+    HEADLESS_POST_CRT_FALLBACK_WGSL, compile_stack_presentation, load_stack_shader_overrides,
+    pendulum_shader_slots,
+};
 use crate::rules::compile_stack_rules;
 use crate::script::{
     ScriptHandlerKind, ScriptProgram, SpannedHandlerTarget, SpannedScriptOp,
@@ -381,6 +385,69 @@ pub(crate) fn validate_rules(
             Err(ContentError::Rules { issues })
         }
     };
+    let wasm_check = match stack.stage_and_cache_wasm_providers(&pendulum_host_capabilities()) {
+        Ok(_) => Ok(()),
+        Err(issues) => {
+            for issue in &issues {
+                let mut diag = Diagnostic::error(issue.code, issue.message.clone());
+                if let Some(doc) = &issue.doc
+                    && let Some(path) = doc_physical_path(stack, doc, issue.layer)
+                {
+                    diag = diag.with_file(path);
+                }
+                diags.push(diag);
+            }
+            Err(ContentError::Wasm { issues })
+        }
+    };
+    let compiled_presentation = match compile_stack_presentation(stack.content()) {
+        Ok(pres) => Ok(pres),
+        Err(issues) => {
+            for issue in &issues {
+                let mut diag = Diagnostic::error(issue.code, issue.message.clone());
+                if let Some(doc) = &issue.doc
+                    && let Some(path) = doc_physical_path(stack, doc, issue.layer)
+                {
+                    diag = diag.with_file(path);
+                }
+                diags.push(diag);
+            }
+            Err(ContentError::Presentation { issues })
+        }
+    };
+    let shader_outcome = load_stack_shader_overrides(
+        stack.content(),
+        pendulum_shader_slots(HEADLESS_POST_CRT_FALLBACK_WGSL),
+    );
+    for load_err in &shader_outcome.load_errors {
+        let mut diag = Diagnostic::warning(
+            "vfs.shader",
+            format!(
+                "shader override `{}` from pack `{}` fell back to built-in shader: {}",
+                load_err.slot_id, load_err.owner, load_err.message
+            ),
+        );
+        if let Some(path) = stack.resolve_file(&load_err.asset_path) {
+            diag = diag.with_file(path);
+        }
+        diags.push(diag);
+    }
+    for shader_diag in shader_outcome.registry.diagnostics() {
+        let reasons: Vec<String> = shader_diag.errors.iter().map(ToString::to_string).collect();
+        let mut diag = Diagnostic::warning(
+            "vfs.shader",
+            format!(
+                "shader override `{}` from pack `{}` fell back to built-in shader: {}",
+                shader_diag.slot_id,
+                shader_diag.owner,
+                reasons.join("; ")
+            ),
+        );
+        if let Some(path) = stack.resolve_file(format!("shaders/{}.wgsl", shader_diag.slot_id)) {
+            diag = diag.with_file(path);
+        }
+        diags.push(diag);
+    }
 
     validate_entry_points(&locator, &packs, &maps, diags);
     validate_characters(&locator, &characters, &techs, &items, diags);
@@ -471,6 +538,8 @@ pub(crate) fn validate_rules(
             || palettes.into_values(),
             || sprite_anims.into_values(),
             || compiled_rules,
+            || compiled_presentation,
+            || wasm_check,
         )
     })
 }
@@ -602,8 +671,8 @@ fn load_scripts(
     let mut scripts = BTreeMap::new();
     let mut programs = BTreeMap::new();
     let mut first_error: Option<ContentError> = None;
-    for (stem, path) in stack.asset_files(pendulum_schema::spec::SCRIPTS_DIR, "script") {
-        let src = match fs::read_to_string(&path) {
+    for (stem, path, src_res) in stack.read_script_sources() {
+        let src = match src_res {
             Ok(s) => s,
             Err(err) => {
                 diags.push(

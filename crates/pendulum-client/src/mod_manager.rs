@@ -201,7 +201,7 @@ fn mounted_mods(stack: &ContentStack, saved: &ModSettings) -> ModSettings {
 fn boot_plan(set: PackSet, plan: &ResolvedPlan) -> Result<(ContentStack, WorldSim), String> {
     let stack = set.mount(plan).map_err(|err| err.to_string())?;
     let db = stack.load_database().map_err(|err| err.to_string())?;
-    let sim = WorldSim::new(db).map_err(|err| err.to_string())?;
+    let sim = stack.boot_world_sim(db).map_err(|err| err.to_string())?;
     Ok((stack, sim))
 }
 
@@ -578,7 +578,8 @@ impl ModManagerState {
                 .ok_or_else(|| fail(self, "packs did not mount".to_string()))?
                 .into_parts()
                 .map_err(|err| fail(self, format!("Failed to mount load order: {err}")))?;
-            let sim = WorldSim::new(db)
+            let sim = stack
+                .boot_world_sim(db)
                 .map_err(|err| fail(self, format!("Failed to mount load order: {err}")))?;
             sim_res.apply_pack_swap(stack, sim, menu);
         }

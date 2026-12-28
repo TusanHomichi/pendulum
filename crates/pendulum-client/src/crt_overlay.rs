@@ -1,12 +1,16 @@
-use bevy::asset::{AssetPath, embedded_asset, embedded_path};
+use bevy::asset::uuid_handle;
 use bevy::camera::visibility::RenderLayers;
 use bevy::camera::{ClearColorConfig, ScalingMode, Viewport};
 use bevy::image::ImageSampler;
 use bevy::prelude::*;
 use bevy::render::render_resource::{AsBindGroup, Extent3d, ShaderType, TextureFormat};
-use bevy::shader::ShaderRef;
+use bevy::shader::{Shader, ShaderRef};
 use bevy::sprite_render::{AlphaMode2d, Material2d, Material2dPlugin};
 use kit_bevy_host::DisplayOutputTarget;
+use kit_bevy_shell::presentation::ShaderOverrides;
+use pendulum_core::{BUILTIN_BATTLE_EFFECT_WGSL, SHADER_SLOT_BATTLE_EFFECT, SHADER_SLOT_POST_CRT};
+
+use crate::presentation::{BUILTIN_POST_CRT_WGSL, build_validated_pack_shader};
 use pendulum_core::viewport::{
     SNES_LOGICAL_HEIGHT, SNES_LOGICAL_WIDTH, ViewportMetrics, ViewportRect,
     compute_local_bottom_blank_rows, resolve_bottom_blank_rows,
@@ -104,16 +108,45 @@ pub(crate) struct CrtPostMaterial {
     params: CrtPostUniform,
 }
 
+/// Dedicated static shader handles populated synchronously in `Assets<Shader>`
+/// (eliminating async `AssetServer` load races with mod overrides).
+pub(crate) const CRT_POST_SHADER_HANDLE: Handle<Shader> =
+    uuid_handle!("8c3f6a70-2e63-44a4-9f31-1b96d8351c01");
+pub(crate) const BATTLE_EFFECT_SHADER_HANDLE: Handle<Shader> =
+    uuid_handle!("8c3f6a70-2e63-44a4-9f31-1b96d8351c02");
+
 impl Material2d for CrtPostMaterial {
     fn fragment_shader() -> ShaderRef {
-        ShaderRef::Path(
-            AssetPath::from_path_buf(embedded_path!("crt_post.wgsl")).with_source("embedded"),
-        )
+        ShaderRef::Handle(CRT_POST_SHADER_HANDLE)
     }
 
     fn alpha_mode(&self) -> AlphaMode2d {
         AlphaMode2d::Opaque
     }
+}
+
+/// Optional fullscreen battle-effect overlay material bound to the
+/// `"battle.effect"` moddable shader slot. Hidden when built-in or outside
+/// battle; visible with `ValidateShader::Enabled` when a pack supplies a
+/// validated `shaders/battle.effect.wgsl` override.
+#[derive(Asset, TypePath, AsBindGroup, Debug, Clone, Default)]
+pub(crate) struct BattleEffectMaterial {}
+
+impl Material2d for BattleEffectMaterial {
+    fn fragment_shader() -> ShaderRef {
+        ShaderRef::Handle(BATTLE_EFFECT_SHADER_HANDLE)
+    }
+
+    fn alpha_mode(&self) -> AlphaMode2d {
+        AlphaMode2d::Blend
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AppliedShaderKey {
+    pub(crate) owner: Option<String>,
+    pub(crate) used_fallback: bool,
+    pub(crate) wgsl: String,
 }
 
 #[derive(Component)]
@@ -123,11 +156,22 @@ struct DisplayCamera;
 struct PostProcessQuad;
 
 #[derive(Component)]
+struct BattleEffectQuad;
+
+#[derive(Component)]
 struct UiCamera;
 
 #[derive(Resource, Default)]
 pub(crate) struct PostProcessState {
     pub(crate) material: Option<Handle<CrtPostMaterial>>,
+    pub(crate) crt_shader: Option<Handle<Shader>>,
+    pub(crate) applied_crt: Option<AppliedShaderKey>,
+    pub(crate) active_crt_override_owner: Option<String>,
+    pub(crate) used_crt_fallback: bool,
+    pub(crate) battle_effect_material: Option<Handle<BattleEffectMaterial>>,
+    pub(crate) battle_effect_shader: Option<Handle<Shader>>,
+    pub(crate) applied_battle_effect: Option<AppliedShaderKey>,
+    pub(crate) active_battle_effect_owner: Option<String>,
 }
 
 type PostProcessInputs<'w> = (
@@ -204,26 +248,28 @@ fn post_process_uniform_from_inputs(inputs: &PostProcessInputs<'_>) -> CrtPostUn
 }
 
 pub fn plugin(app: &mut App) {
-    embedded_asset!(app, "crt_post.wgsl");
-
-    app.add_plugins(Material2dPlugin::<CrtPostMaterial>::default())
-        .init_resource::<SceneRenderTarget>()
-        .init_resource::<ActiveViewportMetrics>()
-        .init_resource::<PostProcessState>()
-        .add_systems(Startup, setup_post_process_stage)
-        .add_systems(
-            Update,
-            sync_post_process_stage
-                .in_set(PostProcessSyncSet)
-                .after(WorldSyncSet)
-                .after(ModManagerInputSet)
-                .after(EndingInputSet)
-                .after(MenuInputSet)
-                .after(SettingsInputSet)
-                .after(LauncherInputSet),
-        );
+    app.add_plugins((
+        Material2dPlugin::<CrtPostMaterial>::default(),
+        Material2dPlugin::<BattleEffectMaterial>::default(),
+    ))
+    .init_resource::<SceneRenderTarget>()
+    .init_resource::<ActiveViewportMetrics>()
+    .init_resource::<PostProcessState>()
+    .add_systems(Startup, setup_post_process_stage)
+    .add_systems(
+        Update,
+        sync_post_process_stage
+            .in_set(PostProcessSyncSet)
+            .after(WorldSyncSet)
+            .after(ModManagerInputSet)
+            .after(EndingInputSet)
+            .after(MenuInputSet)
+            .after(SettingsInputSet)
+            .after(LauncherInputSet),
+    );
 }
 
+#[allow(clippy::too_many_arguments)]
 fn setup_post_process_stage(
     mut commands: Commands,
     scene_rt: Res<SceneRenderTarget>,
@@ -231,13 +277,39 @@ fn setup_post_process_stage(
     inputs: PostProcessInputs,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<CrtPostMaterial>>,
+    mut battle_materials: Option<ResMut<Assets<BattleEffectMaterial>>>,
+    mut shader_assets: Option<ResMut<Assets<Shader>>>,
     mut state: ResMut<PostProcessState>,
 ) {
+    if let Some(shaders) = shader_assets.as_deref_mut() {
+        let _ = shaders.insert(
+            &CRT_POST_SHADER_HANDLE,
+            Shader::from_wgsl(BUILTIN_POST_CRT_WGSL.to_owned(), "crt_post.wgsl"),
+        );
+        state.crt_shader = Some(CRT_POST_SHADER_HANDLE);
+        let _ = shaders.insert(
+            &BATTLE_EFFECT_SHADER_HANDLE,
+            Shader::from_wgsl(BUILTIN_BATTLE_EFFECT_WGSL.to_owned(), "battle_effect.wgsl"),
+        );
+        state.battle_effect_shader = Some(BATTLE_EFFECT_SHADER_HANDLE);
+    }
     let mat_handle = materials.add(CrtPostMaterial {
         scene_texture: scene_rt.image.clone(),
         params: post_process_uniform_from_inputs(&inputs),
     });
     state.material = Some(mat_handle.clone());
+    if let Some(battle_mats) = battle_materials.as_deref_mut() {
+        let battle_mat = battle_mats.add(BattleEffectMaterial::default());
+        state.battle_effect_material = Some(battle_mat.clone());
+        commands.spawn((
+            BattleEffectQuad,
+            Mesh2d(meshes.add(Rectangle::new(2.0, 2.0))),
+            MeshMaterial2d(battle_mat),
+            Transform::from_xyz(0.0, 0.0, 0.5),
+            Visibility::Hidden,
+            RenderLayers::layer(POST_PROCESS_LAYER),
+        ));
+    }
 
     let mut display_cam = commands.spawn((
         DisplayCamera,
@@ -283,13 +355,17 @@ fn setup_post_process_stage(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn sync_post_process_stage(
     mut scene_rt: ResMut<SceneRenderTarget>,
     inputs: PostProcessInputs,
-    state: Res<PostProcessState>,
+    mut state: ResMut<PostProcessState>,
     mut images: ResMut<Assets<Image>>,
     mut materials: ResMut<Assets<CrtPostMaterial>>,
     mut display_cam_q: Query<&mut Camera, With<DisplayCamera>>,
+    mut battle_quad_q: Query<&mut Visibility, With<BattleEffectQuad>>,
+    shader_overrides: Option<Res<ShaderOverrides>>,
+    mut shader_assets: Option<ResMut<Assets<Shader>>>,
 ) {
     let viewport = &inputs.0;
     let target_w = viewport.metrics.logical_width.round().max(1.0) as u32;
@@ -320,6 +396,89 @@ fn sync_post_process_stage(
     {
         mat.params = post_process_uniform_from_inputs(&inputs);
     }
+
+    if let Some(overrides) = shader_overrides {
+        let state = &mut *state;
+        sync_slot_shader_asset(
+            overrides.as_ref(),
+            SHADER_SLOT_POST_CRT,
+            "crt_post.wgsl",
+            CRT_POST_SHADER_HANDLE,
+            &mut state.crt_shader,
+            &mut state.applied_crt,
+            &mut state.active_crt_override_owner,
+            Some(&mut state.used_crt_fallback),
+            shader_assets.as_deref_mut(),
+        );
+        sync_slot_shader_asset(
+            overrides.as_ref(),
+            SHADER_SLOT_BATTLE_EFFECT,
+            "battle_effect.wgsl",
+            BATTLE_EFFECT_SHADER_HANDLE,
+            &mut state.battle_effect_shader,
+            &mut state.applied_battle_effect,
+            &mut state.active_battle_effect_owner,
+            None,
+            shader_assets.as_deref_mut(),
+        );
+    }
+
+    let in_battle = inputs
+        .2
+        .as_ref()
+        .is_some_and(|world| world.sim.active_battle().is_some());
+    let show_battle_effect = in_battle && state.active_battle_effect_owner.is_some();
+    for mut vis in &mut battle_quad_q {
+        let target = if show_battle_effect {
+            Visibility::Visible
+        } else {
+            Visibility::Hidden
+        };
+        if *vis != target {
+            *vis = target;
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sync_slot_shader_asset(
+    overrides: &ShaderOverrides,
+    slot_id: &str,
+    shader_file: &str,
+    static_handle: Handle<Shader>,
+    handle_slot: &mut Option<Handle<Shader>>,
+    applied_key: &mut Option<AppliedShaderKey>,
+    active_owner: &mut Option<String>,
+    used_fallback_out: Option<&mut bool>,
+    shader_assets: Option<&mut Assets<Shader>>,
+) {
+    let Some(resolved) = overrides.resolve(slot_id) else {
+        return;
+    };
+    let next_key = AppliedShaderKey {
+        owner: resolved.owner.map(|o| o.as_str().to_owned()),
+        used_fallback: resolved.used_fallback,
+        wgsl: resolved.wgsl.to_owned(),
+    };
+    if applied_key.as_ref() == Some(&next_key) {
+        return;
+    }
+    let next_shader = if resolved.owner.is_some() {
+        build_validated_pack_shader(resolved.wgsl, shader_file)
+    } else {
+        Shader::from_wgsl(resolved.wgsl.to_owned(), shader_file.to_owned())
+    };
+    if let Some(shaders) = shader_assets {
+        if shaders.insert(&static_handle, next_shader).is_err() {
+            return;
+        }
+        *handle_slot = Some(static_handle);
+    }
+    *active_owner = next_key.owner.clone();
+    if let Some(flag) = used_fallback_out {
+        *flag = next_key.used_fallback;
+    }
+    *applied_key = Some(next_key);
 }
 
 #[cfg(test)]
@@ -709,5 +868,62 @@ mod tests {
         assert!(src.contains("@group(2) @binding(1) var scene_sampler"));
         assert!(src.contains("@group(2) @binding(2) var<uniform> params"));
         assert!(src.contains("fn fragment("));
+    }
+
+    #[test]
+    fn battle_effect_override_wires_validated_shader_and_toggles_visibility() {
+        use bevy::shader::ValidateShader;
+        use kit_pack::manifest::PackId;
+        use kit_ui::ShaderLimits;
+        use pendulum_core::{SHADER_SLOT_BATTLE_EFFECT, pendulum_shader_slots};
+
+        let mut app = App::new();
+        app.init_resource::<Assets<Image>>()
+            .init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<Shader>>()
+            .init_resource::<Assets<CrtPostMaterial>>()
+            .init_resource::<Assets<BattleEffectMaterial>>()
+            .init_resource::<SceneRenderTarget>()
+            .init_resource::<ActiveViewportMetrics>()
+            .init_resource::<PostProcessState>()
+            .insert_resource(SettingsState::in_memory(default(), "unused.json"));
+
+        let mut overrides = ShaderOverrides::new();
+        for spec in pendulum_shader_slots(crate::presentation::BUILTIN_POST_CRT_WGSL) {
+            overrides.register_slot(spec);
+        }
+        let custom_battle_wgsl = "@fragment fn fs_main(@location(0) color: vec4<f32>) -> @location(0) vec4<f32> { return color * 0.75; }";
+        overrides
+            .apply_override(
+                SHADER_SLOT_BATTLE_EFFECT,
+                PackId::new("fx_mod").unwrap(),
+                custom_battle_wgsl.to_owned(),
+                &ShaderLimits::default(),
+            )
+            .expect("apply battle.effect override");
+        app.insert_resource(overrides);
+        app.add_systems(Startup, setup_post_process_stage)
+            .add_systems(Update, sync_post_process_stage);
+        app.update();
+
+        let state = app.world().resource::<PostProcessState>();
+        assert_eq!(state.active_battle_effect_owner.as_deref(), Some("fx_mod"));
+        let shader_handle = state
+            .battle_effect_shader
+            .clone()
+            .expect("battle_effect_shader handle inserted");
+        let shader = app
+            .world()
+            .resource::<Assets<Shader>>()
+            .get(&shader_handle)
+            .expect("shader asset present");
+        assert!(
+            matches!(shader.validate_shader, ValidateShader::Enabled),
+            "pack-supplied battle.effect shader MUST enable ValidateShader::Enabled"
+        );
+        // Outside battle, BattleEffectQuad stays hidden.
+        let world = app.world_mut();
+        let mut q = world.query_filtered::<&Visibility, With<BattleEffectQuad>>();
+        assert_eq!(*q.single(world).expect("battle quad"), Visibility::Hidden);
     }
 }

@@ -4,7 +4,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use clap::{Parser, Subcommand};
-use pendulum_core::{ContentStack, SaveData, WorldSim, validate_and_mount};
+use pendulum_core::{ContentStack, SaveData, validate_and_mount};
 use pendulum_importer::RomImage;
 use pendulum_oracle::{
     CheckpointSnapshot, CheckpointTolerance, DEFAULT_BOOT_MAX_STEPS, DEFAULT_FRAME_MAX_STEPS,
@@ -431,7 +431,7 @@ fn run(cli: Cli) -> Result<bool, Box<dyn std::error::Error>> {
                 let save_data: SaveData = serde_json::from_str(&fs::read_to_string(save_path)?)?;
                 checkpoint_from_save_data("pendulum_save", &save_data, &db)
             } else {
-                let sim = WorldSim::new(db)?;
+                let sim = stack.boot_world_sim(db)?;
                 checkpoint_from_world_sim("pendulum_boot", &sim)
             };
             let tol = CheckpointTolerance {

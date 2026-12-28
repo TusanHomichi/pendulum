@@ -20,7 +20,8 @@ use pendulum_schema::spec::{DIALOGUE, FAMILIES, content_spec};
 
 use crate::mod_runtime::pendulum_host_capabilities;
 
-use super::{ContentError, ContentStack, MountedPack};
+use super::bounded_source::{BoundedPlanError, load_bounded_plan};
+use super::{ContentError, ContentStack};
 
 enum MountMode {
     Play,
@@ -152,35 +153,40 @@ impl PackSet {
             });
         };
         reject_nested_documents(&order)?;
-        let (packs, manifest_files): (Vec<MountedPack>, Vec<kit_diag::FileId>) = order
-            .into_iter()
-            .map(|pack| {
-                let root = pack
-                    .path()
-                    .map(Path::to_path_buf)
-                    .unwrap_or_else(|| PathBuf::from(pack.source.label()));
-                let mounted = MountedPack {
-                    root,
-                    manifest: pack.manifest.clone(),
-                };
-                (mounted, pack.manifest_file)
-            })
-            .unzip();
         let options = LoadOptions {
             host_caps: pendulum_host_capabilities(),
             ..LoadOptions::default()
         };
-        let content = match mode {
-            MountMode::Play => self.catalog.load_plan(&content_spec(), plan, &options),
-            MountMode::Check => self.catalog.check_plan(&content_spec(), plan, &options),
-        }
-        .map_err(|report| ContentError::pack(report, self.catalog.sources()))?;
+        let (content, packs, manifest_files) = load_bounded_plan(
+            &mut self.catalog,
+            &content_spec(),
+            plan,
+            &options,
+            matches!(mode, MountMode::Check),
+        )
+        .map_err(|err| match err {
+            BoundedPlanError::InvalidPlan { stale_ready } => ContentError::LoadOrder {
+                message: if stale_ready {
+                    "resolved load-order plan is stale or incompatible with the opened pack catalog"
+                        .to_owned()
+                } else {
+                    describe_plan(plan)
+                },
+                plan: Box::new(plan.clone()),
+            },
+            BoundedPlanError::Reopen { dir, error } => ContentError::Open {
+                dir,
+                error: Box::new(error),
+            },
+            BoundedPlanError::Report(report) => ContentError::pack(report, self.catalog.sources()),
+        })?;
         let sources = self.catalog.into_sources();
         Ok(ContentStack {
             packs,
             manifest_files,
             content,
             sources,
+            staged_wasm: std::sync::OnceLock::new(),
         })
     }
 }

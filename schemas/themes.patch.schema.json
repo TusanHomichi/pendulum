@@ -1,0 +1,389 @@
+{
+  "$defs": {
+    "any": {
+      "anyOf": [
+        {
+          "type": [
+            "null",
+            "boolean",
+            "string",
+            "integer"
+          ]
+        },
+        {
+          "items": {
+            "$ref": "#/$defs/any"
+          },
+          "type": "array"
+        },
+        {
+          "additionalProperties": {
+            "$ref": "#/$defs/any"
+          },
+          "propertyNames": {
+            "not": {
+              "pattern": "^\\$"
+            }
+          },
+          "type": "object"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "anyOf": [
+    {
+      "additionalProperties": false,
+      "properties": {
+        "borders": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "additionalProperties": false,
+                  "patternProperties": {
+                    "^[a-z0-9_][a-z0-9_.]{0,63}$": {
+                      "maximum": 65535,
+                      "minimum": 0,
+                      "type": "integer"
+                    }
+                  },
+                  "properties": {
+                    "$add": {
+                      "additionalProperties": false,
+                      "minProperties": 1,
+                      "patternProperties": {
+                        "^[a-z0-9_][a-z0-9_.]{0,63}$": {
+                          "maximum": 65535,
+                          "minimum": 0,
+                          "type": "integer"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "$delete": {
+                      "items": {
+                        "pattern": "^[a-z0-9_][a-z0-9_.]{0,63}$",
+                        "type": "string"
+                      },
+                      "minItems": 1,
+                      "type": "array",
+                      "uniqueItems": true
+                    }
+                  },
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "$replace": {
+                      "additionalProperties": false,
+                      "patternProperties": {
+                        "^[a-z0-9_][a-z0-9_.]{0,63}$": {
+                          "maximum": 65535,
+                          "minimum": 0,
+                          "type": "integer"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "$replace"
+                  ],
+                  "type": "object"
+                }
+              ]
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "$unset": {
+                  "const": true
+                }
+              },
+              "required": [
+                "$unset"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "colors": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "additionalProperties": false,
+                  "patternProperties": {
+                    "^[a-z0-9_][a-z0-9_.]{0,63}$": {
+                      "maxLength": 16,
+                      "type": "string"
+                    }
+                  },
+                  "properties": {
+                    "$add": {
+                      "additionalProperties": false,
+                      "minProperties": 1,
+                      "patternProperties": {
+                        "^[a-z0-9_][a-z0-9_.]{0,63}$": {
+                          "maxLength": 16,
+                          "type": "string"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "$delete": {
+                      "items": {
+                        "pattern": "^[a-z0-9_][a-z0-9_.]{0,63}$",
+                        "type": "string"
+                      },
+                      "minItems": 1,
+                      "type": "array",
+                      "uniqueItems": true
+                    }
+                  },
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "$replace": {
+                      "additionalProperties": false,
+                      "patternProperties": {
+                        "^[a-z0-9_][a-z0-9_.]{0,63}$": {
+                          "maxLength": 16,
+                          "type": "string"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "$replace"
+                  ],
+                  "type": "object"
+                }
+              ]
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "$unset": {
+                  "const": true
+                }
+              },
+              "required": [
+                "$unset"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "fonts": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "additionalProperties": false,
+                  "patternProperties": {
+                    "^[a-z0-9_][a-z0-9_.]{0,63}$": {
+                      "maxLength": 256,
+                      "type": "string"
+                    }
+                  },
+                  "properties": {
+                    "$add": {
+                      "additionalProperties": false,
+                      "minProperties": 1,
+                      "patternProperties": {
+                        "^[a-z0-9_][a-z0-9_.]{0,63}$": {
+                          "maxLength": 256,
+                          "type": "string"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "$delete": {
+                      "items": {
+                        "pattern": "^[a-z0-9_][a-z0-9_.]{0,63}$",
+                        "type": "string"
+                      },
+                      "minItems": 1,
+                      "type": "array",
+                      "uniqueItems": true
+                    }
+                  },
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "$replace": {
+                      "additionalProperties": false,
+                      "patternProperties": {
+                        "^[a-z0-9_][a-z0-9_.]{0,63}$": {
+                          "maxLength": 256,
+                          "type": "string"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "$replace"
+                  ],
+                  "type": "object"
+                }
+              ]
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "$unset": {
+                  "const": true
+                }
+              },
+              "required": [
+                "$unset"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "spacing": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "additionalProperties": false,
+                  "patternProperties": {
+                    "^[a-z0-9_][a-z0-9_.]{0,63}$": {
+                      "maximum": 65535,
+                      "minimum": 0,
+                      "type": "integer"
+                    }
+                  },
+                  "properties": {
+                    "$add": {
+                      "additionalProperties": false,
+                      "minProperties": 1,
+                      "patternProperties": {
+                        "^[a-z0-9_][a-z0-9_.]{0,63}$": {
+                          "maximum": 65535,
+                          "minimum": 0,
+                          "type": "integer"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "$delete": {
+                      "items": {
+                        "pattern": "^[a-z0-9_][a-z0-9_.]{0,63}$",
+                        "type": "string"
+                      },
+                      "minItems": 1,
+                      "type": "array",
+                      "uniqueItems": true
+                    }
+                  },
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "$replace": {
+                      "additionalProperties": false,
+                      "patternProperties": {
+                        "^[a-z0-9_][a-z0-9_.]{0,63}$": {
+                          "maximum": 65535,
+                          "minimum": 0,
+                          "type": "integer"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "$replace"
+                  ],
+                  "type": "object"
+                }
+              ]
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "$unset": {
+                  "const": true
+                }
+              },
+              "required": [
+                "$unset"
+              ],
+              "type": "object"
+            }
+          ]
+        }
+      },
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "$replace": {
+          "additionalProperties": false,
+          "properties": {
+            "borders": {
+              "additionalProperties": false,
+              "patternProperties": {
+                "^[a-z0-9_][a-z0-9_.]{0,63}$": {
+                  "maximum": 65535,
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "type": "object"
+            },
+            "colors": {
+              "additionalProperties": false,
+              "patternProperties": {
+                "^[a-z0-9_][a-z0-9_.]{0,63}$": {
+                  "maxLength": 16,
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            "fonts": {
+              "additionalProperties": false,
+              "patternProperties": {
+                "^[a-z0-9_][a-z0-9_.]{0,63}$": {
+                  "maxLength": 256,
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            "spacing": {
+              "additionalProperties": false,
+              "patternProperties": {
+                "^[a-z0-9_][a-z0-9_.]{0,63}$": {
+                  "maximum": 65535,
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "type": "object"
+            }
+          },
+          "type": "object"
+        }
+      },
+      "required": [
+        "$replace"
+      ],
+      "type": "object"
+    }
+  ]
+}

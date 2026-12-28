@@ -36,8 +36,22 @@ impl RuleEntryDef {
     }
 }
 
-/// Optional pack document overriding Pendulum formula slots and rule tables via
-/// deterministic `kit-expr` expressions.
+/// One sandboxed WebAssembly provider binding inside `rules/*.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WasmProviderDef {
+    /// Pack-relative `.wasm` asset path (e.g. `"wasm/battle_damage.wasm"`).
+    /// Must be supplied by the same pack layer that declares this provider.
+    pub module: String,
+    /// Exported WASM function name (e.g. `"physical_damage"` or `"exp_for_next_level"`).
+    pub export: String,
+    /// Optional per-call fuel budget (clamped to Pendulum's host limit).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub call_fuel: Option<u64>,
+}
+
+/// Optional pack document overriding Pendulum formula slots, rule tables, and
+/// sandboxed WebAssembly providers.
 ///
 /// Unoverridden slots always execute Pendulum's native compiled Rust defaults
 /// with zero VM overhead.
@@ -50,4 +64,7 @@ pub struct RulesFileDef {
     /// Conditional rule table overrides (`<table_id>` -> ordered rule entries).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub rule_tables: BTreeMap<String, Vec<RuleEntryDef>>,
+    /// Sandboxed WebAssembly provider bindings (`<provider_slot_id>` -> module + export).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub wasm_providers: BTreeMap<String, WasmProviderDef>,
 }

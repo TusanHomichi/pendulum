@@ -1,0 +1,76 @@
+{
+  "$defs": {
+    "AudioCueBusDef": {
+      "description": "Logical audio mixing bus matching `kit_ui::AudioBus`.",
+      "enum": [
+        "music",
+        "sfx",
+        "voice",
+        "ambient",
+        "ui"
+      ],
+      "type": "string"
+    },
+    "AudioCueDef": {
+      "additionalProperties": false,
+      "description": "One logical audio cue routing rule matching `kit_ui::AudioCueSpec`.",
+      "properties": {
+        "asset_stem": {
+          "description": "Primary logical asset stem without extension (e.g. `\"audio/sfx/confirm\"`).",
+          "type": "string"
+        },
+        "bus": {
+          "$ref": "#/$defs/AudioCueBusDef",
+          "description": "Target mixing bus."
+        },
+        "fallback_stem": {
+          "description": "Optional fallback asset stem if `asset_stem` is absent from mounted packs.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "looping": {
+          "default": false,
+          "description": "Whether playback loops.",
+          "type": "boolean"
+        },
+        "pitch_cents": {
+          "default": 0,
+          "description": "Pitch shift in cents (`-1200..=1200`).",
+          "format": "int16",
+          "maximum": 32767,
+          "minimum": -32768,
+          "type": "integer"
+        },
+        "volume_pct": {
+          "default": 100,
+          "description": "Gain percentage (`100` = unity gain, `0` = muted, max `200`).",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "bus",
+        "asset_stem"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Declarative logical audio cue routing document (`audio_cues/<name>.json`).",
+  "properties": {
+    "cues": {
+      "additionalProperties": {
+        "$ref": "#/$defs/AudioCueDef"
+      },
+      "description": "Logical cue map keyed by cue identifier (e.g. `\"bgm.title\"`, `\"sfx.confirm\"`).",
+      "type": "object"
+    }
+  },
+  "title": "AudioCuesFileDef",
+  "type": "object"
+}

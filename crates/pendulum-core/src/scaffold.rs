@@ -147,8 +147,10 @@ fn resolve_default_schemas_path(pack_dir: &Path) -> String {
     )
 }
 
-/// Renders `.vscode/settings.json` mapping pack file patterns to generated JSON Schemas.
-pub fn vscode_settings_json(schemas_rel_path: &str) -> String {
+/// Returns `(schema_filename, file_match_pattern)` pairs for all Pendulum pack
+/// documents and overlay patches, shared by `new-pack` and `mods scaffold`.
+#[must_use]
+pub fn schema_mappings() -> Vec<(String, String)> {
     // Root packs hold documents at their pack paths; overlays hold patches
     // of the same documents under `patches/`.
     let mut documents: Vec<(&str, String)> = pendulum_schema::spec::TABLES
@@ -169,7 +171,12 @@ pub fn vscode_settings_json(schemas_rel_path: &str) -> String {
             format!("/{}{pattern}", kit_pack::content::PATCHES_DIR),
         ));
     }
-    vscode_schema_settings(schemas_rel_path, &mappings)
+    mappings
+}
+
+/// Renders `.vscode/settings.json` mapping pack file patterns to generated JSON Schemas.
+pub fn vscode_settings_json(schemas_rel_path: &str) -> String {
+    vscode_schema_settings(schemas_rel_path, &schema_mappings())
 }
 
 fn scaffold_total_conversion(

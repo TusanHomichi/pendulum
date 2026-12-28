@@ -15,11 +15,13 @@ mod minigame_ui;
 mod mod_manager;
 mod mod_manager_ui;
 mod mode7_render;
+pub mod mods_cli;
 pub mod offscreen;
 mod overlay_render;
 mod pixel_font_ttf;
 mod ppu_material;
 mod ppu_render;
+pub mod presentation;
 mod session_ui;
 mod settings_store;
 mod smoke;
@@ -171,6 +173,9 @@ impl Client {
         } else {
             BattleMode::Active
         });
+        let theme_palette = presentation::build_theme_palette(&sim);
+        let (shader_overrides, initial_shader_load_errors) =
+            presentation::build_shader_overrides_with_diagnostics(&stack);
         app.insert_resource(ClearColor(Color::BLACK))
             .insert_resource(settings)
             .insert_resource(session_state)
@@ -181,6 +186,11 @@ impl Client {
             .insert_resource(TurboState::default())
             .insert_resource(field_menu)
             .insert_resource(ShopUiState::default())
+            .insert_resource(theme_palette)
+            .insert_resource(shader_overrides)
+            .insert_resource(presentation::ShaderLoadDiagnostics {
+                errors: initial_shader_load_errors,
+            })
             .insert_resource(SimResource {
                 sim,
                 stack,
@@ -210,6 +220,6 @@ impl Client {
             mod_manager_ui::plugin,
             hot_reload::plugin,
         ))
-        .add_plugins(fonts::plugin);
+        .add_plugins((presentation::plugin, fonts::plugin));
     }
 }

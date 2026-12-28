@@ -79,6 +79,20 @@ pub fn atb_bar_color(ready: bool, wait_paused: bool, tick: u64) -> Color {
     }
 }
 
+/// Marker for outer SNES chrome frames styled from
+/// [`kit_ui::UiTrustZone::Moddable`] theme tokens (`panel.outer_bg` /
+/// `panel.outer_border`).
+#[derive(Component, Debug, Default, Clone, Copy)]
+pub struct ModdableChromeOuter;
+
+/// Marker for inner SNES chrome frames styled from
+/// [`kit_ui::UiTrustZone::Moddable`] theme tokens (`panel.inner_bg` /
+/// `panel.battle_inner_bg` / `panel.inner_border`).
+#[derive(Component, Debug, Default, Clone, Copy)]
+pub struct ModdableChromeInner {
+    pub is_battle: bool,
+}
+
 /// Spawns a hidden classic double-framed SNES window with outer marker `marker`, positioning
 /// `outer_node`, and inner layout `inner_node`, invoking `build_inner` on the inner beveled panel.
 pub fn spawn_snes_window<M: Component>(
@@ -101,6 +115,7 @@ pub fn spawn_snes_window<M: Component>(
     commands
         .spawn((
             marker,
+            ModdableChromeOuter,
             outer,
             BackgroundColor(OUTER_BG),
             BorderColor::all(OUTER_BORDER),
@@ -110,6 +125,9 @@ pub fn spawn_snes_window<M: Component>(
         .with_children(|frame| {
             frame
                 .spawn((
+                    ModdableChromeInner {
+                        is_battle: inner_bg == BATTLE_INNER_BG,
+                    },
                     inner,
                     BackgroundColor(inner_bg),
                     BorderColor::all(INNER_BORDER),

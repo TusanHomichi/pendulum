@@ -6,16 +6,93 @@ use std::sync::Arc;
 
 use kit_pack::manifest::PackId;
 use kit_runtime::{
-    CapabilitySet, CommandBuffer, CommandError, DispatchScope, HookError, HookId, HookMeta,
-    HookPhase, ProviderError, ProviderSlotId, RuntimeBudgetError,
+    CapabilitySet, CommandBuffer, CommandError, CommandPolicy, DispatchScope, HookError, HookId,
+    HookMeta, HookPhase, OrderGraphError, PackOrderGraph, ProviderError, ProviderRegistry,
+    ProviderSlotId, ProviderSource, RuntimeBudgetError,
 };
 use kit_state::{ModStateFile, StateKey};
 
 use super::{
-    CAP_MOD_STATE_CROSS_PACK, CAP_MOD_STATE_READ, CAP_MOD_STATE_READ_ANY, CAP_SIM_BATTLE,
-    CAP_SIM_FIELD, CAP_SIM_PROGRESSION, PROVIDER_AI_POLICY, PROVIDER_BATTLE_DAMAGE,
-    PROVIDER_PROGRESSION, PendulumModCommand, PendulumProvider,
+    CAP_MOD_STATE_CROSS_PACK, CAP_MOD_STATE_READ, CAP_MOD_STATE_READ_ANY, CAP_MOD_STATE_WRITE,
+    CAP_SIM_AUDIO, CAP_SIM_BATTLE, CAP_SIM_DIALOGUE, CAP_SIM_ECONOMY, CAP_SIM_FIELD,
+    CAP_SIM_PROGRESSION, PROVIDER_AI_POLICY, PROVIDER_BATTLE_DAMAGE, PROVIDER_PROGRESSION,
+    PendulumProvider,
 };
+use crate::wasm_providers::{CAP_WASM_BATTLE, CAP_WASM_PROGRESSION, WasmProviderIssue};
+
+/// Typed, capability-gated commands emitted by mod hooks and coroutines before
+/// atomic commit to [`ModStateFile`] and [`crate::sim::WorldSim`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PendulumModCommand {
+    /// Writes a `<pack_id>:<name>` boolean flag in [`ModStateFile`].
+    SetFlag { key: String, value: bool },
+    /// Writes a `<pack_id>:<name>` integer counter in [`ModStateFile`].
+    SetVar { key: String, value: i64 },
+    /// Queues an SFX cue ID on [`crate::sim::WorldSim`].
+    QueueSfx { sfx_id: String },
+    /// Emits a deterministic mod status/dialogue notice.
+    EmitNotice { text: String },
+    /// Grants gold to the party on [`crate::sim::WorldSim`].
+    GrantGold { amount: u32 },
+    /// Grants an item stack to the party inventory on [`crate::sim::WorldSim`].
+    GrantItem { item_id: String, count: u16 },
+}
+
+impl CommandPolicy for PendulumModCommand {
+    fn required_capability(&self) -> Option<&str> {
+        match self {
+            Self::SetFlag { .. } | Self::SetVar { .. } => Some(CAP_MOD_STATE_WRITE),
+            Self::QueueSfx { .. } => Some(CAP_SIM_AUDIO),
+            Self::EmitNotice { .. } => Some(CAP_SIM_DIALOGUE),
+            Self::GrantGold { .. } | Self::GrantItem { .. } => Some(CAP_SIM_ECONOMY),
+        }
+    }
+
+    fn state_key(&self) -> Option<&str> {
+        match self {
+            Self::SetFlag { key, .. } | Self::SetVar { key, .. } => Some(key.as_str()),
+            _ => None,
+        }
+    }
+
+    fn cross_pack_state_capability(&self) -> Option<&str> {
+        match self {
+            Self::SetFlag { .. } | Self::SetVar { .. } => Some(CAP_MOD_STATE_CROSS_PACK),
+            _ => None,
+        }
+    }
+}
+
+/// Error returned while initializing [`super::PendulumModRuntime`] from a
+/// mounted [`crate::vfs::ContentStack`].
+#[derive(Debug, thiserror::Error)]
+pub enum ModRuntimeInitError {
+    /// Mounted pack stack failed load-order graph construction.
+    #[error(transparent)]
+    OrderGraph(#[from] OrderGraphError),
+    /// One or more `wasm_providers` declarations failed validation/compilation.
+    #[error("WASM provider initialization failed ({} issue(s))", issues.len())]
+    Wasm { issues: Vec<WasmProviderIssue> },
+    /// Installing compiled WASM providers into the provider registry failed.
+    #[error("failed to install WASM providers ({} error(s))", errors.len())]
+    Provider { errors: Vec<ProviderInstallError> },
+}
+
+/// Error returned when cloning a [`super::PendulumModRuntime`] would drop
+/// active `kit-script` coroutine state or silently reset monotonic
+/// `CoroutineId` allocation.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum RuntimeCloneError {
+    /// Active coroutines exist in `kit-script::ScriptScheduler`.
+    #[error("cannot clone mod runtime while {active_coroutines} coroutine(s) are active")]
+    ActiveCoroutines { active_coroutines: usize },
+    /// Coroutines have previously been spawned in this scheduler since the last
+    /// transient reset; cloning would reset monotonic `CoroutineId` allocation.
+    #[error(
+        "cannot clone mod runtime after coroutines have been spawned without resetting transient state"
+    )]
+    CoroutineHistoryCannotBeCloned,
+}
 
 /// Shared read authorization for `<pack_id>:<name>` mod state keys across both
 /// hook contexts and `kit-script` coroutines.
@@ -72,14 +149,157 @@ pub fn required_provider_capability(slot: &ProviderSlotId) -> Option<&'static st
     }
 }
 
+/// Capability required to register `provider` on `slot`.
+#[must_use]
+pub fn required_provider_capability_for(
+    slot: &ProviderSlotId,
+    provider: &PendulumProvider,
+) -> Option<&'static str> {
+    match provider {
+        PendulumProvider::WasmBattleDamage(_) => Some(CAP_WASM_BATTLE),
+        PendulumProvider::WasmProgression(_) => Some(CAP_WASM_PROGRESSION),
+        _ => required_provider_capability(slot),
+    }
+}
+
+/// Outcome of evaluating a replaceable subsystem provider.
+///
+/// Distinguishing [`Self::Absent`] from [`Self::Faulted`] ensures a trapped or
+/// fuel-exhausted WASM provider falls straight back to native compiled Rust
+/// vanilla behavior rather than silently executing another mod's `kit-expr`
+/// rule formula.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProviderEvalOutcome<T> {
+    /// No provider is installed on this slot; normal rules/vanilla apply.
+    Absent,
+    /// Provider produced a deterministic result.
+    Value(T),
+    /// Provider trapped, exhausted fuel, or is poisoned; fall back straight
+    /// to compiled Rust vanilla defaults.
+    Faulted,
+}
+
+/// Verifies that an embedded WASM provider handle's verified provenance
+/// (`owner`, `layer`, `slot_id`, `provider_id`, and `granted` capabilities)
+/// matches the registration slot, source, and runtime grants.
+pub(crate) fn verify_wasm_provider_identity(
+    slot: &ProviderSlotId,
+    source: &ProviderSource,
+    provider: &PendulumProvider,
+    pack_grants: Option<&CapabilitySet>,
+) -> Result<(), ProviderInstallError> {
+    let handle = match provider {
+        PendulumProvider::WasmBattleDamage(h) | PendulumProvider::WasmProgression(h) => h,
+        _ => return Ok(()),
+    };
+    let mismatch = |detail: String| {
+        Err(ProviderInstallError::WasmIdentityMismatch {
+            slot: slot.clone(),
+            pack: source.pack.clone(),
+            provider_id: source.provider_id.clone(),
+            detail,
+        })
+    };
+    if handle.owner() != &source.pack {
+        return mismatch(format!(
+            "handle owner `{}` does not match registration pack `{}`",
+            handle.owner(),
+            source.pack
+        ));
+    }
+    if handle.layer() != source.layer {
+        return mismatch(format!(
+            "handle layer {} does not match registration layer {}",
+            handle.layer(),
+            source.layer
+        ));
+    }
+    if handle.slot_id() != slot.as_str() {
+        return mismatch(format!(
+            "handle slot `{}` does not match registration slot `{}`",
+            handle.slot_id(),
+            slot
+        ));
+    }
+    if handle.provider_id() != source.provider_id {
+        return mismatch(format!(
+            "handle provider_id `{}` does not match registration provider_id `{}`",
+            handle.provider_id(),
+            source.provider_id
+        ));
+    }
+    let runtime_caps = pack_grants.cloned().unwrap_or_default();
+    if let Some(extra) = handle
+        .granted()
+        .iter()
+        .find(|cap| !runtime_caps.contains(cap))
+    {
+        return mismatch(format!(
+            "handle carries capability `{extra}` not granted to pack `{}` in this runtime",
+            source.pack
+        ));
+    }
+    Ok(())
+}
+
+/// Clones a [`ProviderRegistry`], forking every embedded [`crate::wasm_providers::WasmProviderHandle`]
+/// into an independent per-runtime handle so poisoning/notices never leak across
+/// cloned simulations.
+pub(crate) fn fork_provider_registry(
+    providers: &ProviderRegistry<PendulumProvider>,
+    order: &PackOrderGraph,
+    reset_transient: bool,
+) -> Arc<ProviderRegistry<PendulumProvider>> {
+    if providers.is_empty() {
+        return Arc::new(ProviderRegistry::new());
+    }
+    let mut builder = ProviderRegistry::builder();
+    for (slot, reg) in providers.iter() {
+        let forked = match &reg.provider {
+            PendulumProvider::BattleDamage(f) => PendulumProvider::BattleDamage(Arc::clone(f)),
+            PendulumProvider::WasmBattleDamage(h) => {
+                PendulumProvider::WasmBattleDamage(h.fork_for_clone(reset_transient))
+            }
+            PendulumProvider::Progression(f) => PendulumProvider::Progression(Arc::clone(f)),
+            PendulumProvider::WasmProgression(h) => {
+                PendulumProvider::WasmProgression(h.fork_for_clone(reset_transient))
+            }
+            PendulumProvider::AiPolicy(f) => PendulumProvider::AiPolicy(Arc::clone(f)),
+        };
+        builder.register(slot.clone(), reg.source.clone(), forked);
+    }
+    Arc::new(
+        builder
+            .build(order)
+            .expect("already-validated provider registry must rebuild cleanly"),
+    )
+}
+
+/// Resets transient per-runtime fault poisoning and notices on every installed
+/// WASM provider handle.
+pub(crate) fn reset_provider_transient_state(providers: &ProviderRegistry<PendulumProvider>) {
+    for (_, reg) in providers.iter() {
+        if let PendulumProvider::WasmBattleDamage(h) | PendulumProvider::WasmProgression(h) =
+            &reg.provider
+        {
+            h.reset_transient();
+        }
+    }
+}
+
 /// Whether `provider`'s concrete enum variant matches `slot`.
 #[must_use]
 pub fn provider_matches_slot(slot: &ProviderSlotId, provider: &PendulumProvider) -> bool {
     matches!(
         (slot.as_str(), provider),
-        (PROVIDER_BATTLE_DAMAGE, PendulumProvider::BattleDamage(_))
-            | (PROVIDER_AI_POLICY, PendulumProvider::AiPolicy(_))
-            | (PROVIDER_PROGRESSION, PendulumProvider::Progression(_))
+        (
+            PROVIDER_BATTLE_DAMAGE,
+            PendulumProvider::BattleDamage(_) | PendulumProvider::WasmBattleDamage(_)
+        ) | (PROVIDER_AI_POLICY, PendulumProvider::AiPolicy(_))
+            | (
+                PROVIDER_PROGRESSION,
+                PendulumProvider::Progression(_) | PendulumProvider::WasmProgression(_)
+            )
     )
 }
 
@@ -343,6 +563,14 @@ pub enum ProviderInstallError {
         pack: PackId,
         provider_id: String,
     },
+    /// Embedded WASM provider handle's verified identity (`owner`, `layer`,
+    /// `slot`, or granted capability set) did not match the registration.
+    WasmIdentityMismatch {
+        slot: ProviderSlotId,
+        pack: PackId,
+        provider_id: String,
+        detail: String,
+    },
     /// Underlying `kit-runtime` provider registry error.
     Kit(ProviderError),
 }
@@ -366,6 +594,15 @@ impl fmt::Display for ProviderInstallError {
             } => write!(
                 f,
                 "provider `{provider_id}` in pack `{pack}` does not match slot `{slot}`"
+            ),
+            Self::WasmIdentityMismatch {
+                slot,
+                pack,
+                provider_id,
+                detail,
+            } => write!(
+                f,
+                "WASM provider `{provider_id}` for slot `{slot}` in pack `{pack}` failed identity verification: {detail}"
             ),
             Self::Kit(err) => write!(f, "{err}"),
         }

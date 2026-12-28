@@ -1349,6 +1349,7 @@ mod tests {
             palettes: BTreeMap::new(),
             sprite_anims: BTreeMap::new(),
             rules: Default::default(),
+            presentation: Default::default(),
         };
 
         let mut sim = WorldSim::new(db).expect("boot arena sim");
@@ -2309,6 +2310,7 @@ mod tests {
             palettes: BTreeMap::new(),
             sprite_anims: BTreeMap::new(),
             rules: Default::default(),
+            presentation: Default::default(),
         };
 
         let mut sim = WorldSim::new(db).expect("boot stage sim");
@@ -2520,6 +2522,7 @@ mod tests {
             palettes: BTreeMap::new(),
             sprite_anims: BTreeMap::new(),
             rules: Default::default(),
+            presentation: Default::default(),
         };
 
         let mut sim = WorldSim::new(db).expect("boot sim");
@@ -2746,6 +2749,7 @@ mod tests {
             scripts: BTreeMap::new(),
             sprite_anims: BTreeMap::new(),
             rules: Default::default(),
+            presentation: Default::default(),
         };
 
         for (x, y) in [(0, 0), (1, 0), (0, 1), (ow_w, 1), (1, ow_h)] {
@@ -2944,6 +2948,7 @@ handler touch("guard_trigger") {
             scripts,
             sprite_anims: BTreeMap::new(),
             rules: Default::default(),
+            presentation: Default::default(),
         };
 
         let mut sim = WorldSim::new(db).expect("boot hall");
@@ -3073,6 +3078,7 @@ handler activate("boss_actor") {
             scripts,
             sprite_anims: BTreeMap::new(),
             rules: Default::default(),
+            presentation: Default::default(),
         };
         let mut sim = WorldSim::new(db).expect("boot arena");
         // First confirm hits the solid boss actor despite floor_drop appearing earlier.

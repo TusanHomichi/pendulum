@@ -21,9 +21,9 @@ pub use stats::effective_character_stats;
 pub(crate) use stats::{
     collect_equipment_passives, compute_party_vitals, dispatch_battle_damage_hook,
     dispatch_battle_turn_hook, effective_combat_precision, exp_for_next_level_for_rules,
-    exp_for_next_level_with_runtime, max_level_for, resolve_enemy_ai_policy_override,
-    resolve_enemy_attack_damage_with_runtime, resolve_physical_attack_damage_with_runtime,
-    tech_heal_amount_with_rules,
+    exp_for_next_level_observational, exp_for_next_level_with_runtime, max_level_for,
+    resolve_enemy_ai_policy_override, resolve_enemy_attack_damage_with_runtime,
+    resolve_physical_attack_damage_with_runtime, tech_heal_amount_with_rules,
 };
 use stats::{first_alive, first_matching, step_alive, step_matching, step_wrap};
 pub use status::{ElementalOutcome, resolve_elemental_damage, status_short_label};
@@ -1205,6 +1205,7 @@ mod tests {
             palettes: BTreeMap::new(),
             sprite_anims: BTreeMap::new(),
             rules: Default::default(),
+            presentation: Default::default(),
         }
     }
 

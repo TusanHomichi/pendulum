@@ -21,9 +21,9 @@ use std::sync::Arc;
 
 use kit_pack::manifest::PackId;
 use kit_runtime::{
-    CapabilitySet, CommandBuffer, CommandEnvelope, CommandPolicy, DispatchTracker, HookId,
-    HookMeta, HookPhase, HookRegistry, OrderGraphError, PackOrderGraph, ProviderRegistration,
-    ProviderRegistry, ProviderSlotId, ProviderSource, RuntimeBudget,
+    CapabilitySet, CommandBuffer, CommandEnvelope, DispatchTracker, HookId, HookMeta, HookPhase,
+    HookRegistry, PackOrderGraph, ProviderRegistration, ProviderRegistry, ProviderSlotId,
+    ProviderSource, RuntimeBudget,
 };
 use kit_script::{
     CoroutineId, SchedulerBudget, SchedulerError, SchedulerLimits, ScriptBudget, ScriptProgram,
@@ -33,11 +33,19 @@ use kit_state::{ModStateFile, StateError, StateKey, StateLimits};
 
 use crate::sim::WorldSim;
 use crate::vfs::ContentStack;
+use crate::wasm_providers::{
+    CAP_WASM_BATTLE, CAP_WASM_PROGRESSION, WasmProviderHandle, instantiate_staged_wasm_providers,
+};
 
 pub use hooks::{
-    HookDispatchError, HookDispatchOutcome, HookInstallError, PendulumHook, PendulumHookContext,
-    PendulumHookEvent, ProviderInstallError, PushCommandError, provider_matches_slot,
-    required_hook_capability, required_provider_capability,
+    HookDispatchError, HookDispatchOutcome, HookInstallError, ModRuntimeInitError, PendulumHook,
+    PendulumHookContext, PendulumHookEvent, PendulumModCommand, ProviderEvalOutcome,
+    ProviderInstallError, PushCommandError, RuntimeCloneError, provider_matches_slot,
+    required_hook_capability, required_provider_capability, required_provider_capability_for,
+};
+pub(crate) use hooks::{
+    authorize_read_state_key, fork_provider_registry, reset_provider_transient_state,
+    verify_wasm_provider_identity,
 };
 pub use script_host::{PendulumScriptHost, PendulumScriptOp};
 
@@ -80,6 +88,8 @@ pub fn pendulum_host_capabilities() -> BTreeSet<String> {
         CAP_SIM_BATTLE,
         CAP_SIM_FIELD,
         CAP_SIM_PROGRESSION,
+        CAP_WASM_BATTLE,
+        CAP_WASM_PROGRESSION,
     ]
     .into_iter()
     .map(str::to_owned)
@@ -105,49 +115,8 @@ pub const PROVIDER_BATTLE_DAMAGE: &str = "battle.damage_model";
 pub const PROVIDER_AI_POLICY: &str = "battle.ai_policy";
 /// Subsystem provider slot for custom EXP / progression curve calculation.
 pub const PROVIDER_PROGRESSION: &str = "progression.curve";
-
-/// Typed, capability-gated commands emitted by mod hooks and coroutines before
-/// atomic commit to [`ModStateFile`] and [`WorldSim`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PendulumModCommand {
-    /// Writes a `<pack_id>:<name>` boolean flag in [`ModStateFile`].
-    SetFlag { key: String, value: bool },
-    /// Writes a `<pack_id>:<name>` integer counter in [`ModStateFile`].
-    SetVar { key: String, value: i64 },
-    /// Queues an SFX cue ID on [`WorldSim`].
-    QueueSfx { sfx_id: String },
-    /// Emits a deterministic mod status/dialogue notice.
-    EmitNotice { text: String },
-    /// Grants gold to the party on [`WorldSim`].
-    GrantGold { amount: u32 },
-    /// Grants an item stack to the party inventory on [`WorldSim`].
-    GrantItem { item_id: String, count: u16 },
-}
-
-impl CommandPolicy for PendulumModCommand {
-    fn required_capability(&self) -> Option<&str> {
-        match self {
-            Self::SetFlag { .. } | Self::SetVar { .. } => Some(CAP_MOD_STATE_WRITE),
-            Self::QueueSfx { .. } => Some(CAP_SIM_AUDIO),
-            Self::EmitNotice { .. } => Some(CAP_SIM_DIALOGUE),
-            Self::GrantGold { .. } | Self::GrantItem { .. } => Some(CAP_SIM_ECONOMY),
-        }
-    }
-
-    fn state_key(&self) -> Option<&str> {
-        match self {
-            Self::SetFlag { key, .. } | Self::SetVar { key, .. } => Some(key.as_str()),
-            _ => None,
-        }
-    }
-
-    fn cross_pack_state_capability(&self) -> Option<&str> {
-        match self {
-            Self::SetFlag { .. } | Self::SetVar { .. } => Some(CAP_MOD_STATE_CROSS_PACK),
-            _ => None,
-        }
-    }
-}
+/// Alias for [`PROVIDER_PROGRESSION`] (`"progression.curve"`).
+pub const PROVIDER_PROGRESSION_EXP: &str = PROVIDER_PROGRESSION;
 
 type BattleDamageProviderFn = Arc<dyn Fn(u16, u16) -> u32 + Send + Sync>;
 type ProgressionProviderFn = Arc<dyn Fn(u8, u32) -> u32 + Send + Sync>;
@@ -158,8 +127,12 @@ type AiPolicyProviderFn = Arc<dyn Fn(u32, u32) -> Option<String> + Send + Sync>;
 pub enum PendulumProvider {
     /// Replaces raw physical battle damage calculation `(power, defense) -> damage`.
     BattleDamage(BattleDamageProviderFn),
+    /// Sandboxed `kit-wasm` battle damage provider `(power, defense) -> damage`.
+    WasmBattleDamage(Arc<WasmProviderHandle>),
     /// Replaces EXP-to-next-level calculation `(level, table_exp) -> exp`.
     Progression(ProgressionProviderFn),
+    /// Sandboxed `kit-wasm` progression curve provider `(level, table_exp) -> exp`.
+    WasmProgression(Arc<WasmProviderHandle>),
     /// Replaces enemy AI policy decision `(hp_pct, turn) -> Option<action>`.
     AiPolicy(AiPolicyProviderFn),
 }
@@ -168,30 +141,12 @@ impl fmt::Debug for PendulumProvider {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::BattleDamage(_) => f.write_str("PendulumProvider::BattleDamage(..)"),
+            Self::WasmBattleDamage(h) => f.debug_tuple("WasmBattleDamage").field(h).finish(),
             Self::Progression(_) => f.write_str("PendulumProvider::Progression(..)"),
+            Self::WasmProgression(h) => f.debug_tuple("WasmProgression").field(h).finish(),
             Self::AiPolicy(_) => f.write_str("PendulumProvider::AiPolicy(..)"),
         }
     }
-}
-
-/// Error returned when cloning a [`PendulumModRuntime`] would drop active
-/// `kit-script` coroutine state or silently reset monotonic `CoroutineId`
-/// allocation.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum RuntimeCloneError {
-    /// Active coroutines exist in `kit-script::ScriptScheduler` (which cannot
-    /// be cloned); reset transient state first or use
-    /// [`PendulumModRuntime::clone_with_reset_transient`].
-    #[error("cannot clone mod runtime while {active_coroutines} coroutine(s) are active")]
-    ActiveCoroutines { active_coroutines: usize },
-    /// Coroutines have previously been spawned in this scheduler; creating a
-    /// fresh `ScriptScheduler` would silently reset monotonic `CoroutineId`
-    /// allocation. Call [`PendulumModRuntime::reset_transient_state`] or
-    /// [`PendulumModRuntime::clone_with_reset_transient`] explicitly instead.
-    #[error(
-        "cannot clone mod runtime after coroutines have been spawned without resetting transient state"
-    )]
-    CoroutineHistoryCannotBeCloned,
 }
 
 /// Deterministic mod runtime coordinating `kit-runtime`, `kit-script`, and
@@ -238,7 +193,7 @@ impl PendulumModRuntime {
             order: self.order.clone(),
             grants: self.grants.clone(),
             hooks: Arc::clone(&self.hooks),
-            providers: Arc::clone(&self.providers),
+            providers: fork_provider_registry(&self.providers, &self.order, false),
             commands: self.commands.clone(),
             command_limit: self.command_limit,
             tracker: self.tracker,
@@ -251,17 +206,14 @@ impl PendulumModRuntime {
         })
     }
 
-    /// Clones this runtime with an explicit reset of transient execution state
-    /// (empty command queue, empty coroutine scheduler, fresh dispatch tracker,
-    /// cleared notices), preserving hooks, providers, order, grants, and
-    /// persistent `mod_state`.
+    /// Clones this runtime with an explicit reset of transient execution state.
     #[must_use]
     pub fn clone_with_reset_transient(&self) -> Self {
         Self {
             order: self.order.clone(),
             grants: self.grants.clone(),
             hooks: Arc::clone(&self.hooks),
-            providers: Arc::clone(&self.providers),
+            providers: fork_provider_registry(&self.providers, &self.order, true),
             commands: CommandBuffer::new(self.command_limit),
             command_limit: self.command_limit,
             tracker: DispatchTracker::new(),
@@ -274,16 +226,15 @@ impl PendulumModRuntime {
         }
     }
 
-    /// Clears transient execution state (active coroutines, coroutine ID
-    /// history, pending commands, dispatch tracker, and transient notices)
-    /// while preserving registered hooks, providers, pack order, capability
-    /// grants, and persistent `mod_state`.
+    /// Clears transient execution state (coroutines, commands, WASM poisoning,
+    /// notices) while preserving hooks, providers, order, grants, and `mod_state`.
     pub fn reset_transient_state(&mut self) {
         self.commands.clear();
         self.tracker = DispatchTracker::new();
         self.scheduler = ScriptScheduler::new(SchedulerLimits::default());
         self.coroutines_spawned = false;
         self.notices.clear();
+        reset_provider_transient_state(&self.providers);
     }
 
     /// Discards all pending uncommitted commands without resetting coroutines.
@@ -298,15 +249,16 @@ impl PendulumModRuntime {
     }
     /// Builds a runtime directly from a mounted [`ContentStack`], granting each
     /// pack the intersection of `host_caps` and its declared `mod.json`
-    /// capabilities.
+    /// capabilities, and compiling/installing any declared `wasm_providers`.
     ///
     /// # Errors
     ///
-    /// Returns [`OrderGraphError`] if the mounted stack contains duplicate pack IDs.
+    /// Returns [`ModRuntimeInitError`] if pack ordering, WASM provider
+    /// compilation/validation, or provider installation fails.
     pub fn from_content_stack(
         stack: &ContentStack,
         host_caps: &BTreeSet<String>,
-    ) -> Result<Self, OrderGraphError> {
+    ) -> Result<Self, ModRuntimeInitError> {
         let order = PackOrderGraph::from_content(stack.content())?;
         let mut grants = BTreeMap::new();
         for pack in stack.packs() {
@@ -315,7 +267,17 @@ impl PendulumModRuntime {
                 CapabilitySet::granted(host_caps, &pack.manifest.capabilities),
             );
         }
-        Ok(Self::from_order_and_grants(order, grants))
+        let mut runtime = Self::from_order_and_grants(order, grants);
+        let staged = stack
+            .stage_and_cache_wasm_providers(host_caps)
+            .map_err(|issues| ModRuntimeInitError::Wasm { issues })?;
+        let wasm_entries = instantiate_staged_wasm_providers(&staged);
+        if !wasm_entries.is_empty() {
+            runtime
+                .install_providers(wasm_entries)
+                .map_err(|errors| ModRuntimeInitError::Provider { errors })?;
+        }
+        Ok(runtime)
     }
 
     /// Builds a runtime from an explicit [`PackOrderGraph`] and per-pack
@@ -415,7 +377,7 @@ impl PendulumModRuntime {
         let mut errors = Vec::new();
         let mut builder = ProviderRegistry::builder();
         for (slot, source, provider) in entries {
-            if let Some(req_cap) = required_provider_capability(&slot)
+            if let Some(req_cap) = required_provider_capability_for(&slot, &provider)
                 && !self
                     .grants
                     .get(&source.pack)
@@ -435,6 +397,15 @@ impl PendulumModRuntime {
                     pack: source.pack,
                     provider_id: source.provider_id,
                 });
+                continue;
+            }
+            if let Err(err) = verify_wasm_provider_identity(
+                &slot,
+                &source,
+                &provider,
+                self.grants.get(&source.pack),
+            ) {
+                errors.push(err);
                 continue;
             }
             builder.register(slot, source, provider);
@@ -461,26 +432,108 @@ impl PendulumModRuntime {
         self.providers.get(slot)
     }
 
-    /// Invokes a registered `battle.damage_model` provider, if any.
+    /// Evaluates a registered `battle.damage_model` provider, distinguishing
+    /// absent vs faulted so faulted WASM falls straight back to vanilla.
     #[must_use]
-    pub fn battle_damage_override(&self, power: u16, defense: u16) -> Option<u32> {
-        let slot = ProviderSlotId::new(PROVIDER_BATTLE_DAMAGE).ok()?;
-        let reg = self.providers.get(&slot)?;
-        match &reg.provider {
-            PendulumProvider::BattleDamage(calc) => Some(calc(power, defense).max(1)),
-            _ => None,
+    pub fn battle_damage_provider_eval(
+        &self,
+        power: u16,
+        defense: u16,
+    ) -> ProviderEvalOutcome<u32> {
+        let Ok(slot) = ProviderSlotId::new(PROVIDER_BATTLE_DAMAGE) else {
+            return ProviderEvalOutcome::Absent;
+        };
+        match self.providers.get(&slot).map(|r| &r.provider) {
+            Some(PendulumProvider::BattleDamage(c)) => {
+                ProviderEvalOutcome::Value(c(power, defense).max(1))
+            }
+            Some(PendulumProvider::WasmBattleDamage(h)) => {
+                h.invoke_battle_damage(power, defense, &self.mod_state)
+            }
+            _ => ProviderEvalOutcome::Absent,
         }
     }
 
-    /// Invokes a registered `progression.curve` provider, if any.
+    /// Invokes a registered `battle.damage_model` provider.
+    #[must_use]
+    pub fn battle_damage_override(&self, power: u16, defense: u16) -> Option<u32> {
+        match self.battle_damage_provider_eval(power, defense) {
+            ProviderEvalOutcome::Value(v) => Some(v),
+            ProviderEvalOutcome::Absent | ProviderEvalOutcome::Faulted => None,
+        }
+    }
+
+    /// Evaluates a registered `progression.curve` provider during authoritative
+    /// gameplay, distinguishing absent vs faulted so faulted WASM falls straight
+    /// back to vanilla.
+    #[must_use]
+    pub fn progression_exp_provider_eval(
+        &self,
+        level: u8,
+        table_exp: u32,
+    ) -> ProviderEvalOutcome<u32> {
+        let Ok(slot) = ProviderSlotId::new(PROVIDER_PROGRESSION) else {
+            return ProviderEvalOutcome::Absent;
+        };
+        match self.providers.get(&slot).map(|r| &r.provider) {
+            Some(PendulumProvider::Progression(c)) => {
+                ProviderEvalOutcome::Value(c(level, table_exp).max(1))
+            }
+            Some(PendulumProvider::WasmProgression(h)) => {
+                h.invoke_progression_exp(level, table_exp, &self.mod_state)
+            }
+            _ => ProviderEvalOutcome::Absent,
+        }
+    }
+
+    /// Observational read-only evaluation of `progression.curve` for UI/oracle
+    /// snapshots (never mutates WASM poison state on fault).
+    #[must_use]
+    pub fn progression_exp_provider_eval_observational(
+        &self,
+        level: u8,
+        table_exp: u32,
+    ) -> ProviderEvalOutcome<u32> {
+        let Ok(slot) = ProviderSlotId::new(PROVIDER_PROGRESSION) else {
+            return ProviderEvalOutcome::Absent;
+        };
+        match self.providers.get(&slot).map(|r| &r.provider) {
+            Some(PendulumProvider::Progression(c)) => {
+                ProviderEvalOutcome::Value(c(level, table_exp).max(1))
+            }
+            Some(PendulumProvider::WasmProgression(h)) => {
+                h.invoke_progression_exp_observational(level, table_exp, &self.mod_state)
+            }
+            _ => ProviderEvalOutcome::Absent,
+        }
+    }
+
+    /// Invokes a registered `progression.curve` provider.
     #[must_use]
     pub fn progression_exp_override(&self, level: u8, table_exp: u32) -> Option<u32> {
-        let slot = ProviderSlotId::new(PROVIDER_PROGRESSION).ok()?;
-        let reg = self.providers.get(&slot)?;
-        match &reg.provider {
-            PendulumProvider::Progression(calc) => Some(calc(level, table_exp).max(1)),
-            _ => None,
+        match self.progression_exp_provider_eval(level, table_exp) {
+            ProviderEvalOutcome::Value(v) => Some(v),
+            ProviderEvalOutcome::Absent | ProviderEvalOutcome::Faulted => None,
         }
+    }
+
+    /// Bounded deduplicated runtime notices emitted by poisoned or faulted
+    /// WASM providers.
+    #[must_use]
+    pub fn wasm_notices(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for slot_name in [PROVIDER_BATTLE_DAMAGE, PROVIDER_PROGRESSION] {
+            if let Ok(slot) = ProviderSlotId::new(slot_name)
+                && let Some(reg) = self.providers.get(&slot)
+            {
+                match &reg.provider {
+                    PendulumProvider::WasmBattleDamage(h)
+                    | PendulumProvider::WasmProgression(h) => out.extend(h.notices()),
+                    _ => {}
+                }
+            }
+        }
+        out
     }
 
     /// Invokes a registered `battle.ai_policy` provider, if any.

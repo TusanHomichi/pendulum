@@ -16,12 +16,15 @@ kit-runtime.workspace = true
 kit-script.workspace = true
 kit-state.workspace = true
 kit-tiled.workspace = true
+kit-ui.workspace = true
 kit-viewport.workspace = true
+kit-wasm.workspace = true
 pendulum-schema.workspace = true
 png.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+wasmparser.workspace = true
 
 [lints]
 workspace = true

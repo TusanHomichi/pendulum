@@ -179,6 +179,30 @@
         "/patches/rules/*.json"
       ],
       "url": "../../schemas/rules.patch.schema.json"
+    },
+    {
+      "fileMatch": [
+        "/themes/*.json"
+      ],
+      "url": "../../schemas/themes.schema.json"
+    },
+    {
+      "fileMatch": [
+        "/patches/themes/*.json"
+      ],
+      "url": "../../schemas/themes.patch.schema.json"
+    },
+    {
+      "fileMatch": [
+        "/audio_cues/*.json"
+      ],
+      "url": "../../schemas/audio_cues.schema.json"
+    },
+    {
+      "fileMatch": [
+        "/patches/audio_cues/*.json"
+      ],
+      "url": "../../schemas/audio_cues.patch.schema.json"
     }
   ]
 }

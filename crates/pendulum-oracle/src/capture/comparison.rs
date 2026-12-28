@@ -5,7 +5,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use pendulum_core::sim::{parse_rom_flag_name, parse_rom_var_name, validate_save_for_db};
-use pendulum_core::{ContentStack, GameDatabase, InputFrame, SaveData, WorldSim};
+use pendulum_core::{ContentStack, GameDatabase, InputFrame, SaveData};
 
 use super::{Run, invalid, read_file, verified};
 use crate::checkpoint::compare_cartridge;
@@ -220,8 +220,9 @@ pub fn compare(
     let (plan, manifest) = verified(tape, dir).map_err(|_| {
         invalid("cannot verify recording; check the tape, manifest, seal and artifacts")
     })?;
-    let db = ContentStack::mount(packs)
-        .and_then(|stack| stack.load_database())
+    let stack = ContentStack::mount(packs).map_err(|_| invalid("cannot load native pack stack"))?;
+    let db = stack
+        .load_database()
         .map_err(|_| invalid("cannot load native pack stack"))?;
     let mut reports = Vec::new();
     let mut named_keys = 0;
@@ -285,7 +286,9 @@ pub fn compare(
     } else {
         let mut frame = manifest.checkpoints[0].frame;
         let (mut controller, mut pads) = pads_after(&plan.tape.runs, frame)?;
-        let mut sim = WorldSim::new(db).map_err(|_| invalid("cannot start native simulation"))?;
+        let mut sim = stack
+            .boot_world_sim(db)
+            .map_err(|_| invalid("cannot start native simulation"))?;
         for point in &manifest.checkpoints {
             for _ in frame..point.frame {
                 let pad = pads

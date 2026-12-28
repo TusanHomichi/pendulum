@@ -3,8 +3,9 @@ use std::time::Instant;
 
 use bevy::prelude::*;
 use kit_watch_notify::{DEFAULT_DEBOUNCE_WINDOW, DebouncedDirWatcher, WatchFilter};
-use pendulum_core::{WorldSim, validate_and_mount};
+use pendulum_core::validate_and_mount;
 
+use crate::fonts::TrustedOverlayText;
 use crate::launcher::{LauncherInputSet, LauncherState};
 use crate::menu_state::FieldMenuState;
 use crate::mod_manager::{ModManagerState, summarize_report_failure};
@@ -170,7 +171,7 @@ pub fn reload_sim_preserving_state(
         .ok_or_else(|| "packs did not mount".to_string())?
         .into_parts()
         .map_err(|err| err.to_string())?;
-    let new_sim = WorldSim::new(db).map_err(|err| err.to_string())?;
+    let new_sim = stack.boot_world_sim(db).map_err(|err| err.to_string())?;
     let snapshot = sim_res.sim.hot_reload_snapshot();
     let (new_sim, restored) = new_sim
         .restore_hot_reload_snapshot(snapshot)
@@ -217,6 +218,7 @@ fn setup_dev_toast_ui(mut commands: Commands) {
         .with_children(|panel| {
             panel.spawn((
                 DevToastText,
+                TrustedOverlayText,
                 Text::new(""),
                 TextFont::from_font_size(12.0),
                 TextColor(Color::WHITE),

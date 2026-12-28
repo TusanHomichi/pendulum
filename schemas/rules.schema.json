@@ -33,11 +33,39 @@
         "value"
       ],
       "type": "object"
+    },
+    "WasmProviderDef": {
+      "additionalProperties": false,
+      "description": "One sandboxed WebAssembly provider binding inside `rules/*.json`.",
+      "properties": {
+        "call_fuel": {
+          "description": "Optional per-call fuel budget (clamped to Pendulum's host limit).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "export": {
+          "description": "Exported WASM function name (e.g. `\"physical_damage\"` or `\"exp_for_next_level\"`).",
+          "type": "string"
+        },
+        "module": {
+          "description": "Pack-relative `.wasm` asset path (e.g. `\"wasm/battle_damage.wasm\"`).\nMust be supplied by the same pack layer that declares this provider.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "module",
+        "export"
+      ],
+      "type": "object"
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
-  "description": "Optional pack document overriding Pendulum formula slots and rule tables via\ndeterministic `kit-expr` expressions.\n\nUnoverridden slots always execute Pendulum's native compiled Rust defaults\nwith zero VM overhead.",
+  "description": "Optional pack document overriding Pendulum formula slots, rule tables, and\nsandboxed WebAssembly providers.\n\nUnoverridden slots always execute Pendulum's native compiled Rust defaults\nwith zero VM overhead.",
   "properties": {
     "formulas": {
       "additionalProperties": {
@@ -54,6 +82,13 @@
         "type": "array"
       },
       "description": "Conditional rule table overrides (`<table_id>` -> ordered rule entries).",
+      "type": "object"
+    },
+    "wasm_providers": {
+      "additionalProperties": {
+        "$ref": "#/$defs/WasmProviderDef"
+      },
+      "description": "Sandboxed WebAssembly provider bindings (`<provider_slot_id>` -> module + export).",
       "type": "object"
     }
   },
