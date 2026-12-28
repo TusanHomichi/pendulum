@@ -482,7 +482,6 @@ mod tests {
         let settings = SettingsState::open(
             temp_root.join("settings.json"),
             &kit_settings::MigrationContext::default(),
-            None,
         );
         let mut menu = FieldMenuState::new(temp_root.join("saves"));
         menu.follow_packs(&stack);

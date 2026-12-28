@@ -19,12 +19,11 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use kit_diag::SourceMap;
-use kit_pack::FileRole;
-use kit_pack::loader::Content;
+use kit_pack::loader::{AssetFile, Content, StackFingerprint};
 use kit_pack::report::{KitPackError, KitPackErrorKind, Report};
 use kit_pack::resolver::ResolvedPlan;
 use kit_pack::saves::{AssetPattern, PresentationPolicy, SavePlan, save_plan};
-use kit_pack::source::RelPath;
+use kit_pack::source::{RelPath, SourceError};
 use pendulum_schema::spec::SCRIPTS_DIR;
 use pendulum_schema::{
     CharacterDef, DialogueEntry, EndingDef, EnemyAiDef, EnemyDef, EraDef, FlagDef, ItemDef, MapDef,
@@ -442,17 +441,21 @@ impl ContentStack {
         &self.sources
     }
 
+    fn asset_path(&self, asset: &AssetFile<'_>) -> PathBuf {
+        self.packs[asset.layer].root.join(asset.file.as_str())
+    }
+
+    /// Deterministic SHA-256 fingerprint of this mounted pack stack.
+    pub fn stack_fingerprint(&self) -> Result<StackFingerprint, SourceError> {
+        self.content.stack_fingerprint()
+    }
+
     /// The folder holding the asset at pack path `rel` in the latest pack
     /// that supplies it (a root's own file, or an overlay's `assets/<rel>`).
     pub fn resolve_file(&self, rel_path: impl AsRef<Path>) -> Option<PathBuf> {
         let rel = RelPath::parse(rel_path.as_ref().to_str()?).ok()?;
-        let source = self.content.assets.get(&rel)?;
-        let files = self.content.packs.get(source.layer)?;
-        let file = files
-            .files
-            .iter()
-            .find(|f| f.role == FileRole::Asset && f.target == rel)?;
-        Some(self.packs[source.layer].root.join(file.path.as_str()))
+        let asset = self.content.asset(&rel)?;
+        Some(self.asset_path(&asset))
     }
 
     /// Every pack's file for the asset at pack path `rel`, latest pack first,
@@ -462,46 +465,73 @@ impl ContentStack {
         let Ok(rel) = RelPath::parse(rel_path) else {
             return Vec::new();
         };
-        let mut found = Vec::new();
-        for (layer, pack) in self.content.packs.iter().enumerate().rev() {
-            for file in &pack.files {
-                if file.role == FileRole::Asset && file.target == rel {
-                    found.push((layer, self.packs[layer].root.join(file.path.as_str())));
-                }
-            }
-        }
-        found
+        self.content
+            .asset_layers(&rel)
+            .into_iter()
+            .map(|asset| (asset.layer, self.asset_path(&asset)))
+            .collect()
     }
 
     /// The first of `candidates` (asset pack paths in preference order) that
     /// the latest pack supplies: a later pack's file beats an earlier pack's
     /// even when the earlier file is a preferred candidate.
     pub fn resolve_latest<S: AsRef<str>>(&self, candidates: &[S]) -> Option<PathBuf> {
-        let (_, _, rel) = candidates
+        let parsed: Vec<RelPath> = candidates
             .iter()
-            .enumerate()
-            .filter_map(|(rank, rel)| {
-                let path = RelPath::parse(rel.as_ref()).ok()?;
-                let layer = self.content.assets.get(&path)?.layer;
-                Some((layer, std::cmp::Reverse(rank), rel.as_ref()))
-            })
-            .max()?;
-        self.resolve_file(rel)
+            .filter_map(|rel| RelPath::parse(rel.as_ref()).ok())
+            .collect();
+        let refs: Vec<&RelPath> = parsed.iter().collect();
+        self.content
+            .resolve_candidates(&refs)
+            .map(|asset| self.asset_path(&asset))
+    }
+
+    /// Every layer supplying any of `candidates`, latest layer first, picking
+    /// the first matching candidate in preference order within each layer.
+    pub fn resolve_candidate_layers<S: AsRef<str>>(
+        &self,
+        candidates: &[S],
+    ) -> Vec<(usize, PathBuf)> {
+        let parsed: Vec<RelPath> = candidates
+            .iter()
+            .filter_map(|rel| RelPath::parse(rel.as_ref()).ok())
+            .collect();
+        let refs: Vec<&RelPath> = parsed.iter().collect();
+        self.content
+            .resolve_candidate_layers(&refs)
+            .into_iter()
+            .map(|asset| (asset.layer, self.asset_path(&asset)))
+            .collect()
+    }
+
+    /// Every `(layer, file)` supplying any of `candidates`, latest layer first
+    /// and in candidate preference order within each layer.
+    pub fn resolve_all_candidates<S: AsRef<str>>(&self, candidates: &[S]) -> Vec<(usize, PathBuf)> {
+        let parsed: Vec<RelPath> = candidates
+            .iter()
+            .filter_map(|rel| RelPath::parse(rel.as_ref()).ok())
+            .collect();
+        let refs: Vec<&RelPath> = parsed.iter().collect();
+        self.content
+            .resolve_all_candidates(&refs)
+            .into_iter()
+            .map(|asset| (asset.layer, self.asset_path(&asset)))
+            .collect()
     }
 
     /// Every asset directly under `dir` with extension `ext`, by file stem,
     /// each from the latest pack that supplies it.
     pub fn asset_files(&self, dir: &str, ext: &str) -> BTreeMap<String, PathBuf> {
+        let Ok(dir) = RelPath::parse(dir) else {
+            return BTreeMap::new();
+        };
         self.content
-            .assets
-            .keys()
-            .filter_map(|path| {
-                let rest = path.strip_dir(dir)?;
-                let name = rest.as_str();
-                let stem = name.strip_suffix(ext)?.strip_suffix('.')?;
-                (!stem.contains('/')).then(|| (stem.to_owned(), path))
+            .assets_in_dir(&dir)
+            .into_iter()
+            .filter_map(|(path, asset)| {
+                let stem = path.file_name().strip_suffix(ext)?.strip_suffix('.')?;
+                Some((stem.to_owned(), self.asset_path(&asset)))
             })
-            .filter_map(|(stem, path)| Some((stem, self.resolve_file(path.as_str())?)))
             .collect()
     }
 

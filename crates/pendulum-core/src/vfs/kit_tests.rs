@@ -1035,3 +1035,74 @@ fn diagnostics_use_the_checked_manifest_and_map_after_disk_changes() {
     fs::remove_file(map).unwrap();
     assert_eq!(findings(), original);
 }
+
+#[test]
+fn asset_candidate_and_directory_queries_delegate_to_kit_content() {
+    let root = TempPack::sandbox_as_base();
+    write(&root.0.join("audio/music/theme.ogg"), "root-ogg");
+    write(&root.0.join("audio/music/theme.wav"), "root-wav");
+    write(&root.0.join("scripts/nested/ignored.script"), "// nested");
+
+    let ov1 = TempPack::new(
+        "ov1",
+        json!({"kind": "overlay", "requires": {"base": "*"}}),
+        &[("assets/audio/music/theme.wav", "ov1-wav")],
+    );
+    let ov2 = TempPack::new(
+        "ov2",
+        json!({"kind": "overlay", "requires": {"base": "*"}, "load_after": ["ov1"]}),
+        &[
+            ("assets/audio/music/theme.ogg", "ov2-ogg"),
+            ("assets/audio/music/theme.wav", "ov2-wav"),
+        ],
+    );
+
+    let stack_one = ContentStack::mount([&root, &ov1]).expect("mount root + ov1");
+    let candidates = ["audio/music/theme.ogg", "audio/music/theme.wav"];
+    // Layer-first: ov1's .wav beats root's preferred .ogg.
+    assert_eq!(
+        stack_one.resolve_latest(&candidates),
+        Some(ov1.0.join("assets/audio/music/theme.wav"))
+    );
+    assert_eq!(
+        stack_one.resolve_candidate_layers(&candidates),
+        vec![
+            (1, ov1.0.join("assets/audio/music/theme.wav")),
+            (0, root.0.join("audio/music/theme.ogg")),
+        ]
+    );
+
+    // Direct children only: nested script file is not returned by `asset_files`.
+    let scripts = stack_one.asset_files("scripts", "script");
+    assert!(scripts.contains_key("clockwork_square"));
+    assert!(!scripts.contains_key("ignored"));
+
+    let stack_two = ContentStack::mount([&root, &ov1, &ov2]).expect("mount root + ov1 + ov2");
+    assert_eq!(
+        stack_two.resolve_all_candidates(&candidates),
+        vec![
+            (2, ov2.0.join("assets/audio/music/theme.ogg")),
+            (2, ov2.0.join("assets/audio/music/theme.wav")),
+            (1, ov1.0.join("assets/audio/music/theme.wav")),
+            (0, root.0.join("audio/music/theme.ogg")),
+            (0, root.0.join("audio/music/theme.wav")),
+        ]
+    );
+    assert_eq!(
+        stack_two.asset_layers("audio/music/theme.wav"),
+        vec![
+            (2, ov2.0.join("assets/audio/music/theme.wav")),
+            (1, ov1.0.join("assets/audio/music/theme.wav")),
+            (0, root.0.join("audio/music/theme.wav")),
+        ]
+    );
+
+    // Deterministic stack fingerprint changes when a layer is added.
+    let fp1 = stack_one.stack_fingerprint().expect("fp1");
+    let fp1_again = stack_one.stack_fingerprint().expect("fp1 again");
+    let fp2 = stack_two.stack_fingerprint().expect("fp2");
+    assert_eq!(fp1, fp1_again);
+    assert_eq!(fp1.packs.len(), 2);
+    assert_eq!(fp2.packs.len(), 3);
+    assert_ne!(fp1.sha256, fp2.sha256);
+}

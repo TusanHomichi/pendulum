@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use bevy::prelude::Resource;
 use kit_pack::manifest::{PackId, PackKind};
 use kit_pack::resolver::{ModEntry, PlanStatus, ResolvedPlan, move_entry, set_enabled};
-use kit_settings::{KnownPack, MigrationContext, ModSettings};
+use kit_settings::{MigrationScan, ModSettings};
 use pendulum_core::{
     ContentStack, DiagnosticSeverity, PackSet, ValidationReport, WorldSim, describe_adjustments,
     describe_plan, has_unreadable_packs, validate_plan,
@@ -52,7 +52,8 @@ impl PackDirs {
     /// those settings stay in memory until a launch can read every place.
     pub fn open_settings(&self, path: &Path) -> SettingsState {
         let mut set = self.scan();
-        let mut settings = SettingsState::open(path, &migration_context(&set), set.incomplete());
+        let scan = MigrationScan::from_catalog(set.catalog());
+        let mut settings = SettingsState::open(path, &scan);
         if !settings.upgrading() {
             return settings;
         }
@@ -63,10 +64,13 @@ impl PackDirs {
         // root or order. Neither pass writes a migrated file.
         if !settings.settings.extra_pack_dirs.is_empty() {
             let folders = self.clone().with_settings_extra(&settings);
-            let earlier_gap = set.incomplete();
+            let earlier_gap = scan.gap().map(str::to_owned);
             set = folders.scan();
-            let gap = earlier_gap.or_else(|| set.incomplete());
-            settings = SettingsState::open(path, &migration_context(&set), gap);
+            let next_scan = MigrationScan::from_catalog(set.catalog());
+            settings = SettingsState::open(path, &next_scan);
+            if let Some(reason) = earlier_gap {
+                settings.keep_legacy_file(reason);
+            }
         }
         self.retain_legacy_folders(&set, &mut settings);
         settings
@@ -101,7 +105,9 @@ impl PackDirs {
                 if !seen.insert(id) {
                     duplicate = Some(id);
                 }
-                selected.push(&pack.dir);
+                if let Some(dir) = pack.path.as_ref() {
+                    selected.push(dir);
+                }
             }
         }
         let folders = self.external_folders(selected.into_iter());
@@ -149,22 +155,6 @@ impl PackDirs {
         dir == canonical_or_owned(&self.base_dir)
             || dir == canonical_or_owned(&self.sandbox_dir)
             || dir.parent() == Some(canonical_or_owned(&self.packs_dir).as_path())
-    }
-}
-
-/// The packs a settings upgrade may name.
-fn migration_context(set: &PackSet) -> MigrationContext {
-    MigrationContext {
-        packs: set
-            .found()
-            .iter()
-            .map(|f| KnownPack {
-                id: f.pack.manifest.id.clone(),
-                kind: f.pack.manifest.kind,
-                path: f.dir.clone(),
-                enabled_by_default: true,
-            })
-            .collect(),
     }
 }
 
@@ -241,7 +231,8 @@ pub fn boot_with_settings_or_fallback(
 
     let set = dirs.scan();
     dirs.retain_legacy_folders(&set, settings);
-    settings.finish_initial_mods(&migration_context(&set), set.incomplete());
+    let scan = MigrationScan::from_catalog(set.catalog());
+    settings.finish_initial_mods(&scan);
     let plan = set.plan(settings.mods.root.as_ref(), &settings.mods.entries);
     let notice = describe_adjustments(&plan);
     let attempt = if plan.status == PlanStatus::Ready {
@@ -561,7 +552,7 @@ impl ModManagerState {
         let mounted_dirs: Vec<PathBuf> = plan
             .load_order
             .iter()
-            .filter_map(|id| set.get(id).map(|f| f.dir.clone()))
+            .filter_map(|id| set.get(id).and_then(|f| f.path.clone()))
             .collect();
 
         let fail = |state: &mut Self, msg: String| -> String {

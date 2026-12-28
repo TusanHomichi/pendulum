@@ -9,6 +9,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use kit_pack::FileRole;
+use kit_pack::loader::StackFingerprint;
 use kit_pack::manifest::PackKind;
 use kit_pack::saves::{SaveCause, SaveScope};
 use serde::Serialize;
@@ -22,6 +23,7 @@ use crate::vfs::{ContentStack, GameDatabase};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PackStackInspection {
     pub packs: Vec<LayerInspection>,
+    pub stack_fingerprint: Option<StackFingerprint>,
     pub entry_map: Option<String>,
     pub entry_spawn: Option<String>,
     pub save_isolation: SaveIsolationSummary,
@@ -208,6 +210,7 @@ fn build_inspection(
 
     PackStackInspection {
         packs,
+        stack_fingerprint: stack.stack_fingerprint().ok(),
         entry_map: db.map(|d| d.entry_map.clone()),
         entry_spawn: db.and_then(|d| d.entry_spawn.clone()),
         save_isolation: SaveIsolationSummary {
@@ -274,6 +277,9 @@ impl PackStackInspection {
             if !layer.extra_files.is_empty() {
                 let _ = writeln!(out, "      extras:  {}", layer.extra_files.join(", "));
             }
+        }
+        if let Some(fp) = &self.stack_fingerprint {
+            let _ = writeln!(out, "Stack fingerprint: {}", fp.sha256);
         }
         if let Some(entry_map) = &self.entry_map {
             let spawn = self.entry_spawn.as_deref().unwrap_or("<default>");
@@ -497,6 +503,7 @@ mod tests {
                 asset_overrides: Vec::new(),
                 extra_files: Vec::new(),
             }],
+            stack_fingerprint: None,
             entry_map: None,
             entry_spawn: None,
             save_isolation: SaveIsolationSummary {
@@ -514,5 +521,69 @@ mod tests {
             serde_json::from_str(&inspection.to_json_pretty()).expect("valid json");
         assert!(parsed["packs"][0]["root"].as_str().is_some());
         assert!(parsed["save_isolation"]["save_dir"].as_str().is_some());
+    }
+
+    #[test]
+    fn inspect_reports_deterministic_stack_fingerprint_in_human_and_json_output() {
+        let sandbox = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packs/sandbox");
+        let (first, _) = inspect_packs([&sandbox]).expect("first sandbox inspection");
+        let (second, _) = inspect_packs([&sandbox]).expect("second sandbox inspection");
+
+        let fp_first = first
+            .stack_fingerprint
+            .as_ref()
+            .expect("sandbox stack fingerprint");
+        let fp_second = second
+            .stack_fingerprint
+            .as_ref()
+            .expect("second sandbox stack fingerprint");
+        assert_eq!(fp_first, fp_second);
+        assert_eq!(fp_first.sha256.len(), 64);
+        assert_eq!(fp_first.packs.len(), 1);
+        assert_eq!(fp_first.packs[0].id.as_str(), "sandbox");
+        assert!(
+            first
+                .format_human()
+                .contains(&format!("Stack fingerprint: {}", fp_first.sha256)),
+            "{}",
+            first.format_human()
+        );
+
+        let json: serde_json::Value =
+            serde_json::from_str(&first.to_json_pretty()).expect("parse inspection json");
+        assert_eq!(json["stack_fingerprint"]["sha256"], fp_first.sha256);
+        assert_eq!(json["stack_fingerprint"]["packs"][0]["id"], "sandbox");
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock after epoch")
+            .as_nanos();
+        let addon_dir = std::env::temp_dir().join(format!(
+            "pendulum-inspect-fp-{}-{nanos}",
+            std::process::id()
+        ));
+        scaffold_pack(
+            &addon_dir,
+            &ScaffoldOptions {
+                id: "fp_addon".to_string(),
+                name: "Fingerprint Addon".to_string(),
+                author: "Tester".to_string(),
+                total_conversion: false,
+                dependency: Some("sandbox".to_string()),
+                schemas_rel_path: None,
+            },
+        )
+        .expect("scaffold overlay addon");
+
+        let (layered, _) = inspect_packs([&sandbox, &addon_dir]).expect("layered inspection");
+        let _ = fs::remove_dir_all(&addon_dir);
+
+        let fp_layered = layered
+            .stack_fingerprint
+            .as_ref()
+            .expect("layered stack fingerprint");
+        assert_eq!(fp_layered.packs.len(), 2);
+        assert_eq!(fp_layered.packs[1].id.as_str(), "fp_addon");
+        assert_ne!(fp_layered.sha256, fp_first.sha256);
     }
 }

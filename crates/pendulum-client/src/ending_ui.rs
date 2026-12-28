@@ -438,7 +438,6 @@ mod tests {
             .insert_resource(SettingsState::open(
                 temp_root.join("settings.json"),
                 &kit_settings::MigrationContext::default(),
-                None,
             ))
             .insert_resource(FieldMenuState::new(temp_root.join("saves")))
             .insert_resource(EndingUiState::default())
