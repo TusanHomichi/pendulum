@@ -10,7 +10,9 @@
 use kit_diag::DecodeMode;
 use kit_pack::manifest::{PackId, PackKind};
 use kit_pack::resolver::ModEntry;
-use kit_settings::{Chain, GameSettings, MigrationContext, MigrationError, ModSettings, Settings};
+use kit_settings::{
+    Chain, GameSettings, KnownPack, MigrationContext, MigrationError, ModSettings, Settings,
+};
 use serde::Deserialize;
 
 use crate::settings::{
@@ -88,8 +90,13 @@ pub fn explicit_mods(listed: &[String], cx: &MigrationContext) -> ExplicitMods {
 /// Append unlisted overlays and total conversions as disabled entries,
 /// keeping the existing order and choices.
 pub fn include_disabled(entries: &mut Vec<ModEntry>, cx: &MigrationContext) {
-    let mut rest: Vec<&PackId> = cx
-        .packs
+    include_disabled_packs(entries, &cx.packs);
+}
+
+/// Append unlisted overlays and total conversions from `packs` as disabled
+/// entries, keeping the existing order and choices.
+pub fn include_disabled_packs(entries: &mut Vec<ModEntry>, packs: &[KnownPack]) {
+    let mut rest: Vec<&PackId> = packs
         .iter()
         .filter(|p| matches!(p.kind, PackKind::TotalConversion | PackKind::Overlay))
         .map(|p| &p.id)

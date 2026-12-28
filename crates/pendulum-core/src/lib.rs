@@ -35,6 +35,7 @@ pub use inspect::{
     DatabaseCounts, LayerInspection, PackStackInspection, SaveAffectingPack, SaveIsolationSummary,
     inspect_packs,
 };
+pub use kit_pack::{PackFingerprint, StackFingerprint};
 pub use mode7::{
     FLIGHT_TRANSITION_TICKS, FlightPhase, MODE7_CRAFT_SCREEN_V, Mode7Camera, OverworldFlightState,
     composite_mode7_ground_rgba, composite_mode7_ground_rgba_with_clocks, mode7_project_world,

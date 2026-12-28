@@ -132,18 +132,7 @@ fn resolve_pack_font_override(
     fonts: &mut Assets<Font>,
 ) -> Option<(PathBuf, Handle<Font>)> {
     // The latest pack's font wins; within one pack, candidates in order.
-    let mut files: Vec<(usize, usize, PathBuf)> = candidates
-        .iter()
-        .enumerate()
-        .flat_map(|(rank, rel_path)| {
-            stack
-                .asset_layers(rel_path)
-                .into_iter()
-                .map(move |(layer, path)| (layer, rank, path))
-        })
-        .collect();
-    files.sort_by_key(|(layer, rank, _)| (std::cmp::Reverse(*layer), *rank));
-    for (_, _, path) in files {
+    for (_, path) in stack.resolve_all_candidates(candidates) {
         let bytes = match fs::read(&path) {
             Ok(bytes) => bytes,
             Err(err) => {

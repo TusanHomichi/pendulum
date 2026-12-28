@@ -3,7 +3,8 @@ use std::sync::Arc;
 
 use bevy::prelude::*;
 use kit_settings::{
-    LockReason, MigrationContext, MigrationInput, ModSettings, Notice, SaveOutcome, Store,
+    LockReason, MigrationContext, MigrationInput, MigrationScan, ModSettings, Notice, SaveOutcome,
+    Store,
 };
 use pendulum_schema::PlayerSettings;
 
@@ -46,22 +47,18 @@ impl SettingsState {
     }
 
     /// Opens the player's settings (see [`kit_settings::load`]): a version 1
-    /// file is upgraded in memory against the packs `cx` lists, and a file
-    /// that can't be used is kept with a notice. Without a usable file the
-    /// settings are the defaults and the mod list names every total
-    /// conversion and overlay `cx` lists, disabled, so a shipped template
-    /// never replaces the game on first launch. Nothing is written until the
-    /// first save.
+    /// file is upgraded in memory against the discovered packs in `input`, and
+    /// a file that can't be used is kept with a notice. Without a usable file
+    /// the settings are the defaults and the mod list names every total
+    /// conversion and overlay discovered, disabled, so a shipped template never
+    /// replaces the game on first launch. Nothing is written until the first
+    /// save.
     ///
-    /// `incomplete` says why the scan behind `cx` may have missed packs
-    /// (see `PackDirs::open_settings`, the startup path). An upgrade or the
-    /// initial list then lasts only for this session. A current file stays
-    /// writable because it already records the player's choices.
-    pub fn open(path: impl AsRef<Path>, cx: &MigrationContext, incomplete: Option<String>) -> Self {
-        let input = match incomplete {
-            Some(reason) => cx.incomplete(reason),
-            None => MigrationInput::from(cx),
-        };
+    /// When `input` carries an incomplete-scan gap (see [`MigrationScan`] and
+    /// `PackDirs::open_settings`), an upgrade or the initial list lasts only
+    /// for this session. A current file stays writable because it already
+    /// records the player's choices.
+    pub fn open<'a>(path: impl AsRef<Path>, input: impl Into<MigrationInput<'a>>) -> Self {
         let store = Store::<PlayerSettings>::open(path.as_ref(), input);
         Self {
             settings: store.settings().game.clone(),
@@ -77,7 +74,7 @@ impl SettingsState {
 
     /// Start with explicit settings at a fresh, isolated path.
     pub(crate) fn in_memory(settings: PlayerSettings, path: impl AsRef<Path>) -> Self {
-        let mut state = Self::open(path, &MigrationContext::default(), None);
+        let mut state = Self::open(path, &MigrationContext::default());
         state.settings = settings;
         state
     }
@@ -115,13 +112,18 @@ impl SettingsState {
 
     /// Boot can discover more packs after opening the settings file. Only
     /// defaults need a list built here. Keep any earlier lock and notices.
-    pub fn finish_initial_mods(&mut self, cx: &MigrationContext, gap: Option<String>) {
+    pub fn finish_initial_mods(&mut self, scan: &MigrationScan) {
         if self.loaded_from_file() {
             return;
         }
-        pendulum_schema::settings_migrate::include_disabled(&mut self.mods.entries, cx);
-        if let Some(reason) = gap {
-            self.store.lock(LockReason::IncompleteDefaults { reason });
+        pendulum_schema::settings_migrate::include_disabled_packs(
+            &mut self.mods.entries,
+            scan.packs(),
+        );
+        if let Some(reason) = scan.gap() {
+            self.store.lock(LockReason::IncompleteDefaults {
+                reason: reason.to_owned(),
+            });
         }
     }
 
@@ -399,7 +401,7 @@ mod tests {
     fn a_missing_file_gives_defaults_without_creating_it() {
         let dir = scratch_dir("missing");
         let path = dir.join("settings.json");
-        let state = SettingsState::open(&path, &packs(), None);
+        let state = SettingsState::open(&path, &packs());
         assert!(!state.loaded_from_file());
         assert_eq!(state.settings, PlayerSettings::default());
         assert!(state.load_notice().is_none());
@@ -413,7 +415,7 @@ mod tests {
         let damaged = b"{\"version\": 1, \"input\": {\"confirm\": \"KeyZ\",}}";
         std::fs::write(&path, damaged).unwrap();
 
-        let mut state = SettingsState::open(&path, &packs(), None);
+        let mut state = SettingsState::open(&path, &packs());
         assert!(state.load_notice().is_some(), "the player is told");
         assert!(state.persistence_notice().is_some());
 
@@ -439,9 +441,9 @@ mod tests {
         let damaged = b"{\"version\": 1, \"input\": {\"confirm\": \"KeyZ\",}}";
         std::fs::write(&path, damaged).unwrap();
 
-        let mut state = SettingsState::open(&path, &packs(), None);
+        let mut state = SettingsState::open(&path, &packs());
         let prior_notice = state.load_notice().expect("damaged file notice");
-        state.finish_initial_mods(&packs(), Some("packs dir unreadable".to_owned()));
+        state.finish_initial_mods(&MigrationScan::unscanned("packs dir unreadable"));
 
         let footer = state
             .persistence_notice()
@@ -462,7 +464,7 @@ mod tests {
         let newer = r#"{"format_version": 99, "game": {"future_field": [1, 2, 3]}}"#;
         std::fs::write(&path, newer).unwrap();
 
-        let mut state = SettingsState::open(&path, &packs(), None);
+        let mut state = SettingsState::open(&path, &packs());
         state.settings.audio.master_volume = 10;
         state.dirty = true;
         let outcome = state.save_if_dirty();
@@ -477,7 +479,7 @@ mod tests {
     fn a_failed_save_is_reported_and_stays_pending() {
         let dir = scratch_dir("failed-write");
         let missing_sub = dir.join("sub");
-        let mut state = SettingsState::open(missing_sub.join("settings.json"), &packs(), None);
+        let mut state = SettingsState::open(missing_sub.join("settings.json"), &packs());
 
         // Replace the yet-to-be-created directory with a regular file so save fails on write.
         std::fs::write(&missing_sub, b"blocker").unwrap();
@@ -503,7 +505,7 @@ mod tests {
 }"#;
         std::fs::write(&path, v1).unwrap();
 
-        let mut state = SettingsState::open(&path, &packs(), None);
+        let mut state = SettingsState::open(&path, &packs());
         assert!(state.loaded_from_file());
         assert!(state.settings.graphics.fullscreen);
         assert_eq!(state.settings.audio.master_volume, 30);
@@ -543,7 +545,7 @@ mod tests {
             r#"{"version": 1, "audio": {"master_volume": 30}, "pack_order": ["base", "gone_mod"]}"#;
         std::fs::write(&path, v1).unwrap();
 
-        let state = SettingsState::open(&path, &packs(), None);
+        let state = SettingsState::open(&path, &packs());
         assert!(state.loaded_from_file(), "not set aside as damaged");
         assert_eq!(state.settings.audio.master_volume, 30);
         let listed: Vec<&str> = state
@@ -566,7 +568,7 @@ mod tests {
         let path = dir.join("settings.json");
         std::fs::write(&path, r#"{"format_version": 99}"#).unwrap();
 
-        let mut state = SettingsState::open(&path, &packs(), None);
+        let mut state = SettingsState::open(&path, &packs());
         state.selected_row = 16;
         assert!(state.begin_rebind());
         assert!(state.apply_rebind_key(KeyCode::Space));

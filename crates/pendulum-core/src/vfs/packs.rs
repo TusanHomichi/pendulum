@@ -1,27 +1,20 @@
 //! Opening pack folders and resolving their load order with the kit.
 //!
-//! Base and sandbox packs are roots: one of them is the default root (the
-//! player's choice, else the first base pack, else the first sandbox).
-//! Total conversions and overlays are the resolver's candidates, ordered by
-//! the player's entries. The kit's resolver alone turns that into a load
-//! order; nothing here sorts packs. A folder whose `mod.json` fails is an
-//! invalid candidate: the resolver isolates it (it never loads and never
-//! blocks the others), and [`describe_adjustments`] tells the player.
+//! Delegates discovery, canonical deduplication, incomplete-scan tracking,
+//! resolution, and unified-`SourceMap` mounting to [`PackCatalog`]. Base and
+//! sandbox packs are selectable roots; total conversions and overlays are the
+//! resolver's candidates, ordered by the player's entries. A folder whose
+//! `mod.json` fails is isolated as an invalid candidate, and
+//! [`describe_adjustments`] tells the player.
 
-use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
-use kit_diag::SourceMap;
-use kit_pack::discovery::{DiscoveryEntry, OpenPack, ScanPath, discover, open_pack};
-use kit_pack::loader::{LoadOptions, load, load_checked};
+use kit_pack::catalog::PackCatalog;
+use kit_pack::discovery::{OpenPack, ScanPath};
+use kit_pack::loader::LoadOptions;
 use kit_pack::manifest::{PackId, PackKind};
-use kit_pack::report::{KitPackError, KitPackErrorKind};
-use kit_pack::resolver::{
-    Candidate, InvalidPack, ModEntry, ModInfo, PlanStatus, ResolveInput, ResolvedPlan, Strategy,
-    resolve,
-};
-use kit_pack::source::DirectorySource;
+use kit_pack::report::KitPackErrorKind;
+use kit_pack::resolver::{InvalidPack, ModEntry, PlanStatus, ResolvedPlan};
 use pendulum_schema::PendulumExt;
 use pendulum_schema::spec::{DIALOGUE, FAMILIES, content_spec};
 
@@ -32,41 +25,13 @@ enum MountMode {
     Check,
 }
 
-/// One opened pack folder.
-#[derive(Debug)]
-pub struct FoundPack {
-    /// The folder.
-    pub dir: PathBuf,
-    /// Its validated `mod.json` and file source.
-    pub pack: OpenPack<PendulumExt>,
-}
+/// One opened pack folder from the kit's catalog.
+pub type FoundPack = kit_pack::catalog::FoundPack<PendulumExt>;
 
-impl FoundPack {
-    /// Whether the pack is a root the resolver takes as its default root.
-    pub fn is_default_root_kind(&self) -> bool {
-        matches!(self.pack.manifest.kind, PackKind::Base | PackKind::Sandbox)
-    }
-}
-
-/// Pack folders opened for one plan and mount.
+/// Pack folders opened for one plan and mount, backed by [`PackCatalog`].
 #[derive(Debug)]
 pub struct PackSet {
-    found: Vec<FoundPack>,
-    /// Folders with a `mod.json` (or legacy `pack.json`) that failed to open.
-    invalid: Vec<InvalidPack>,
-    sources: SourceMap,
-}
-
-fn canonical(path: &Path) -> PathBuf {
-    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
-}
-
-fn open_dir(dir: &Path, sources: &mut SourceMap) -> Result<FoundPack, KitPackError> {
-    let pack = open_pack(Arc::new(DirectorySource::new(dir)), sources)?;
-    Ok(FoundPack {
-        dir: dir.to_path_buf(),
-        pack,
-    })
+    catalog: PackCatalog<PendulumExt>,
 }
 
 impl PackSet {
@@ -77,25 +42,11 @@ impl PackSet {
         I: IntoIterator<Item = P>,
         P: AsRef<Path>,
     {
-        let mut sources = SourceMap::default();
-        let mut found = Vec::new();
-        let mut seen = BTreeSet::new();
-        for dir in dirs {
-            let dir = dir.as_ref();
-            if !seen.insert(canonical(dir)) {
-                continue;
-            }
-            let pack = open_dir(dir, &mut sources).map_err(|error| ContentError::Open {
-                dir: dir.to_path_buf(),
-                error: Box::new(error),
-            })?;
-            found.push(pack);
-        }
-        Ok(Self {
-            found,
-            invalid: Vec::new(),
-            sources,
-        })
+        let catalog = PackCatalog::open_dirs(dirs).map_err(|(dir, error)| ContentError::Open {
+            dir,
+            error: Box::new(error),
+        })?;
+        Ok(Self { catalog })
     }
 
     /// Opens `extra` folders (packs mounted from elsewhere, the base and
@@ -113,40 +64,24 @@ impl PackSet {
             .filter_map(|dir| ScanPath::optional_pack(dir))
             .chain(std::iter::once(ScanPath::Folder(packs_dir.to_path_buf())))
             .collect();
-        let mut sources = SourceMap::default();
-        let mut found = Vec::new();
-        let mut invalid = Vec::new();
-        for entry in discover::<PendulumExt>(&places, &[], &mut sources) {
-            match entry {
-                DiscoveryEntry::Pack(pack) => found.push(FoundPack {
-                    dir: PathBuf::from(pack.source.label()),
-                    pack,
-                }),
-                DiscoveryEntry::Invalid { label, id, error } => {
-                    invalid.push(InvalidPack {
-                        source: label,
-                        id,
-                        error,
-                    });
-                }
-                DiscoveryEntry::Ignored { .. } => {}
-            }
-        }
         Self {
-            found,
-            invalid,
-            sources,
+            catalog: PackCatalog::scan(&places, &[]),
         }
+    }
+
+    /// The underlying kit pack catalog.
+    pub fn catalog(&self) -> &PackCatalog<PendulumExt> {
+        &self.catalog
     }
 
     /// Every opened pack, roots included.
     pub fn found(&self) -> &[FoundPack] {
-        &self.found
+        self.catalog.found()
     }
 
     /// Folders that failed to open, with the id each claims and why.
     pub fn invalid(&self) -> &[InvalidPack] {
-        &self.invalid
+        self.catalog.invalid()
     }
 
     /// Why this scan may have missed packs: the places it could not read
@@ -155,28 +90,18 @@ impl PackSet {
     /// failed to validate or a place does not exist. A settings upgrade
     /// against an incomplete scan must not be saved.
     pub fn incomplete(&self) -> Option<String> {
-        let unreadable: Vec<&str> = self
-            .invalid
-            .iter()
-            .filter(|pack| pack.is_unreadable())
-            .map(|pack| pack.source.as_str())
-            .collect();
-        (!unreadable.is_empty()).then(|| format!("could not read {}", unreadable.join(", ")))
+        self.catalog.incomplete()
     }
 
     /// The opened pack with id `id`.
     pub fn get(&self, id: &PackId) -> Option<&FoundPack> {
-        self.found.iter().find(|f| f.pack.manifest.id == *id)
+        self.catalog.get(id)
     }
 
     /// The default root: `chosen` when it names a root here, else the first
     /// base pack, else the first sandbox pack.
     pub fn default_root(&self, chosen: Option<&PackId>) -> Option<&FoundPack> {
-        let roots = || self.found.iter().filter(|f| f.is_default_root_kind());
-        chosen
-            .and_then(|id| roots().find(|f| f.pack.manifest.id == *id))
-            .or_else(|| roots().find(|f| f.pack.manifest.kind == PackKind::Base))
-            .or_else(|| roots().next())
+        self.catalog.default_root(chosen)
     }
 
     /// The kit resolver's plan for the player's `entries` over this set,
@@ -185,61 +110,14 @@ impl PackSet {
     /// offers a choice of root, and a folder reusing a root's id is refused
     /// as a duplicate instead of one folder silently shadowing the other.
     pub fn plan(&self, root: Option<&PackId>, entries: &[ModEntry]) -> ResolvedPlan {
-        let default_root = self.default_root(root);
-        let (roots, mods): (Vec<&FoundPack>, Vec<&FoundPack>) =
-            self.found.iter().partition(|f| f.is_default_root_kind());
-        self.resolve(&roots, default_root, &mods, entries)
+        self.catalog.plan(&[], root, entries)
     }
 
-    /// The plan for folders given in order (`--pack`, tests): the first base
-    /// or sandbox folder is the default root, and every other folder is an
-    /// enabled entry in the order given (a second root is refused by the
-    /// resolver).
+    /// The plan for folders given in order (`--pack`, tests): the first root
+    /// folder is the default root, and every other folder is an enabled entry
+    /// in the order given (a second root is refused by the resolver).
     pub fn plan_in_order(&self) -> ResolvedPlan {
-        let default_root = self.found.iter().find(|f| f.is_default_root_kind());
-        let mods: Vec<&FoundPack> = self
-            .found
-            .iter()
-            .filter(|f| default_root.is_none_or(|r| !std::ptr::eq(r, *f)))
-            .collect();
-        let entries: Vec<ModEntry> = mods
-            .iter()
-            .map(|f| ModEntry {
-                id: f.pack.manifest.id.clone(),
-                enabled: true,
-            })
-            .collect();
-        self.resolve(default_root.as_slice(), default_root, &mods, &entries)
-    }
-
-    /// Resolves `mods` (and every folder that failed to open) over `roots`,
-    /// with `default_root` loading unless a total conversion replaces it.
-    fn resolve(
-        &self,
-        roots: &[&FoundPack],
-        default_root: Option<&FoundPack>,
-        mods: &[&FoundPack],
-        entries: &[ModEntry],
-    ) -> ResolvedPlan {
-        let roots: Vec<ModInfo> = roots.iter().map(|r| ModInfo::of(&r.pack)).collect();
-        let mut candidates: Vec<Candidate> = mods
-            .iter()
-            .map(|f| Candidate::Valid(ModInfo::of(&f.pack)))
-            .collect();
-        candidates.extend(self.invalid.iter().map(|i| Candidate::Invalid {
-            source: i.source.clone(),
-            id: i.id.clone(),
-            error: i.error.clone(),
-        }));
-        resolve(
-            &ResolveInput {
-                roots: &roots,
-                default_root: default_root.map(|r| &r.pack.manifest.id),
-                candidates: &candidates,
-                entries,
-            },
-            Strategy::MinimalDisplacement,
-        )
+        self.catalog.plan_in_order(&[])
     }
 
     /// Loads a ready plan through the kit.
@@ -255,36 +133,49 @@ impl PackSet {
     }
 
     fn mount_with(
-        self,
+        mut self,
         plan: &ResolvedPlan,
         mode: MountMode,
     ) -> Result<ContentStack, ContentError> {
-        let read = match mode {
-            MountMode::Play => load,
-            MountMode::Check => load_checked,
+        let Some(order) = self.catalog.packs_for_plan(plan) else {
+            let message = if plan.status == PlanStatus::Ready {
+                "resolved load-order plan is stale or incompatible with the opened pack catalog"
+                    .to_owned()
+            } else {
+                describe_plan(plan)
+            };
+            return Err(ContentError::LoadOrder {
+                message,
+                plan: Box::new(plan.clone()),
+            });
         };
-        let Self { found, sources, .. } = self;
-        let order = ordered(&found, plan)?;
         reject_nested_documents(&order)?;
-        let packs: Vec<&OpenPack<PendulumExt>> = order.iter().map(|f| &f.pack).collect();
-        let mut sources = sources;
-        let content = read(
-            &content_spec(),
-            &packs,
-            &LoadOptions::default(),
-            &mut sources,
-        )
-        .map_err(|report| ContentError::pack(report, &sources))?;
-        let (packs, manifest_files) = order
+        let (packs, manifest_files): (Vec<MountedPack>, Vec<kit_diag::FileId>) = order
             .into_iter()
-            .map(|f| {
-                let pack = MountedPack {
-                    root: f.dir.clone(),
-                    manifest: f.pack.manifest.clone(),
+            .map(|pack| {
+                let root = pack
+                    .path()
+                    .map(Path::to_path_buf)
+                    .unwrap_or_else(|| PathBuf::from(pack.source.label()));
+                let mounted = MountedPack {
+                    root,
+                    manifest: pack.manifest.clone(),
                 };
-                (pack, f.pack.manifest_file)
+                (mounted, pack.manifest_file)
             })
             .unzip();
+        let content = match mode {
+            MountMode::Play => {
+                self.catalog
+                    .load_plan(&content_spec(), plan, &LoadOptions::default())
+            }
+            MountMode::Check => {
+                self.catalog
+                    .check_plan(&content_spec(), plan, &LoadOptions::default())
+            }
+        }
+        .map_err(|report| ContentError::pack(report, self.catalog.sources()))?;
+        let sources = self.catalog.into_sources();
         Ok(ContentStack {
             packs,
             manifest_files,
@@ -296,16 +187,20 @@ impl PackSet {
 
 /// Refuses JSON documents placed inside subfolders of flat document directories
 /// (the dialogue directory and every family's) in both roots and overlays.
-fn reject_nested_documents(order: &[&FoundPack]) -> Result<(), ContentError> {
+fn reject_nested_documents(order: &[&OpenPack<PendulumExt>]) -> Result<(), ContentError> {
     let flat_dirs: Vec<&str> = std::iter::once(DIALOGUE.1)
         .chain(FAMILIES.iter().map(|(_, dir)| *dir))
         .collect();
     let mut files = Vec::new();
-    for found in order {
-        let Ok(paths) = found.pack.source.list() else {
+    for pack in order {
+        let Ok(paths) = pack.source.list() else {
             continue;
         };
-        let is_overlay = matches!(found.pack.manifest.kind, PackKind::Overlay);
+        let pack_dir = pack
+            .path()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from(pack.source.label()));
+        let is_overlay = matches!(pack.manifest.kind, PackKind::Overlay);
         for rel in paths {
             let s = rel.as_str();
             if !s.ends_with(".json") {
@@ -330,7 +225,7 @@ fn reject_nested_documents(order: &[&FoundPack]) -> Result<(), ContentError> {
                         dir.to_owned()
                     };
                     files.push((
-                        found.dir.join(s),
+                        pack_dir.join(s),
                         format!(
                             "nested document '{s}' is not allowed; place JSON files directly inside '{expected}/'"
                         ),
@@ -345,29 +240,6 @@ fn reject_nested_documents(order: &[&FoundPack]) -> Result<(), ContentError> {
     } else {
         Err(ContentError::NestedDocuments { files })
     }
-}
-
-/// The packs of a ready plan, in load order.
-fn ordered<'a>(
-    found: &'a [FoundPack],
-    plan: &ResolvedPlan,
-) -> Result<Vec<&'a FoundPack>, ContentError> {
-    if plan.status != PlanStatus::Ready {
-        return Err(ContentError::LoadOrder {
-            message: describe_plan(plan),
-            plan: Box::new(plan.clone()),
-        });
-    }
-    Ok(plan
-        .load_order
-        .iter()
-        .map(|id| {
-            found
-                .iter()
-                .find(|f| f.pack.manifest.id == *id)
-                .expect("a ready plan names opened packs only")
-        })
-        .collect())
 }
 
 /// A plan's problems in one message, with the one-click order when there is
