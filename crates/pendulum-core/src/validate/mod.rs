@@ -20,6 +20,11 @@ use pendulum_schema::{
 use serde::de::DeserializeOwned;
 
 use crate::diagnostics::{Diagnostic, ValidationReport, suggest_closest};
+use crate::mod_runtime::pendulum_host_capabilities;
+use crate::presentation::{
+    HEADLESS_POST_CRT_FALLBACK_WGSL, compile_stack_presentation, load_stack_shader_overrides,
+    pendulum_shader_slots,
+};
 use crate::rules::compile_stack_rules;
 use crate::script::{
     ScriptHandlerKind, ScriptProgram, SpannedHandlerTarget, SpannedScriptOp,
@@ -28,6 +33,7 @@ use crate::script::{
 use crate::vfs::{
     ContentError, ContentStack, DecodedTables, GameDatabase, PackFinding, PackSet, family_docs,
 };
+use crate::wasm_providers::validate_stack_wasm_providers;
 
 use locate::{AttrCandidate, JsonStep, SourceLocator};
 use maps::{validate_entry_points, validate_maps};
@@ -381,6 +387,60 @@ pub(crate) fn validate_rules(
             Err(ContentError::Rules { issues })
         }
     };
+    let wasm_check = match validate_stack_wasm_providers(
+        stack.content(),
+        stack.packs(),
+        &pendulum_host_capabilities(),
+    ) {
+        Ok(_) => Ok(()),
+        Err(issues) => {
+            for issue in &issues {
+                let mut diag = Diagnostic::error(issue.code, issue.message.clone());
+                if let Some(doc) = &issue.doc
+                    && let Some(path) = doc_physical_path(stack, doc, issue.layer)
+                {
+                    diag = diag.with_file(path);
+                }
+                diags.push(diag);
+            }
+            Err(ContentError::Wasm { issues })
+        }
+    };
+    let compiled_presentation = match compile_stack_presentation(stack.content()) {
+        Ok(pres) => Ok(pres),
+        Err(issues) => {
+            for issue in &issues {
+                let mut diag = Diagnostic::error(issue.code, issue.message.clone());
+                if let Some(doc) = &issue.doc
+                    && let Some(path) = doc_physical_path(stack, doc, issue.layer)
+                {
+                    diag = diag.with_file(path);
+                }
+                diags.push(diag);
+            }
+            Err(ContentError::Presentation { issues })
+        }
+    };
+    let shader_reg = load_stack_shader_overrides(
+        stack.content(),
+        pendulum_shader_slots(HEADLESS_POST_CRT_FALLBACK_WGSL),
+    );
+    for shader_diag in shader_reg.diagnostics() {
+        let reasons: Vec<String> = shader_diag.errors.iter().map(ToString::to_string).collect();
+        let mut diag = Diagnostic::warning(
+            "vfs.shader",
+            format!(
+                "shader override `{}` from pack `{}` fell back to built-in shader: {}",
+                shader_diag.slot_id,
+                shader_diag.owner,
+                reasons.join("; ")
+            ),
+        );
+        if let Some(path) = stack.resolve_file(format!("shaders/{}.wgsl", shader_diag.slot_id)) {
+            diag = diag.with_file(path);
+        }
+        diags.push(diag);
+    }
 
     validate_entry_points(&locator, &packs, &maps, diags);
     validate_characters(&locator, &characters, &techs, &items, diags);
@@ -471,6 +531,8 @@ pub(crate) fn validate_rules(
             || palettes.into_values(),
             || sprite_anims.into_values(),
             || compiled_rules,
+            || compiled_presentation,
+            || wasm_check,
         )
     })
 }

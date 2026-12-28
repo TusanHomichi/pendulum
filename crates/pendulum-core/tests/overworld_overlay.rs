@@ -135,6 +135,7 @@ fn minimal_db(maps: Vec<MapDef>, palettes: Vec<PaletteDef>, entry_map: &str) -> 
         palettes: palettes.into_iter().map(|p| (p.id.clone(), p)).collect(),
         sprite_anims: BTreeMap::new(),
         rules: Default::default(),
+        presentation: Default::default(),
     }
 }
 

@@ -16,6 +16,7 @@ use super::{
     CAP_SIM_FIELD, CAP_SIM_PROGRESSION, PROVIDER_AI_POLICY, PROVIDER_BATTLE_DAMAGE,
     PROVIDER_PROGRESSION, PendulumModCommand, PendulumProvider,
 };
+use crate::wasm_providers::{CAP_WASM_BATTLE, CAP_WASM_PROGRESSION};
 
 /// Shared read authorization for `<pack_id>:<name>` mod state keys across both
 /// hook contexts and `kit-script` coroutines.
@@ -72,14 +73,32 @@ pub fn required_provider_capability(slot: &ProviderSlotId) -> Option<&'static st
     }
 }
 
+/// Capability required to register `provider` on `slot`.
+#[must_use]
+pub fn required_provider_capability_for(
+    slot: &ProviderSlotId,
+    provider: &PendulumProvider,
+) -> Option<&'static str> {
+    match provider {
+        PendulumProvider::WasmBattleDamage(_) => Some(CAP_WASM_BATTLE),
+        PendulumProvider::WasmProgression(_) => Some(CAP_WASM_PROGRESSION),
+        _ => required_provider_capability(slot),
+    }
+}
+
 /// Whether `provider`'s concrete enum variant matches `slot`.
 #[must_use]
 pub fn provider_matches_slot(slot: &ProviderSlotId, provider: &PendulumProvider) -> bool {
     matches!(
         (slot.as_str(), provider),
-        (PROVIDER_BATTLE_DAMAGE, PendulumProvider::BattleDamage(_))
-            | (PROVIDER_AI_POLICY, PendulumProvider::AiPolicy(_))
-            | (PROVIDER_PROGRESSION, PendulumProvider::Progression(_))
+        (
+            PROVIDER_BATTLE_DAMAGE,
+            PendulumProvider::BattleDamage(_) | PendulumProvider::WasmBattleDamage(_)
+        ) | (PROVIDER_AI_POLICY, PendulumProvider::AiPolicy(_))
+            | (
+                PROVIDER_PROGRESSION,
+                PendulumProvider::Progression(_) | PendulumProvider::WasmProgression(_)
+            )
     )
 }
 

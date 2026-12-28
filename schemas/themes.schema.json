@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Declarative, patch-composable UI theme document (`themes/<name>.json`).\n\nColor values must be strict `#RRGGBB` or `#RRGGBBAA` hex strings; validation\nenforces [`kit_ui::ThemeSpec::validate`]. Overrides apply exclusively to\n`UiTrustZone::Moddable` UI — protected recovery, launcher, and mod-manager\noverlays always use immutable `UiTrustZone::TrustedOverlay` palettes.",
+  "properties": {
+    "borders": {
+      "additionalProperties": {
+        "format": "uint16",
+        "maximum": 65535,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "description": "Named border widths/radii in logical pixels (`0..=1024`).",
+      "type": "object"
+    },
+    "colors": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "description": "Named color tokens (`<token>` -> `#RRGGBB` or `#RRGGBBAA`).",
+      "type": "object"
+    },
+    "fonts": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "description": "Named moddable UI font asset stems (e.g. `\"fonts/pixel_alt\"`).",
+      "type": "object"
+    },
+    "spacing": {
+      "additionalProperties": {
+        "format": "uint16",
+        "maximum": 65535,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "description": "Named spacing metrics in logical pixels (`0..=1024`).",
+      "type": "object"
+    }
+  },
+  "title": "ThemeFileDef",
+  "type": "object"
+}

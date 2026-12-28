@@ -33,11 +33,16 @@ use kit_state::{ModStateFile, StateError, StateKey, StateLimits};
 
 use crate::sim::WorldSim;
 use crate::vfs::ContentStack;
+use crate::wasm_providers::{
+    CAP_WASM_BATTLE, CAP_WASM_PROGRESSION, WasmProviderHandle, WasmProviderIssue,
+    compile_stack_wasm_providers,
+};
 
+pub(crate) use hooks::authorize_read_state_key;
 pub use hooks::{
     HookDispatchError, HookDispatchOutcome, HookInstallError, PendulumHook, PendulumHookContext,
     PendulumHookEvent, ProviderInstallError, PushCommandError, provider_matches_slot,
-    required_hook_capability, required_provider_capability,
+    required_hook_capability, required_provider_capability, required_provider_capability_for,
 };
 pub use script_host::{PendulumScriptHost, PendulumScriptOp};
 
@@ -80,6 +85,8 @@ pub fn pendulum_host_capabilities() -> BTreeSet<String> {
         CAP_SIM_BATTLE,
         CAP_SIM_FIELD,
         CAP_SIM_PROGRESSION,
+        CAP_WASM_BATTLE,
+        CAP_WASM_PROGRESSION,
     ]
     .into_iter()
     .map(str::to_owned)
@@ -105,6 +112,8 @@ pub const PROVIDER_BATTLE_DAMAGE: &str = "battle.damage_model";
 pub const PROVIDER_AI_POLICY: &str = "battle.ai_policy";
 /// Subsystem provider slot for custom EXP / progression curve calculation.
 pub const PROVIDER_PROGRESSION: &str = "progression.curve";
+/// Alias for [`PROVIDER_PROGRESSION`] (`"progression.curve"`).
+pub const PROVIDER_PROGRESSION_EXP: &str = PROVIDER_PROGRESSION;
 
 /// Typed, capability-gated commands emitted by mod hooks and coroutines before
 /// atomic commit to [`ModStateFile`] and [`WorldSim`].
@@ -158,8 +167,12 @@ type AiPolicyProviderFn = Arc<dyn Fn(u32, u32) -> Option<String> + Send + Sync>;
 pub enum PendulumProvider {
     /// Replaces raw physical battle damage calculation `(power, defense) -> damage`.
     BattleDamage(BattleDamageProviderFn),
+    /// Sandboxed `kit-wasm` battle damage provider `(power, defense) -> damage`.
+    WasmBattleDamage(Arc<WasmProviderHandle>),
     /// Replaces EXP-to-next-level calculation `(level, table_exp) -> exp`.
     Progression(ProgressionProviderFn),
+    /// Sandboxed `kit-wasm` progression curve provider `(level, table_exp) -> exp`.
+    WasmProgression(Arc<WasmProviderHandle>),
     /// Replaces enemy AI policy decision `(hp_pct, turn) -> Option<action>`.
     AiPolicy(AiPolicyProviderFn),
 }
@@ -168,10 +181,27 @@ impl fmt::Debug for PendulumProvider {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::BattleDamage(_) => f.write_str("PendulumProvider::BattleDamage(..)"),
+            Self::WasmBattleDamage(h) => f.debug_tuple("WasmBattleDamage").field(h).finish(),
             Self::Progression(_) => f.write_str("PendulumProvider::Progression(..)"),
+            Self::WasmProgression(h) => f.debug_tuple("WasmProgression").field(h).finish(),
             Self::AiPolicy(_) => f.write_str("PendulumProvider::AiPolicy(..)"),
         }
     }
+}
+
+/// Error returned while initializing [`PendulumModRuntime`] from a mounted
+/// [`ContentStack`].
+#[derive(Debug, thiserror::Error)]
+pub enum ModRuntimeInitError {
+    /// Mounted pack stack failed load-order graph construction.
+    #[error(transparent)]
+    OrderGraph(#[from] OrderGraphError),
+    /// One or more `wasm_providers` declarations failed validation/compilation.
+    #[error("WASM provider initialization failed ({} issue(s))", issues.len())]
+    Wasm { issues: Vec<WasmProviderIssue> },
+    /// Installing compiled WASM providers into the provider registry failed.
+    #[error("failed to install WASM providers ({} error(s))", errors.len())]
+    Provider { errors: Vec<ProviderInstallError> },
 }
 
 /// Error returned when cloning a [`PendulumModRuntime`] would drop active
@@ -298,15 +328,16 @@ impl PendulumModRuntime {
     }
     /// Builds a runtime directly from a mounted [`ContentStack`], granting each
     /// pack the intersection of `host_caps` and its declared `mod.json`
-    /// capabilities.
+    /// capabilities, and compiling/installing any declared `wasm_providers`.
     ///
     /// # Errors
     ///
-    /// Returns [`OrderGraphError`] if the mounted stack contains duplicate pack IDs.
+    /// Returns [`ModRuntimeInitError`] if pack ordering, WASM provider
+    /// compilation/validation, or provider installation fails.
     pub fn from_content_stack(
         stack: &ContentStack,
         host_caps: &BTreeSet<String>,
-    ) -> Result<Self, OrderGraphError> {
+    ) -> Result<Self, ModRuntimeInitError> {
         let order = PackOrderGraph::from_content(stack.content())?;
         let mut grants = BTreeMap::new();
         for pack in stack.packs() {
@@ -315,7 +346,15 @@ impl PendulumModRuntime {
                 CapabilitySet::granted(host_caps, &pack.manifest.capabilities),
             );
         }
-        Ok(Self::from_order_and_grants(order, grants))
+        let mut runtime = Self::from_order_and_grants(order, grants);
+        let wasm_entries = compile_stack_wasm_providers(stack.content(), stack.packs(), host_caps)
+            .map_err(|issues| ModRuntimeInitError::Wasm { issues })?;
+        if !wasm_entries.is_empty() {
+            runtime
+                .install_providers(wasm_entries)
+                .map_err(|errors| ModRuntimeInitError::Provider { errors })?;
+        }
+        Ok(runtime)
     }
 
     /// Builds a runtime from an explicit [`PackOrderGraph`] and per-pack
@@ -415,7 +454,7 @@ impl PendulumModRuntime {
         let mut errors = Vec::new();
         let mut builder = ProviderRegistry::builder();
         for (slot, source, provider) in entries {
-            if let Some(req_cap) = required_provider_capability(&slot)
+            if let Some(req_cap) = required_provider_capability_for(&slot, &provider)
                 && !self
                     .grants
                     .get(&source.pack)
@@ -461,26 +500,55 @@ impl PendulumModRuntime {
         self.providers.get(slot)
     }
 
-    /// Invokes a registered `battle.damage_model` provider, if any.
+    /// Invokes a registered `battle.damage_model` provider (Rust or sandboxed
+    /// `kit-wasm`), returning `None` if unoverridden or if a WASM provider
+    /// trapped/exhausted fuel (triggering clean fallback to rules/vanilla).
     #[must_use]
     pub fn battle_damage_override(&self, power: u16, defense: u16) -> Option<u32> {
         let slot = ProviderSlotId::new(PROVIDER_BATTLE_DAMAGE).ok()?;
         let reg = self.providers.get(&slot)?;
         match &reg.provider {
             PendulumProvider::BattleDamage(calc) => Some(calc(power, defense).max(1)),
+            PendulumProvider::WasmBattleDamage(handle) => {
+                handle.invoke_battle_damage(power, defense, &self.mod_state)
+            }
             _ => None,
         }
     }
 
-    /// Invokes a registered `progression.curve` provider, if any.
+    /// Invokes a registered `progression.curve` provider (Rust or sandboxed
+    /// `kit-wasm`), returning `None` if unoverridden or if a WASM provider
+    /// trapped/exhausted fuel (triggering clean fallback to rules/vanilla).
     #[must_use]
     pub fn progression_exp_override(&self, level: u8, table_exp: u32) -> Option<u32> {
         let slot = ProviderSlotId::new(PROVIDER_PROGRESSION).ok()?;
         let reg = self.providers.get(&slot)?;
         match &reg.provider {
             PendulumProvider::Progression(calc) => Some(calc(level, table_exp).max(1)),
+            PendulumProvider::WasmProgression(handle) => {
+                handle.invoke_progression_exp(level, table_exp, &self.mod_state)
+            }
             _ => None,
         }
+    }
+
+    /// Bounded deduplicated runtime notices emitted by poisoned or faulted
+    /// WASM providers.
+    #[must_use]
+    pub fn wasm_notices(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for slot_name in [PROVIDER_BATTLE_DAMAGE, PROVIDER_PROGRESSION] {
+            if let Ok(slot) = ProviderSlotId::new(slot_name)
+                && let Some(reg) = self.providers.get(&slot)
+            {
+                match &reg.provider {
+                    PendulumProvider::WasmBattleDamage(h)
+                    | PendulumProvider::WasmProgression(h) => out.extend(h.notices()),
+                    _ => {}
+                }
+            }
+        }
+        out
     }
 
     /// Invokes a registered `battle.ai_policy` provider, if any.

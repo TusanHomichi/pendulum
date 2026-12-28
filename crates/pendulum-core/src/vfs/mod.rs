@@ -31,16 +31,19 @@ use pendulum_schema::{
 };
 use thiserror::Error;
 
+use crate::mod_runtime::{PendulumModRuntime, pendulum_host_capabilities};
 use crate::ppu_overlay::validate_map_layer_configs;
+use crate::presentation::{CompiledPresentation, PresentationIssue, compile_stack_presentation};
 use crate::rules::{CompiledRules, RulesIssue, compile_stack_rules};
 use crate::script::{ScriptError, ScriptProgram};
-use crate::sim::validate_map_tile_copy;
+use crate::sim::{SimError, WorldSim, validate_map_tile_copy};
 use crate::vfs_validate::{
     validate_database_tables, validate_endings, validate_eras_and_maps,
     validate_map_bottom_blank_rows, validate_map_exits, validate_map_hdma, validate_map_mode7,
     validate_map_tile_animations, validate_map_wind_hazard, validate_map_wind_hazard_targets,
     validate_minigames, validate_script_references,
 };
+use crate::wasm_providers::{WasmProviderIssue, validate_stack_wasm_providers};
 
 pub use packs::{FoundPack, PackSet, describe_adjustments, describe_plan, has_unreadable_packs};
 
@@ -97,6 +100,15 @@ pub enum ContentError {
     /// One or more `rules/*.json` `kit-expr` formula or rule table errors.
     #[error("{}", format_rules_issues(issues))]
     Rules { issues: Vec<RulesIssue> },
+    /// One or more `rules/*.json` `wasm_providers` errors.
+    #[error("{}", format_wasm_issues(issues))]
+    Wasm { issues: Vec<WasmProviderIssue> },
+    /// One or more `themes/*.json` or `audio_cues/*.json` presentation errors.
+    #[error("{}", format_presentation_issues(issues))]
+    Presentation { issues: Vec<PresentationIssue> },
+    /// World simulation initialization failed while booting a mounted stack.
+    #[error(transparent)]
+    Sim(#[from] SimError),
     #[error("entry map '{0}' was not found in any mounted pack")]
     MissingEntryMap(String),
     #[error("character '{character}' references missing tech '{tech}'")]
@@ -235,6 +247,28 @@ fn format_rules_issues(issues: &[RulesIssue]) -> String {
         .join("; ")
 }
 
+fn format_wasm_issues(issues: &[WasmProviderIssue]) -> String {
+    issues
+        .iter()
+        .map(|issue| match &issue.doc {
+            Some(doc) => format!("{doc}: {}", issue.message),
+            None => issue.message.clone(),
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+fn format_presentation_issues(issues: &[PresentationIssue]) -> String {
+    issues
+        .iter()
+        .map(|issue| match &issue.doc {
+            Some(doc) => format!("{doc}: {}", issue.message),
+            None => issue.message.clone(),
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
 /// One error of the pack engine with the file, line and column it names.
 #[derive(Debug, Clone)]
 pub struct PackFinding {
@@ -310,10 +344,14 @@ pub struct GameDatabase {
     pub palettes: BTreeMap<String, PaletteDef>,
     pub sprite_anims: BTreeMap<String, SpriteAnimDef>,
     pub rules: CompiledRules,
+    pub presentation: CompiledPresentation,
 }
 
 /// Assets that only change how the game looks or sounds: an overlay made
 /// of nothing else keeps the player's vanilla save folder.
+///
+/// Note: `wasm/*.wasm` is deliberately excluded so any WASM gameplay provider
+/// always isolates saves (`SaveScope::Profile`).
 pub const PRESENTATION: PresentationPolicy = PresentationPolicy {
     patterns: &[
         AssetPattern {
@@ -327,6 +365,10 @@ pub const PRESENTATION: PresentationPolicy = PresentationPolicy {
         AssetPattern {
             dir: "fonts",
             extensions: &["ttf", "otf", "png"],
+        },
+        AssetPattern {
+            dir: "shaders",
+            extensions: &["wgsl"],
         },
         AssetPattern {
             dir: "audio/music",
@@ -586,7 +628,39 @@ impl ContentStack {
             || decode::family_values(c, "palettes", |p: &PaletteDef| p.id.clone()),
             || decode::family_values(c, "sprite_anims", |a: &SpriteAnimDef| a.id.clone()),
             || compile_stack_rules(c).map_err(|issues| ContentError::Rules { issues }),
+            || {
+                compile_stack_presentation(c)
+                    .map_err(|issues| ContentError::Presentation { issues })
+            },
+            || {
+                validate_stack_wasm_providers(c, &self.packs, &pendulum_host_capabilities())
+                    .map(|_| ())
+                    .map_err(|issues| ContentError::Wasm { issues })
+            },
         )
+    }
+
+    /// Boots a [`WorldSim`] from `db` and attaches a [`PendulumModRuntime`]
+    /// constructed from this mounted pack stack (including any declared
+    /// sandboxed WASM providers).
+    pub fn boot_world_sim(&self, db: GameDatabase) -> Result<WorldSim, ContentError> {
+        let mut sim = WorldSim::new(db)?;
+        let runtime = PendulumModRuntime::from_content_stack(self, &pendulum_host_capabilities())
+            .map_err(|err| match err {
+            crate::mod_runtime::ModRuntimeInitError::Wasm { issues } => {
+                ContentError::Wasm { issues }
+            }
+            other => ContentError::Wasm {
+                issues: vec![WasmProviderIssue {
+                    code: "vfs.wasm",
+                    doc: None,
+                    layer: None,
+                    message: other.to_string(),
+                }],
+            },
+        })?;
+        sim.attach_mod_runtime(runtime);
+        Ok(sim)
     }
 
     fn load_script_programs(&self) -> Result<BTreeMap<String, ScriptProgram>, ContentError> {
@@ -605,6 +679,7 @@ impl ContentStack {
 
     /// Keep a single boot path and error order. A direct load decodes each
     /// family on demand. The validator supplies its already decoded values.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn assemble_database(
         &self,
         tables: DecodedTables,
@@ -613,6 +688,8 @@ impl ContentStack {
         palettes: impl FnOnce() -> Result<BTreeMap<String, PaletteDef>, ContentError>,
         sprite_anims: impl FnOnce() -> Result<BTreeMap<String, SpriteAnimDef>, ContentError>,
         rules: impl FnOnce() -> Result<CompiledRules, ContentError>,
+        presentation: impl FnOnce() -> Result<CompiledPresentation, ContentError>,
+        wasm_check: impl FnOnce() -> Result<(), ContentError>,
     ) -> Result<GameDatabase, ContentError> {
         tables.validate()?;
         let maps = maps()?;
@@ -622,6 +699,8 @@ impl ContentStack {
         let palettes = palettes()?;
         let sprite_anims = sprite_anims()?;
         let rules = rules()?;
+        let presentation = presentation()?;
+        wasm_check()?;
 
         let entry_map = self
             .packs
@@ -663,6 +742,7 @@ impl ContentStack {
             palettes,
             sprite_anims,
             rules,
+            presentation,
         })
     }
 }

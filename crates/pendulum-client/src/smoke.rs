@@ -112,7 +112,7 @@ pub fn run_pack_smoke(packs: &[PathBuf], strict: bool) -> Result<SmokeSummary, S
     let enemy_ai = db.enemy_ai.len();
     let eras = db.eras.len();
 
-    let mut sim = WorldSim::new(db).map_err(|err| err.to_string())?;
+    let mut sim = stack.boot_world_sim(db).map_err(|err| err.to_string())?;
     for _ in 0..60 {
         sim.tick(InputFrame::default());
     }

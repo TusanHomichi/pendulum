@@ -172,6 +172,7 @@ fn obj00_slot1_paired_0x3b_0x3c_emits_l3_ops_builds_bg3_patch_and_round_trips_sa
         palettes: BTreeMap::new(),
         sprite_anims: BTreeMap::new(),
         rules: Default::default(),
+        presentation: Default::default(),
     };
 
     let sim = WorldSim::new(db.clone()).expect("boot sim");

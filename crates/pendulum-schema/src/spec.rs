@@ -50,8 +50,9 @@ use kit_pack::ty::{
 use schemars::JsonSchema;
 
 use crate::{
-    CharacterDef, DialogueEntry, EndingDef, EnemyAiDef, EnemyDef, EraDef, FlagDef, ItemDef, MapDef,
-    MinigameDef, PaletteDef, RuleEntryDef, ShopDef, SpriteAnimDef, TechDef,
+    AudioCueDef, CharacterDef, DialogueEntry, EndingDef, EnemyAiDef, EnemyDef, EraDef, FlagDef,
+    ItemDef, MapDef, MinigameDef, PaletteDef, RuleEntryDef, ShopDef, SpriteAnimDef, TechDef,
+    WasmProviderDef,
 };
 
 /// Schema extension marking a field the kit treats as one opaque value
@@ -85,6 +86,8 @@ pub const FAMILIES: &[(&str, &str)] = &[
     ("palettes", "palettes"),
     ("sprite_anims", "sprites"),
     ("rules", "rules"),
+    ("themes", "themes"),
+    ("audio_cues", "audio_cues"),
 ];
 
 /// Pack directory holding event scripts (assets: the latest pack's file is
@@ -138,12 +141,13 @@ fn file_doc<T: JsonSchema>() -> DocSpec {
     }
 }
 
-/// Per-slot patchable `rules/*.json` document spec: `formulas` and
-/// `rule_tables` are `MapObject` tables so overlays can add, edit, or delete
-/// individual formula slots and rule tables independently with field-level
-/// provenance and conflict tracking.
+/// Per-slot patchable `rules/*.json` document spec: `formulas`, `rule_tables`,
+/// and `wasm_providers` are `MapObject` tables so overlays can add, edit, or
+/// delete individual slots independently with field-level provenance and conflict
+/// tracking.
 fn rules_doc() -> DocSpec {
     let (rule_entry_ty, _) = derived::<RuleEntryDef>();
+    let (wasm_provider_ty, _) = derived::<WasmProviderDef>();
     let formulas = Ty::Table(Box::new(TableSpec {
         name: None,
         key: KeyTy::str(128),
@@ -170,11 +174,99 @@ fn rules_doc() -> DocSpec {
         min_rows: 0,
         max_rows: None,
     }));
+    let wasm_providers = Ty::Table(Box::new(TableSpec {
+        name: None,
+        key: KeyTy::str(128),
+        encoding: Encoding::MapObject,
+        rows: Rows::Uniform(wasm_provider_ty),
+        add: true,
+        delete: true,
+        min_rows: 0,
+        max_rows: None,
+    }));
     DocSpec {
         root: Ty::Struct(StructTy::of(vec![
             ("formulas", FieldDef::opt(formulas)),
             ("rule_tables", FieldDef::opt(rule_tables)),
+            ("wasm_providers", FieldDef::opt(wasm_providers)),
         ])),
+        floats: FloatPolicy::Disallow,
+        layout: Layout::File,
+        extras: Extras::Refuse,
+    }
+}
+
+/// Per-token patchable `themes/*.json` presentation document spec.
+fn themes_doc() -> DocSpec {
+    let color_table = Ty::Table(Box::new(TableSpec {
+        name: None,
+        key: KeyTy::str(64),
+        encoding: Encoding::MapObject,
+        rows: Rows::Uniform(Ty::Str {
+            max_chars: 16,
+            charset: None,
+        }),
+        add: true,
+        delete: true,
+        min_rows: 0,
+        max_rows: None,
+    }));
+    let metric_table = || {
+        Ty::Table(Box::new(TableSpec {
+            name: None,
+            key: KeyTy::str(64),
+            encoding: Encoding::MapObject,
+            rows: Rows::Uniform(Ty::Int {
+                min: 0,
+                max: i64::from(u16::MAX),
+            }),
+            add: true,
+            delete: true,
+            min_rows: 0,
+            max_rows: None,
+        }))
+    };
+    let font_table = Ty::Table(Box::new(TableSpec {
+        name: None,
+        key: KeyTy::str(64),
+        encoding: Encoding::MapObject,
+        rows: Rows::Uniform(Ty::Str {
+            max_chars: 256,
+            charset: None,
+        }),
+        add: true,
+        delete: true,
+        min_rows: 0,
+        max_rows: None,
+    }));
+    DocSpec {
+        root: Ty::Struct(StructTy::of(vec![
+            ("colors", FieldDef::opt(color_table)),
+            ("spacing", FieldDef::opt(metric_table())),
+            ("borders", FieldDef::opt(metric_table())),
+            ("fonts", FieldDef::opt(font_table)),
+        ])),
+        floats: FloatPolicy::Disallow,
+        layout: Layout::File,
+        extras: Extras::Refuse,
+    }
+}
+
+/// Per-cue patchable `audio_cues/*.json` presentation document spec.
+fn audio_cues_doc() -> DocSpec {
+    let (cue_ty, _) = derived::<AudioCueDef>();
+    let cues = Ty::Table(Box::new(TableSpec {
+        name: None,
+        key: KeyTy::str(64),
+        encoding: Encoding::MapObject,
+        rows: Rows::Uniform(cue_ty),
+        add: true,
+        delete: true,
+        min_rows: 0,
+        max_rows: None,
+    }));
+    DocSpec {
+        root: Ty::Struct(StructTy::of(vec![("cues", FieldDef::opt(cues))])),
         floats: FloatPolicy::Disallow,
         layout: Layout::File,
         extras: Extras::Refuse,
@@ -211,6 +303,8 @@ pub fn pack_spec() -> PackSpec {
     docs.insert("palettes".to_owned(), file_doc::<PaletteDef>());
     docs.insert("sprite_anims".to_owned(), file_doc::<SpriteAnimDef>());
     docs.insert("rules".to_owned(), rules_doc());
+    docs.insert("themes".to_owned(), themes_doc());
+    docs.insert("audio_cues".to_owned(), audio_cues_doc());
     PackSpec {
         docs,
         budgets: Vec::new(),
@@ -234,6 +328,10 @@ pub fn content_spec() -> ContentSpec {
     for (doc, dir) in FAMILIES {
         builder = builder.each_file(doc, dir, "json").open_family(doc);
     }
+    // Pure presentation document families preserve `SaveScope::Vanilla`.
+    builder = builder
+        .presentation_only("themes")
+        .presentation_only("audio_cues");
     // Keep maps eager (strict mount-time diagnostics) without retaining full
     // base/composed `Node` trees for every map in memory.
     builder = builder.compact("maps");

@@ -1205,6 +1205,7 @@ mod tests {
             palettes: BTreeMap::new(),
             sprite_anims: BTreeMap::new(),
             rules: Default::default(),
+            presentation: Default::default(),
         }
     }
 

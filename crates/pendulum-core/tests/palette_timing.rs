@@ -125,6 +125,7 @@ fn synth_db() -> GameDatabase {
         palettes,
         sprite_anims: BTreeMap::new(),
         rules: Default::default(),
+        presentation: Default::default(),
     }
 }
 

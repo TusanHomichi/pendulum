@@ -146,3 +146,82 @@ fn live_checkpoint_honors_attached_progression_provider() {
     let overflow_live = checkpoint_from_world_sim("overflow", &overflow_sim);
     assert_eq!(overflow_live.characters["pc_0"].exp, None);
 }
+
+#[test]
+fn live_checkpoint_honors_wasm_progression_provider() {
+    use std::fs;
+    use std::path::Path;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    use pendulum_core::{CAP_WASM_PROGRESSION, ContentStack, PROVIDER_PROGRESSION_EXP};
+
+    // Binary WASM module exporting `exp_for_next_level(level: i32, _table: i32) -> i32` = `level * 15`.
+    let wasm: &[u8] = &[
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, // magic + version
+        0x01, 0x07, 0x01, 0x60, 0x02, 0x7f, 0x7f, 0x01, 0x7f, // type 0: (i32, i32) -> i32
+        0x03, 0x02, 0x01, 0x00, // func 0 -> type 0
+        0x07, 0x16, 0x01, 0x12, // export "exp_for_next_level"
+        b'e', b'x', b'p', b'_', b'f', b'o', b'r', b'_', b'n', b'e', b'x', b't', b'_', b'l', b'e',
+        b'v', b'e', b'l', 0x00, 0x00, // func 0
+        0x0a, 0x09, 0x01, 0x07, 0x00, 0x20, 0x00, 0x41, 0x0f, 0x6c,
+        0x0b, // local.get 0; i32.const 15; i32.mul; end
+    ];
+
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock")
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!(
+        "pendulum-oracle-wasm-{}-{nanos}",
+        std::process::id()
+    ));
+    fs::create_dir_all(dir.join("patches/rules")).unwrap();
+    fs::create_dir_all(dir.join("assets/wasm")).unwrap();
+    fs::write(
+        dir.join("mod.json"),
+        serde_json::json!({
+            "schema_version": 1,
+            "id": "oracle_wasm_prog",
+            "name": "Oracle WASM Progression",
+            "version": "0.1.0",
+            "kind": "overlay",
+            "requires": { "sandbox": "*" },
+            "capabilities": [CAP_WASM_PROGRESSION]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("patches/rules/prog.json"),
+        serde_json::json!({
+            "wasm_providers": {
+                PROVIDER_PROGRESSION_EXP: {
+                    "module": "wasm/prog.wasm",
+                    "export": "exp_for_next_level"
+                }
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    fs::write(dir.join("assets/wasm/prog.wasm"), wasm).unwrap();
+
+    let sandbox = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packs/sandbox");
+    let stack = ContentStack::mount([sandbox, dir.clone()]).expect("mount");
+    let db = stack.load_database().expect("load db");
+    let mut sim = stack.boot_world_sim(db).expect("boot sim with wasm");
+    let hero_id = sim.party()[0].clone();
+    let mut save = sim.to_save_data();
+    {
+        let vitals = save.party_vitals.get_mut(&hero_id).unwrap();
+        vitals.level = 4;
+        vitals.exp = 5;
+    }
+    sim.restore_save(&save).expect("restore level 4");
+
+    // Levels 1->2 (15) + 2->3 (30) + 3->4 (45) + 5 current = 95.
+    let live = checkpoint_from_world_sim("wasm_live", &sim);
+    assert_eq!(live.characters[&hero_id].exp, Some(95));
+
+    let _ = fs::remove_dir_all(&dir);
+}

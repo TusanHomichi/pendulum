@@ -80,7 +80,7 @@ impl SimResource {
 pub fn mount_sim(pack_dirs: &[PathBuf]) -> Result<(ContentStack, WorldSim), String> {
     let stack = ContentStack::mount(pack_dirs).map_err(|err| err.to_string())?;
     let db = stack.load_database().map_err(|err| err.to_string())?;
-    let sim = WorldSim::new(db).map_err(|err| err.to_string())?;
+    let sim = stack.boot_world_sim(db).map_err(|err| err.to_string())?;
     Ok((stack, sim))
 }
 

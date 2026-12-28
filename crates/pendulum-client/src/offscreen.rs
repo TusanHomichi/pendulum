@@ -71,7 +71,7 @@ impl<'a> PreparedCapture<'a> {
         let output = capture_directory(packs, output)?;
         let stack = ContentStack::mount(packs).map_err(|e| e.to_string())?;
         let db = stack.load_database().map_err(|e| e.to_string())?;
-        let sim = WorldSim::new(db).map_err(|e| e.to_string())?;
+        let sim = stack.boot_world_sim(db).map_err(|e| e.to_string())?;
         Ok(Self {
             packs,
             output,
