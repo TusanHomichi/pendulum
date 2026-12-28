@@ -12,7 +12,7 @@ use kit_pack::discovery::open_pack;
 use kit_pack::error::PatchErrorKind;
 use kit_pack::loader::{LoadOptions, load};
 use kit_pack::manifest::PackId;
-use kit_pack::resolver::{ModEntry, PlanStatus, RowState};
+use kit_pack::resolver::{ModEntry, PlanError, PlanStatus, RowState};
 use kit_pack::saves::SaveScope;
 use kit_pack::source::DirectorySource;
 use pendulum_schema::PendulumExt;
@@ -1105,4 +1105,201 @@ fn asset_candidate_and_directory_queries_delegate_to_kit_content() {
     assert_eq!(fp1.packs.len(), 2);
     assert_eq!(fp2.packs.len(), 3);
     assert_ne!(fp1.sha256, fp2.sha256);
+}
+
+#[test]
+fn open_dirs_and_plan_in_order_preserve_selectable_roots_and_total_conversion_rules() {
+    let sandbox = repo_pack("sandbox");
+    let template = repo_pack("template");
+
+    // 1. Both [sandbox, tc] and [tc, sandbox] resolve Ready with `template` as root.
+    for pair in [[&sandbox, &template], [&template, &sandbox]] {
+        let set = PackSet::open_dirs(pair).expect("open sandbox + template");
+        let plan = set.plan_in_order();
+        assert_eq!(plan.status, PlanStatus::Ready, "{pair:?}: {plan:?}");
+        assert_eq!(
+            plan.load_order
+                .iter()
+                .map(PackId::as_str)
+                .collect::<Vec<_>>(),
+            ["template"]
+        );
+        let stack = set.mount(&plan).expect("mount tc replacing sandbox");
+        assert_eq!(stack.packs().len(), 1);
+        assert_eq!(stack.packs()[0].manifest.id.as_str(), "template");
+    }
+
+    // 2. Standalone total conversion resolves Ready and mounts cleanly.
+    let standalone = PackSet::open_dirs([&template]).expect("open standalone tc");
+    let standalone_plan = standalone.plan_in_order();
+    assert_eq!(
+        standalone_plan.status,
+        PlanStatus::Ready,
+        "{standalone_plan:?}"
+    );
+    assert_eq!(
+        standalone_plan
+            .load_order
+            .iter()
+            .map(PackId::as_str)
+            .collect::<Vec<_>>(),
+        ["template"]
+    );
+    let standalone_stack = standalone
+        .mount(&standalone_plan)
+        .expect("mount standalone tc");
+    assert_eq!(standalone_stack.packs()[0].manifest.id.as_str(), "template");
+
+    // 3. Two distinct total conversions are refused with MultipleTotalConversions.
+    let tc_one = TempPack::new("tc_one", json!({"kind": "total_conversion"}), &[]);
+    let tc_two = TempPack::new("tc_two", json!({"kind": "total_conversion"}), &[]);
+    let two_tc_set = PackSet::open_dirs([&tc_one.0, &tc_two.0]).expect("open two tcs");
+    let two_tc_plan = two_tc_set.plan_in_order();
+    assert_eq!(two_tc_plan.status, PlanStatus::Blocked, "{two_tc_plan:?}");
+    assert!(
+        two_tc_plan.errors.iter().any(|err| matches!(
+            err,
+            PlanError::MultipleTotalConversions { ids }
+                if ids.iter().map(PackId::as_str).collect::<Vec<_>>() == ["tc_one", "tc_two"]
+        )),
+        "{two_tc_plan:?}"
+    );
+    assert!(matches!(
+        two_tc_set.mount(&two_tc_plan),
+        Err(ContentError::LoadOrder { .. })
+    ));
+
+    // 4. Selectable roots: `open_dirs([sandbox, base])` allows choosing either
+    //    via `plan(Some(root), &[])`, while `plan_in_order()` refuses the second root.
+    let base = TempPack::sandbox_as_base();
+    let roots_set = PackSet::open_dirs([&sandbox, &base.0]).expect("open sandbox + base");
+    let base_id = PackId::new("base").unwrap();
+    let sandbox_id = PackId::new("sandbox").unwrap();
+
+    let choose_base = roots_set.plan(Some(&base_id), &[]);
+    assert_eq!(choose_base.status, PlanStatus::Ready, "{choose_base:?}");
+    assert_eq!(
+        choose_base
+            .load_order
+            .iter()
+            .map(PackId::as_str)
+            .collect::<Vec<_>>(),
+        ["base"]
+    );
+
+    let choose_sandbox = roots_set.plan(Some(&sandbox_id), &[]);
+    assert_eq!(
+        choose_sandbox.status,
+        PlanStatus::Ready,
+        "{choose_sandbox:?}"
+    );
+    assert_eq!(
+        choose_sandbox
+            .load_order
+            .iter()
+            .map(PackId::as_str)
+            .collect::<Vec<_>>(),
+        ["sandbox"]
+    );
+
+    let ordered_roots = roots_set.plan_in_order();
+    assert_eq!(
+        ordered_roots.status,
+        PlanStatus::Blocked,
+        "{ordered_roots:?}"
+    );
+    assert!(
+        ordered_roots
+            .errors
+            .iter()
+            .any(|err| matches!(err, PlanError::RootInMods { id, .. } if id.as_str() == "base")),
+        "{ordered_roots:?}"
+    );
+}
+
+#[test]
+fn stale_ready_plan_is_refused_in_mount_and_validate_with_explicit_message() {
+    let sandbox = repo_pack("sandbox");
+    let overlay_a = TempPack::overlay("stale_a", &[]);
+    let overlay_b = TempPack::new(
+        "stale_b",
+        json!({"kind": "overlay", "requires": {"sandbox": "*"}, "load_after": ["stale_a"]}),
+        &[],
+    );
+
+    // Build a ready plan over [sandbox, stale_a, stale_b].
+    let initial = PackSet::open_dirs([&sandbox, &overlay_a.0, &overlay_b.0]).expect("open");
+    let stale_plan = initial.plan_in_order();
+    assert_eq!(stale_plan.status, PlanStatus::Ready, "{stale_plan:?}");
+
+    // 1. Stale ready plan against a catalog missing one of its packs.
+    let missing_set = PackSet::open_dirs([&sandbox, &overlay_a.0]).expect("open without stale_b");
+    match missing_set.mount(&stale_plan) {
+        Err(ContentError::LoadOrder { message, .. }) => {
+            assert!(
+                message.contains("stale") && !message.to_lowercase().contains("load order ready"),
+                "unexpected mount error message: {message}"
+            );
+        }
+        other => panic!("expected ContentError::LoadOrder for missing pack, got {other:?}"),
+    }
+
+    let missing_set = PackSet::open_dirs([&sandbox, &overlay_a.0]).expect("open without stale_b");
+    let (report, mounted) = crate::validate_plan(missing_set, &stale_plan);
+    assert!(mounted.is_none());
+    assert!(!report.is_ok());
+    let diag = report
+        .diagnostics
+        .iter()
+        .find(|d| d.code == "vfs.load_order")
+        .expect("vfs.load_order diagnostic");
+    assert!(
+        diag.message.contains("stale") && !diag.message.to_lowercase().contains("load order ready"),
+        "unexpected validate diagnostic: {}",
+        diag.message
+    );
+
+    // 2. Stale ready plan against a catalog whose manifest relations changed
+    //    (stale_a now conflicts with stale_b).
+    write(
+        &overlay_a.0.join("mod.json"),
+        &json!({
+            "schema_version": 1,
+            "id": "stale_a",
+            "name": "stale_a",
+            "version": "0.1.0",
+            "kind": "overlay",
+            "requires": {"sandbox": "*"},
+            "conflicts": {"stale_b": "*"}
+        })
+        .to_string(),
+    );
+
+    let changed_set =
+        PackSet::open_dirs([&sandbox, &overlay_a.0, &overlay_b.0]).expect("reopen changed");
+    match changed_set.mount(&stale_plan) {
+        Err(ContentError::LoadOrder { message, .. }) => {
+            assert!(
+                message.contains("stale") && !message.to_lowercase().contains("load order ready"),
+                "unexpected mount error message for changed relations: {message}"
+            );
+        }
+        other => panic!("expected ContentError::LoadOrder for changed relations, got {other:?}"),
+    }
+
+    let changed_set =
+        PackSet::open_dirs([&sandbox, &overlay_a.0, &overlay_b.0]).expect("reopen changed");
+    let (report, mounted) = crate::validate_plan(changed_set, &stale_plan);
+    assert!(mounted.is_none());
+    assert!(!report.is_ok());
+    let diag = report
+        .diagnostics
+        .iter()
+        .find(|d| d.code == "vfs.load_order")
+        .expect("vfs.load_order diagnostic");
+    assert!(
+        diag.message.contains("stale") && !diag.message.to_lowercase().contains("load order ready"),
+        "unexpected validate diagnostic for changed relations: {}",
+        diag.message
+    );
 }

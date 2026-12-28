@@ -25,8 +25,7 @@ use crate::script::{
     parse_spanned_with_diagnostics,
 };
 use crate::vfs::{
-    ContentError, ContentStack, DecodedTables, GameDatabase, PackFinding, PackSet, describe_plan,
-    family_docs,
+    ContentError, ContentStack, DecodedTables, GameDatabase, PackFinding, PackSet, family_docs,
 };
 
 use locate::{AttrCandidate, JsonStep, SourceLocator};
@@ -252,8 +251,8 @@ fn content_error_diagnostics(err: ContentError) -> Vec<Diagnostic> {
             .into_iter()
             .map(|(file, message)| Diagnostic::error("vfs.layout", message).with_file(file))
             .collect(),
-        ContentError::LoadOrder { plan, .. } => {
-            vec![Diagnostic::error("vfs.load_order", describe_plan(&plan))]
+        ContentError::LoadOrder { message, .. } => {
+            vec![Diagnostic::error("vfs.load_order", message)]
         }
         ContentError::Pack { findings, .. } => findings.into_iter().map(finding).collect(),
         other => vec![Diagnostic::error("vfs.pack", other.to_string())],

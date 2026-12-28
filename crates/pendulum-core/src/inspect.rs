@@ -24,6 +24,8 @@ use crate::vfs::{ContentStack, GameDatabase};
 pub struct PackStackInspection {
     pub packs: Vec<LayerInspection>,
     pub stack_fingerprint: Option<StackFingerprint>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stack_fingerprint_error: Option<String>,
     pub entry_map: Option<String>,
     pub entry_spawn: Option<String>,
     pub save_isolation: SaveIsolationSummary,
@@ -208,9 +210,15 @@ fn build_inspection(
         })
         .collect();
 
+    let (stack_fingerprint, stack_fingerprint_error) = match stack.stack_fingerprint() {
+        Ok(fp) => (Some(fp), None),
+        Err(err) => (None, Some(err.to_string())),
+    };
+
     PackStackInspection {
         packs,
-        stack_fingerprint: stack.stack_fingerprint().ok(),
+        stack_fingerprint,
+        stack_fingerprint_error,
         entry_map: db.map(|d| d.entry_map.clone()),
         entry_spawn: db.and_then(|d| d.entry_spawn.clone()),
         save_isolation: SaveIsolationSummary {
@@ -280,6 +288,8 @@ impl PackStackInspection {
         }
         if let Some(fp) = &self.stack_fingerprint {
             let _ = writeln!(out, "Stack fingerprint: {}", fp.sha256);
+        } else if let Some(err) = &self.stack_fingerprint_error {
+            let _ = writeln!(out, "Stack fingerprint: unavailable ({err})");
         }
         if let Some(entry_map) = &self.entry_map {
             let spawn = self.entry_spawn.as_deref().unwrap_or("<default>");
@@ -504,6 +514,7 @@ mod tests {
                 extra_files: Vec::new(),
             }],
             stack_fingerprint: None,
+            stack_fingerprint_error: None,
             entry_map: None,
             entry_spawn: None,
             save_isolation: SaveIsolationSummary {
@@ -553,6 +564,7 @@ mod tests {
             serde_json::from_str(&first.to_json_pretty()).expect("parse inspection json");
         assert_eq!(json["stack_fingerprint"]["sha256"], fp_first.sha256);
         assert_eq!(json["stack_fingerprint"]["packs"][0]["id"], "sandbox");
+        assert!(json.get("stack_fingerprint_error").is_none());
 
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -585,5 +597,65 @@ mod tests {
         assert_eq!(fp_layered.packs.len(), 2);
         assert_eq!(fp_layered.packs[1].id.as_str(), "fp_addon");
         assert_ne!(fp_layered.sha256, fp_first.sha256);
+    }
+
+    #[test]
+    fn inspect_reports_fingerprint_error_when_asset_disappears_after_mount() {
+        fn copy_tree(from: &Path, to: &Path) {
+            fs::create_dir_all(to).expect("create dir");
+            for entry in fs::read_dir(from).expect("read dir") {
+                let entry = entry.expect("dir entry");
+                let dest = to.join(entry.file_name());
+                if entry.file_type().expect("file type").is_dir() {
+                    copy_tree(&entry.path(), &dest);
+                } else {
+                    fs::copy(entry.path(), dest).expect("copy file");
+                }
+            }
+        }
+
+        let sandbox = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packs/sandbox");
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock after epoch")
+            .as_nanos();
+        let temp_pack = std::env::temp_dir().join(format!(
+            "pendulum-inspect-missing-asset-{}-{nanos}",
+            std::process::id()
+        ));
+        copy_tree(&sandbox, &temp_pack);
+
+        let (report, mounted) = validate_and_mount([&temp_pack]);
+        let mounted = mounted.expect("mounted sandbox copy");
+        let (stack, db_res) = mounted.into_stack_and_database();
+        let db = db_res.expect("valid sandbox database");
+
+        // Remove an uncached asset after mount so stack_fingerprint fails while
+        // the rest of the inspection still succeeds cleanly.
+        let removed_asset = temp_pack.join("audio/sfx/cursor.wav");
+        fs::remove_file(&removed_asset).expect("remove mounted asset");
+
+        let inspection = build_inspection(&stack, Some(&db), &report);
+        let _ = fs::remove_dir_all(&temp_pack);
+
+        assert!(inspection.stack_fingerprint.is_none());
+        let err = inspection
+            .stack_fingerprint_error
+            .as_deref()
+            .expect("stack_fingerprint_error should be populated");
+        assert!(err.contains("cursor.wav"), "unexpected error: {err}");
+
+        let human = inspection.format_human();
+        assert!(
+            human.contains(&format!("Stack fingerprint: unavailable ({err})")),
+            "{human}"
+        );
+
+        let json: serde_json::Value =
+            serde_json::from_str(&inspection.to_json_pretty()).expect("parse inspection json");
+        assert!(json["stack_fingerprint"].is_null());
+        assert_eq!(json["stack_fingerprint_error"], err);
+        assert_eq!(json["packs"][0]["id"], "sandbox");
+        assert_eq!(json["validation_errors"], 0);
     }
 }

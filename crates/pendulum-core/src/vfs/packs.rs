@@ -14,7 +14,7 @@ use kit_pack::discovery::{OpenPack, ScanPath};
 use kit_pack::loader::LoadOptions;
 use kit_pack::manifest::{PackId, PackKind};
 use kit_pack::report::KitPackErrorKind;
-use kit_pack::resolver::{InvalidPack, ModEntry, ResolvedPlan};
+use kit_pack::resolver::{InvalidPack, ModEntry, PlanStatus, ResolvedPlan};
 use pendulum_schema::PendulumExt;
 use pendulum_schema::spec::{DIALOGUE, FAMILIES, content_spec};
 
@@ -138,8 +138,14 @@ impl PackSet {
         mode: MountMode,
     ) -> Result<ContentStack, ContentError> {
         let Some(order) = self.catalog.packs_for_plan(plan) else {
+            let message = if plan.status == PlanStatus::Ready {
+                "resolved load-order plan is stale or incompatible with the opened pack catalog"
+                    .to_owned()
+            } else {
+                describe_plan(plan)
+            };
             return Err(ContentError::LoadOrder {
-                message: describe_plan(plan),
+                message,
                 plan: Box::new(plan.clone()),
             });
         };
