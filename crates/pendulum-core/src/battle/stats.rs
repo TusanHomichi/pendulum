@@ -5,6 +5,7 @@ use pendulum_schema::{
     StatusEffect,
 };
 
+use crate::rules::CompiledRules;
 use crate::sim::{EquipmentLoadout, PartyVitals};
 
 /// Legacy quadratic EXP curve used when a pack does not define `CharacterDef::exp_to_next`.
@@ -14,6 +15,17 @@ pub(crate) fn exp_for_next_level(level: u8) -> u32 {
 
 /// EXP required for `def` to gain the next level from `level`, preferring retail `exp_to_next`.
 pub(crate) fn exp_for_next_level_for(def: Option<&CharacterDef>, level: u8) -> u32 {
+    exp_for_next_level_for_rules(def, level, &CompiledRules::default())
+}
+
+/// EXP required for `def` to gain the next level from `level`, honoring any
+/// pack `progression.exp_for_next_level` formula override.
+pub(crate) fn exp_for_next_level_for_rules(
+    def: Option<&CharacterDef>,
+    level: u8,
+    rules: &CompiledRules,
+) -> u32 {
+    let mut table_exp = 0u32;
     if let Some(def) = def
         && !def.exp_to_next.is_empty()
     {
@@ -21,13 +33,19 @@ pub(crate) fn exp_for_next_level_for(def: Option<&CharacterDef>, level: u8) -> u
         if let Some(&req) = def.exp_to_next.get(idx)
             && req > 0
         {
-            return u32::from(req);
-        }
-        if let Some(&last) = def.exp_to_next.iter().rev().find(|&&v| v > 0) {
-            return u32::from(last);
+            table_exp = u32::from(req);
+        } else if let Some(&last) = def.exp_to_next.iter().rev().find(|&&v| v > 0) {
+            table_exp = u32::from(last);
         }
     }
-    exp_for_next_level(level)
+    if rules.has_formula(crate::rules::SLOT_EXP_FOR_NEXT_LEVEL) {
+        return rules.exp_for_next_level(level, table_exp);
+    }
+    if table_exp > 0 {
+        table_exp
+    } else {
+        exp_for_next_level(level)
+    }
 }
 
 /// Maximum reachable level for `def` (`99` when using a retail EXP table, otherwise `u8::MAX`).
@@ -130,12 +148,12 @@ pub(crate) fn compute_party_vitals(
     }
 }
 
-pub(crate) fn tech_heal_amount(power: u16, caster_magic: u16) -> u32 {
-    if power >= 999 {
-        999
-    } else {
-        (u32::from(power) + u32::from(caster_magic) * 2).max(1)
-    }
+pub(crate) fn tech_heal_amount_with_rules(
+    power: u16,
+    caster_magic: u16,
+    rules: &CompiledRules,
+) -> u32 {
+    rules.tech_heal(power, caster_magic)
 }
 
 /// Computes effective combat stats after applying level growth and equipped items.

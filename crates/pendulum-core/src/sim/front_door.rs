@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use crate::battle::{
-    BattleRewards, BattleState, compute_party_vitals, exp_for_next_level_for, max_level_for,
+    BattleRewards, BattleState, compute_party_vitals, exp_for_next_level_for_rules, max_level_for,
 };
 
 use super::types::PartyVitals;
@@ -168,7 +168,7 @@ impl WorldSim {
             let mut level = member.level.max(1);
             let mut exp = member.exp.saturating_add(rewards.exp);
             while level < max_level {
-                let req = exp_for_next_level_for(def, level);
+                let req = exp_for_next_level_for_rules(def, level, &self.db.rules);
                 if exp < req {
                     break;
                 }
@@ -213,7 +213,7 @@ impl WorldSim {
                 let mut level = prev.level.max(1);
                 let mut exp = prev.exp.saturating_add(reserve_exp);
                 while level < max_level {
-                    let req = exp_for_next_level_for(Some(def), level);
+                    let req = exp_for_next_level_for_rules(Some(def), level, &self.db.rules);
                     if exp < req {
                         break;
                     }

@@ -2,17 +2,18 @@ use std::collections::BTreeMap;
 
 use pendulum_schema::{AoeGeometry, CharacterDef, Element, ItemDef, ItemKind, TechDef, TechKind};
 
+use crate::rules::CompiledRules;
 use crate::vfs::GameDatabase;
 
 use super::status::{
-    apply_offensive_hit, apply_status, clear_all_statuses, cure_statuses, default_duration,
-    is_blind_miss, status_short_label,
+    apply_offensive_hit_with_rules, apply_status, clear_all_statuses, cure_statuses,
+    default_duration, is_blind_miss, status_short_label,
 };
 use super::types::{
     ACTION_ANIM_TICKS, BattleCombatant, BattlePhase, BattleRewards, CombatantSide, DamagePopup,
     POPUP_MAX_TICKS, PendingPartyAction, PopupKind,
 };
-use super::{BattleState, exp_for_next_level_for, max_level_for};
+use super::{BattleState, exp_for_next_level_for_rules, max_level_for};
 
 /// Returns all single techs known by `def` at `tech_points` (`starting_techs` + unlocked `learnable_techs`).
 pub fn learned_single_techs(
@@ -254,6 +255,7 @@ impl BattleState {
     pub(super) fn execute_confused_party_turn(
         &mut self,
         party_idx: usize,
+        db: &GameDatabase,
         queued_sfx: &mut Vec<String>,
     ) {
         if !self
@@ -278,14 +280,15 @@ impl BattleState {
         {
             let target = &mut self.party[ally_idx];
             primary_pos = (target.x_subpx, target.y_subpx);
-            let raw = physical_attack_raw_damage(caster_power, target.defense);
-            apply_offensive_hit(
+            let raw = db.rules.physical_damage(caster_power, target.defense);
+            apply_offensive_hit_with_rules(
                 target,
                 false,
                 raw,
                 Element::Physical,
                 &[],
                 blind_miss,
+                &db.rules,
                 &mut self.popups,
                 queued_sfx,
             );
@@ -293,14 +296,15 @@ impl BattleState {
             let core_protected = self.is_core_protected(enemy_idx);
             let target = &mut self.enemies[enemy_idx];
             primary_pos = (target.x_subpx, target.y_subpx);
-            let raw = physical_attack_raw_damage(caster_power, target.defense);
-            apply_offensive_hit(
+            let raw = db.rules.physical_damage(caster_power, target.defense);
+            apply_offensive_hit_with_rules(
                 target,
                 core_protected,
                 raw,
                 Element::Physical,
                 &[],
                 blind_miss,
+                &db.rules,
                 &mut self.popups,
                 queued_sfx,
             );
@@ -349,22 +353,24 @@ impl BattleState {
                         target.evade,
                         self.turn_counter,
                         target_idx,
+                        &db.rules,
                     );
-                let mut raw = physical_attack_raw_damage(caster_power, target.defense);
+                let mut raw = db.rules.physical_damage(caster_power, target.defense);
                 let is_crit = !blind_miss
                     && !evade_miss
                     && is_physical_crit(attacker_crit_rate, self.turn_counter, party_idx);
                 if is_crit {
-                    raw = raw.saturating_mul(2);
+                    raw = db.rules.crit_damage(raw, caster_power, attacker_crit_rate);
                 }
                 let popup_start = self.popups.len();
-                let connected = apply_offensive_hit(
+                let connected = apply_offensive_hit_with_rules(
                     target,
                     core_protected,
                     raw,
                     Element::Physical,
                     &[],
                     blind_miss || evade_miss,
+                    &db.rules,
                     &mut self.popups,
                     queued_sfx,
                 );
@@ -434,11 +440,6 @@ impl BattleState {
                 );
                 let steal_only = steals_item && tech_power == 0 && inflicts.is_empty();
                 let status_only = tech_power == 0 && !inflicts.is_empty();
-                let offense = if is_magic {
-                    u32::from(tech_power).saturating_mul(2) + sum_magic + sum_magic / 3
-                } else {
-                    u32::from(tech_power).saturating_mul(2) + sum_power + sum_power / 3
-                };
                 let mut hits = Vec::with_capacity(hit_indices.len());
                 for idx in hit_indices {
                     let core_protected = self.is_core_protected(idx);
@@ -502,22 +503,29 @@ impl BattleState {
                         }
                         applied
                     } else {
-                        let per_hit = if is_magic {
-                            let mit =
-                                100u32.saturating_sub(u32::from(target.magic_defense).min(99));
-                            ((offense.saturating_mul(mit)) / 100).max(2)
+                        let raw = if is_magic {
+                            db.rules.tech_magic_damage(
+                                tech_power,
+                                sum_magic,
+                                target.magic_defense,
+                                hit_count,
+                            )
                         } else {
-                            let mit = 256u32.saturating_sub(u32::from(target.defense).min(255));
-                            ((offense.saturating_mul(mit)) >> 8).max(2)
+                            db.rules.tech_physical_damage(
+                                tech_power,
+                                sum_power,
+                                target.defense,
+                                hit_count,
+                            )
                         };
-                        let raw = per_hit.saturating_mul(hit_count);
-                        apply_offensive_hit(
+                        apply_offensive_hit_with_rules(
                             target,
                             core_protected,
                             raw,
                             element,
                             &inflicts,
                             blind_miss,
+                            &db.rules,
                             &mut self.popups,
                             queued_sfx,
                         )
@@ -592,9 +600,9 @@ impl BattleState {
             .map(|&idx| self.party[idx].magic)
             .fold(0u16, u16::saturating_add);
         let heal_amount = if (tech.is_heal || tech.revive) && tech.power > 0 {
-            super::tech_heal_amount(tech.power, sum_magic)
+            super::tech_heal_amount_with_rules(tech.power, sum_magic, &db.rules)
         } else if tech.revive {
-            super::tech_heal_amount(50, sum_magic)
+            super::tech_heal_amount_with_rules(50, sum_magic, &db.rules)
         } else {
             0
         };
@@ -896,7 +904,7 @@ impl BattleState {
             let mut total_exp = member.exp.saturating_add(exp);
             let mut gained = false;
             while lvl < max_level {
-                let req = exp_for_next_level_for(def, lvl);
+                let req = exp_for_next_level_for_rules(def, lvl, &db.rules);
                 if total_exp < req {
                     break;
                 }
@@ -935,11 +943,12 @@ fn is_physical_evade_miss(
     target_evade: u16,
     turn_counter: u32,
     target_idx: usize,
+    rules: &CompiledRules,
 ) -> bool {
-    if attacker_hit == 0 || target_evade <= attacker_hit {
+    let dodge_pct = rules.evade_chance_pct(attacker_hit, target_evade);
+    if dodge_pct == 0 {
         return false;
     }
-    let dodge_pct = u32::from(target_evade.saturating_sub(attacker_hit)).min(50);
     let roll = (turn_counter
         .wrapping_mul(17)
         .wrapping_add((target_idx as u32).wrapping_mul(7)))

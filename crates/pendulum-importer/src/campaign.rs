@@ -1316,6 +1316,7 @@ pub(crate) mod tests {
             palettes: BTreeMap::new(),
             scripts: BTreeMap::new(),
             sprite_anims: BTreeMap::new(),
+            rules: Default::default(),
         };
 
         let mut sim = WorldSim::new(db).expect("boot synthetic transition sim");

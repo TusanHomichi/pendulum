@@ -19,7 +19,8 @@ pub use actions::{
 pub use stats::effective_character_stats;
 pub(crate) use stats::{
     collect_equipment_passives, compute_party_vitals, effective_combat_precision,
-    exp_for_next_level_for, max_level_for, tech_heal_amount,
+    exp_for_next_level_for, exp_for_next_level_for_rules, max_level_for,
+    tech_heal_amount_with_rules,
 };
 pub use status::{ElementalOutcome, resolve_elemental_damage, status_short_label};
 pub use types::{
@@ -486,14 +487,14 @@ impl BattleState {
         if !self.is_wait_paused() {
             for member in &mut self.party {
                 status::tick_combatant_statuses(member, &mut self.popups);
-                let inc = status::atb_increment_for(member);
+                let inc = status::atb_increment_for_rules(member, &db.rules);
                 if inc > 0 {
                     member.atb = member.atb.saturating_add(inc).min(ATB_MAX);
                 }
             }
             for enemy in &mut self.enemies {
                 status::tick_combatant_statuses(enemy, &mut self.popups);
-                let inc = status::atb_increment_for(enemy);
+                let inc = status::atb_increment_for_rules(enemy, &db.rules);
                 if inc > 0 {
                     enemy.atb = enemy.atb.saturating_add(inc).min(ATB_MAX);
                 }
@@ -536,7 +537,7 @@ impl BattleState {
             && let Some(idx) = self.party.iter().position(BattleCombatant::is_ready)
         {
             if self.party[idx].is_confused() {
-                self.execute_confused_party_turn(idx, queued_sfx);
+                self.execute_confused_party_turn(idx, db, queued_sfx);
                 return;
             }
             self.active_turn_party_idx = Some(idx);
@@ -1197,6 +1198,7 @@ mod tests {
             scripts: BTreeMap::new(),
             palettes: BTreeMap::new(),
             sprite_anims: BTreeMap::new(),
+            rules: Default::default(),
         }
     }
 

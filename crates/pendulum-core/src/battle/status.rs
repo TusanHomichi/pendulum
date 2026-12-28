@@ -1,5 +1,7 @@
 use pendulum_schema::{Element, ElementAffinity, StatusEffect};
 
+use crate::rules::CompiledRules;
+
 use super::types::{BattleCombatant, DamagePopup, POPUP_MAX_TICKS, PopupKind};
 
 pub const SLEEP_TICKS: u16 = 480;
@@ -92,17 +94,19 @@ pub fn clear_all_statuses(target: &mut BattleCombatant) {
 
 /// Per-tick ATB increment honoring Sleep/Stop freeze and Slow/Haste speed modifiers.
 pub fn atb_increment_for(combatant: &BattleCombatant) -> u16 {
+    atb_increment_for_rules(combatant, &CompiledRules::default())
+}
+
+/// Per-tick ATB increment honoring optional pack `battle.atb_increment` formula overrides.
+pub fn atb_increment_for_rules(combatant: &BattleCombatant, rules: &CompiledRules) -> u16 {
     if !combatant.is_alive() || combatant.is_incapacitated() {
         return 0;
     }
-    let base = combatant.speed.max(4);
-    if combatant.has_status(StatusEffect::Slow) {
-        (base / 2).max(2)
-    } else if combatant.has_status(StatusEffect::Haste) {
-        base.saturating_mul(2)
-    } else {
-        base
-    }
+    rules.atb_increment(
+        combatant.speed,
+        combatant.has_status(StatusEffect::Slow),
+        combatant.has_status(StatusEffect::Haste),
+    )
 }
 
 /// Advances finite status durations and periodic Poison drain for one 60Hz tick.
@@ -154,11 +158,49 @@ pub fn resolve_elemental_damage(
     target: &BattleCombatant,
     core_protected: bool,
 ) -> ElementalOutcome {
+    resolve_elemental_damage_with_rules(
+        raw_damage,
+        element,
+        target,
+        core_protected,
+        &CompiledRules::default(),
+    )
+}
+
+/// Resolves elemental affinity and defensive modifiers, honoring any pack
+/// `battle.elemental_modifier_pct` rule table override while staying bit-exact
+/// with compiled Rust defaults when unoverridden.
+pub fn resolve_elemental_damage_with_rules(
+    raw_damage: u32,
+    element: Element,
+    target: &BattleCombatant,
+    core_protected: bool,
+    rules: &CompiledRules,
+) -> ElementalOutcome {
     let affinity = target
         .elemental_affinities
         .get(&element)
         .copied()
         .unwrap_or(ElementAffinity::Normal);
+    if let Some(pct) = rules.eval_elemental_modifier_pct(
+        affinity,
+        target.has_status(StatusEffect::Protect),
+        target.has_status(StatusEffect::Barrier),
+        element == Element::Physical,
+        core_protected,
+    ) {
+        if pct == 0 {
+            return ElementalOutcome::Immune;
+        }
+        if pct < 0 {
+            let scaled = (u64::from(raw_damage.max(1)).saturating_mul(pct.unsigned_abs()) / 100)
+                .clamp(1, u64::from(u32::MAX)) as u32;
+            return ElementalOutcome::Absorb(scaled);
+        }
+        let scaled = (u64::from(raw_damage.max(1)).saturating_mul(pct as u64) / 100)
+            .clamp(1, u64::from(u32::MAX)) as u32;
+        return ElementalOutcome::Damage(scaled);
+    }
     let mut dmg = match affinity {
         ElementAffinity::Immune => return ElementalOutcome::Immune,
         ElementAffinity::Absorb => return ElementalOutcome::Absorb(raw_damage.max(1)),
@@ -203,6 +245,32 @@ pub fn apply_offensive_hit(
     popups: &mut Vec<DamagePopup>,
     queued_sfx: &mut Vec<String>,
 ) -> bool {
+    apply_offensive_hit_with_rules(
+        target,
+        core_protected,
+        raw_damage,
+        element,
+        inflicts_status,
+        blind_miss,
+        &CompiledRules::default(),
+        popups,
+        queued_sfx,
+    )
+}
+
+/// Shared hit pipeline with optional pack rule overrides.
+#[allow(clippy::too_many_arguments)]
+pub fn apply_offensive_hit_with_rules(
+    target: &mut BattleCombatant,
+    core_protected: bool,
+    raw_damage: u32,
+    element: Element,
+    inflicts_status: &[StatusEffect],
+    blind_miss: bool,
+    rules: &CompiledRules,
+    popups: &mut Vec<DamagePopup>,
+    queued_sfx: &mut Vec<String>,
+) -> bool {
     if !target.is_alive() {
         return false;
     }
@@ -218,7 +286,7 @@ pub fn apply_offensive_hit(
         return false;
     }
 
-    match resolve_elemental_damage(raw_damage, element, target, core_protected) {
+    match resolve_elemental_damage_with_rules(raw_damage, element, target, core_protected, rules) {
         ElementalOutcome::Immune => {
             popups.push(DamagePopup {
                 value: 0,

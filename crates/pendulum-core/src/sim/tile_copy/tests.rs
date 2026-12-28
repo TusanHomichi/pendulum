@@ -103,6 +103,7 @@ fn make_db(map: MapDef, script_src: Option<&str>) -> GameDatabase {
         scripts,
         palettes: BTreeMap::new(),
         sprite_anims: BTreeMap::new(),
+        rules: Default::default(),
     }
 }
 

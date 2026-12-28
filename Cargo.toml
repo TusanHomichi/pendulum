@@ -31,10 +31,14 @@ kit-audio = { git = "https://github.com/TusanHomichi/reborn-kit.git", rev = "b4b
 kit-bevy-host = { git = "https://github.com/TusanHomichi/reborn-kit.git", rev = "b4bbda7bcb7a68425a69c9341f3e1e5bf2a2bc30" }
 kit-bevy-shell = { git = "https://github.com/TusanHomichi/reborn-kit.git", rev = "b4bbda7bcb7a68425a69c9341f3e1e5bf2a2bc30", features = ["audio"] }
 kit-diag = { git = "https://github.com/TusanHomichi/reborn-kit.git", rev = "b4bbda7bcb7a68425a69c9341f3e1e5bf2a2bc30" }
+kit-expr = { git = "https://github.com/TusanHomichi/reborn-kit.git", rev = "b4bbda7bcb7a68425a69c9341f3e1e5bf2a2bc30" }
 kit-io = { git = "https://github.com/TusanHomichi/reborn-kit.git", rev = "b4bbda7bcb7a68425a69c9341f3e1e5bf2a2bc30" }
 kit-oracle = { git = "https://github.com/TusanHomichi/reborn-kit.git", rev = "b4bbda7bcb7a68425a69c9341f3e1e5bf2a2bc30" }
 kit-pack = { git = "https://github.com/TusanHomichi/reborn-kit.git", rev = "b4bbda7bcb7a68425a69c9341f3e1e5bf2a2bc30" }
+kit-runtime = { git = "https://github.com/TusanHomichi/reborn-kit.git", rev = "b4bbda7bcb7a68425a69c9341f3e1e5bf2a2bc30" }
+kit-script = { git = "https://github.com/TusanHomichi/reborn-kit.git", rev = "b4bbda7bcb7a68425a69c9341f3e1e5bf2a2bc30" }
 kit-settings = { git = "https://github.com/TusanHomichi/reborn-kit.git", rev = "b4bbda7bcb7a68425a69c9341f3e1e5bf2a2bc30", features = ["schema"] }
+kit-state = { git = "https://github.com/TusanHomichi/reborn-kit.git", rev = "b4bbda7bcb7a68425a69c9341f3e1e5bf2a2bc30" }
 kit-tiled = { git = "https://github.com/TusanHomichi/reborn-kit.git", rev = "b4bbda7bcb7a68425a69c9341f3e1e5bf2a2bc30" }
 kit-viewport = { git = "https://github.com/TusanHomichi/reborn-kit.git", rev = "b4bbda7bcb7a68425a69c9341f3e1e5bf2a2bc30" }
 kit-watch-notify = { git = "https://github.com/TusanHomichi/reborn-kit.git", rev = "b4bbda7bcb7a68425a69c9341f3e1e5bf2a2bc30" }

@@ -51,7 +51,7 @@ use schemars::JsonSchema;
 
 use crate::{
     CharacterDef, DialogueEntry, EndingDef, EnemyAiDef, EnemyDef, EraDef, FlagDef, ItemDef, MapDef,
-    MinigameDef, PaletteDef, ShopDef, SpriteAnimDef, TechDef,
+    MinigameDef, PaletteDef, RulesFileDef, ShopDef, SpriteAnimDef, TechDef,
 };
 
 /// Schema extension marking a field the kit treats as one opaque value
@@ -84,6 +84,7 @@ pub const FAMILIES: &[(&str, &str)] = &[
     ("maps", "maps"),
     ("palettes", "palettes"),
     ("sprite_anims", "sprites"),
+    ("rules", "rules"),
 ];
 
 /// Pack directory holding event scripts (assets: the latest pack's file is
@@ -166,6 +167,7 @@ pub fn pack_spec() -> PackSpec {
     docs.insert("maps".to_owned(), file_doc::<MapDef>());
     docs.insert("palettes".to_owned(), file_doc::<PaletteDef>());
     docs.insert("sprite_anims".to_owned(), file_doc::<SpriteAnimDef>());
+    docs.insert("rules".to_owned(), file_doc::<RulesFileDef>());
     PackSpec {
         docs,
         budgets: Vec::new(),

@@ -130,6 +130,33 @@ impl WorldSim {
         &self.db
     }
 
+    /// Applies authorized simulation commands committed by [`crate::PendulumModRuntime`].
+    pub fn apply_mod_commands(
+        &mut self,
+        commands: &[kit_runtime::CommandEnvelope<crate::mod_runtime::PendulumModCommand>],
+    ) {
+        use crate::mod_runtime::PendulumModCommand;
+        for env in commands {
+            match &env.command {
+                PendulumModCommand::QueueSfx { sfx_id } => {
+                    self.queued_sfx.push(sfx_id.clone());
+                }
+                PendulumModCommand::GrantGold { amount } => {
+                    self.gold = self.gold.saturating_add(*amount);
+                }
+                PendulumModCommand::GrantItem { item_id, count } => {
+                    if *count > 0 && self.db.items.contains_key(item_id) {
+                        let slot = self.inventory.entry(item_id.clone()).or_insert(0);
+                        *slot = slot.saturating_add(*count).min(99);
+                    }
+                }
+                PendulumModCommand::SetFlag { .. }
+                | PendulumModCommand::SetVar { .. }
+                | PendulumModCommand::EmitNotice { .. } => {}
+            }
+        }
+    }
+
     pub fn tick_count(&self) -> u64 {
         self.tick
     }
@@ -1307,6 +1334,7 @@ mod tests {
             scripts,
             palettes: BTreeMap::new(),
             sprite_anims: BTreeMap::new(),
+            rules: Default::default(),
         };
 
         let mut sim = WorldSim::new(db).expect("boot arena sim");
@@ -2266,6 +2294,7 @@ mod tests {
             scripts,
             palettes: BTreeMap::new(),
             sprite_anims: BTreeMap::new(),
+            rules: Default::default(),
         };
 
         let mut sim = WorldSim::new(db).expect("boot stage sim");
@@ -2476,6 +2505,7 @@ mod tests {
             scripts: BTreeMap::new(),
             palettes: BTreeMap::new(),
             sprite_anims: BTreeMap::new(),
+            rules: Default::default(),
         };
 
         let mut sim = WorldSim::new(db).expect("boot sim");
@@ -2701,6 +2731,7 @@ mod tests {
             palettes: BTreeMap::new(),
             scripts: BTreeMap::new(),
             sprite_anims: BTreeMap::new(),
+            rules: Default::default(),
         };
 
         for (x, y) in [(0, 0), (1, 0), (0, 1), (ow_w, 1), (1, ow_h)] {
@@ -2898,6 +2929,7 @@ handler touch("guard_trigger") {
             palettes: BTreeMap::new(),
             scripts,
             sprite_anims: BTreeMap::new(),
+            rules: Default::default(),
         };
 
         let mut sim = WorldSim::new(db).expect("boot hall");
@@ -3026,6 +3058,7 @@ handler activate("boss_actor") {
             palettes: BTreeMap::new(),
             scripts,
             sprite_anims: BTreeMap::new(),
+            rules: Default::default(),
         };
         let mut sim = WorldSim::new(db).expect("boot arena");
         // First confirm hits the solid boss actor despite floor_drop appearing earlier.

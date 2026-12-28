@@ -3,8 +3,8 @@ use std::collections::BTreeMap;
 use pendulum_schema::{AoeGeometry, CharacterStats, ItemDef};
 
 use crate::battle::{
-    compute_party_vitals, effective_character_stats, exp_for_next_level_for, learned_single_techs,
-    tech_heal_amount, unlocked_combo_techs,
+    compute_party_vitals, effective_character_stats, exp_for_next_level_for_rules,
+    learned_single_techs, tech_heal_amount_with_rules, unlocked_combo_techs,
 };
 use crate::vfs::GameDatabase;
 
@@ -107,8 +107,8 @@ impl WorldSim {
         );
         let equipment = self.equipment(char_id);
         let techs = self.character_techs(char_id);
-        let exp_to_next =
-            exp_for_next_level_for(Some(def), vitals.level).saturating_sub(vitals.exp);
+        let exp_to_next = exp_for_next_level_for_rules(Some(def), vitals.level, &self.db.rules)
+            .saturating_sub(vitals.exp);
         let in_active_party = self.party.iter().any(|id| id == char_id);
 
         Some(CharacterStatusView {
@@ -303,9 +303,10 @@ impl WorldSim {
         let caster_magic = self
             .effective_stats(caster_id)
             .map_or(0, |stats| stats.magic);
-        let heal_amount = tech_heal_amount(
+        let heal_amount = tech_heal_amount_with_rules(
             tech.power.max(if tech.revive { 50 } else { 0 }),
             caster_magic,
+            &self.db.rules,
         );
 
         if tech.revive {
@@ -1300,6 +1301,7 @@ mod tests {
             scripts,
             palettes: BTreeMap::new(),
             sprite_anims: BTreeMap::new(),
+            rules: Default::default(),
         }
     }
 

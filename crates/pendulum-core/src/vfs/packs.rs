@@ -18,6 +18,8 @@ use kit_pack::resolver::{InvalidPack, ModEntry, PlanStatus, ResolvedPlan};
 use pendulum_schema::PendulumExt;
 use pendulum_schema::spec::{DIALOGUE, FAMILIES, content_spec};
 
+use crate::mod_runtime::pendulum_host_capabilities;
+
 use super::{ContentError, ContentStack, MountedPack};
 
 enum MountMode {
@@ -164,15 +166,13 @@ impl PackSet {
                 (mounted, pack.manifest_file)
             })
             .unzip();
+        let options = LoadOptions {
+            host_caps: pendulum_host_capabilities(),
+            ..LoadOptions::default()
+        };
         let content = match mode {
-            MountMode::Play => {
-                self.catalog
-                    .load_plan(&content_spec(), plan, &LoadOptions::default())
-            }
-            MountMode::Check => {
-                self.catalog
-                    .check_plan(&content_spec(), plan, &LoadOptions::default())
-            }
+            MountMode::Play => self.catalog.load_plan(&content_spec(), plan, &options),
+            MountMode::Check => self.catalog.check_plan(&content_spec(), plan, &options),
         }
         .map_err(|report| ContentError::pack(report, self.catalog.sources()))?;
         let sources = self.catalog.into_sources();

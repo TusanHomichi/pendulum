@@ -5,11 +5,13 @@ use pendulum_schema::{
     EnemyTargetPolicy, MultipartRole,
 };
 
+use crate::rules::CompiledRules;
 use crate::vfs::GameDatabase;
 
 use super::BattleState;
 use super::status::{
-    apply_offensive_hit, apply_status, clear_all_statuses, is_blind_miss, status_short_label,
+    apply_offensive_hit_with_rules, apply_status, clear_all_statuses, is_blind_miss,
+    status_short_label,
 };
 use super::types::{
     ACTION_ANIM_TICKS, BattleCombatant, BattlePhase, CombatantSide, DamagePopup, POPUP_MAX_TICKS,
@@ -108,13 +110,14 @@ impl BattleState {
                 let mit = 256u32.saturating_sub(u32::from(target.defense).min(255));
                 let raw = ((u32::from(power) * 2).saturating_mul(mit) >> 8).max(1);
                 target_pos = Some((target.x_subpx, target.y_subpx));
-                apply_offensive_hit(
+                apply_offensive_hit_with_rules(
                     target,
                     core_protected,
                     raw,
                     Element::Physical,
                     &[],
                     blind_miss,
+                    &db.rules,
                     &mut self.popups,
                     queued_sfx,
                 );
@@ -124,13 +127,14 @@ impl BattleState {
                 let mit = 256u32.saturating_sub(u32::from(target.defense).min(255));
                 let raw = ((u32::from(power) * 2).saturating_mul(mit) >> 8).max(1);
                 target_pos = Some((target.x_subpx, target.y_subpx));
-                apply_offensive_hit(
+                apply_offensive_hit_with_rules(
                     target,
                     false,
                     raw,
                     Element::Physical,
                     &[],
                     blind_miss,
+                    &db.rules,
                     &mut self.popups,
                     queued_sfx,
                 );
@@ -154,44 +158,67 @@ impl BattleState {
             return;
         }
 
+        let policy_override = if db.rules.has_rule_table(crate::rules::RULE_TABLE_AI_POLICY) {
+            let enemy = &self.enemies[enemy_idx];
+            let hp_pct = (u64::from(enemy.hp) * 100 / u64::from(enemy.max_hp.max(1))) as u32;
+            let alive_allies = self.enemies.iter().filter(|e| e.is_alive()).count();
+            let alive_party = self.party.iter().filter(|p| p.is_alive()).count();
+            db.rules
+                .eval_ai_policy(
+                    hp_pct,
+                    u32::from(enemy.ai_turns_taken),
+                    u32::from(enemy.times_hit),
+                    alive_allies,
+                    alive_party,
+                    !enemy.statuses.is_empty(),
+                )
+                .and_then(|tag| crate::rules::parse_ai_policy_tag(&tag, db))
+        } else {
+            None
+        };
+
         let ai_def = self.enemies[enemy_idx]
             .ai_script
             .as_deref()
             .and_then(|id| db.enemy_ai.get(id));
 
-        let chosen = ai_def.and_then(|def| {
-            def.turn_rules
-                .iter()
-                .enumerate()
-                .find_map(|(rule_idx, rule)| {
-                    let cd = self.enemies[enemy_idx]
-                        .rule_cooldowns
-                        .get(&rule_idx)
-                        .copied()
-                        .unwrap_or(0);
-                    (cd == 0
-                        && self.eval_ai_condition_depth(
-                            enemy_idx,
-                            &rule.condition,
-                            None,
-                            rule_idx,
-                            0,
-                        )
-                        && self.is_ai_action_eligible(enemy_idx, &rule.action))
-                    .then_some((rule_idx, rule.cooldown_turns, rule.action.clone()))
+        let chosen = policy_override
+            .map(|action| (usize::MAX, 0u16, action))
+            .or_else(|| {
+                ai_def.and_then(|def| {
+                    def.turn_rules
+                        .iter()
+                        .enumerate()
+                        .find_map(|(rule_idx, rule)| {
+                            let cd = self.enemies[enemy_idx]
+                                .rule_cooldowns
+                                .get(&rule_idx)
+                                .copied()
+                                .unwrap_or(0);
+                            (cd == 0
+                                && self.eval_ai_condition_depth(
+                                    enemy_idx,
+                                    &rule.condition,
+                                    None,
+                                    rule_idx,
+                                    0,
+                                )
+                                && self.is_ai_action_eligible(enemy_idx, &rule.action))
+                            .then_some((rule_idx, rule.cooldown_turns, rule.action.clone()))
+                        })
                 })
-        });
+            });
 
         decrement_cooldowns(&mut self.enemies[enemy_idx].rule_cooldowns);
         decrement_cooldowns(&mut self.enemies[enemy_idx].counter_cooldowns);
 
         let (label, target_pos) = if let Some((rule_idx, cooldown, action)) = chosen {
-            if cooldown > 0 {
+            if cooldown > 0 && rule_idx != usize::MAX {
                 self.enemies[enemy_idx]
                     .rule_cooldowns
                     .insert(rule_idx, cooldown);
             }
-            self.execute_enemy_ai_action(enemy_idx, &action, rule_idx, queued_sfx)
+            self.execute_enemy_ai_action(enemy_idx, &action, rule_idx, &db.rules, queued_sfx)
         } else {
             let fallback = EnemyAiAction::Attack {
                 label: "Strike".to_string(),
@@ -200,7 +227,7 @@ impl BattleState {
                 target: EnemyTargetPolicy::Rotating,
                 inflicts_status: Vec::new(),
             };
-            self.execute_enemy_ai_action(enemy_idx, &fallback, usize::MAX, queued_sfx)
+            self.execute_enemy_ai_action(enemy_idx, &fallback, usize::MAX, &db.rules, queued_sfx)
         };
 
         self.enemies[enemy_idx].ai_turns_taken =
@@ -295,6 +322,7 @@ impl BattleState {
                 enemy_idx,
                 &action,
                 0x1_0000usize.saturating_add(rule_idx),
+                &db.rules,
                 queued_sfx,
             );
         }
@@ -305,9 +333,10 @@ impl BattleState {
         enemy_idx: usize,
         action: &EnemyAiAction,
         cursor_key: usize,
+        rules: &CompiledRules,
         queued_sfx: &mut Vec<String>,
     ) -> (String, (i32, i32)) {
-        self.execute_enemy_ai_action_depth(enemy_idx, action, cursor_key, queued_sfx, 0)
+        self.execute_enemy_ai_action_depth(enemy_idx, action, cursor_key, rules, queued_sfx, 0)
     }
 
     fn execute_enemy_ai_action_depth(
@@ -315,6 +344,7 @@ impl BattleState {
         enemy_idx: usize,
         action: &EnemyAiAction,
         cursor_key: usize,
+        rules: &CompiledRules,
         queued_sfx: &mut Vec<String>,
         depth: usize,
     ) -> (String, (i32, i32)) {
@@ -358,13 +388,14 @@ impl BattleState {
                             100u32.saturating_sub(u32::from(target_member.magic_defense).min(99));
                         ((base.saturating_mul(mit)) / 100).max(1)
                     };
-                    apply_offensive_hit(
+                    apply_offensive_hit_with_rules(
                         target_member,
                         false,
                         raw,
                         *element,
                         inflicts_status,
                         blind_miss,
+                        rules,
                         &mut self.popups,
                         queued_sfx,
                     );
@@ -412,13 +443,14 @@ impl BattleState {
                                 .saturating_sub(u32::from(target_member.magic_defense).min(99));
                             ((raw_base.saturating_mul(mit)) / 100).max(2)
                         };
-                        apply_offensive_hit(
+                        apply_offensive_hit_with_rules(
                             target_member,
                             false,
                             raw,
                             *element,
                             inflicts_status,
                             blind_miss,
+                            rules,
                             &mut self.popups,
                             queued_sfx,
                         );
@@ -619,6 +651,7 @@ impl BattleState {
                             enemy_idx,
                             picked,
                             cursor_key.wrapping_mul(31).wrapping_add(choice_idx + 1),
+                            rules,
                             queued_sfx,
                             depth + 1,
                         )
@@ -643,6 +676,7 @@ impl BattleState {
                             enemy_idx,
                             step,
                             cursor_key.wrapping_mul(31).wrapping_add(step_idx + 1),
+                            rules,
                             queued_sfx,
                             depth + 1,
                         )
@@ -664,6 +698,7 @@ impl BattleState {
                             enemy_idx,
                             step,
                             cursor_key.wrapping_mul(31).wrapping_add(step_idx + 1),
+                            rules,
                             queued_sfx,
                             depth + 1,
                         );

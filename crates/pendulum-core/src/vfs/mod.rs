@@ -32,6 +32,7 @@ use pendulum_schema::{
 use thiserror::Error;
 
 use crate::ppu_overlay::validate_map_layer_configs;
+use crate::rules::{CompiledRules, RulesIssue, compile_stack_rules};
 use crate::script::{ScriptError, ScriptProgram};
 use crate::sim::validate_map_tile_copy;
 use crate::vfs_validate::{
@@ -93,6 +94,9 @@ pub enum ContentError {
         #[source]
         source: ScriptError,
     },
+    /// One or more `rules/*.json` `kit-expr` formula or rule table errors.
+    #[error("{}", format_rules_issues(issues))]
+    Rules { issues: Vec<RulesIssue> },
     #[error("entry map '{0}' was not found in any mounted pack")]
     MissingEntryMap(String),
     #[error("character '{character}' references missing tech '{tech}'")]
@@ -220,6 +224,17 @@ fn format_nested_documents(files: &[(PathBuf, String)]) -> String {
         .join("; ")
 }
 
+fn format_rules_issues(issues: &[RulesIssue]) -> String {
+    issues
+        .iter()
+        .map(|issue| match &issue.doc {
+            Some(doc) => format!("{doc}: {}", issue.message),
+            None => issue.message.clone(),
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
 /// One error of the pack engine with the file, line and column it names.
 #[derive(Debug, Clone)]
 pub struct PackFinding {
@@ -294,6 +309,7 @@ pub struct GameDatabase {
     pub scripts: BTreeMap<String, ScriptProgram>,
     pub palettes: BTreeMap<String, PaletteDef>,
     pub sprite_anims: BTreeMap<String, SpriteAnimDef>,
+    pub rules: CompiledRules,
 }
 
 /// Assets that only change how the game looks or sounds: an overlay made
@@ -569,6 +585,7 @@ impl ContentStack {
             || self.load_script_programs(),
             || decode::family_values(c, "palettes", |p: &PaletteDef| p.id.clone()),
             || decode::family_values(c, "sprite_anims", |a: &SpriteAnimDef| a.id.clone()),
+            || compile_stack_rules(c).map_err(|issues| ContentError::Rules { issues }),
         )
     }
 
@@ -595,6 +612,7 @@ impl ContentStack {
         scripts: impl FnOnce() -> Result<BTreeMap<String, ScriptProgram>, ContentError>,
         palettes: impl FnOnce() -> Result<BTreeMap<String, PaletteDef>, ContentError>,
         sprite_anims: impl FnOnce() -> Result<BTreeMap<String, SpriteAnimDef>, ContentError>,
+        rules: impl FnOnce() -> Result<CompiledRules, ContentError>,
     ) -> Result<GameDatabase, ContentError> {
         tables.validate()?;
         let maps = maps()?;
@@ -603,6 +621,7 @@ impl ContentStack {
         validate_scripts_against_tables(&scripts, &maps, &tables)?;
         let palettes = palettes()?;
         let sprite_anims = sprite_anims()?;
+        let rules = rules()?;
 
         let entry_map = self
             .packs
@@ -643,6 +662,7 @@ impl ContentStack {
             scripts,
             palettes,
             sprite_anims,
+            rules,
         })
     }
 }

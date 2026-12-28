@@ -167,6 +167,18 @@
         "/patches/sprites/*.json"
       ],
       "url": "../../schemas/sprite_anim.patch.schema.json"
+    },
+    {
+      "fileMatch": [
+        "/rules/*.json"
+      ],
+      "url": "../../schemas/rules.schema.json"
+    },
+    {
+      "fileMatch": [
+        "/patches/rules/*.json"
+      ],
+      "url": "../../schemas/rules.patch.schema.json"
     }
   ]
 }
