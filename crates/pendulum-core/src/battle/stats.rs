@@ -38,9 +38,36 @@ pub(crate) fn exp_for_next_level_with_runtime(
     rules: &CompiledRules,
     mod_runtime: Option<&PendulumModRuntime>,
 ) -> u32 {
+    exp_for_next_level_with_runtime_mode(def, level, rules, mod_runtime, false)
+}
+
+/// Read-only observational variant of [`exp_for_next_level_with_runtime`] used
+/// by UI snapshots and live oracle checkpoints so observational queries never
+/// mutate gameplay WASM poison state.
+pub(crate) fn exp_for_next_level_observational(
+    def: Option<&CharacterDef>,
+    level: u8,
+    rules: &CompiledRules,
+    mod_runtime: Option<&PendulumModRuntime>,
+) -> u32 {
+    exp_for_next_level_with_runtime_mode(def, level, rules, mod_runtime, true)
+}
+
+fn exp_for_next_level_with_runtime_mode(
+    def: Option<&CharacterDef>,
+    level: u8,
+    rules: &CompiledRules,
+    mod_runtime: Option<&PendulumModRuntime>,
+    observational: bool,
+) -> u32 {
     let table_exp = table_exp_for(def, level);
     if let Some(rt) = mod_runtime {
-        match rt.progression_exp_provider_eval(level, table_exp) {
+        let outcome = if observational {
+            rt.progression_exp_provider_eval_observational(level, table_exp)
+        } else {
+            rt.progression_exp_provider_eval(level, table_exp)
+        };
+        match outcome {
             ProviderEvalOutcome::Value(req) => return req,
             ProviderEvalOutcome::Faulted => {
                 return if table_exp > 0 {

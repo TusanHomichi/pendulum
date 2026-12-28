@@ -174,7 +174,8 @@ impl Client {
             BattleMode::Active
         });
         let theme_palette = presentation::build_theme_palette(&sim);
-        let shader_overrides = presentation::build_shader_overrides(&stack);
+        let (shader_overrides, initial_shader_load_errors) =
+            presentation::build_shader_overrides_with_diagnostics(&stack);
         app.insert_resource(ClearColor(Color::BLACK))
             .insert_resource(settings)
             .insert_resource(session_state)
@@ -187,6 +188,9 @@ impl Client {
             .insert_resource(ShopUiState::default())
             .insert_resource(theme_palette)
             .insert_resource(shader_overrides)
+            .insert_resource(presentation::ShaderLoadDiagnostics {
+                errors: initial_shader_load_errors,
+            })
             .insert_resource(SimResource {
                 sim,
                 stack,

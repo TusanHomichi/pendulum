@@ -19,7 +19,7 @@ use kit_ui::{
 };
 use pendulum_schema::{AudioCueBusDef, AudioCuesFileDef, ThemeFileDef};
 
-use crate::vfs::{MountedPack, family_docs, read_asset_bounded};
+use crate::vfs::family_docs;
 
 /// Built-in post-processing CRT shader slot (`assets/shaders/post.crt.wgsl`).
 pub const SHADER_SLOT_POST_CRT: &str = "post.crt";
@@ -121,6 +121,20 @@ pub struct ShaderLoadError {
     pub asset_path: String,
     /// Real I/O, size-cap, or UTF-8 decode error message.
     pub message: String,
+}
+
+/// One successfully read, bounded, UTF-8 pack shader source ready for static
+/// and GPU/Naga validation (eliminates reopening the shader asset).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadPackShader {
+    /// Target shader slot id (e.g. `"post.crt"`).
+    pub slot_id: String,
+    /// Owning pack id of the shader asset.
+    pub owner: PackId,
+    /// Pack-relative asset path (e.g. `"shaders/post.crt.wgsl"`).
+    pub asset_path: String,
+    /// Validated UTF-8 WGSL source text bounded by `ShaderLimits::max_wgsl_bytes`.
+    pub wgsl: String,
 }
 
 /// Result of loading pack shader overrides: the resolved [`ShaderRegistry`]
@@ -239,17 +253,61 @@ pub fn compile_stack_presentation(
 
 fn lookup_theme_source(
     sources: &BTreeMap<String, (String, usize)>,
+    theme: &ThemeSpec,
+    limits: &ThemeLimits,
     err: &ThemeError,
+    category_fallbacks: &BTreeMap<&'static str, (String, usize)>,
     fallback: Option<&(String, usize)>,
 ) -> (Option<String>, Option<usize>) {
-    let key = match err {
-        ThemeError::InvalidTokenKey { key }
-        | ThemeError::InvalidFontStem { key, .. }
-        | ThemeError::MetricOutOfRange { key, .. } => Some(key.as_str()),
+    let prefixed: Option<String> = match err {
+        ThemeError::InvalidFontStem { key, .. } => Some(format!("font:{key}")),
+        ThemeError::MetricOutOfRange { key, value, .. } => {
+            if theme.spacing.get(key) == Some(value) && *value > limits.max_metric_px {
+                Some(format!("spacing:{key}"))
+            } else if theme.borders.get(key) == Some(value) && *value > limits.max_metric_px {
+                Some(format!("border:{key}"))
+            } else if sources.contains_key(&format!("spacing:{key}")) {
+                Some(format!("spacing:{key}"))
+            } else {
+                Some(format!("border:{key}"))
+            }
+        }
+        ThemeError::InvalidTokenKey { key } => {
+            if theme.colors.contains_key(key) {
+                Some(format!("color:{key}"))
+            } else if theme.spacing.contains_key(key) {
+                Some(format!("spacing:{key}"))
+            } else if theme.borders.contains_key(key) {
+                Some(format!("border:{key}"))
+            } else if theme.fonts.contains_key(key) {
+                Some(format!("font:{key}"))
+            } else {
+                None
+            }
+        }
+        ThemeError::LimitExceeded { limit, .. } => {
+            let cat = if limit.contains("color") {
+                Some("color")
+            } else if limit.contains("spacing") {
+                Some("spacing")
+            } else if limit.contains("border") {
+                Some("border")
+            } else if limit.contains("font") {
+                Some("font")
+            } else {
+                None
+            };
+            if let Some(c) = cat
+                && let Some((doc, layer)) = category_fallbacks.get(c)
+            {
+                return (Some(doc.clone()), Some(*layer));
+            }
+            None
+        }
         _ => None,
     };
-    if let Some(k) = key
-        && let Some((doc, layer)) = sources.get(k)
+    if let Some(k) = prefixed
+        && let Some((doc, layer)) = sources.get(&k)
     {
         return (Some(doc.clone()), Some(*layer));
     }
@@ -384,6 +442,7 @@ fn compile_themes(
     collect_semantic_errors("vfs.theme", content, classified.errors, issues);
 
     let mut key_sources: BTreeMap<String, (String, usize)> = BTreeMap::new();
+    let mut category_fallbacks: BTreeMap<&'static str, (String, usize)> = BTreeMap::new();
     for (resource, winner) in classified.winners {
         let (entry, doc_name, layer) = &entries[winner.claim_index];
         let owner_id = content
@@ -394,19 +453,23 @@ fn compile_themes(
         out.theme_owners.insert(resource, owner_id);
         match entry {
             ThemeEntry::Color(k, v) => {
-                key_sources.insert(k.clone(), (doc_name.clone(), *layer));
+                key_sources.insert(format!("color:{k}"), (doc_name.clone(), *layer));
+                category_fallbacks.insert("color", (doc_name.clone(), *layer));
                 out.theme.colors.insert(k.clone(), *v);
             }
             ThemeEntry::Spacing(k, v) => {
-                key_sources.insert(k.clone(), (doc_name.clone(), *layer));
+                key_sources.insert(format!("spacing:{k}"), (doc_name.clone(), *layer));
+                category_fallbacks.insert("spacing", (doc_name.clone(), *layer));
                 out.theme.spacing.insert(k.clone(), *v);
             }
             ThemeEntry::Border(k, v) => {
-                key_sources.insert(k.clone(), (doc_name.clone(), *layer));
+                key_sources.insert(format!("border:{k}"), (doc_name.clone(), *layer));
+                category_fallbacks.insert("border", (doc_name.clone(), *layer));
                 out.theme.borders.insert(k.clone(), *v);
             }
             ThemeEntry::Font(k, v) => {
-                key_sources.insert(k.clone(), (doc_name.clone(), *layer));
+                key_sources.insert(format!("font:{k}"), (doc_name.clone(), *layer));
+                category_fallbacks.insert("font", (doc_name.clone(), *layer));
                 out.theme.fonts.insert(k.clone(), v.clone());
             }
         }
@@ -415,7 +478,14 @@ fn compile_themes(
     let limits = ThemeLimits::default();
     if let Err(errs) = out.theme.validate(&limits) {
         for err in errs {
-            let (doc, layer) = lookup_theme_source(&key_sources, &err, last_source.as_ref());
+            let (doc, layer) = lookup_theme_source(
+                &key_sources,
+                &out.theme,
+                &limits,
+                &err,
+                &category_fallbacks,
+                last_source.as_ref(),
+            );
             issues.push(PresentationIssue {
                 code: "vfs.theme",
                 doc,
@@ -436,7 +506,14 @@ fn compile_themes(
     merged.fonts.extend(out.theme.fonts.clone());
     if let Err(errs) = merged.validate(&limits) {
         for err in errs {
-            let (doc, layer) = lookup_theme_source(&key_sources, &err, last_source.as_ref());
+            let (doc, layer) = lookup_theme_source(
+                &key_sources,
+                &merged,
+                &limits,
+                &err,
+                &category_fallbacks,
+                last_source.as_ref(),
+            );
             issues.push(PresentationIssue {
                 code: "vfs.theme",
                 doc,
@@ -573,23 +650,17 @@ pub fn pendulum_shader_slots(builtin_post_crt_wgsl: &str) -> Vec<ShaderSlotSpec>
     ]
 }
 
-/// Loads and statically validates pack `shaders/<slot_id>.wgsl` asset overrides
-/// using bounded non-blocking asset reads, preserving real I/O, size-cap, and
-/// UTF-8 errors in [`ShaderLoadOutcome::load_errors`] without fabricating
-/// synthetic WGSL source strings.
+/// Reads pack `shaders/<slot_id>.wgsl` assets once through the content's
+/// bounded [`kit_pack::PackSource`], validating UTF-8 and size caps without
+/// ever fabricating synthetic WGSL strings.
 #[must_use]
-pub fn load_stack_shader_overrides_bounded(
+pub fn read_stack_shader_sources(
     content: &Content,
-    packs: &[MountedPack],
-    slots: Vec<ShaderSlotSpec>,
-) -> ShaderLoadOutcome {
-    let mut registry = ShaderRegistry::new();
-    let mut load_errors = Vec::new();
+    slot_ids: &[String],
+) -> (Vec<ReadPackShader>, Vec<ShaderLoadError>) {
     let limits = ShaderLimits::default();
-    let slot_ids: Vec<String> = slots.iter().map(|s| s.slot_id.clone()).collect();
-    for spec in slots {
-        registry.register_slot(spec);
-    }
+    let mut loaded = Vec::new();
+    let mut load_errors = Vec::new();
     for slot_id in slot_ids {
         let rel_str = format!("shaders/{slot_id}.wgsl");
         let Ok(rel) = RelPath::parse(&rel_str) else {
@@ -601,11 +672,24 @@ pub fn load_stack_shader_overrides_bounded(
         let Some(owner) = content.packs.get(asset.layer).map(|p| p.id.clone()) else {
             continue;
         };
-        let bytes = match read_asset_bounded(packs, &asset, limits.max_wgsl_bytes) {
+        let bytes = match asset.read() {
+            Ok(bytes) if bytes.len() > limits.max_wgsl_bytes => {
+                load_errors.push(ShaderLoadError {
+                    slot_id: slot_id.clone(),
+                    owner,
+                    asset_path: rel_str,
+                    message: format!(
+                        "shader is {} bytes, exceeding maximum of {} bytes",
+                        bytes.len(),
+                        limits.max_wgsl_bytes
+                    ),
+                });
+                continue;
+            }
             Ok(bytes) => bytes,
             Err(err) => {
                 load_errors.push(ShaderLoadError {
-                    slot_id,
+                    slot_id: slot_id.clone(),
                     owner,
                     asset_path: rel_str,
                     message: err.to_string(),
@@ -613,11 +697,11 @@ pub fn load_stack_shader_overrides_bounded(
                 continue;
             }
         };
-        let wgsl_source = match String::from_utf8(bytes) {
+        let wgsl = match String::from_utf8(bytes) {
             Ok(text) => text,
             Err(err) => {
                 load_errors.push(ShaderLoadError {
-                    slot_id,
+                    slot_id: slot_id.clone(),
                     owner,
                     asset_path: rel_str,
                     message: format!("invalid UTF-8 in WGSL shader: {err}"),
@@ -625,20 +709,36 @@ pub fn load_stack_shader_overrides_bounded(
                 continue;
             }
         };
-        let _ = registry.apply_override(&slot_id, owner, wgsl_source, &limits);
+        loaded.push(ReadPackShader {
+            slot_id: slot_id.clone(),
+            owner,
+            asset_path: rel_str,
+            wgsl,
+        });
+    }
+    (loaded, load_errors)
+}
+
+/// Loads and statically validates pack `shaders/<slot_id>.wgsl` asset overrides
+/// through `content`'s bounded [`kit_pack::PackSource`], preserving real I/O,
+/// size-cap, and UTF-8 errors in [`ShaderLoadOutcome::load_errors`].
+#[must_use]
+pub fn load_stack_shader_overrides(
+    content: &Content,
+    slots: Vec<ShaderSlotSpec>,
+) -> ShaderLoadOutcome {
+    let mut registry = ShaderRegistry::new();
+    let limits = ShaderLimits::default();
+    let slot_ids: Vec<String> = slots.iter().map(|s| s.slot_id.clone()).collect();
+    for spec in slots {
+        registry.register_slot(spec);
+    }
+    let (loaded, load_errors) = read_stack_shader_sources(content, &slot_ids);
+    for shader in loaded {
+        let _ = registry.apply_override(&shader.slot_id, shader.owner, shader.wgsl, &limits);
     }
     ShaderLoadOutcome {
         registry,
         load_errors,
     }
-}
-
-/// Loads and statically validates pack `shaders/<slot_id>.wgsl` asset overrides
-/// against `slots`, falling back fail-closed to each slot's built-in WGSL.
-#[must_use]
-pub fn load_stack_shader_overrides(
-    content: &Content,
-    slots: Vec<ShaderSlotSpec>,
-) -> ShaderRegistry {
-    load_stack_shader_overrides_bounded(content, &[], slots).registry
 }

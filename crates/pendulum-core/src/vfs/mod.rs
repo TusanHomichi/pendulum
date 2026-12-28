@@ -8,6 +8,7 @@
 //! [`ContentStack::load_database`] decodes the composed documents and runs
 //! Pendulum's own rules (`vfs_validate`) on the merged tables.
 
+mod bounded_source;
 mod decode;
 #[cfg(test)]
 mod kit_tests;
@@ -16,7 +17,6 @@ mod packs;
 mod tests;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
@@ -47,6 +47,9 @@ use crate::vfs_validate::{
 };
 use crate::wasm_providers::{StagedWasmProvider, WasmProviderIssue, stage_stack_wasm_providers};
 
+pub use bounded_source::{
+    BoundedPackSource, BoundedPlanError, MAX_PACK_ASSET_BYTES, load_bounded_plan,
+};
 pub use packs::{FoundPack, PackSet, describe_adjustments, describe_plan, has_unreadable_packs};
 
 #[cfg(test)]
@@ -323,84 +326,6 @@ pub struct ContentStack {
     content: Content,
     sources: SourceMap,
     staged_wasm: OnceLock<Arc<Vec<Arc<StagedWasmProvider>>>>,
-}
-
-/// Failure reading a pack asset within a hard byte cap.
-#[derive(Debug, Error)]
-pub enum AssetReadError {
-    /// Asset exceeded `limit` bytes (detected via metadata before allocation or
-    /// during bounded streaming read).
-    #[error("asset `{path}` is {size} bytes, exceeding maximum of {limit} bytes")]
-    TooLarge {
-        path: String,
-        size: u64,
-        limit: usize,
-    },
-    /// Opening or reading the asset failed (including non-regular files/symlinks).
-    #[error("failed to read asset `{path}`: {message}")]
-    Io { path: String, message: String },
-}
-
-/// Reads `asset` strictly bounded to `max_bytes`, rejecting symlinks, special
-/// files (FIFOs/sockets/devices), and oversized files *before* allocating a
-/// full buffer on disk-backed packs.
-pub(crate) fn read_asset_bounded(
-    packs: &[MountedPack],
-    asset: &AssetFile<'_>,
-    max_bytes: usize,
-) -> Result<Vec<u8>, AssetReadError> {
-    let display_path = asset.file.as_str().to_owned();
-    if let Some(pack) = packs.get(asset.layer)
-        && pack.root.is_dir()
-    {
-        let segments: Vec<&str> = asset.file.as_str().split('/').collect();
-        let file = kit_io::open_regular_under_root(&pack.root, &segments).map_err(|err| {
-            AssetReadError::Io {
-                path: display_path.clone(),
-                message: err.to_string(),
-            }
-        })?;
-        let meta = file.metadata().map_err(|err| AssetReadError::Io {
-            path: display_path.clone(),
-            message: err.to_string(),
-        })?;
-        let max_u64 = max_bytes as u64;
-        if meta.len() > max_u64 {
-            return Err(AssetReadError::TooLarge {
-                path: display_path,
-                size: meta.len(),
-                limit: max_bytes,
-            });
-        }
-        let mut buf = Vec::with_capacity((meta.len() as usize).min(max_bytes));
-        file.take(max_u64.saturating_add(1))
-            .read_to_end(&mut buf)
-            .map_err(|err| AssetReadError::Io {
-                path: display_path.clone(),
-                message: err.to_string(),
-            })?;
-        if buf.len() > max_bytes {
-            return Err(AssetReadError::TooLarge {
-                path: display_path,
-                size: buf.len() as u64,
-                limit: max_bytes,
-            });
-        }
-        return Ok(buf);
-    }
-
-    let bytes = asset.read().map_err(|err| AssetReadError::Io {
-        path: display_path.clone(),
-        message: err.to_string(),
-    })?;
-    if bytes.len() > max_bytes {
-        return Err(AssetReadError::TooLarge {
-            path: display_path,
-            size: bytes.len() as u64,
-            limit: max_bytes,
-        });
-    }
-    Ok(bytes)
 }
 
 /// Merged, ready-to-simulate database produced by [`ContentStack::load_database`].

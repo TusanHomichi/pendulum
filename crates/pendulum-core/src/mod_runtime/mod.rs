@@ -463,8 +463,9 @@ impl PendulumModRuntime {
         }
     }
 
-    /// Evaluates a registered `progression.curve` provider, distinguishing
-    /// absent vs faulted so faulted WASM falls straight back to vanilla.
+    /// Evaluates a registered `progression.curve` provider during authoritative
+    /// gameplay, distinguishing absent vs faulted so faulted WASM falls straight
+    /// back to vanilla.
     #[must_use]
     pub fn progression_exp_provider_eval(
         &self,
@@ -480,6 +481,28 @@ impl PendulumModRuntime {
             }
             Some(PendulumProvider::WasmProgression(h)) => {
                 h.invoke_progression_exp(level, table_exp, &self.mod_state)
+            }
+            _ => ProviderEvalOutcome::Absent,
+        }
+    }
+
+    /// Observational read-only evaluation of `progression.curve` for UI/oracle
+    /// snapshots (never mutates WASM poison state on fault).
+    #[must_use]
+    pub fn progression_exp_provider_eval_observational(
+        &self,
+        level: u8,
+        table_exp: u32,
+    ) -> ProviderEvalOutcome<u32> {
+        let Ok(slot) = ProviderSlotId::new(PROVIDER_PROGRESSION) else {
+            return ProviderEvalOutcome::Absent;
+        };
+        match self.providers.get(&slot).map(|r| &r.provider) {
+            Some(PendulumProvider::Progression(c)) => {
+                ProviderEvalOutcome::Value(c(level, table_exp).max(1))
+            }
+            Some(PendulumProvider::WasmProgression(h)) => {
+                h.invoke_progression_exp_observational(level, table_exp, &self.mod_state)
             }
             _ => ProviderEvalOutcome::Absent,
         }

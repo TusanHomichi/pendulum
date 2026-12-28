@@ -22,8 +22,8 @@ use serde::de::DeserializeOwned;
 use crate::diagnostics::{Diagnostic, ValidationReport, suggest_closest};
 use crate::mod_runtime::pendulum_host_capabilities;
 use crate::presentation::{
-    HEADLESS_POST_CRT_FALLBACK_WGSL, compile_stack_presentation,
-    load_stack_shader_overrides_bounded, pendulum_shader_slots,
+    HEADLESS_POST_CRT_FALLBACK_WGSL, compile_stack_presentation, load_stack_shader_overrides,
+    pendulum_shader_slots,
 };
 use crate::rules::compile_stack_rules;
 use crate::script::{
@@ -416,9 +416,8 @@ pub(crate) fn validate_rules(
             Err(ContentError::Presentation { issues })
         }
     };
-    let shader_outcome = load_stack_shader_overrides_bounded(
+    let shader_outcome = load_stack_shader_overrides(
         stack.content(),
-        stack.packs(),
         pendulum_shader_slots(HEADLESS_POST_CRT_FALLBACK_WGSL),
     );
     for load_err in &shader_outcome.load_errors {

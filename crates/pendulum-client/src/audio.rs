@@ -11,12 +11,14 @@ use bevy::prelude::*;
 pub use kit_bevy_shell::audio::{
     ExternalMusicAsset, KitAudioAssetsPlugin, PcmAudioAsset, SingleUseStreamAsset,
 };
+use kit_ui::AudioBus;
 use pendulum_audio::{
-    AudioRouter, DSP_SAMPLE_RATE, ExternalMusicSource, LiveNspcHandle, LiveSendError, ResolvedSfx,
-    ResolvedTrack, SfxResolverCache, StereoStream, decode_audio_file, live_nspc_stream,
-    render_brr_sample_pcm, render_spc_one_shot_pcm, render_spc_sfx_bank_pcm, silent_spc_stream,
-    spc_stream, supports_shared_nspc_sfx,
+    AudioRouter, ChannelGains, DSP_SAMPLE_RATE, ExternalMusicSource, LiveNspcHandle, LiveSendError,
+    ResolvedSfx, ResolvedTrack, SfxResolverCache, StereoStream, decode_audio_file,
+    live_nspc_stream, render_brr_sample_pcm, render_spc_one_shot_pcm, render_spc_sfx_bank_pcm,
+    silent_spc_stream, spc_stream, supports_shared_nspc_sfx,
 };
+use pendulum_core::DEFAULT_AUDIO_CUE_EXTENSIONS;
 use pendulum_schema::{AudioSettings, AudioSource};
 
 use crate::settings_store::SettingsState;
@@ -26,6 +28,43 @@ const MAX_SPC_SFX_FRAMES: usize = (DSP_SAMPLE_RATE as usize) * 3;
 const MAX_BRR_SFX_FRAMES: usize = (DSP_SAMPLE_RATE as usize) * 2;
 const RETAIL_SFX_BANK_ARAM: u16 = 0x2F00;
 const RETAIL_SFX_BANK_MAX_LEN: usize = 0x1800;
+const MAX_LOOPING_SFX_ENTITIES: usize = 8;
+
+/// Per-entity cue gain multiplier and bus preserved across volume changes.
+#[derive(Component, Debug, Clone, Copy)]
+struct CuePlaybackGain {
+    bus: AudioBus,
+    scale: f32,
+}
+
+/// Resolved logical cue playback metadata attached to a track or SFX asset.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ResolvedCuePlayback<T> {
+    pub(crate) asset: T,
+    pub(crate) bus: AudioBus,
+    pub(crate) volume_scale: f32,
+    pub(crate) pitch_speed: f32,
+    pub(crate) looping: bool,
+    pub(crate) cue_key: Option<String>,
+}
+
+fn pitch_cents_to_speed(pitch_cents: i16) -> f32 {
+    2.0_f32
+        .powf(f32::from(pitch_cents) / 1200.0)
+        .clamp(0.25, 4.0)
+}
+
+fn channel_gain_for_bus(gains: ChannelGains, bus: AudioBus) -> f32 {
+    match bus {
+        AudioBus::Music => gains.music,
+        AudioBus::Ambient => gains.ambient,
+        AudioBus::Sfx | AudioBus::Voice | AudioBus::Ui => gains.sfx,
+    }
+}
+
+fn effective_cue_gain(gains: ChannelGains, bus: AudioBus, scale: f32) -> f32 {
+    (channel_gain_for_bus(gains, bus) * scale).clamp(0.0, 2.0)
+}
 
 /// Streamable Bevy asset wrapping a raw `.spc` snapshot buffer.
 #[derive(Asset, TypePath, Clone, Debug)]
@@ -80,14 +119,18 @@ enum PendingLiveMusic {
 struct AudioPlaybackState {
     rendered_pack_generation: u64,
     active_source: Option<AudioSource>,
+    active_map_id: String,
     active_resolved: Option<ResolvedTrack>,
+    active_music_cue: Option<(AudioBus, f32, f32)>,
     active_ambient: Option<ResolvedTrack>,
+    active_ambient_cue: Option<(AudioBus, f32, f32)>,
     music_entity: Option<Entity>,
     live_nspc_entity: Option<Entity>,
     live_nspc_handle: Option<LiveNspcHandle>,
     pending_live_music: Option<PendingLiveMusic>,
     live_nspc_playing_music: bool,
     ambient_entity: Option<Entity>,
+    looping_sfx_entities: BTreeMap<String, Entity>,
     last_music_gain: f32,
     last_ambient_gain: f32,
     last_sfx_gain: f32,
@@ -97,6 +140,12 @@ struct AudioPlaybackState {
 }
 
 impl AudioPlaybackState {
+    fn clear_looping_sfx(&mut self, commands: &mut Commands) {
+        for (_, entity) in std::mem::take(&mut self.looping_sfx_entities) {
+            commands.entity(entity).despawn();
+        }
+    }
+
     fn sync_pack_and_source(
         &mut self,
         commands: &mut Commands,
@@ -109,9 +158,12 @@ impl AudioPlaybackState {
             self.sfx_resolver_cache.clear();
             self.brr_bank_cache.clear();
             self.active_resolved = None;
+            self.active_music_cue = None;
             self.active_ambient = None;
+            self.active_ambient_cue = None;
             self.live_nspc_playing_music = false;
             self.pending_live_music = None;
+            self.clear_looping_sfx(commands);
             if let Some(handle) = self.live_nspc_handle.take() {
                 handle.shutdown();
             }
@@ -128,6 +180,7 @@ impl AudioPlaybackState {
         if self.active_source != Some(source) {
             self.active_source = Some(source);
             self.sfx_pcm_cache.clear();
+            self.clear_looping_sfx(commands);
         }
     }
 
@@ -220,7 +273,7 @@ fn sync_music_playback(
     mut live_assets: ResMut<Assets<SingleUseStreamAsset>>,
     mut ext_music_assets: ResMut<Assets<ExternalMusicAsset>>,
     mut state: ResMut<AudioPlaybackState>,
-    mut music_sinks: Query<&mut AudioSink, With<MusicPlaybackEntity>>,
+    mut music_sinks: Query<(&mut AudioSink, Option<&CuePlaybackGain>), With<MusicPlaybackEntity>>,
     mut live_sinks: Query<
         &mut AudioSink,
         (With<LiveNspcPlaybackEntity>, Without<MusicPlaybackEntity>),
@@ -234,21 +287,22 @@ fn sync_music_playback(
     state.flush_live_outbox();
 
     let gains = AudioRouter::gains(&settings.settings.audio);
-    let (desired, cue_scale) = sim_res
-        .sim
-        .active_music()
-        .and_then(|id| {
-            resolve_music_with_cues(
-                &sim_res.stack,
-                sim_res.sim.db(),
-                id,
-                &settings.settings.audio,
-            )
-        })
-        .map_or((None, 1.0), |(track, scale)| (Some(track), scale));
-    let effective_music_gain = (gains.music * cue_scale).clamp(0.0, 2.0);
+    let desired_cue = sim_res.sim.active_music().and_then(|id| {
+        resolve_music_with_cues(
+            &sim_res.stack,
+            sim_res.sim.db(),
+            id,
+            &settings.settings.audio,
+        )
+    });
+    let (desired, cue_bus, cue_scale, pitch_speed) = match desired_cue {
+        Some(cue) => (Some(cue.asset), cue.bus, cue.volume_scale, cue.pitch_speed),
+        None => (None, AudioBus::Music, 1.0, 1.0),
+    };
+    let effective_music_gain = effective_cue_gain(gains, cue_bus, cue_scale);
+    let cue_meta = desired.as_ref().map(|_| (cue_bus, cue_scale, pitch_speed));
 
-    if desired != state.active_resolved {
+    if desired != state.active_resolved || cue_meta != state.active_music_cue {
         let shared_driver = sim_res
             .stack
             .resolve_file("audio/sfx/sfx_driver.spc")
@@ -256,6 +310,7 @@ fn sync_music_playback(
 
         if let (Some(ResolvedTrack::Spc(path)), Some(driver)) = (&desired, shared_driver)
             && effective_music_gain > 0.0
+            && (pitch_speed - 1.0).abs() < 1e-4
             && let Ok(song_bytes) = fs::read(path)
             && supports_shared_nspc_sfx(
                 &song_bytes,
@@ -274,6 +329,7 @@ fn sync_music_playback(
             });
             state.live_nspc_playing_music = true;
             state.active_resolved = desired;
+            state.active_music_cue = cue_meta;
             state.last_music_gain = effective_music_gain;
             for mut sink in &mut live_sinks {
                 sink.set_volume(Volume::Linear(effective_music_gain));
@@ -285,10 +341,16 @@ fn sync_music_playback(
             state.set_live_music(PendingLiveMusic::Stop);
             state.live_nspc_playing_music = false;
         }
-        switch_music_track(
+        state.active_music_cue = cue_meta;
+        switch_music_track_with_cue(
             &mut commands,
             desired,
             effective_music_gain,
+            CuePlaybackGain {
+                bus: cue_bus,
+                scale: cue_scale,
+            },
+            pitch_speed,
             &mut spc_assets,
             &mut ext_music_assets,
             &mut state,
@@ -298,14 +360,18 @@ fn sync_music_playback(
 
     if (effective_music_gain - state.last_music_gain).abs() > 1e-4 {
         state.last_music_gain = effective_music_gain;
-        for mut sink in &mut music_sinks {
-            sink.set_volume(Volume::Linear(effective_music_gain));
+        for (mut sink, cg) in &mut music_sinks {
+            let vol = cg.map_or(effective_music_gain, |c| {
+                effective_cue_gain(gains, c.bus, c.scale)
+            });
+            sink.set_volume(Volume::Linear(vol));
         }
         if state.live_nspc_playing_music {
             if effective_music_gain <= 0.0 {
                 state.set_live_music(PendingLiveMusic::Stop);
                 state.live_nspc_playing_music = false;
                 state.active_resolved = None;
+                state.active_music_cue = None;
             } else {
                 for mut sink in &mut live_sinks {
                     sink.set_volume(Volume::Linear(effective_music_gain));
@@ -319,29 +385,33 @@ fn is_ambient_sfx_id(sfx_id: &str) -> bool {
     sfx_id.starts_with("ambient.")
 }
 
-fn resolve_active_ambient(sim_res: &SimResource, audio: &AudioSettings) -> Option<ResolvedTrack> {
+fn resolve_active_ambient(
+    sim_res: &SimResource,
+    audio: &AudioSettings,
+) -> Option<ResolvedCuePlayback<ResolvedTrack>> {
     let map_id = &sim_res.sim.current_map().id;
-    if let Some(track) = AudioRouter::resolve_ambient(&sim_res.stack, map_id, audio) {
+    if let Some(track) = resolve_ambient_with_cues(&sim_res.stack, sim_res.sim.db(), map_id, audio)
+    {
         return Some(track);
     }
     if sim_res
         .sim
         .wind_hazard()
         .is_some_and(|wind| !wind.suppressed_by_flag)
-        && let Some(track) = AudioRouter::resolve_ambient(&sim_res.stack, "wind", audio)
+        && let Some(track) =
+            resolve_ambient_with_cues(&sim_res.stack, sim_res.sim.db(), "wind", audio)
     {
         return Some(track);
     }
-    sim_res
-        .sim
-        .current_era()
-        .and_then(|era_id| AudioRouter::resolve_ambient(&sim_res.stack, era_id, audio))
+    sim_res.sim.current_era().and_then(|era_id| {
+        resolve_ambient_with_cues(&sim_res.stack, sim_res.sim.db(), era_id, audio)
+    })
 }
 
 type AmbientSinkQuery<'w, 's> = Query<
     'w,
     's,
-    &'static mut AudioSink,
+    (&'static mut AudioSink, Option<&'static CuePlaybackGain>),
     Or<(With<AmbientPlaybackEntity>, With<AmbientSfxPlaybackEntity>)>,
 >;
 
@@ -362,27 +432,47 @@ fn sync_ambient_playback(
     );
 
     let gains = AudioRouter::gains(&settings.settings.audio);
-    let desired = resolve_active_ambient(&sim_res, &settings.settings.audio);
+    let desired_cue = resolve_active_ambient(&sim_res, &settings.settings.audio);
+    let (desired, cue_bus, cue_scale, pitch_speed) = match desired_cue {
+        Some(cue) => (Some(cue.asset), cue.bus, cue.volume_scale, cue.pitch_speed),
+        None => (None, AudioBus::Ambient, 1.0, 1.0),
+    };
+    let effective_ambient_gain = effective_cue_gain(gains, cue_bus, cue_scale);
+    let cue_meta = desired.as_ref().map(|_| (cue_bus, cue_scale, pitch_speed));
 
-    if desired != state.active_ambient {
-        switch_ambient_track(
+    if desired != state.active_ambient || cue_meta != state.active_ambient_cue {
+        let state = &mut *state;
+        state.active_ambient_cue = cue_meta;
+        replace_looping_track(
             &mut commands,
+            &mut state.ambient_entity,
+            &mut state.active_ambient,
+            &mut state.last_ambient_gain,
             desired,
-            gains.ambient,
+            effective_ambient_gain,
+            CuePlaybackGain {
+                bus: cue_bus,
+                scale: cue_scale,
+            },
+            pitch_speed,
+            LoopingChannel::Ambient,
             &mut spc_assets,
             &mut ext_music_assets,
-            &mut state,
         );
     }
 
-    if (gains.ambient - state.last_ambient_gain).abs() > 1e-4 {
-        state.last_ambient_gain = gains.ambient;
-        for mut sink in &mut ambient_sinks {
-            sink.set_volume(Volume::Linear(gains.ambient));
+    if (effective_ambient_gain - state.last_ambient_gain).abs() > 1e-4 {
+        state.last_ambient_gain = effective_ambient_gain;
+        for (mut sink, cg) in &mut ambient_sinks {
+            let vol = cg.map_or(effective_ambient_gain, |c| {
+                effective_cue_gain(gains, c.bus, c.scale)
+            });
+            sink.set_volume(Volume::Linear(vol));
         }
     }
 }
 
+#[cfg(test)]
 fn switch_music_track(
     commands: &mut Commands,
     desired: Option<ResolvedTrack>,
@@ -391,19 +481,22 @@ fn switch_music_track(
     ext_music_assets: &mut Assets<ExternalMusicAsset>,
     state: &mut AudioPlaybackState,
 ) {
-    replace_looping_track(
+    switch_music_track_with_cue(
         commands,
-        &mut state.music_entity,
-        &mut state.active_resolved,
-        &mut state.last_music_gain,
         desired,
         music_gain,
-        LoopingChannel::Music,
+        CuePlaybackGain {
+            bus: AudioBus::Music,
+            scale: 1.0,
+        },
+        1.0,
         spc_assets,
         ext_music_assets,
+        state,
     );
 }
 
+#[cfg(test)]
 fn switch_ambient_track(
     commands: &mut Commands,
     desired: Option<ResolvedTrack>,
@@ -419,7 +512,38 @@ fn switch_ambient_track(
         &mut state.last_ambient_gain,
         desired,
         ambient_gain,
+        CuePlaybackGain {
+            bus: AudioBus::Ambient,
+            scale: 1.0,
+        },
+        1.0,
         LoopingChannel::Ambient,
+        spc_assets,
+        ext_music_assets,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn switch_music_track_with_cue(
+    commands: &mut Commands,
+    desired: Option<ResolvedTrack>,
+    music_gain: f32,
+    cue_gain: CuePlaybackGain,
+    pitch_speed: f32,
+    spc_assets: &mut Assets<SpcTrackAsset>,
+    ext_music_assets: &mut Assets<ExternalMusicAsset>,
+    state: &mut AudioPlaybackState,
+) {
+    replace_looping_track(
+        commands,
+        &mut state.music_entity,
+        &mut state.active_resolved,
+        &mut state.last_music_gain,
+        desired,
+        music_gain,
+        cue_gain,
+        pitch_speed,
+        LoopingChannel::Music,
         spc_assets,
         ext_music_assets,
     );
@@ -433,6 +557,8 @@ fn replace_looping_track(
     slot_gain: &mut f32,
     desired: Option<ResolvedTrack>,
     gain: f32,
+    cue_gain: CuePlaybackGain,
+    pitch_speed: f32,
     channel: LoopingChannel,
     spc_assets: &mut Assets<SpcTrackAsset>,
     ext_music_assets: &mut Assets<ExternalMusicAsset>,
@@ -444,27 +570,37 @@ fn replace_looping_track(
     *slot_gain = gain;
 
     if let Some(track) = desired {
-        // StereoStream and ExternalMusicSource are already continuous, so ONCE
-        // avoids PlaybackMode::Loop's repeat_infinite().buffered() unbounded RAM growth.
-        let playback = PlaybackSettings::ONCE.with_volume(Volume::Linear(gain));
+        let playback = PlaybackSettings::ONCE
+            .with_volume(Volume::Linear(gain))
+            .with_speed(pitch_speed);
         let spawned = match &track {
             ResolvedTrack::Spc(path) => {
                 load_spc_music(path, spc_assets).map(|handle| match channel {
                     LoopingChannel::Music => commands
-                        .spawn((MusicPlaybackEntity, AudioPlayer(handle), playback))
+                        .spawn((MusicPlaybackEntity, cue_gain, AudioPlayer(handle), playback))
                         .id(),
                     LoopingChannel::Ambient => commands
-                        .spawn((AmbientPlaybackEntity, AudioPlayer(handle), playback))
+                        .spawn((
+                            AmbientPlaybackEntity,
+                            cue_gain,
+                            AudioPlayer(handle),
+                            playback,
+                        ))
                         .id(),
                 })
             }
             ResolvedTrack::External(path) => {
                 load_ext_music(path, ext_music_assets).map(|handle| match channel {
                     LoopingChannel::Music => commands
-                        .spawn((MusicPlaybackEntity, AudioPlayer(handle), playback))
+                        .spawn((MusicPlaybackEntity, cue_gain, AudioPlayer(handle), playback))
                         .id(),
                     LoopingChannel::Ambient => commands
-                        .spawn((AmbientPlaybackEntity, AudioPlayer(handle), playback))
+                        .spawn((
+                            AmbientPlaybackEntity,
+                            cue_gain,
+                            AudioPlayer(handle),
+                            playback,
+                        ))
                         .id(),
                 })
             }
@@ -481,7 +617,7 @@ fn drain_and_play_sfx(
     mut pcm_assets: ResMut<Assets<PcmAudioAsset>>,
     mut live_assets: ResMut<Assets<SingleUseStreamAsset>>,
     mut state: ResMut<AudioPlaybackState>,
-    mut sfx_sinks: Query<&mut AudioSink, With<SfxPlaybackEntity>>,
+    mut sfx_sinks: Query<(&mut AudioSink, Option<&CuePlaybackGain>), With<SfxPlaybackEntity>>,
     mut live_sinks: Query<
         &mut AudioSink,
         (With<LiveNspcPlaybackEntity>, Without<SfxPlaybackEntity>),
@@ -494,11 +630,18 @@ fn drain_and_play_sfx(
     );
     state.flush_live_outbox();
 
+    let current_map_id = sim_res.sim.current_map().id.clone();
+    if state.active_map_id != current_map_id {
+        state.active_map_id = current_map_id;
+        state.clear_looping_sfx(&mut commands);
+    }
+
     let gains = AudioRouter::gains(&settings.settings.audio);
     if (gains.sfx - state.last_sfx_gain).abs() > 1e-4 {
         state.last_sfx_gain = gains.sfx;
-        for mut sink in &mut sfx_sinks {
-            sink.set_volume(Volume::Linear(gains.sfx));
+        for (mut sink, cg) in &mut sfx_sinks {
+            let vol = cg.map_or(gains.sfx, |c| effective_cue_gain(gains, c.bus, c.scale));
+            sink.set_volume(Volume::Linear(vol));
         }
         if !state.live_nspc_playing_music {
             for mut sink in &mut live_sinks {
@@ -509,7 +652,7 @@ fn drain_and_play_sfx(
 
     let queued = sim_res.sim.take_queued_sfx();
     for sfx_id in queued {
-        let Some((resolved, cue_scale)) = resolve_sfx_with_cues(
+        let Some(cue) = resolve_sfx_with_cues(
             &sim_res.stack,
             sim_res.sim.db(),
             &sfx_id,
@@ -518,19 +661,14 @@ fn drain_and_play_sfx(
         ) else {
             continue;
         };
-        let base_gain = if is_ambient_sfx_id(&sfx_id) {
-            gains.ambient
-        } else {
-            gains.sfx
-        };
-        let target_gain = (base_gain * cue_scale).clamp(0.0, 2.0);
+        let target_gain = effective_cue_gain(gains, cue.bus, cue.volume_scale);
 
         if let ResolvedSfx::SpcBank {
             driver_path,
             bank_path,
             bank_aram_addr,
             sfx_id: resolved_id,
-        } = &resolved
+        } = &cue.asset
         {
             if target_gain <= 0.0 {
                 continue;
@@ -539,19 +677,22 @@ fn drain_and_play_sfx(
                 .live_nspc_handle
                 .as_ref()
                 .is_none_or(LiveNspcHandle::accepts_shared_bank_sfx);
+            // Use `state.last_music_gain` (effective music gain including any
+            // per-cue volume multiplier) so shared N-SPC hardware volume stays
+            // consistent with the active live N-SPC sink gain.
             if can_use_live
-                && let Some((sink_gain, hw_vol)) =
-                    live_nspc_sfx_routing(state.live_nspc_playing_music, gains.music, target_gain)
+                && (cue.pitch_speed - 1.0).abs() < 1e-4
+                && !cue.looping
+                && let Some((sink_gain, hw_vol)) = live_nspc_sfx_routing(
+                    state.live_nspc_playing_music,
+                    state.last_music_gain,
+                    target_gain,
+                )
                 && let (Some(driver), Some(bank)) = (
                     read_cached_audio_blob(driver_path, &mut state.brr_bank_cache),
                     read_cached_audio_blob(bank_path, &mut state.brr_bank_cache),
                 )
             {
-                // If a music transition is pending or the bounded live ring is
-                // saturated (e.g. headless/no-device playback), drop this
-                // transient SFX instead of bypassing ordering or spawning
-                // unbounded fallback playback entities. Only fall back to
-                // synchronous PCM when the stream is actually disconnected.
                 if state.pending_live_music.is_some() {
                     continue;
                 }
@@ -575,81 +716,235 @@ fn drain_and_play_sfx(
             }
         }
 
-        if let Some(handle) = load_or_cache_sfx(&resolved, &mut pcm_assets, &mut state) {
-            if is_ambient_sfx_id(&sfx_id) {
-                commands.spawn((
-                    AmbientSfxPlaybackEntity,
-                    AudioPlayer(handle),
-                    PlaybackSettings::DESPAWN.with_volume(Volume::Linear(target_gain)),
-                ));
+        if let Some(handle) = load_or_cache_sfx(&cue.asset, &mut pcm_assets, &mut state) {
+            let cue_gain = CuePlaybackGain {
+                bus: cue.bus,
+                scale: cue.volume_scale,
+            };
+            let playback = if cue.looping {
+                PlaybackSettings::LOOP
             } else {
-                commands.spawn((
-                    SfxPlaybackEntity,
-                    AudioPlayer(handle),
-                    PlaybackSettings::DESPAWN.with_volume(Volume::Linear(target_gain)),
-                ));
+                PlaybackSettings::DESPAWN
+            }
+            .with_volume(Volume::Linear(target_gain))
+            .with_speed(cue.pitch_speed);
+
+            let is_ambient_bus = matches!(cue.bus, AudioBus::Ambient) || is_ambient_sfx_id(&sfx_id);
+            let entity = if is_ambient_bus {
+                commands
+                    .spawn((
+                        AmbientSfxPlaybackEntity,
+                        cue_gain,
+                        AudioPlayer(handle),
+                        playback,
+                    ))
+                    .id()
+            } else {
+                commands
+                    .spawn((SfxPlaybackEntity, cue_gain, AudioPlayer(handle), playback))
+                    .id()
+            };
+            if cue.looping {
+                let loop_key = cue.cue_key.unwrap_or(sfx_id);
+                if let Some(prev) = state.looping_sfx_entities.insert(loop_key, entity) {
+                    commands.entity(prev).despawn();
+                }
+                while state.looping_sfx_entities.len() > MAX_LOOPING_SFX_ENTITIES {
+                    if let Some((oldest_key, oldest_ent)) = state
+                        .looping_sfx_entities
+                        .iter()
+                        .next()
+                        .map(|(k, &e)| (k.clone(), e))
+                    {
+                        state.looping_sfx_entities.remove(&oldest_key);
+                        commands.entity(oldest_ent).despawn();
+                    }
+                }
             }
         }
     }
 }
 
-/// Resolves a music track ID through pack `audio_cues/*.json` (`<id>` or
-/// `bgm.<id>`) before falling back to [`AudioRouter::resolve_music`].
+fn resolve_cue_entry_for_track(
+    stack: &pendulum_core::ContentStack,
+    db: &pendulum_core::GameDatabase,
+    keys: &[String],
+    exts: &[&str],
+) -> Option<ResolvedCuePlayback<ResolvedTrack>> {
+    for key in keys {
+        if let Some(resolved) =
+            db.presentation
+                .resolve_audio_cue_with_extensions(key, stack.content(), exts)
+            && let Some(path) = stack.resolve_file(resolved.asset_path.as_str())
+        {
+            let asset = if resolved.asset_path.as_str().ends_with(".spc") {
+                ResolvedTrack::Spc(path)
+            } else {
+                ResolvedTrack::External(path)
+            };
+            return Some(ResolvedCuePlayback {
+                asset,
+                bus: resolved.bus,
+                volume_scale: f32::from(resolved.volume_pct) / 100.0,
+                pitch_speed: pitch_cents_to_speed(resolved.pitch_cents),
+                looping: resolved.looping,
+                cue_key: Some(resolved.cue_id),
+            });
+        }
+    }
+    None
+}
+
+fn resolve_cue_entry_for_sfx(
+    stack: &pendulum_core::ContentStack,
+    db: &pendulum_core::GameDatabase,
+    keys: &[String],
+    exts: &[&str],
+) -> Option<ResolvedCuePlayback<ResolvedSfx>> {
+    for key in keys {
+        if let Some(resolved) =
+            db.presentation
+                .resolve_audio_cue_with_extensions(key, stack.content(), exts)
+            && let Some(path) = stack.resolve_file(resolved.asset_path.as_str())
+        {
+            let asset = if resolved.asset_path.as_str().ends_with(".spc") {
+                ResolvedSfx::Spc(path)
+            } else {
+                ResolvedSfx::External(path)
+            };
+            return Some(ResolvedCuePlayback {
+                asset,
+                bus: resolved.bus,
+                volume_scale: f32::from(resolved.volume_pct) / 100.0,
+                pitch_speed: pitch_cents_to_speed(resolved.pitch_cents),
+                looping: resolved.looping,
+                cue_key: Some(resolved.cue_id),
+            });
+        }
+    }
+    None
+}
+
+/// Resolves a music track ID through pack `audio_cues/*.json` respecting
+/// `audio.source` (`AudioSource::AuthenticSpc` keeps authentic SPC ahead of
+/// external `.ogg`/`.wav` cue overrides; `AudioSource::ModOverride` prefers
+/// logical cues first).
 pub(crate) fn resolve_music_with_cues(
     stack: &pendulum_core::ContentStack,
     db: &pendulum_core::GameDatabase,
     track_id: &str,
     audio: &AudioSettings,
-) -> Option<(ResolvedTrack, f32)> {
-    let cue = db
-        .presentation
-        .resolve_audio_cue(track_id, stack.content())
-        .or_else(|| {
-            db.presentation
-                .resolve_audio_cue(&format!("bgm.{track_id}"), stack.content())
-        });
-    if let Some(resolved) = cue
-        && let Some(path) = stack.resolve_file(resolved.asset_path.as_str())
-    {
-        let scale = f32::from(resolved.volume_pct) / 100.0;
-        let track = if resolved.asset_path.as_str().ends_with(".spc") {
-            ResolvedTrack::Spc(path)
-        } else {
-            ResolvedTrack::External(path)
-        };
-        return Some((track, scale));
+) -> Option<ResolvedCuePlayback<ResolvedTrack>> {
+    let keys = [track_id.to_owned(), format!("bgm.{track_id}")];
+    let wrap_router = |track: ResolvedTrack| ResolvedCuePlayback {
+        asset: track,
+        bus: AudioBus::Music,
+        volume_scale: 1.0,
+        pitch_speed: 1.0,
+        looping: true,
+        cue_key: None,
+    };
+    match audio.source {
+        AudioSource::ModOverride => {
+            resolve_cue_entry_for_track(stack, db, &keys, DEFAULT_AUDIO_CUE_EXTENSIONS)
+                .or_else(|| AudioRouter::resolve_music(stack, track_id, audio).map(wrap_router))
+        }
+        AudioSource::AuthenticSpc => {
+            if let Some(spc_cue) = resolve_cue_entry_for_track(stack, db, &keys, &["spc"]) {
+                return Some(spc_cue);
+            }
+            if let Some(router_track) = AudioRouter::resolve_music(stack, track_id, audio) {
+                if matches!(router_track, ResolvedTrack::Spc(_)) {
+                    return Some(wrap_router(router_track));
+                }
+                return resolve_cue_entry_for_track(stack, db, &keys, DEFAULT_AUDIO_CUE_EXTENSIONS)
+                    .or_else(|| Some(wrap_router(router_track)));
+            }
+            resolve_cue_entry_for_track(stack, db, &keys, DEFAULT_AUDIO_CUE_EXTENSIONS)
+        }
     }
-    AudioRouter::resolve_music(stack, track_id, audio).map(|track| (track, 1.0))
+}
+
+/// Resolves an ambient track ID through pack `audio_cues/*.json` (`<id>` or
+/// `ambient.<id>`) respecting `audio.source`.
+pub(crate) fn resolve_ambient_with_cues(
+    stack: &pendulum_core::ContentStack,
+    db: &pendulum_core::GameDatabase,
+    track_id: &str,
+    audio: &AudioSettings,
+) -> Option<ResolvedCuePlayback<ResolvedTrack>> {
+    let keys = [track_id.to_owned(), format!("ambient.{track_id}")];
+    let wrap_router = |track: ResolvedTrack| ResolvedCuePlayback {
+        asset: track,
+        bus: AudioBus::Ambient,
+        volume_scale: 1.0,
+        pitch_speed: 1.0,
+        looping: true,
+        cue_key: None,
+    };
+    match audio.source {
+        AudioSource::ModOverride => {
+            resolve_cue_entry_for_track(stack, db, &keys, DEFAULT_AUDIO_CUE_EXTENSIONS)
+                .or_else(|| AudioRouter::resolve_ambient(stack, track_id, audio).map(wrap_router))
+        }
+        AudioSource::AuthenticSpc => {
+            if let Some(spc_cue) = resolve_cue_entry_for_track(stack, db, &keys, &["spc"]) {
+                return Some(spc_cue);
+            }
+            if let Some(router_track) = AudioRouter::resolve_ambient(stack, track_id, audio) {
+                if matches!(router_track, ResolvedTrack::Spc(_)) {
+                    return Some(wrap_router(router_track));
+                }
+                return resolve_cue_entry_for_track(stack, db, &keys, DEFAULT_AUDIO_CUE_EXTENSIONS)
+                    .or_else(|| Some(wrap_router(router_track)));
+            }
+            resolve_cue_entry_for_track(stack, db, &keys, DEFAULT_AUDIO_CUE_EXTENSIONS)
+        }
+    }
 }
 
 /// Resolves an SFX ID through pack `audio_cues/*.json` (`<id>` or `sfx.<id>`)
-/// before falling back to [`SfxResolverCache::resolve`].
+/// respecting `audio.source`.
 pub(crate) fn resolve_sfx_with_cues(
     stack: &pendulum_core::ContentStack,
     db: &pendulum_core::GameDatabase,
     sfx_id: &str,
     audio: &AudioSettings,
     cache: &mut SfxResolverCache,
-) -> Option<(ResolvedSfx, f32)> {
-    let cue = db
-        .presentation
-        .resolve_audio_cue(sfx_id, stack.content())
-        .or_else(|| {
-            db.presentation
-                .resolve_audio_cue(&format!("sfx.{sfx_id}"), stack.content())
-        });
-    if let Some(resolved) = cue
-        && let Some(path) = stack.resolve_file(resolved.asset_path.as_str())
-    {
-        let scale = f32::from(resolved.volume_pct) / 100.0;
-        let sfx = if resolved.asset_path.as_str().ends_with(".spc") {
-            ResolvedSfx::Spc(path)
-        } else {
-            ResolvedSfx::External(path)
-        };
-        return Some((sfx, scale));
+) -> Option<ResolvedCuePlayback<ResolvedSfx>> {
+    let keys = [sfx_id.to_owned(), format!("sfx.{sfx_id}")];
+    let default_bus = if is_ambient_sfx_id(sfx_id) {
+        AudioBus::Ambient
+    } else {
+        AudioBus::Sfx
+    };
+    let wrap_router = |sfx: ResolvedSfx| ResolvedCuePlayback {
+        asset: sfx,
+        bus: default_bus,
+        volume_scale: 1.0,
+        pitch_speed: 1.0,
+        looping: false,
+        cue_key: None,
+    };
+    match audio.source {
+        AudioSource::ModOverride => {
+            resolve_cue_entry_for_sfx(stack, db, &keys, DEFAULT_AUDIO_CUE_EXTENSIONS)
+                .or_else(|| cache.resolve(stack, sfx_id, audio).map(wrap_router))
+        }
+        AudioSource::AuthenticSpc => {
+            if let Some(spc_cue) = resolve_cue_entry_for_sfx(stack, db, &keys, &["spc"]) {
+                return Some(spc_cue);
+            }
+            if let Some(router_sfx) = cache.resolve(stack, sfx_id, audio) {
+                if !matches!(router_sfx, ResolvedSfx::External(_)) {
+                    return Some(wrap_router(router_sfx));
+                }
+                return resolve_cue_entry_for_sfx(stack, db, &keys, DEFAULT_AUDIO_CUE_EXTENSIONS)
+                    .or_else(|| Some(wrap_router(router_sfx)));
+            }
+            resolve_cue_entry_for_sfx(stack, db, &keys, DEFAULT_AUDIO_CUE_EXTENSIONS)
+        }
     }
-    cache.resolve(stack, sfx_id, audio).map(|sfx| (sfx, 1.0))
 }
 
 /// Computes `(sink_gain, hw_vol)` when an N-SPC bank SFX can share the live APU without
@@ -1039,19 +1334,19 @@ mod tests {
 
         // Precedence: map ID > active wind hazard ("wind") > era ID.
         assert_eq!(
-            resolve_active_ambient(&sim_res, &audio_settings),
+            resolve_active_ambient(&sim_res, &audio_settings).map(|c| c.asset),
             Some(ResolvedTrack::External(map_wav.clone()))
         );
         fs::remove_file(&map_wav).unwrap();
         let sim_res = mount();
         assert_eq!(
-            resolve_active_ambient(&sim_res, &audio_settings),
+            resolve_active_ambient(&sim_res, &audio_settings).map(|c| c.asset),
             Some(ResolvedTrack::External(wind_wav.clone()))
         );
         fs::remove_file(&wind_wav).unwrap();
         let sim_res = mount();
         assert_eq!(
-            resolve_active_ambient(&sim_res, &audio_settings),
+            resolve_active_ambient(&sim_res, &audio_settings).map(|c| c.asset),
             Some(ResolvedTrack::External(era_wav.clone()))
         );
         assert!(is_ambient_sfx_id("ambient.gust"));
@@ -1242,28 +1537,60 @@ mod tests {
         let wav = pendulum_audio::sandbox_synth::encode_wav_pcm16_mono(&[1_000, -1_000], 22_050);
         fs::write(dir.join("assets/audio/custom/town_theme.wav"), &wav).unwrap();
         fs::write(dir.join("assets/audio/custom/confirm_fallback.wav"), &wav).unwrap();
+        fs::create_dir_all(dir.join("assets/audio/music")).unwrap();
+        fs::write(
+            dir.join("assets/audio/music/clockwork_town.spc"),
+            pendulum_audio::spc_file_to_bytes(&pendulum_audio::SpcFile::default()),
+        )
+        .unwrap();
 
         let sandbox = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packs/sandbox");
         let stack = pendulum_core::ContentStack::mount([&sandbox, &dir]).expect("mount");
         let db = stack.load_database().expect("load db");
-        let audio = AudioSettings::default();
 
-        let (music, music_scale) =
-            resolve_music_with_cues(&stack, &db, "clockwork_town", &audio).expect("music cue");
+        // 1. ModOverride honors external `.wav` cues, fallback stems, volume_pct, bus, pitch_cents.
+        let mod_audio = AudioSettings {
+            source: AudioSource::ModOverride,
+            ..AudioSettings::default()
+        };
+        let music =
+            resolve_music_with_cues(&stack, &db, "clockwork_town", &mod_audio).expect("music cue");
         assert_eq!(
-            music,
+            music.asset,
             ResolvedTrack::External(dir.join("assets/audio/custom/town_theme.wav"))
         );
-        assert!((music_scale - 0.80).abs() < 1e-4);
+        assert!((music.volume_scale - 0.80).abs() < 1e-4);
 
         let mut cache = SfxResolverCache::default();
-        let (sfx, sfx_scale) =
-            resolve_sfx_with_cues(&stack, &db, "confirm", &audio, &mut cache).expect("sfx cue");
+        let sfx =
+            resolve_sfx_with_cues(&stack, &db, "confirm", &mod_audio, &mut cache).expect("sfx cue");
         assert_eq!(
-            sfx,
+            sfx.asset,
             ResolvedSfx::External(dir.join("assets/audio/custom/confirm_fallback.wav"))
         );
-        assert!((sfx_scale - 0.60).abs() < 1e-4);
+        assert!((sfx.volume_scale - 0.60).abs() < 1e-4);
+
+        // 2. AuthenticSpc keeps authentic `.spc` ahead of external `.wav` cues!
+        let auth_audio = AudioSettings {
+            source: AudioSource::AuthenticSpc,
+            ..AudioSettings::default()
+        };
+        let auth_music = resolve_music_with_cues(&stack, &db, "clockwork_town", &auth_audio)
+            .expect("authentic music");
+        assert_eq!(
+            auth_music.asset,
+            ResolvedTrack::Spc(dir.join("assets/audio/music/clockwork_town.spc"))
+        );
+
+        // 3. Muted cue (`volume_pct = 0`) stays silent across arbitrary channel volume gains!
+        let loud_gains = ChannelGains {
+            music: 1.0,
+            sfx: 1.0,
+            ambient: 1.0,
+        };
+        assert_eq!(effective_cue_gain(loud_gains, AudioBus::Music, 0.0), 0.0);
+        assert!((pitch_cents_to_speed(1200) - 2.0).abs() < 1e-4);
+        assert!((pitch_cents_to_speed(-1200) - 0.5).abs() < 1e-4);
 
         let _ = fs::remove_dir_all(&dir);
     }

@@ -5,7 +5,7 @@ use kit_script::SchedulerBudget;
 use kit_state::ModStateFile;
 use pendulum_schema::CharacterDef;
 
-use crate::battle::exp_for_next_level_with_runtime;
+use crate::battle::{exp_for_next_level_observational, exp_for_next_level_with_runtime};
 use crate::mod_runtime::{
     HOOK_BATTLE_START, HOOK_FIELD_TICK, HOOK_MAP_ENTER, PendulumHookEvent, PendulumModRuntime,
 };
@@ -166,20 +166,31 @@ impl WorldSim {
         }
     }
 
-    /// EXP required for `def` to advance from `level`, honoring any attached
-    /// `progression.curve` provider or pack `progression.exp_for_next_level` rule.
+    /// EXP required for `def` to advance from `level` during authoritative
+    /// gameplay (may poison a faulting WASM provider).
     pub(super) fn exp_for_next_level_for_char(&self, def: Option<&CharacterDef>, level: u8) -> u32 {
         exp_for_next_level_with_runtime(def, level, &self.db.rules, self.mod_runtime.as_deref())
     }
 
+    /// Read-only observational EXP required for `def` to advance from `level`
+    /// (for UI status views and oracle checkpoints; never poisons gameplay WASM).
+    pub(super) fn exp_for_next_level_for_char_observational(
+        &self,
+        def: Option<&CharacterDef>,
+        level: u8,
+    ) -> u32 {
+        exp_for_next_level_observational(def, level, &self.db.rules, self.mod_runtime.as_deref())
+    }
+
     /// Cumulative EXP for `char_id`, honoring mounted progression rules and
-    /// any attached `progression.curve` provider.
+    /// any attached `progression.curve` provider observationally (without
+    /// mutating gameplay WASM poison state).
     #[must_use]
     pub fn character_cumulative_exp(&self, char_id: &str) -> Option<u32> {
         let def = self.db.characters.get(char_id)?;
         let vitals = self.party_vitals.get(char_id)?;
         (1..vitals.level).try_fold(vitals.exp, |total, level| {
-            total.checked_add(self.exp_for_next_level_for_char(Some(def), level))
+            total.checked_add(self.exp_for_next_level_for_char_observational(Some(def), level))
         })
     }
 

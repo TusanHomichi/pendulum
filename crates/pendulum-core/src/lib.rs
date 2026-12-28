@@ -77,10 +77,10 @@ pub use ppu_overlay::{
 pub use ppu_png::decode_tile_sheet_png;
 pub use presentation::{
     BUILTIN_BATTLE_EFFECT_WGSL, CompiledPresentation, DEFAULT_AUDIO_CUE_EXTENSIONS,
-    HEADLESS_POST_CRT_FALLBACK_WGSL, PresentationIssue, SHADER_SLOT_BATTLE_EFFECT,
+    HEADLESS_POST_CRT_FALLBACK_WGSL, PresentationIssue, ReadPackShader, SHADER_SLOT_BATTLE_EFFECT,
     SHADER_SLOT_POST_CRT, ShaderLoadError, ShaderLoadOutcome, compile_stack_presentation,
-    load_stack_shader_overrides, load_stack_shader_overrides_bounded,
-    pendulum_default_moddable_theme, pendulum_shader_slots,
+    load_stack_shader_overrides, pendulum_default_moddable_theme, pendulum_shader_slots,
+    read_stack_shader_sources,
 };
 pub use rules::{
     CompiledRules, RULE_TABLE_AI_POLICY, RULE_TABLE_ELEMENTAL_MODIFIER_PCT, RulesIssue,
@@ -118,8 +118,9 @@ pub use tiled::{
 };
 pub use validate::{ValidatedMount, validate_and_mount, validate_packs, validate_plan};
 pub use vfs::{
-    ContentError, ContentStack, FoundPack, GameDatabase, MountedPack, PRESENTATION, PackSet,
-    describe_adjustments, describe_plan, has_unreadable_packs,
+    BoundedPackSource, BoundedPlanError, ContentError, ContentStack, FoundPack, GameDatabase,
+    MAX_PACK_ASSET_BYTES, MountedPack, PRESENTATION, PackSet, describe_adjustments, describe_plan,
+    has_unreadable_packs, load_bounded_plan,
 };
 pub use viewport::{
     MAX_BOTTOM_BLANK_ROWS, ViewportMetrics, ViewportRect, clamp_camera,

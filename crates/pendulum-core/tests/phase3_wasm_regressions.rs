@@ -15,7 +15,7 @@ use pendulum_core::{
     ATB_MAX, BattleMode, BattlePhase, BattleState, CAP_MOD_STATE_READ, CAP_WASM_BATTLE,
     CAP_WASM_PROGRESSION, ContentError, ContentStack, Direction, HEADLESS_POST_CRT_FALLBACK_WGSL,
     InputFrame, PROVIDER_BATTLE_DAMAGE, PendulumModRuntime, PendulumProvider, ProviderEvalOutcome,
-    ProviderInstallError, SHADER_SLOT_BATTLE_EFFECT, WorldSim, load_stack_shader_overrides_bounded,
+    ProviderInstallError, SHADER_SLOT_BATTLE_EFFECT, WorldSim, load_stack_shader_overrides,
     pendulum_host_capabilities, pendulum_shader_slots, physical_attack_raw_damage, validate_packs,
 };
 use serde_json::json;
@@ -687,9 +687,8 @@ fn staging_rejects_wrong_abi_signature_non_func_export_and_oversized_assets() {
         &[("assets/shaders/battle.effect.wgsl", big_wgsl.as_bytes())],
     );
     let stack = ContentStack::mount([sandbox_dir(), overlay_big_wgsl.0.clone()]).expect("mount");
-    let outcome = load_stack_shader_overrides_bounded(
+    let outcome = load_stack_shader_overrides(
         stack.content(),
-        stack.packs(),
         pendulum_shader_slots(HEADLESS_POST_CRT_FALLBACK_WGSL),
     );
     assert_eq!(outcome.load_errors.len(), 1);
@@ -698,6 +697,14 @@ fn staging_rejects_wrong_abi_signature_non_func_export_and_oversized_assets() {
         outcome.load_errors[0].message.contains("exceeding maximum"),
         "expected real bounded size error, got: {}",
         outcome.load_errors[0].message
+    );
+    // BoundedPackSource also enforces the 64 KiB cap during stack_fingerprint!
+    let fp_err = stack
+        .stack_fingerprint()
+        .expect_err("oversized wgsl must also be refused during stack_fingerprint");
+    assert!(
+        fp_err.to_string().contains("exceeding maximum"),
+        "expected bounded size error in stack_fingerprint, got: {fp_err}"
     );
 }
 
@@ -1034,5 +1041,103 @@ fn wasm_host_abi_read_flag_and_read_var_enforce_capabilities_namespaces_utf8_and
             .battle_damage_provider_eval(10, 5),
         ProviderEvalOutcome::Faulted,
         "call_fuel=1 must exhaust fuel during read_flag host call"
+    );
+}
+
+#[test]
+fn observational_ui_and_oracle_queries_never_poison_gameplay_wasm() {
+    // Conditional trap WASM: traps (`unreachable` = 0x00) when level == 1,
+    // returns 333 when level != 1!
+    let mut body = vec![0x20, 0x00, 0x41, 0x01, 0x46, 0x04, 0x40, 0x00, 0x0b, 0x41];
+    push_sleb_i32(&mut body, 333);
+    let cond_trap_wasm = wasm_i32_pair_fn("next_exp", &body);
+    let overlay = TempPack::overlay(
+        "cond_trap_prog",
+        json!({ "capabilities": [CAP_WASM_PROGRESSION] }),
+        &[
+            (
+                "patches/rules/wasm.json",
+                json!({
+                    "wasm_providers": {
+                        "progression.curve": {
+                            "module": "wasm/cond_trap.wasm",
+                            "export": "next_exp"
+                        }
+                    }
+                })
+                .to_string()
+                .as_bytes(),
+            ),
+            ("assets/wasm/cond_trap.wasm", &cond_trap_wasm),
+        ],
+    );
+
+    let stack = ContentStack::mount([sandbox_dir(), overlay.0.clone()]).expect("mount");
+    let db = stack.load_database().expect("load db");
+    let sim_observed = stack.boot_world_sim(db.clone()).expect("boot sim A");
+    let sim_unobserved = stack.boot_world_sim(db).expect("boot sim B");
+
+    let hero_id = sim_observed.party()[0].clone();
+    let _status = sim_observed.character_status(&hero_id).expect("status");
+    let _cum_exp = sim_observed.character_cumulative_exp(&hero_id);
+    assert!(
+        sim_observed
+            .mod_runtime()
+            .unwrap()
+            .wasm_notices()
+            .is_empty(),
+        "observational UI/oracle queries must not record gameplay poison notices"
+    );
+
+    let eval_observed = sim_observed
+        .mod_runtime()
+        .unwrap()
+        .progression_exp_provider_eval(2, 100);
+    let eval_unobserved = sim_unobserved
+        .mod_runtime()
+        .unwrap()
+        .progression_exp_provider_eval(2, 100);
+    assert_eq!(eval_observed, ProviderEvalOutcome::Value(333));
+    assert_eq!(eval_observed, eval_unobserved);
+}
+
+#[test]
+fn cross_category_theme_token_name_collision_attributes_error_to_exact_pack_and_doc() {
+    let pack_a = TempPack::overlay(
+        "theme_color_pack",
+        json!({}),
+        &[(
+            "patches/themes/colors_a.json",
+            json!({ "colors": { "shared.key": "#112233" } })
+                .to_string()
+                .as_bytes(),
+        )],
+    );
+    let pack_b = TempPack::overlay(
+        "theme_spacing_pack",
+        json!({}),
+        &[(
+            "patches/themes/spacing_b.json",
+            json!({ "spacing": { "shared.key": 9999 } })
+                .to_string()
+                .as_bytes(),
+        )],
+    );
+    let report = validate_packs(&[sandbox_dir(), pack_a.0.clone(), pack_b.0.clone()]);
+    assert!(!report.is_ok());
+    let theme_diag = report
+        .diagnostics
+        .iter()
+        .find(|d| d.code == "vfs.theme")
+        .expect("expected vfs.theme diagnostic");
+    let file_str = theme_diag
+        .file
+        .as_ref()
+        .expect("expected attributed file")
+        .display()
+        .to_string();
+    assert!(
+        file_str.contains("spacing_b.json"),
+        "expected attribution to spacing_b.json, got: {file_str}"
     );
 }

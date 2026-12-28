@@ -1,8 +1,10 @@
 //! Unified `pendulum mods` CLI subcommands (`inspect`, `validate`, `scaffold`)
-//! powered by [`kit_ui::cli`] and Pendulum's full domain validator.
+//! powered by [`kit_ui::cli`], Pendulum's bounded `PackSource`, and full
+//! Pendulum domain validation (including warnings).
 
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::fs;
+use std::path::{Path, PathBuf};
 
 use clap::{Subcommand, ValueEnum};
 use kit_pack::ScanPath;
@@ -16,9 +18,11 @@ use kit_ui::cli::{
     ScaffoldOptions as KitScaffoldOptions, scaffold_mod_dir,
 };
 use pendulum_core::{
-    DiagnosticSeverity, PRESENTATION, pendulum_host_capabilities, schema_mappings, validate_packs,
+    BoundedPlanError, DiagnosticSeverity, PRESENTATION, load_bounded_plan,
+    pendulum_host_capabilities, schema_mappings, validate_packs,
 };
 use pendulum_schema::PendulumExt;
+use serde::Serialize;
 
 /// Starter pack kind accepted by `pendulum mods scaffold`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -81,7 +85,7 @@ pub enum ModsCommand {
         /// Pack kind (`overlay` or `total-conversion`).
         #[arg(long, value_enum, default_value_t = ScaffoldPackKind::Overlay)]
         kind: ScaffoldPackKind,
-        /// Required root pack ID for overlays (e.g. `sandbox` or `base`).
+        /// Root pack ID for overlays (defaults to `sandbox`).
         #[arg(long)]
         base_id: Option<String>,
         /// Optional SemVer requirement for `--base-id` (defaults to `*`).
@@ -104,29 +108,107 @@ impl ModsCommand {
     }
 }
 
+/// Pendulum-extended inspect report preserving every [`ModInspectReport`] field
+/// plus non-fatal warnings (such as shader override fallbacks).
+#[derive(Debug, Clone, Serialize)]
+struct PendulumInspectReport {
+    #[serde(flatten)]
+    base: ModInspectReport,
+    warnings: Vec<String>,
+}
+
+impl PendulumInspectReport {
+    fn format_human(&self) -> String {
+        let mut out = self.base.format_human();
+        if !self.warnings.is_empty() {
+            out.push_str(&format!("Warnings ({}):\n", self.warnings.len()));
+            for w in &self.warnings {
+                out.push_str(&format!("  - {w}\n"));
+            }
+        }
+        out
+    }
+}
+
+/// Pendulum-extended validation report preserving every [`ModValidateReport`]
+/// field plus non-fatal warnings (such as shader override fallbacks).
+#[derive(Debug, Clone, Serialize)]
+struct PendulumValidateReport {
+    #[serde(flatten)]
+    base: ModValidateReport,
+    warnings: Vec<String>,
+}
+
+impl PendulumValidateReport {
+    fn format_human(&self) -> String {
+        let mut out = self.base.format_human();
+        for w in &self.warnings {
+            out.push_str(&format!("  warning: {w}\n"));
+        }
+        out
+    }
+}
+
+struct OpenedCatalog {
+    catalog: PackCatalog<PendulumExt>,
+    explicit_only: bool,
+    explicit_pack_ids: Vec<PackId>,
+}
+
+fn canonical_or_owned(path: &Path) -> PathBuf {
+    fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
 fn open_catalog(
     packs_dir: Option<PathBuf>,
     extra_packs: Vec<PathBuf>,
-) -> Result<(PackCatalog<PendulumExt>, bool), String> {
+) -> Result<OpenedCatalog, String> {
     if packs_dir.is_none() && !extra_packs.is_empty() {
-        return PackCatalog::<PendulumExt>::open_dirs(&extra_packs)
-            .map(|catalog| (catalog, true))
-            .map_err(|(dir, err)| format!("failed to open pack '{}': {err}", dir.display()));
+        let catalog = PackCatalog::<PendulumExt>::open_dirs(&extra_packs)
+            .map_err(|(dir, err)| format!("failed to open pack '{}': {err}", dir.display()))?;
+        let explicit_pack_ids = catalog
+            .found()
+            .iter()
+            .map(|fp| fp.pack.manifest.id.clone())
+            .collect();
+        return Ok(OpenedCatalog {
+            catalog,
+            explicit_only: true,
+            explicit_pack_ids,
+        });
     }
     let dir = packs_dir.unwrap_or_else(|| PathBuf::from("packs"));
+    let explicit_canon: Vec<PathBuf> = extra_packs.iter().map(|p| canonical_or_owned(p)).collect();
     let mut places = Vec::with_capacity(1 + extra_packs.len());
     places.push(ScanPath::Folder(dir));
     for pack in extra_packs {
         places.push(ScanPath::Pack(pack));
     }
-    Ok((PackCatalog::<PendulumExt>::scan(&places, &[]), false))
+    let catalog = PackCatalog::<PendulumExt>::scan(&places, &[]);
+    // Preserve exact identities and relative ordering of explicitly passed `--pack` args.
+    let mut explicit_pack_ids = Vec::new();
+    for canon in &explicit_canon {
+        if let Some(fp) = catalog.found().iter().find(|fp| {
+            fp.path
+                .as_deref()
+                .is_some_and(|p| canonical_or_owned(p) == *canon)
+        }) && !explicit_pack_ids.contains(&fp.pack.manifest.id)
+        {
+            explicit_pack_ids.push(fp.pack.manifest.id.clone());
+        }
+    }
+    Ok(OpenedCatalog {
+        catalog,
+        explicit_only: false,
+        explicit_pack_ids,
+    })
 }
 
 fn resolve_catalog_plan(
-    catalog: &PackCatalog<PendulumExt>,
-    explicit_pack_list: bool,
+    opened: &OpenedCatalog,
     requested_root: Option<&PackId>,
 ) -> Result<ResolvedPlan, String> {
+    let catalog = &opened.catalog;
     if let Some(root_id) = requested_root {
         let Some(found) = catalog
             .found()
@@ -152,11 +234,27 @@ fn resolve_catalog_plan(
                 enabled: true,
             });
         }
-        if explicit_pack_list {
-            for fp in catalog.found() {
-                if fp.pack.manifest.kind == PackKind::Overlay {
+        if opened.explicit_only {
+            for id in &opened.explicit_pack_ids {
+                if catalog
+                    .get(id)
+                    .is_some_and(|fp| fp.pack.manifest.kind == PackKind::Overlay)
+                {
                     entries.push(ModEntry {
-                        id: fp.pack.manifest.id.clone(),
+                        id: id.clone(),
+                        enabled: true,
+                    });
+                }
+            }
+        } else {
+            for id in &opened.explicit_pack_ids {
+                if id != root_id
+                    && catalog
+                        .get(id)
+                        .is_some_and(|fp| fp.pack.manifest.kind == PackKind::Overlay)
+                {
+                    entries.push(ModEntry {
+                        id: id.clone(),
                         enabled: true,
                     });
                 }
@@ -166,11 +264,35 @@ fn resolve_catalog_plan(
         return Ok(catalog.plan(&[], selected_root, &entries));
     }
 
-    if explicit_pack_list {
-        Ok(catalog.plan_in_order(&[]))
-    } else {
-        Ok(catalog.plan(&[], None, &[]))
+    if opened.explicit_only {
+        return Ok(catalog.plan_in_order(&[]));
     }
+
+    if !opened.explicit_pack_ids.is_empty() {
+        let mut first_selectable_root: Option<&PackId> = None;
+        let mut entries = Vec::new();
+        for id in &opened.explicit_pack_ids {
+            let Some(fp) = catalog.get(id) else {
+                continue;
+            };
+            match fp.pack.manifest.kind {
+                PackKind::Base | PackKind::Sandbox => {
+                    if first_selectable_root.is_none() {
+                        first_selectable_root = Some(id);
+                    }
+                }
+                PackKind::TotalConversion | PackKind::Overlay => {
+                    entries.push(ModEntry {
+                        id: id.clone(),
+                        enabled: true,
+                    });
+                }
+            }
+        }
+        return Ok(catalog.plan(&[], first_selectable_root, &entries));
+    }
+
+    Ok(catalog.plan(&[], None, &[]))
 }
 
 fn pendulum_load_options() -> LoadOptions {
@@ -180,39 +302,53 @@ fn pendulum_load_options() -> LoadOptions {
     }
 }
 
-fn collect_pendulum_domain_errors(
+fn collect_pendulum_domain_diagnostics(
     catalog: &PackCatalog<PendulumExt>,
     plan: &ResolvedPlan,
-) -> Vec<String> {
+) -> (Vec<String>, Vec<String>) {
     let Some(order) = catalog.packs_for_plan(plan) else {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     };
     let pack_dirs: Vec<PathBuf> = order
         .iter()
         .filter_map(|p| p.path().map(PathBuf::from))
         .collect();
     if pack_dirs.len() != order.len() {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     }
     let report = validate_packs(&pack_dirs);
-    report
-        .diagnostics
-        .into_iter()
-        .filter(|d| d.severity == DiagnosticSeverity::Error)
-        .map(|d| d.to_string())
-        .collect()
+    let mut errors = Vec::new();
+    let mut warnings = Vec::new();
+    for diag in report.diagnostics {
+        match diag.severity {
+            DiagnosticSeverity::Error => errors.push(diag.to_string()),
+            DiagnosticSeverity::Warning => warnings.push(diag.to_string()),
+        }
+    }
+    (errors, warnings)
 }
 
-fn render_kit_errors(report: &kit_pack::report::Report) -> Vec<String> {
-    report.errors.iter().map(ToString::to_string).collect()
+fn render_bounded_plan_errors(err: BoundedPlanError) -> Vec<String> {
+    match err {
+        BoundedPlanError::InvalidPlan { stale_ready } => vec![if stale_ready {
+            "resolved load-order plan is stale or incompatible with the opened pack catalog"
+                .to_owned()
+        } else {
+            "load-order plan is not ready".to_owned()
+        }],
+        BoundedPlanError::Reopen { dir, error } => {
+            vec![format!("failed to open pack '{}': {error}", dir.display())]
+        }
+        BoundedPlanError::Report(report) => report.errors.iter().map(ToString::to_string).collect(),
+    }
 }
 
 fn build_inspect_report(
-    catalog: &mut PackCatalog<PendulumExt>,
-    explicit_pack_list: bool,
+    opened: &mut OpenedCatalog,
     requested_root: Result<Option<PackId>, String>,
-) -> ModInspectReport {
-    let invalid: Vec<InvalidPackSummary> = catalog
+) -> PendulumInspectReport {
+    let invalid: Vec<InvalidPackSummary> = opened
+        .catalog
         .invalid()
         .iter()
         .map(|inv| InvalidPackSummary {
@@ -221,7 +357,8 @@ fn build_inspect_report(
             error: inv.error.to_string(),
         })
         .collect();
-    let ignored: Vec<IgnoredPackSummary> = catalog
+    let ignored: Vec<IgnoredPackSummary> = opened
+        .catalog
         .ignored()
         .iter()
         .map(|ign| IgnoredPackSummary {
@@ -229,14 +366,13 @@ fn build_inspect_report(
             reason: format!("{:?}", ign.reason),
         })
         .collect();
-    let incomplete_scan = catalog.incomplete().is_some();
+    let incomplete_scan = opened.catalog.incomplete().is_some();
 
-    let plan = match requested_root
-        .and_then(|root| resolve_catalog_plan(catalog, explicit_pack_list, root.as_ref()))
-    {
+    let plan = match requested_root.and_then(|root| resolve_catalog_plan(opened, root.as_ref())) {
         Ok(plan) => plan,
         Err(err) => {
-            let packs = catalog
+            let packs = opened
+                .catalog
                 .found()
                 .iter()
                 .map(|fp| ModPackSummary {
@@ -248,18 +384,21 @@ fn build_inspect_report(
                     active: false,
                 })
                 .collect();
-            return ModInspectReport {
-                ready: false,
-                plan_summary: err.clone(),
-                load_order: Vec::new(),
-                save_scope: None,
-                stack_fingerprint: None,
-                stack_fingerprint_error: None,
-                incomplete_scan,
-                packs,
-                invalid,
-                ignored,
-                mount_errors: vec![err],
+            return PendulumInspectReport {
+                base: ModInspectReport {
+                    ready: false,
+                    plan_summary: err.clone(),
+                    load_order: Vec::new(),
+                    save_scope: None,
+                    stack_fingerprint: None,
+                    stack_fingerprint_error: None,
+                    incomplete_scan,
+                    packs,
+                    invalid,
+                    ignored,
+                    mount_errors: vec![err],
+                },
+                warnings: Vec::new(),
             };
         }
     };
@@ -272,7 +411,8 @@ fn build_inspect_report(
         .map(|id| id.as_str().to_owned())
         .collect();
     let active_set: BTreeSet<&str> = plan.load_order.iter().map(PackId::as_str).collect();
-    let packs = catalog
+    let packs = opened
+        .catalog
         .found()
         .iter()
         .map(|fp| ModPackSummary {
@@ -289,12 +429,13 @@ fn build_inspect_report(
     let mut stack_fingerprint = None;
     let mut stack_fingerprint_error = None;
     let mut mount_errors = Vec::new();
+    let mut warnings = Vec::new();
 
     if ready {
         let spec = pendulum_schema::spec::content_spec();
         let options = pendulum_load_options();
-        match catalog.load_plan(&spec, &plan, &options) {
-            Ok(content) => {
+        match load_bounded_plan(&mut opened.catalog, &spec, &plan, &options, false) {
+            Ok((content, _, _)) => {
                 let sp = save_plan(&content, &PRESENTATION);
                 save_scope = Some(match sp.scope {
                     SaveScope::Vanilla => "vanilla".to_owned(),
@@ -304,49 +445,54 @@ fn build_inspect_report(
                     Ok(fp) => stack_fingerprint = Some(fp.sha256),
                     Err(err) => stack_fingerprint_error = Some(err.to_string()),
                 }
-                let domain_errs = collect_pendulum_domain_errors(catalog, &plan);
+                let (domain_errs, domain_warns) =
+                    collect_pendulum_domain_diagnostics(&opened.catalog, &plan);
+                warnings.extend(domain_warns);
                 if !domain_errs.is_empty() {
                     ready = false;
                     mount_errors.extend(domain_errs);
                 }
             }
-            Err(report) => {
+            Err(err) => {
                 ready = false;
-                mount_errors.extend(render_kit_errors(&report));
+                mount_errors.extend(render_bounded_plan_errors(err));
             }
         }
     }
 
-    ModInspectReport {
-        ready,
-        plan_summary,
-        load_order,
-        save_scope,
-        stack_fingerprint,
-        stack_fingerprint_error,
-        incomplete_scan,
-        packs,
-        invalid,
-        ignored,
-        mount_errors,
+    PendulumInspectReport {
+        base: ModInspectReport {
+            ready,
+            plan_summary,
+            load_order,
+            save_scope,
+            stack_fingerprint,
+            stack_fingerprint_error,
+            incomplete_scan,
+            packs,
+            invalid,
+            ignored,
+            mount_errors,
+        },
+        warnings,
     }
 }
 
 fn build_validate_report(
-    catalog: &mut PackCatalog<PendulumExt>,
-    explicit_pack_list: bool,
+    opened: &mut OpenedCatalog,
     requested_root: Result<Option<PackId>, String>,
-) -> ModValidateReport {
-    let plan = match requested_root
-        .and_then(|root| resolve_catalog_plan(catalog, explicit_pack_list, root.as_ref()))
-    {
+) -> PendulumValidateReport {
+    let plan = match requested_root.and_then(|root| resolve_catalog_plan(opened, root.as_ref())) {
         Ok(plan) => plan,
         Err(err) => {
-            return ModValidateReport {
-                ok: false,
-                plan_summary: err.clone(),
-                load_order: Vec::new(),
-                errors: vec![err],
+            return PendulumValidateReport {
+                base: ModValidateReport {
+                    ok: false,
+                    plan_summary: err.clone(),
+                    load_order: Vec::new(),
+                    errors: vec![err],
+                },
+                warnings: Vec::new(),
             };
         }
     };
@@ -357,12 +503,14 @@ fn build_validate_report(
         .iter()
         .map(|id| id.as_str().to_owned())
         .collect();
-    let mut errors: Vec<String> = catalog
+    let mut errors: Vec<String> = opened
+        .catalog
         .invalid()
         .iter()
         .map(|inv| format!("{}: {}", inv.source, inv.error))
         .collect();
-    if let Some(inc) = catalog.incomplete() {
+    let mut warnings = Vec::new();
+    if let Some(inc) = opened.catalog.incomplete() {
         errors.push(format!("incomplete catalog scan: {inc:?}"));
     }
 
@@ -371,22 +519,74 @@ fn build_validate_report(
     } else {
         let spec = pendulum_schema::spec::content_spec();
         let options = pendulum_load_options();
-        match catalog.check_plan(&spec, &plan, &options) {
+        match load_bounded_plan(&mut opened.catalog, &spec, &plan, &options, true) {
             Ok(_) => {
-                errors.extend(collect_pendulum_domain_errors(catalog, &plan));
+                let (domain_errs, domain_warns) =
+                    collect_pendulum_domain_diagnostics(&opened.catalog, &plan);
+                errors.extend(domain_errs);
+                warnings.extend(domain_warns);
             }
-            Err(report) => {
-                errors.extend(render_kit_errors(&report));
+            Err(err) => {
+                errors.extend(render_bounded_plan_errors(err));
             }
         }
     }
 
-    ModValidateReport {
-        ok: plan.status == PlanStatus::Ready && errors.is_empty(),
-        plan_summary,
-        load_order,
-        errors,
+    PendulumValidateReport {
+        base: ModValidateReport {
+            ok: plan.status == PlanStatus::Ready && errors.is_empty(),
+            plan_summary,
+            load_order,
+            errors,
+        },
+        warnings,
     }
+}
+
+/// Writes a minimal valid starter entry map + `game.pendulum.entry_map` into a
+/// newly scaffolded Total Conversion so `pendulum mods validate` succeeds
+/// immediately out of the box.
+fn add_tc_starter_map(dir: &Path, name: &str) -> Result<usize, String> {
+    let manifest_path = dir.join("mod.json");
+    let raw = fs::read_to_string(&manifest_path)
+        .map_err(|err| format!("failed to read scaffolded mod.json: {err}"))?;
+    let mut manifest: serde_json::Value = serde_json::from_str(&raw)
+        .map_err(|err| format!("failed to parse scaffolded mod.json: {err}"))?;
+    manifest["game"]["pendulum"]["entry_map"] = serde_json::json!("opening_room");
+    let mut updated = serde_json::to_string_pretty(&manifest)
+        .map_err(|err| format!("failed to serialize updated mod.json: {err}"))?;
+    updated.push('\n');
+    fs::write(&manifest_path, updated)
+        .map_err(|err| format!("failed to update scaffolded mod.json: {err}"))?;
+
+    let maps_dir = dir.join("maps");
+    fs::create_dir_all(&maps_dir)
+        .map_err(|err| format!("failed to create starter maps directory: {err}"))?;
+    let map_json = serde_json::json!({
+        "id": "opening_room",
+        "name": format!("{name} — Opening Room"),
+        "width": 4,
+        "height": 4,
+        "layers": [],
+        "collision": [
+            true, true, true, true,
+            true, false, false, true,
+            true, false, false, true,
+            true, true, true, true
+        ],
+        "spawns": [{
+            "id": "start",
+            "tile_x": 1,
+            "tile_y": 1,
+            "facing": "down"
+        }]
+    });
+    let mut map_text = serde_json::to_string_pretty(&map_json)
+        .map_err(|err| format!("failed to serialize starter map: {err}"))?;
+    map_text.push('\n');
+    fs::write(maps_dir.join("opening_room.json"), map_text)
+        .map_err(|err| format!("failed to write starter map: {err}"))?;
+    Ok(1)
 }
 
 /// Executes a `pendulum mods <subcommand>` action, returning formatted stdout on
@@ -406,21 +606,22 @@ pub fn run_mods_command(action: ModsCommand) -> Result<String, String> {
                 .transpose()
                 .map_err(|err| format!("invalid --root pack id: {err}"));
             let report = match open_catalog(packs_dir, extra_packs) {
-                Ok((mut catalog, explicit_pack_list)) => {
-                    build_inspect_report(&mut catalog, explicit_pack_list, parsed_root)
-                }
-                Err(err) => ModInspectReport {
-                    ready: false,
-                    plan_summary: err.clone(),
-                    load_order: Vec::new(),
-                    save_scope: None,
-                    stack_fingerprint: None,
-                    stack_fingerprint_error: None,
-                    incomplete_scan: false,
-                    packs: Vec::new(),
-                    invalid: Vec::new(),
-                    ignored: Vec::new(),
-                    mount_errors: vec![err],
+                Ok(mut opened) => build_inspect_report(&mut opened, parsed_root),
+                Err(err) => PendulumInspectReport {
+                    base: ModInspectReport {
+                        ready: false,
+                        plan_summary: err.clone(),
+                        load_order: Vec::new(),
+                        save_scope: None,
+                        stack_fingerprint: None,
+                        stack_fingerprint_error: None,
+                        incomplete_scan: false,
+                        packs: Vec::new(),
+                        invalid: Vec::new(),
+                        ignored: Vec::new(),
+                        mount_errors: vec![err],
+                    },
+                    warnings: Vec::new(),
                 },
             };
             let rendered = if json {
@@ -429,7 +630,7 @@ pub fn run_mods_command(action: ModsCommand) -> Result<String, String> {
             } else {
                 report.format_human()
             };
-            if report.ready && report.mount_errors.is_empty() {
+            if report.base.ready && report.base.mount_errors.is_empty() {
                 Ok(rendered)
             } else {
                 Err(rendered)
@@ -447,14 +648,15 @@ pub fn run_mods_command(action: ModsCommand) -> Result<String, String> {
                 .transpose()
                 .map_err(|err| format!("invalid --root pack id: {err}"));
             let report = match open_catalog(packs_dir, extra_packs) {
-                Ok((mut catalog, explicit_pack_list)) => {
-                    build_validate_report(&mut catalog, explicit_pack_list, parsed_root)
-                }
-                Err(err) => ModValidateReport {
-                    ok: false,
-                    plan_summary: err.clone(),
-                    load_order: Vec::new(),
-                    errors: vec![err],
+                Ok(mut opened) => build_validate_report(&mut opened, parsed_root),
+                Err(err) => PendulumValidateReport {
+                    base: ModValidateReport {
+                        ok: false,
+                        plan_summary: err.clone(),
+                        load_order: Vec::new(),
+                        errors: vec![err],
+                    },
+                    warnings: Vec::new(),
                 },
             };
             let rendered = if json {
@@ -463,7 +665,7 @@ pub fn run_mods_command(action: ModsCommand) -> Result<String, String> {
             } else {
                 report.format_human()
             };
-            if report.ok {
+            if report.base.ok {
                 Ok(rendered)
             } else {
                 Err(rendered)
@@ -488,7 +690,7 @@ pub fn run_mods_command(action: ModsCommand) -> Result<String, String> {
             };
             let opts = KitScaffoldOptions {
                 id: pack_id,
-                name,
+                name: name.clone(),
                 game_namespace: Some("pendulum".to_owned()),
                 base_id: base_pack_id,
                 base_version_req: base_version,
@@ -500,11 +702,15 @@ pub fn run_mods_command(action: ModsCommand) -> Result<String, String> {
                     Vec::new()
                 },
             };
-            let written = scaffold_mod_dir(&dir, &opts).map_err(|err| err.to_string())?;
+            let mut written_count = scaffold_mod_dir(&dir, &opts)
+                .map_err(|err| err.to_string())?
+                .len();
+            if kind == ScaffoldPackKind::TotalConversion {
+                written_count += add_tc_starter_map(&dir, &name)?;
+            }
             Ok(format!(
-                "Scaffolded mod '{id}' in '{}' ({} file(s)).",
+                "Scaffolded mod '{id}' in '{}' ({written_count} file(s)).",
                 dir.display(),
-                written.len()
             ))
         }
     }
@@ -540,7 +746,7 @@ mod tests {
     }
 
     #[test]
-    fn unified_mods_cli_scaffolds_validates_and_inspects_overlay_catalog() {
+    fn unified_mods_cli_scaffolds_validates_and_inspects_overlay_and_tc() {
         let root = temp_dir("e2e");
         let mod_dir = root.join("sample_overlay");
         let scaffold_msg = run_mods_command(ModsCommand::Scaffold {
@@ -579,12 +785,118 @@ mod tests {
         assert_eq!(i["ready"], true);
         assert!(i["stack_fingerprint"].is_string());
 
+        // Scaffolded Total Conversion validates cleanly out of the box!
+        let tc_dir = root.join("starter_tc");
+        run_mods_command(ModsCommand::Scaffold {
+            dir: tc_dir.clone(),
+            id: "starter_tc".to_owned(),
+            name: "Starter TC".to_owned(),
+            kind: ScaffoldPackKind::TotalConversion,
+            base_id: None,
+            base_version: None,
+            schemas_path: None,
+        })
+        .expect("scaffold tc");
+        let tc_validate = run_mods_command(ModsCommand::Validate {
+            packs_dir: None,
+            extra_packs: vec![tc_dir],
+            root: None,
+            json: true,
+        })
+        .expect("scaffolded TC must validate cleanly");
+        let tc_v: serde_json::Value = serde_json::from_str(&tc_validate).unwrap();
+        assert_eq!(tc_v["ok"], true);
+        assert_eq!(tc_v["load_order"], json!(["starter_tc"]));
+
         let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
+    fn mods_cli_preserves_explicit_packs_with_empty_packs_dir_and_surfaces_shader_warnings() {
+        let empty = temp_dir("empty-packs");
+        fs::create_dir_all(&empty).unwrap();
+
+        // Explicit packs with and without an empty `--packs-dir` must resolve identically (`["template"]`).
+        let without_dir = run_mods_command(ModsCommand::Validate {
+            packs_dir: None,
+            extra_packs: vec![sandbox_dir(), template_dir()],
+            root: None,
+            json: true,
+        })
+        .expect("explicit sandbox+template");
+        let with_empty_dir = run_mods_command(ModsCommand::Validate {
+            packs_dir: Some(empty.clone()),
+            extra_packs: vec![sandbox_dir(), template_dir()],
+            root: None,
+            json: true,
+        })
+        .expect("empty packs_dir + explicit sandbox+template");
+        let v_a: serde_json::Value = serde_json::from_str(&without_dir).unwrap();
+        let v_b: serde_json::Value = serde_json::from_str(&with_empty_dir).unwrap();
+        assert_eq!(v_a["load_order"], json!(["template"]));
+        assert_eq!(v_a["load_order"], v_b["load_order"]);
+
+        // Invalid UTF-8 shader warning is surfaced in both `mods validate` and `mods inspect`!
+        let bad_shader = empty.join("bad_shader_mod");
+        fs::create_dir_all(bad_shader.join("assets/shaders")).unwrap();
+        fs::write(
+            bad_shader.join("mod.json"),
+            json!({
+                "schema_version": 1,
+                "id": "bad_shader_mod",
+                "name": "Bad Shader",
+                "version": "0.1.0",
+                "kind": "overlay",
+                "requires": { "sandbox": "*" }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(
+            bad_shader.join("assets/shaders/battle.effect.wgsl"),
+            [0xFFu8, 0xFE, 0xFD],
+        )
+        .unwrap();
+
+        let val_json = run_mods_command(ModsCommand::Validate {
+            packs_dir: None,
+            extra_packs: vec![sandbox_dir(), bad_shader.clone()],
+            root: None,
+            json: true,
+        })
+        .expect("shader fallback is a warning, not an error");
+        let vv: serde_json::Value = serde_json::from_str(&val_json).unwrap();
+        assert!(
+            vv["warnings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|w| w.as_str().unwrap_or("").contains("vfs.shader")),
+            "expected vfs.shader warning in mods validate report, got: {vv}"
+        );
+
+        let insp_json = run_mods_command(ModsCommand::Inspect {
+            packs_dir: None,
+            extra_packs: vec![sandbox_dir(), bad_shader],
+            root: None,
+            json: true,
+        })
+        .expect("inspect succeeds with shader warning");
+        let iv: serde_json::Value = serde_json::from_str(&insp_json).unwrap();
+        assert!(
+            iv["warnings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|w| w.as_str().unwrap_or("").contains("vfs.shader")),
+            "expected vfs.shader warning in mods inspect report, got: {iv}"
+        );
+
+        let _ = fs::remove_dir_all(&empty);
+    }
+
+    #[test]
     fn mods_cli_root_selection_tc_activation_missing_root_and_explicit_order() {
-        // 1. sandbox + template with `--root template` enables the total conversion.
         let tc_with_sandbox = run_mods_command(ModsCommand::Validate {
             packs_dir: None,
             extra_packs: vec![sandbox_dir(), template_dir()],
@@ -596,7 +908,6 @@ mod tests {
         assert_eq!(v1["ok"], true);
         assert_eq!(v1["load_order"], json!(["template"]));
 
-        // 2. Standalone template with `--root template` succeeds.
         let standalone_tc = run_mods_command(ModsCommand::Inspect {
             packs_dir: None,
             extra_packs: vec![template_dir()],
@@ -608,7 +919,6 @@ mod tests {
         assert_eq!(v2["ready"], true);
         assert_eq!(v2["load_order"], json!(["template"]));
 
-        // 3. Missing `--root no_such_root` MUST fail with valid JSON, never fall back to sandbox!
         let missing_err = run_mods_command(ModsCommand::Validate {
             packs_dir: None,
             extra_packs: vec![sandbox_dir()],
@@ -627,7 +937,6 @@ mod tests {
             "expected missing root error, got {v3}"
         );
 
-        // 4. Out-of-order explicit overlays MUST be rejected (explicit order preserved).
         let dir = temp_dir("order");
         let mod_a = dir.join("mod_a");
         let mod_b = dir.join("mod_b");
@@ -670,7 +979,6 @@ mod tests {
         let v4: serde_json::Value = serde_json::from_str(&bad_order).expect("valid json");
         assert_eq!(v4["ok"], false);
 
-        // 5. Pendulum domain validation failure (invalid kit-expr formula) surfaces in mods validate!
         let bad_rules = dir.join("bad_rules");
         fs::create_dir_all(bad_rules.join("patches/rules")).unwrap();
         fs::write(

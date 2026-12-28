@@ -200,12 +200,12 @@ impl WasmProviderHandle {
             i32::from(defense),
             SLOT_KIND_BATTLE_DAMAGE,
             mod_state,
+            true,
         )
     }
 
-    /// Invokes the WASM progression provider `(level, table_exp) -> exp_for_next_level`.
-    /// Returns [`ProviderEvalOutcome::Faulted`] if poisoned, trapping, or out
-    /// of fuel (caller falls back straight to native compiled Rust vanilla).
+    /// Invokes the WASM progression provider `(level, table_exp) -> exp_for_next_level`
+    /// during authoritative gameplay mutations (poisoning on fault).
     #[must_use]
     pub fn invoke_progression_exp(
         &self,
@@ -219,6 +219,30 @@ impl WasmProviderHandle {
             clamped_table,
             SLOT_KIND_PROGRESSION,
             mod_state,
+            true,
+        )
+    }
+
+    /// Read-only observational evaluation of the WASM progression provider for
+    /// UI snapshots (`character_status`) and oracle checkpoints.
+    ///
+    /// Honors any existing gameplay poison flag, but a trap or out-of-fuel
+    /// encountered during an observational query NEVER mutates `poisoned` or
+    /// `notices`, keeping gameplay 100% invariant to UI or oracle inspection.
+    #[must_use]
+    pub fn invoke_progression_exp_observational(
+        &self,
+        level: u8,
+        table_exp: u32,
+        mod_state: &ModStateFile,
+    ) -> ProviderEvalOutcome<u32> {
+        let clamped_table = i32::try_from(table_exp).unwrap_or(i32::MAX);
+        self.invoke_i32_pair(
+            i32::from(level),
+            clamped_table,
+            SLOT_KIND_PROGRESSION,
+            mod_state,
+            false,
         )
     }
 
@@ -228,6 +252,7 @@ impl WasmProviderHandle {
         arg1: i32,
         slot_kind: i32,
         mod_state: &ModStateFile,
+        record_fault: bool,
     ) -> ProviderEvalOutcome<u32> {
         if self.is_poisoned() {
             return ProviderEvalOutcome::Faulted;
@@ -252,7 +277,9 @@ impl WasmProviderHandle {
         ) {
             Ok(inst) => inst,
             Err(err) => {
-                self.record_fault(&err.to_string());
+                if record_fault {
+                    self.record_fault(&err.to_string());
+                }
                 return ProviderEvalOutcome::Faulted;
             }
         };
@@ -263,7 +290,9 @@ impl WasmProviderHandle {
         ) {
             Ok(outcome) => ProviderEvalOutcome::Value(outcome.value.max(1) as u32),
             Err(err) => {
-                self.record_fault(&err.to_string());
+                if record_fault {
+                    self.record_fault(&err.to_string());
+                }
                 ProviderEvalOutcome::Faulted
             }
         }

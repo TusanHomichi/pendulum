@@ -2,15 +2,18 @@
 //! mounts [`ThemePalette`] (with strict [`UiTrustZone::TrustedOverlay`]
 //! isolation for recovery/launcher/mod-manager screens), syncs live
 //! [`UiTrustZone::Moddable`] SNES window chrome, and builds [`ShaderOverrides`]
-//! backed by bounded reads, real I/O/UTF-8 diagnostics, and `naga` WGSL parse
-//! validation with fail-closed fallback to built-in shaders.
+//! backed by single-pass bounded reads, real I/O/UTF-8 diagnostics, and full
+//! `naga` WGSL parse + semantic validation with fail-closed fallback.
+
+use std::collections::BTreeMap;
 
 use bevy::prelude::*;
+use bevy::shader::{Shader, ValidateShader};
 use kit_bevy_shell::presentation::{ShaderOverrides, ThemePalette};
 use kit_ui::{Rgba8, ShaderLimits, ThemeLimits, ThemeSpec, UiTrustZone};
 use pendulum_core::{
     ContentStack, SHADER_SLOT_BATTLE_EFFECT, SHADER_SLOT_POST_CRT, ShaderLoadError, WorldSim,
-    load_stack_shader_overrides_bounded, pendulum_default_moddable_theme, pendulum_shader_slots,
+    pendulum_default_moddable_theme, pendulum_shader_slots, read_stack_shader_sources,
 };
 
 use crate::snes_chrome::{
@@ -21,6 +24,16 @@ use crate::world::SimResource;
 
 /// Built-in Pendulum CRT post-process WGSL source embedded in the binary.
 pub const BUILTIN_POST_CRT_WGSL: &str = include_str!("crt_post.wgsl");
+
+/// Builds a Bevy [`Shader`] from untrusted pack-supplied WGSL with
+/// [`ValidateShader::Enabled`] explicitly forced on so `wgpu`/`naga` always
+/// validates pack shaders before GPU pipeline creation.
+#[must_use]
+pub fn build_validated_pack_shader(wgsl: &str, asset_path: &str) -> Shader {
+    let mut shader = Shader::from_wgsl(wgsl.to_owned(), asset_path.to_owned());
+    shader.validate_shader = ValidateShader::Enabled;
+    shader
+}
 
 /// Immutable built-in theme used by protected [`UiTrustZone::TrustedOverlay`]
 /// surfaces (recovery notices, ROM launcher, mod manager, and fatal-error
@@ -85,75 +98,84 @@ pub struct ShaderLoadDiagnostics {
     pub errors: Vec<ShaderLoadError>,
 }
 
+/// Runs full `naga` WGSL front-end parsing, semantic validation
+/// (`naga::valid::Validator`), and fragment entry-point interface verification.
+fn validate_wgsl_with_naga(wgsl: &str, expected_fragment_entry: &str) -> Result<(), String> {
+    let module = naga::front::wgsl::parse_str(wgsl).map_err(|err| err.emit_to_string(wgsl))?;
+    let mut validator = naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::empty(),
+    );
+    validator
+        .validate(&module)
+        .map_err(|err| err.emit_to_string(wgsl))?;
+    let has_entry = module
+        .entry_points
+        .iter()
+        .any(|ep| ep.stage == naga::ShaderStage::Fragment && ep.name == expected_fragment_entry);
+    if !has_entry {
+        return Err(format!(
+            "WGSL module is missing fragment entry point `{expected_fragment_entry}`"
+        ));
+    }
+    Ok(())
+}
+
 /// Builds a Bevy [`ShaderOverrides`] resource plus real asset-load errors for
 /// Pendulum's built-in shader slots (`"post.crt"` and `"battle.effect"`):
-/// 1. Reads pack `shaders/<slot>.wgsl` bounded by `ShaderLimits::max_wgsl_bytes`
-///    before allocation, reporting real I/O/size/UTF-8 errors cleanly.
-/// 2. Runs `kit-ui` static WGSL validation (comment-aware, stage-isolated).
-/// 3. Parses accepted WGSL through `naga::front::wgsl::parse_str`, calling
-///    [`ShaderOverrides::mark_compile_failed`] on syntax/parse failure so
-///    broken shaders always fall back fail-closed to built-in WGSL.
+/// 1. Reads each pack `shaders/<slot>.wgsl` ONCE through the bounded
+///    `PackSource` (no reopening!), reporting real I/O/size/UTF-8 errors cleanly.
+/// 2. Runs `kit-ui` static WGSL validation directly inside `ShaderOverrides`.
+/// 3. Runs full `naga` parse + semantic validation + entry-point verification,
+///    calling [`ShaderOverrides::mark_compile_failed`] on any error so broken
+///    shaders always fall back fail-closed to built-in WGSL.
 #[must_use]
 pub fn build_shader_overrides_with_diagnostics(
     stack: &ContentStack,
 ) -> (ShaderOverrides, Vec<ShaderLoadError>) {
     let slots = pendulum_shader_slots(BUILTIN_POST_CRT_WGSL);
     let slot_ids: Vec<String> = slots.iter().map(|s| s.slot_id.clone()).collect();
-    let outcome =
-        load_stack_shader_overrides_bounded(stack.content(), stack.packs(), slots.clone());
+    let expected_entries: BTreeMap<String, String> = slots
+        .iter()
+        .map(|s| (s.slot_id.clone(), s.fragment_entry.clone()))
+        .collect();
 
     let mut overrides = ShaderOverrides::new();
     for spec in slots {
         overrides.register_slot(spec);
     }
+
     let limits = ShaderLimits::default();
+    let (loaded_shaders, load_errors) = read_stack_shader_sources(stack.content(), &slot_ids);
 
-    for slot_id in &slot_ids {
-        let Some(resolved) = outcome.registry.resolve(slot_id) else {
-            continue;
-        };
-        if let Some(owner) = resolved.owner
-            && overrides
-                .apply_override(slot_id, owner.clone(), resolved.wgsl.to_owned(), &limits)
-                .is_ok()
-            && let Err(parse_err) = naga::front::wgsl::parse_str(resolved.wgsl)
+    for shader in loaded_shaders {
+        if overrides
+            .apply_override(
+                &shader.slot_id,
+                shader.owner.clone(),
+                shader.wgsl.clone(),
+                &limits,
+            )
+            .is_ok()
+            && let Some(expected_entry) = expected_entries.get(&shader.slot_id)
+            && let Err(detail) = validate_wgsl_with_naga(&shader.wgsl, expected_entry)
         {
-            let detail = parse_err.emit_to_string(resolved.wgsl);
             warn!(
-                "shader override `{slot_id}` from pack `{owner}` failed WGSL parse; falling back to built-in: {detail}"
+                "shader override `{}` from pack `{}` failed Naga validation; falling back to built-in: {detail}",
+                shader.slot_id, shader.owner
             );
-            let _ = overrides.mark_compile_failed(slot_id, detail);
+            let _ = overrides.mark_compile_failed(&shader.slot_id, detail);
         }
     }
 
-    // Also mirror static `kit-ui` validation rejections so `ShaderOverrides::diagnostics()`
-    // contains both static rejections and `naga` parse failures.
-    for diag in outcome.registry.diagnostics() {
-        let already_recorded = overrides
-            .diagnostics()
-            .iter()
-            .any(|d| d.slot_id == diag.slot_id && d.owner == diag.owner);
-        if !already_recorded {
-            // Re-apply through ShaderOverrides to record the exact structured diagnostic.
-            if let Ok(rel) =
-                kit_pack::source::RelPath::parse(&format!("shaders/{}.wgsl", diag.slot_id))
-                && let Some(asset) = stack.content().asset(&rel)
-                && let Ok(bytes) = asset.read()
-                && let Ok(text) = String::from_utf8(bytes)
-            {
-                let _ = overrides.apply_override(&diag.slot_id, diag.owner.clone(), text, &limits);
-            }
-        }
-    }
-
-    for err in &outcome.load_errors {
+    for err in &load_errors {
         warn!(
             "shader override `{}` ({}) from pack `{}` could not be loaded; falling back to built-in: {}",
             err.slot_id, err.asset_path, err.owner, err.message
         );
     }
 
-    (overrides, outcome.load_errors)
+    (overrides, load_errors)
 }
 
 /// Builds a Bevy [`ShaderOverrides`] resource populated with Pendulum's
@@ -336,6 +358,13 @@ mod tests {
     }
 
     #[test]
+    fn pack_constructed_shader_always_enables_runtime_validation() {
+        let valid_wgsl = "@fragment fn fs_main(@location(0) color: vec4<f32>) -> @location(0) vec4<f32> { return color; }";
+        let shader = build_validated_pack_shader(valid_wgsl, "battle_effect.wgsl");
+        assert!(matches!(shader.validate_shader, ValidateShader::Enabled));
+    }
+
+    #[test]
     fn theme_palette_isolates_trusted_overlay_and_shader_overrides_fall_back_fail_closed() {
         let valid_battle_wgsl = "@fragment fn fs_main(@location(0) color: vec4<f32>) -> @location(0) vec4<f32> { return color * 0.5; }";
         let bad_post_wgsl = "@compute fn cs_main() {} @fragment fn fragment() -> @location(0) vec4<f32> { return vec4<f32>(1.0); }";
@@ -370,7 +399,6 @@ mod tests {
         let db = stack.load_database().expect("load db");
         let sim = stack.boot_world_sim(db).expect("boot sim");
 
-        // 1. ThemePalette applies mod overlay to Moddable ONLY; TrustedOverlay stays immutable.
         let palette = build_theme_palette(&sim);
         assert_eq!(
             resolve_ui_color(
@@ -395,7 +423,6 @@ mod tests {
             Some("fonts/custom_pixel")
         );
 
-        // 2. ShaderOverrides activates valid battle.effect.wgsl and falls back fail-closed on bad post.crt.wgsl.
         let (shaders, load_errors) = build_shader_overrides_with_diagnostics(&stack);
         assert!(load_errors.is_empty());
         let battle_shader = shaders.resolve(SHADER_SLOT_BATTLE_EFFECT).unwrap();
@@ -416,26 +443,38 @@ mod tests {
     }
 
     #[test]
-    fn naga_parse_failure_marks_shader_compile_failed_and_falls_back_to_builtin() {
-        // Passes static `kit-ui` fragment-entry check, but contains invalid WGSL syntax.
+    fn naga_parse_and_semantic_type_errors_mark_compile_failed_and_fall_back_to_builtin() {
+        // 1. WGSL syntax error.
         let broken_syntax_wgsl = "@fragment fn fs_main(@location(0) color: vec4<f32>) -> @location(0) vec4<f32> { return color + ; }";
-        let overlay = TempOverlay::new(
+        let overlay_syntax = TempOverlay::new(
             "broken_wgsl_syntax",
             &[("assets/shaders/battle.effect.wgsl", broken_syntax_wgsl)],
         );
-        let stack = ContentStack::mount([sandbox_dir(), overlay.0.clone()]).expect("mount");
+        let stack = ContentStack::mount([sandbox_dir(), overlay_syntax.0.clone()]).expect("mount");
         let (shaders, load_errors) = build_shader_overrides_with_diagnostics(&stack);
         assert!(load_errors.is_empty());
-
         let resolved = shaders.resolve(SHADER_SLOT_BATTLE_EFFECT).unwrap();
         assert!(resolved.used_fallback);
-        assert!(resolved.owner.is_none());
         assert_eq!(resolved.wgsl, pendulum_core::BUILTIN_BATTLE_EFFECT_WGSL);
         assert_eq!(shaders.diagnostics().len(), 1);
-        assert_eq!(shaders.diagnostics()[0].slot_id, SHADER_SLOT_BATTLE_EFFECT);
+
+        // 2. Syntactically valid WGSL with semantic return type mismatch (`return 123;`).
+        let semantic_err_wgsl = "@fragment fn fs_main(@location(0) color: vec4<f32>) -> @location(0) vec4<f32> { return 123; }";
+        let overlay_sem = TempOverlay::new(
+            "broken_wgsl_semantic",
+            &[("assets/shaders/battle.effect.wgsl", semantic_err_wgsl)],
+        );
+        let stack_sem = ContentStack::mount([sandbox_dir(), overlay_sem.0.clone()]).expect("mount");
+        let (shaders_sem, load_errors_sem) = build_shader_overrides_with_diagnostics(&stack_sem);
+        assert!(load_errors_sem.is_empty());
+        let resolved_sem = shaders_sem.resolve(SHADER_SLOT_BATTLE_EFFECT).unwrap();
+        assert!(resolved_sem.used_fallback);
+        assert!(resolved_sem.owner.is_none());
+        assert_eq!(resolved_sem.wgsl, pendulum_core::BUILTIN_BATTLE_EFFECT_WGSL);
+        assert_eq!(shaders_sem.diagnostics().len(), 1);
         assert_eq!(
-            shaders.diagnostics()[0].owner.as_str(),
-            "broken_wgsl_syntax"
+            shaders_sem.diagnostics()[0].owner.as_str(),
+            "broken_wgsl_semantic"
         );
     }
 

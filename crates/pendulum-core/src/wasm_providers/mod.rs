@@ -54,7 +54,7 @@ use kit_wasm::{WasmEngine, WasmInstance, WasmLimits, WasmPolicy};
 use pendulum_schema::RulesFileDef;
 
 use crate::mod_runtime::{PROVIDER_BATTLE_DAMAGE, PROVIDER_PROGRESSION, PendulumProvider};
-use crate::vfs::{MountedPack, family_docs, read_asset_bounded};
+use crate::vfs::{MountedPack, family_docs};
 
 pub use host::{StagedWasmProvider, WasmHostCtx, WasmProviderHandle};
 use host::{build_pendulum_host_linker, verify_export_i32_pair_abi};
@@ -370,7 +370,21 @@ pub fn stage_stack_wasm_providers(
                 });
                 continue;
             }
-            let wasm_bytes = match read_asset_bounded(packs, &asset, policy.max_module_bytes) {
+            let wasm_bytes = match asset.read() {
+                Ok(bytes) if bytes.len() > policy.max_module_bytes => {
+                    issues.push(WasmProviderIssue {
+                        code: "vfs.wasm",
+                        doc: Some(doc_name.clone()),
+                        layer: Some(owner_layer),
+                        message: format!(
+                            "WASM module `{}` for provider `{slot_id}` is {} bytes, exceeding maximum of {} bytes",
+                            def.module,
+                            bytes.len(),
+                            policy.max_module_bytes
+                        ),
+                    });
+                    continue;
+                }
                 Ok(bytes) => bytes,
                 Err(err) => {
                     issues.push(WasmProviderIssue {

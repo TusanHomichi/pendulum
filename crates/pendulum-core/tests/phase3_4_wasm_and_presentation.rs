@@ -783,10 +783,11 @@ fn presentation_themes_audio_cues_and_shaders_preserve_vanilla_saves_and_validat
         bad_shader_overlay.0.clone(),
     ])
     .expect("mount");
-    let shader_reg = load_stack_shader_overrides(
+    let shader_outcome = load_stack_shader_overrides(
         bad_stack.content(),
         pendulum_shader_slots(HEADLESS_POST_CRT_FALLBACK_WGSL),
     );
+    let shader_reg = &shader_outcome.registry;
     assert_eq!(
         shader_reg.resolve(SHADER_SLOT_BATTLE_EFFECT).unwrap().wgsl,
         valid_shader

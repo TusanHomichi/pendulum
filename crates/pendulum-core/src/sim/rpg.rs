@@ -108,7 +108,7 @@ impl WorldSim {
         let equipment = self.equipment(char_id);
         let techs = self.character_techs(char_id);
         let exp_to_next = self
-            .exp_for_next_level_for_char(Some(def), vitals.level)
+            .exp_for_next_level_for_char_observational(Some(def), vitals.level)
             .saturating_sub(vitals.exp);
         let in_active_party = self.party.iter().any(|id| id == char_id);
 
