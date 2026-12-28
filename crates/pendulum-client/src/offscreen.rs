@@ -16,7 +16,7 @@ use pendulum_schema::{
     AspectMode, FontStyle, FramePacing, PlayerSettings, ScalingFilter, ShaderPreset,
 };
 
-use crate::crt_overlay::SceneRenderTarget;
+use crate::crt_overlay::{BATTLE_EFFECT_SHADER_HANDLE, CRT_POST_SHADER_HANDLE, SceneRenderTarget};
 use crate::hot_reload::DevHotReloadState;
 use crate::launcher::LauncherState;
 use crate::menu_state::FieldMenuState;
@@ -136,7 +136,7 @@ fn read_tick(world: &World) -> u64 {
     world.resource::<SimResource>().sim.tick_count()
 }
 
-fn readiness_gate(app: &App, shaders: &[Handle<Shader>; 6]) -> Result<bool, String> {
+fn readiness_gate(app: &App, shaders: &[Handle<Shader>; 5]) -> Result<bool, String> {
     let main = app.world();
     let assets = main.resource::<AssetServer>();
     for shader in shaders {
@@ -145,6 +145,12 @@ fn readiness_gate(app: &App, shaders: &[Handle<Shader>; 6]) -> Result<bool, Stri
             LoadState::Failed(e) => return Err(format!("embedded shader failed: {e}")),
             _ => return Ok(false),
         }
+    }
+    let shader_assets = main.resource::<Assets<Shader>>();
+    if !shader_assets.contains(&CRT_POST_SHADER_HANDLE)
+        || !shader_assets.contains(&BATTLE_EFFECT_SHADER_HANDLE)
+    {
+        return Ok(false);
     }
     let scene = &main.resource::<SceneRenderTarget>().image;
     if !gpu_image_ready(app, scene) {
@@ -164,7 +170,7 @@ fn readiness_gate(app: &App, shaders: &[Handle<Shader>; 6]) -> Result<bool, Stri
 /// runs zero fixed steps. An input step may pause the world through the UI.
 pub struct Offscreen {
     app: App,
-    shaders: [Handle<Shader>; 6],
+    shaders: [Handle<Shader>; 5],
     driver: OffscreenDriver,
 }
 
@@ -194,7 +200,6 @@ impl Offscreen {
         client.install(&mut app);
         let assets = app.world().resource::<AssetServer>();
         let shaders = [
-            embedded_path!("crt_post.wgsl"),
             embedded_path!("ppu_color_math.wgsl"),
             embedded_path!("ppu_overlay_world.wgsl"),
             embedded_path!("ppu_overlay_post.wgsl"),

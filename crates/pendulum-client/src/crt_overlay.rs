@@ -110,8 +110,9 @@ pub(crate) struct CrtPostMaterial {
 
 /// Dedicated static shader handles populated synchronously in `Assets<Shader>`
 /// (eliminating async `AssetServer` load races with mod overrides).
-const CRT_POST_SHADER_HANDLE: Handle<Shader> = uuid_handle!("8c3f6a70-2e63-44a4-9f31-1b96d8351c01");
-const BATTLE_EFFECT_SHADER_HANDLE: Handle<Shader> =
+pub(crate) const CRT_POST_SHADER_HANDLE: Handle<Shader> =
+    uuid_handle!("8c3f6a70-2e63-44a4-9f31-1b96d8351c01");
+pub(crate) const BATTLE_EFFECT_SHADER_HANDLE: Handle<Shader> =
     uuid_handle!("8c3f6a70-2e63-44a4-9f31-1b96d8351c02");
 
 impl Material2d for CrtPostMaterial {
