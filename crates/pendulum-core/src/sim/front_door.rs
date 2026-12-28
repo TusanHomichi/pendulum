@@ -2,9 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::battle::{
-    BattleRewards, BattleState, compute_party_vitals, exp_for_next_level_for, max_level_for,
-};
+use crate::battle::{BattleRewards, BattleState, compute_party_vitals, max_level_for};
 
 use super::types::PartyVitals;
 use super::{GameOverState, SimError, SpecialScreen, WorldSim};
@@ -121,11 +119,17 @@ impl WorldSim {
         self.active_game_over.is_some()
     }
 
-    /// Resets the simulation to a fresh New Game while preserving battle mode preference.
+    /// Resets the simulation to a fresh New Game while preserving battle mode
+    /// preference and any attached mod runtime (with transient and mod state cleared).
     pub fn reset_new_game(&mut self) -> Result<(), SimError> {
         let battle_mode = self.battle_mode;
         let mut fresh = WorldSim::new(self.db.clone())?;
         fresh.set_battle_mode(battle_mode);
+        if let Some(mut rt) = self.mod_runtime.take() {
+            rt.reset_transient_state();
+            *rt.mod_state_mut() = kit_state::ModStateFile::empty();
+            fresh.attach_mod_runtime(*rt);
+        }
         *self = fresh;
         Ok(())
     }
@@ -168,7 +172,7 @@ impl WorldSim {
             let mut level = member.level.max(1);
             let mut exp = member.exp.saturating_add(rewards.exp);
             while level < max_level {
-                let req = exp_for_next_level_for(def, level);
+                let req = self.exp_for_next_level_for_char(def, level);
                 if exp < req {
                     break;
                 }
@@ -213,7 +217,7 @@ impl WorldSim {
                 let mut level = prev.level.max(1);
                 let mut exp = prev.exp.saturating_add(reserve_exp);
                 while level < max_level {
-                    let req = exp_for_next_level_for(Some(def), level);
+                    let req = self.exp_for_next_level_for_char(Some(def), level);
                     if exp < req {
                         break;
                     }

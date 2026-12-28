@@ -2,6 +2,7 @@ mod endings;
 mod front_door;
 mod hazards;
 mod minigames;
+mod mod_hooks;
 mod overworld;
 mod rpg;
 mod script_exec;
@@ -54,7 +55,7 @@ const FOLLOWER_TRAIL_CAPACITY: usize = 48;
 pub(super) const MAX_PARTY_SIZE: usize = 3;
 
 /// Pure-Rust, deterministic 60Hz world simulation decoupled from rendering.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct WorldSim {
     pub(super) db: GameDatabase,
     pub(super) tick: u64,
@@ -123,11 +124,40 @@ pub struct WorldSim {
     pub(super) unlocked_endings: Vec<String>,
     pub(super) active_ending: Option<ActiveEnding>,
     pub(super) pre_ending_music: Option<String>,
+    pub(super) mod_state: kit_state::ModStateFile,
+    pub(super) mod_runtime: Option<Box<crate::mod_runtime::PendulumModRuntime>>,
 }
 
 impl WorldSim {
     pub fn db(&self) -> &GameDatabase {
         &self.db
+    }
+
+    /// Applies authorized simulation commands committed by [`crate::PendulumModRuntime`].
+    pub fn apply_mod_commands(
+        &mut self,
+        commands: &[kit_runtime::CommandEnvelope<crate::mod_runtime::PendulumModCommand>],
+    ) {
+        use crate::mod_runtime::PendulumModCommand;
+        for env in commands {
+            match &env.command {
+                PendulumModCommand::QueueSfx { sfx_id } => {
+                    self.queued_sfx.push(sfx_id.clone());
+                }
+                PendulumModCommand::GrantGold { amount } => {
+                    self.gold = self.gold.saturating_add(*amount);
+                }
+                PendulumModCommand::GrantItem { item_id, count } => {
+                    if *count > 0 && self.db.items.contains_key(item_id) {
+                        let slot = self.inventory.entry(item_id.clone()).or_insert(0);
+                        *slot = slot.saturating_add(*count).min(99);
+                    }
+                }
+                PendulumModCommand::SetFlag { .. }
+                | PendulumModCommand::SetVar { .. }
+                | PendulumModCommand::EmitNotice { .. } => {}
+            }
+        }
     }
 
     pub fn tick_count(&self) -> u64 {
@@ -426,14 +456,23 @@ impl WorldSim {
         }
 
         if let Some(mut battle) = self.active_battle.take() {
-            match battle.tick_battle(
+            let mut rt = self.mod_runtime.take();
+            let outcome = battle.tick_battle_with_runtime(
                 input,
                 prev_x,
                 prev_y,
                 &self.db,
                 &mut self.inventory,
                 &mut self.queued_sfx,
-            ) {
+                rt.as_deref_mut(),
+            );
+            if let Some(mut runtime) = rt {
+                if runtime.commit_commands(Some(self)).is_err() {
+                    runtime.clear_pending_commands();
+                }
+                self.mod_runtime = Some(runtime);
+            }
+            match outcome {
                 BattleTickOutcome::Ongoing => {
                     if let Some(track) = battle.phase_music_override.take() {
                         self.active_music = Some(track);
@@ -474,6 +513,7 @@ impl WorldSim {
         if self.map_entry_generation == entry_gen {
             self.accumulate_overlay_camera_delta();
         }
+        self.step_field_mod_runtime();
     }
 
     fn step_active_map_tick(&mut self, input: InputFrame, prev_y: i8) {
@@ -656,6 +696,7 @@ impl WorldSim {
             });
         }
         self.overlay_last_cam_px = self.logical_camera_top_left_px();
+        self.dispatch_map_enter_hook();
         Ok(())
     }
 
@@ -1307,6 +1348,7 @@ mod tests {
             scripts,
             palettes: BTreeMap::new(),
             sprite_anims: BTreeMap::new(),
+            rules: Default::default(),
         };
 
         let mut sim = WorldSim::new(db).expect("boot arena sim");
@@ -2266,6 +2308,7 @@ mod tests {
             scripts,
             palettes: BTreeMap::new(),
             sprite_anims: BTreeMap::new(),
+            rules: Default::default(),
         };
 
         let mut sim = WorldSim::new(db).expect("boot stage sim");
@@ -2476,6 +2519,7 @@ mod tests {
             scripts: BTreeMap::new(),
             palettes: BTreeMap::new(),
             sprite_anims: BTreeMap::new(),
+            rules: Default::default(),
         };
 
         let mut sim = WorldSim::new(db).expect("boot sim");
@@ -2701,6 +2745,7 @@ mod tests {
             palettes: BTreeMap::new(),
             scripts: BTreeMap::new(),
             sprite_anims: BTreeMap::new(),
+            rules: Default::default(),
         };
 
         for (x, y) in [(0, 0), (1, 0), (0, 1), (ow_w, 1), (1, ow_h)] {
@@ -2898,6 +2943,7 @@ handler touch("guard_trigger") {
             palettes: BTreeMap::new(),
             scripts,
             sprite_anims: BTreeMap::new(),
+            rules: Default::default(),
         };
 
         let mut sim = WorldSim::new(db).expect("boot hall");
@@ -3026,6 +3072,7 @@ handler activate("boss_actor") {
             palettes: BTreeMap::new(),
             scripts,
             sprite_anims: BTreeMap::new(),
+            rules: Default::default(),
         };
         let mut sim = WorldSim::new(db).expect("boot arena");
         // First confirm hits the solid boss actor despite floor_drop appearing earlier.

@@ -2,6 +2,7 @@ pub mod data;
 pub mod map;
 pub mod pack;
 pub mod palette;
+pub mod rules;
 pub mod settings;
 pub mod settings_migrate;
 pub mod spec;
@@ -27,6 +28,7 @@ pub use map::{
 };
 pub use pack::{PackManifest, PendulumExt};
 pub use palette::{PaletteCycle, PaletteDef, PaletteKeyframeAnim, Rgba8};
+pub use rules::{RuleEntryDef, RulesFileDef};
 pub use settings::{
     AspectMode, AudioSettings, AudioSource, ControllerGlyphs, FontStyle, FramePacing,
     GameplaySettings, GraphicsSettings, InputBindings, PlayerSettings, ScalingFilter, ShaderPreset,
@@ -44,6 +46,7 @@ pub fn schema_set() -> kit_pack::schema::SchemaSet {
         root::<MapDef>("map"),
         root::<PaletteDef>("palette"),
         root::<SpriteAnimDef>("sprite_anim"),
+        root::<RulesFileDef>("rules"),
         (
             "settings.schema.json".to_owned(),
             kit_settings::settings_schema::<PlayerSettings>(),

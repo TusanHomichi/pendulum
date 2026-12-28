@@ -1,19 +1,26 @@
 use std::collections::BTreeMap;
 
-use pendulum_schema::{
-    Element, ElementAffinity, EnemyAiAction, EnemyAiCondition, EnemyStatChange, EnemyStatOp,
-    EnemyTargetPolicy, MultipartRole,
-};
+use pendulum_schema::{Element, EnemyAiAction, EnemyAiCondition, EnemyTargetPolicy, MultipartRole};
 
+use crate::mod_runtime::PendulumModRuntime;
+use crate::rules::CompiledRules;
 use crate::vfs::GameDatabase;
 
-use super::BattleState;
+use super::stats::{
+    apply_enemy_stat_change, condition_requires_on_defeated, decrement_cooldowns,
+    deterministic_ai_roll,
+};
 use super::status::{
-    apply_offensive_hit, apply_status, clear_all_statuses, is_blind_miss, status_short_label,
+    apply_offensive_hit_with_rules, apply_status, clear_all_statuses, is_blind_miss,
+    status_short_label,
 };
 use super::types::{
     ACTION_ANIM_TICKS, BattleCombatant, BattlePhase, CombatantSide, DamagePopup, POPUP_MAX_TICKS,
     PopupKind,
+};
+use super::{
+    BattleState, dispatch_battle_damage_hook, dispatch_battle_turn_hook,
+    resolve_enemy_ai_policy_override, resolve_enemy_attack_damage_with_runtime,
 };
 
 const MAX_AI_NESTING_DEPTH: usize = 4;
@@ -72,17 +79,24 @@ impl BattleState {
     }
 
     /// Executes an enemy's scheduled ATB turn using `data/enemy_ai.json` or fallback Strike.
-    pub(super) fn execute_enemy_turn(
+    pub(super) fn execute_enemy_turn_with_runtime(
         &mut self,
         enemy_idx: usize,
         db: &GameDatabase,
         queued_sfx: &mut Vec<String>,
+        mut mod_runtime: Option<&mut PendulumModRuntime>,
     ) {
         if !self
             .enemies
             .get(enemy_idx)
             .is_some_and(BattleCombatant::is_ready)
         {
+            return;
+        }
+        let enemy_def_id = self.enemies[enemy_idx].def_id.clone();
+        if dispatch_battle_turn_hook(self.turn_counter, &enemy_def_id, mod_runtime.as_deref_mut()) {
+            self.enemies[enemy_idx].atb = 0;
+            self.turn_counter = self.turn_counter.saturating_add(1);
             return;
         }
         self.enemies[enemy_idx].atb = 0;
@@ -105,35 +119,57 @@ impl BattleState {
             {
                 let core_protected = self.is_core_protected(ally_idx);
                 let target = &mut self.enemies[ally_idx];
-                let mit = 256u32.saturating_sub(u32::from(target.defense).min(255));
-                let raw = ((u32::from(power) * 2).saturating_mul(mit) >> 8).max(1);
-                target_pos = Some((target.x_subpx, target.y_subpx));
-                apply_offensive_hit(
-                    target,
-                    core_protected,
-                    raw,
+                let (raw, canceled) = resolve_enemy_attack_damage_with_runtime(
+                    &enemy_def_id,
+                    power,
+                    100,
                     Element::Physical,
-                    &[],
-                    blind_miss,
-                    &mut self.popups,
-                    queued_sfx,
+                    &target.def_id,
+                    target.defense,
+                    target.magic_defense,
+                    mod_runtime.as_deref_mut(),
                 );
-                self.collapse_orphaned_multipart_parts();
+                target_pos = Some((target.x_subpx, target.y_subpx));
+                if !canceled {
+                    apply_offensive_hit_with_rules(
+                        target,
+                        core_protected,
+                        raw,
+                        Element::Physical,
+                        &[],
+                        blind_miss,
+                        &db.rules,
+                        &mut self.popups,
+                        queued_sfx,
+                    );
+                    self.collapse_orphaned_multipart_parts();
+                }
             } else if let Some(p_idx) = self.pick_party_target(EnemyTargetPolicy::Rotating) {
                 let target = &mut self.party[p_idx];
-                let mit = 256u32.saturating_sub(u32::from(target.defense).min(255));
-                let raw = ((u32::from(power) * 2).saturating_mul(mit) >> 8).max(1);
-                target_pos = Some((target.x_subpx, target.y_subpx));
-                apply_offensive_hit(
-                    target,
-                    false,
-                    raw,
+                let (raw, canceled) = resolve_enemy_attack_damage_with_runtime(
+                    &enemy_def_id,
+                    power,
+                    100,
                     Element::Physical,
-                    &[],
-                    blind_miss,
-                    &mut self.popups,
-                    queued_sfx,
+                    &target.def_id,
+                    target.defense,
+                    target.magic_defense,
+                    mod_runtime.as_deref_mut(),
                 );
+                target_pos = Some((target.x_subpx, target.y_subpx));
+                if !canceled {
+                    apply_offensive_hit_with_rules(
+                        target,
+                        false,
+                        raw,
+                        Element::Physical,
+                        &[],
+                        blind_miss,
+                        &db.rules,
+                        &mut self.popups,
+                        queued_sfx,
+                    );
+                }
             }
             queued_sfx.push("sfx.enemy_hit".to_string());
             decrement_cooldowns(&mut self.enemies[enemy_idx].rule_cooldowns);
@@ -154,44 +190,63 @@ impl BattleState {
             return;
         }
 
+        let policy_override = resolve_enemy_ai_policy_override(
+            &self.enemies[enemy_idx],
+            &self.enemies,
+            &self.party,
+            db,
+            mod_runtime.as_deref(),
+        );
+
         let ai_def = self.enemies[enemy_idx]
             .ai_script
             .as_deref()
             .and_then(|id| db.enemy_ai.get(id));
 
-        let chosen = ai_def.and_then(|def| {
-            def.turn_rules
-                .iter()
-                .enumerate()
-                .find_map(|(rule_idx, rule)| {
-                    let cd = self.enemies[enemy_idx]
-                        .rule_cooldowns
-                        .get(&rule_idx)
-                        .copied()
-                        .unwrap_or(0);
-                    (cd == 0
-                        && self.eval_ai_condition_depth(
-                            enemy_idx,
-                            &rule.condition,
-                            None,
-                            rule_idx,
-                            0,
-                        )
-                        && self.is_ai_action_eligible(enemy_idx, &rule.action))
-                    .then_some((rule_idx, rule.cooldown_turns, rule.action.clone()))
+        let chosen = policy_override
+            .map(|action| (usize::MAX, 0u16, action))
+            .or_else(|| {
+                ai_def.and_then(|def| {
+                    def.turn_rules
+                        .iter()
+                        .enumerate()
+                        .find_map(|(rule_idx, rule)| {
+                            let cd = self.enemies[enemy_idx]
+                                .rule_cooldowns
+                                .get(&rule_idx)
+                                .copied()
+                                .unwrap_or(0);
+                            (cd == 0
+                                && self.eval_ai_condition_depth(
+                                    enemy_idx,
+                                    &rule.condition,
+                                    None,
+                                    rule_idx,
+                                    0,
+                                )
+                                && self.is_ai_action_eligible(enemy_idx, &rule.action))
+                            .then_some((rule_idx, rule.cooldown_turns, rule.action.clone()))
+                        })
                 })
-        });
+            });
 
         decrement_cooldowns(&mut self.enemies[enemy_idx].rule_cooldowns);
         decrement_cooldowns(&mut self.enemies[enemy_idx].counter_cooldowns);
 
         let (label, target_pos) = if let Some((rule_idx, cooldown, action)) = chosen {
-            if cooldown > 0 {
+            if cooldown > 0 && rule_idx != usize::MAX {
                 self.enemies[enemy_idx]
                     .rule_cooldowns
                     .insert(rule_idx, cooldown);
             }
-            self.execute_enemy_ai_action(enemy_idx, &action, rule_idx, queued_sfx)
+            self.execute_enemy_ai_action(
+                enemy_idx,
+                &action,
+                rule_idx,
+                &db.rules,
+                queued_sfx,
+                mod_runtime,
+            )
         } else {
             let fallback = EnemyAiAction::Attack {
                 label: "Strike".to_string(),
@@ -200,7 +255,14 @@ impl BattleState {
                 target: EnemyTargetPolicy::Rotating,
                 inflicts_status: Vec::new(),
             };
-            self.execute_enemy_ai_action(enemy_idx, &fallback, usize::MAX, queued_sfx)
+            self.execute_enemy_ai_action(
+                enemy_idx,
+                &fallback,
+                usize::MAX,
+                &db.rules,
+                queued_sfx,
+                mod_runtime,
+            )
         };
 
         self.enemies[enemy_idx].ai_turns_taken =
@@ -215,7 +277,8 @@ impl BattleState {
     }
 
     /// Evaluates enemy `counter_rules` after a connected party offensive hit or lethal defeat.
-    pub(super) fn trigger_enemy_counter(
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn trigger_enemy_counter_with_runtime(
         &mut self,
         enemy_idx: usize,
         hit_element: Element,
@@ -223,6 +286,7 @@ impl BattleState {
         defeated: bool,
         db: &GameDatabase,
         queued_sfx: &mut Vec<String>,
+        mod_runtime: Option<&mut PendulumModRuntime>,
     ) {
         let Some(enemy) = self.enemies.get(enemy_idx) else {
             return;
@@ -295,7 +359,9 @@ impl BattleState {
                 enemy_idx,
                 &action,
                 0x1_0000usize.saturating_add(rule_idx),
+                &db.rules,
                 queued_sfx,
+                mod_runtime,
             );
         }
     }
@@ -305,19 +371,33 @@ impl BattleState {
         enemy_idx: usize,
         action: &EnemyAiAction,
         cursor_key: usize,
+        rules: &CompiledRules,
         queued_sfx: &mut Vec<String>,
+        mod_runtime: Option<&mut PendulumModRuntime>,
     ) -> (String, (i32, i32)) {
-        self.execute_enemy_ai_action_depth(enemy_idx, action, cursor_key, queued_sfx, 0)
+        self.execute_enemy_ai_action_depth(
+            enemy_idx,
+            action,
+            cursor_key,
+            rules,
+            queued_sfx,
+            mod_runtime,
+            0,
+        )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn execute_enemy_ai_action_depth(
         &mut self,
         enemy_idx: usize,
         action: &EnemyAiAction,
         cursor_key: usize,
+        rules: &CompiledRules,
         queued_sfx: &mut Vec<String>,
+        mut mod_runtime: Option<&mut PendulumModRuntime>,
         depth: usize,
     ) -> (String, (i32, i32)) {
+        let caster_def_id = self.enemies[enemy_idx].def_id.clone();
         let caster_x = self.enemies[enemy_idx].x_subpx;
         let caster_y = self.enemies[enemy_idx].y_subpx;
         let caster_px = self.enemies[enemy_idx].pos_px();
@@ -349,25 +429,29 @@ impl BattleState {
                     if n == 0 {
                         primary_pos = (target_member.x_subpx, target_member.y_subpx);
                     }
-                    let base = u32::from(caster_power) * 2 * u32::from(*power_pct) / 100;
-                    let raw = if *element == Element::Physical {
-                        let mit = 256u32.saturating_sub(u32::from(target_member.defense).min(255));
-                        ((base.saturating_mul(mit)) >> 8).max(1)
-                    } else {
-                        let mit =
-                            100u32.saturating_sub(u32::from(target_member.magic_defense).min(99));
-                        ((base.saturating_mul(mit)) / 100).max(1)
-                    };
-                    apply_offensive_hit(
-                        target_member,
-                        false,
-                        raw,
+                    let (raw, canceled) = resolve_enemy_attack_damage_with_runtime(
+                        &caster_def_id,
+                        caster_power,
+                        *power_pct,
                         *element,
-                        inflicts_status,
-                        blind_miss,
-                        &mut self.popups,
-                        queued_sfx,
+                        &target_member.def_id,
+                        target_member.defense,
+                        target_member.magic_defense,
+                        mod_runtime.as_deref_mut(),
                     );
+                    if !canceled {
+                        apply_offensive_hit_with_rules(
+                            target_member,
+                            false,
+                            raw,
+                            *element,
+                            inflicts_status,
+                            blind_miss,
+                            rules,
+                            &mut self.popups,
+                            queued_sfx,
+                        );
+                    }
                 }
                 queued_sfx.push("sfx.enemy_hit".to_string());
                 (label.clone(), primary_pos)
@@ -403,7 +487,7 @@ impl BattleState {
                     };
                     for idx in hit_indices {
                         let target_member = &mut self.party[idx];
-                        let raw = if *element == Element::Physical {
+                        let base_raw = if *element == Element::Physical {
                             let mit =
                                 256u32.saturating_sub(u32::from(target_member.defense).min(255));
                             ((raw_base.saturating_mul(mit)) >> 8).max(2)
@@ -412,16 +496,25 @@ impl BattleState {
                                 .saturating_sub(u32::from(target_member.magic_defense).min(99));
                             ((raw_base.saturating_mul(mit)) / 100).max(2)
                         };
-                        apply_offensive_hit(
-                            target_member,
-                            false,
-                            raw,
-                            *element,
-                            inflicts_status,
-                            blind_miss,
-                            &mut self.popups,
-                            queued_sfx,
+                        let (raw, canceled) = dispatch_battle_damage_hook(
+                            &caster_def_id,
+                            &target_member.def_id,
+                            base_raw,
+                            mod_runtime.as_deref_mut(),
                         );
+                        if !canceled {
+                            apply_offensive_hit_with_rules(
+                                target_member,
+                                false,
+                                raw,
+                                *element,
+                                inflicts_status,
+                                blind_miss,
+                                rules,
+                                &mut self.popups,
+                                queued_sfx,
+                            );
+                        }
                     }
                     queued_sfx.push("sfx.tech".to_string());
                 }
@@ -619,7 +712,9 @@ impl BattleState {
                             enemy_idx,
                             picked,
                             cursor_key.wrapping_mul(31).wrapping_add(choice_idx + 1),
+                            rules,
                             queued_sfx,
+                            mod_runtime,
                             depth + 1,
                         )
                     } else {
@@ -643,7 +738,9 @@ impl BattleState {
                             enemy_idx,
                             step,
                             cursor_key.wrapping_mul(31).wrapping_add(step_idx + 1),
+                            rules,
                             queued_sfx,
+                            mod_runtime,
                             depth + 1,
                         )
                     } else {
@@ -664,7 +761,9 @@ impl BattleState {
                             enemy_idx,
                             step,
                             cursor_key.wrapping_mul(31).wrapping_add(step_idx + 1),
+                            rules,
                             queued_sfx,
+                            mod_runtime.as_deref_mut(),
                             depth + 1,
                         );
                         if primary.is_none() {
@@ -887,67 +986,6 @@ impl BattleState {
                 .copied()
                 .into_iter()
                 .collect(),
-        }
-    }
-}
-
-fn decrement_cooldowns(cooldowns: &mut BTreeMap<usize, u16>) {
-    cooldowns.retain(|_, turns| {
-        *turns = turns.saturating_sub(1);
-        *turns > 0
-    });
-}
-
-fn condition_requires_on_defeated(condition: &EnemyAiCondition, depth: usize) -> bool {
-    if depth > MAX_AI_NESTING_DEPTH {
-        return false;
-    }
-    match condition {
-        EnemyAiCondition::OnDefeated => true,
-        EnemyAiCondition::AllOf { conditions } => conditions
-            .iter()
-            .any(|child| condition_requires_on_defeated(child, depth + 1)),
-        _ => false,
-    }
-}
-
-fn deterministic_ai_roll(seed_a: u32, seed_b: usize, seed_c: u16, salt: usize) -> u32 {
-    let mut x = u64::from(seed_a)
-        ^ (seed_b as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
-        ^ u64::from(seed_c).wrapping_mul(0xBF58_476D_1CE4_E5B9)
-        ^ (salt as u64).wrapping_mul(0x94D0_49BB_1331_11EB);
-    x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    ((x ^ (x >> 31)) >> 32) as u32
-}
-
-fn apply_stat_op(stat: &mut u16, op: EnemyStatOp, value: u16) {
-    *stat = match op {
-        EnemyStatOp::Set => value,
-        EnemyStatOp::Add => stat.saturating_add(value),
-        EnemyStatOp::Sub => stat.saturating_sub(value),
-    };
-}
-
-fn apply_enemy_stat_change(target: &mut BattleCombatant, change: EnemyStatChange) {
-    match change {
-        EnemyStatChange::Power { op, value } => apply_stat_op(&mut target.power, op, value),
-        EnemyStatChange::Speed { op, value } => apply_stat_op(&mut target.speed, op, value),
-        EnemyStatChange::Magic { op, value } => apply_stat_op(&mut target.magic, op, value),
-        EnemyStatChange::Defense { op, value } => {
-            apply_stat_op(&mut target.defense, op, value);
-            target.defense = target.defense.min(255);
-        }
-        EnemyStatChange::MagicDefense { op, value } => {
-            apply_stat_op(&mut target.magic_defense, op, value);
-            target.magic_defense = target.magic_defense.min(255);
-        }
-        EnemyStatChange::ElementAffinity { element, affinity } => {
-            if affinity == ElementAffinity::Normal {
-                target.elemental_affinities.remove(&element);
-            } else {
-                target.elemental_affinities.insert(element, affinity);
-            }
         }
     }
 }

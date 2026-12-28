@@ -3,8 +3,8 @@ use std::collections::BTreeMap;
 use pendulum_schema::{AoeGeometry, CharacterStats, ItemDef};
 
 use crate::battle::{
-    compute_party_vitals, effective_character_stats, exp_for_next_level_for, learned_single_techs,
-    tech_heal_amount, unlocked_combo_techs,
+    compute_party_vitals, effective_character_stats, learned_single_techs,
+    tech_heal_amount_with_rules, unlocked_combo_techs,
 };
 use crate::vfs::GameDatabase;
 
@@ -107,8 +107,9 @@ impl WorldSim {
         );
         let equipment = self.equipment(char_id);
         let techs = self.character_techs(char_id);
-        let exp_to_next =
-            exp_for_next_level_for(Some(def), vitals.level).saturating_sub(vitals.exp);
+        let exp_to_next = self
+            .exp_for_next_level_for_char(Some(def), vitals.level)
+            .saturating_sub(vitals.exp);
         let in_active_party = self.party.iter().any(|id| id == char_id);
 
         Some(CharacterStatusView {
@@ -303,9 +304,10 @@ impl WorldSim {
         let caster_magic = self
             .effective_stats(caster_id)
             .map_or(0, |stats| stats.magic);
-        let heal_amount = tech_heal_amount(
+        let heal_amount = tech_heal_amount_with_rules(
             tech.power.max(if tech.revive { 50 } else { 0 }),
             caster_magic,
+            &self.db.rules,
         );
 
         if tech.revive {
@@ -778,6 +780,7 @@ impl WorldSim {
 
     pub fn restore_save(&mut self, save: &SaveData) -> Result<(), SimError> {
         validate_save_for_db(save, &self.db)?;
+        self.reset_mod_runtime_transient_state();
         self.apply_saved_script_state(save);
         self.parked_vehicles = save.parked_vehicles.clone();
         self.current_era = None;
@@ -1300,6 +1303,7 @@ mod tests {
             scripts,
             palettes: BTreeMap::new(),
             sprite_anims: BTreeMap::new(),
+            rules: Default::default(),
         }
     }
 

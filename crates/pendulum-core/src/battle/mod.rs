@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 
 use pendulum_schema::{HdmaEffectConfig, MapDef, MultipartRole};
 
+use crate::mod_runtime::PendulumModRuntime;
 use crate::sim::{Direction, EquipmentLoadout, InputFrame, PartyVitals, SUBPIXELS_PER_PIXEL};
 use crate::vfs::GameDatabase;
 
@@ -18,9 +19,13 @@ pub use actions::{
 };
 pub use stats::effective_character_stats;
 pub(crate) use stats::{
-    collect_equipment_passives, compute_party_vitals, effective_combat_precision,
-    exp_for_next_level_for, max_level_for, tech_heal_amount,
+    collect_equipment_passives, compute_party_vitals, dispatch_battle_damage_hook,
+    dispatch_battle_turn_hook, effective_combat_precision, exp_for_next_level_for_rules,
+    exp_for_next_level_with_runtime, max_level_for, resolve_enemy_ai_policy_override,
+    resolve_enemy_attack_damage_with_runtime, resolve_physical_attack_damage_with_runtime,
+    tech_heal_amount_with_rules,
 };
+use stats::{first_alive, first_matching, step_alive, step_matching, step_wrap};
 pub use status::{ElementalOutcome, resolve_elemental_damage, status_short_label};
 pub use types::{
     ACTION_ANIM_TICKS, ATB_MAX, BATTLE_INTRO_TICKS, BattleCombatant, BattleError, BattleMenuFocus,
@@ -354,6 +359,28 @@ impl BattleState {
         inventory: &mut BTreeMap<String, u16>,
         queued_sfx: &mut Vec<String>,
     ) -> BattleTickOutcome {
+        self.tick_battle_with_runtime(
+            input,
+            prev_move_x,
+            prev_move_y,
+            db,
+            inventory,
+            queued_sfx,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn tick_battle_with_runtime(
+        &mut self,
+        input: InputFrame,
+        prev_move_x: i8,
+        prev_move_y: i8,
+        db: &GameDatabase,
+        inventory: &mut BTreeMap<String, u16>,
+        queued_sfx: &mut Vec<String>,
+        mod_runtime: Option<&mut PendulumModRuntime>,
+    ) -> BattleTickOutcome {
         self.snapshot_prev_positions();
         self.age_popups();
 
@@ -399,7 +426,7 @@ impl BattleState {
                         return BattleTickOutcome::Ongoing;
                     }
                     if self.enemies.iter().all(|e| !e.is_alive()) {
-                        let rewards = self.compute_rewards(db);
+                        let rewards = self.compute_rewards_with_runtime(db, mod_runtime);
                         queued_sfx.push("sfx.victory".to_string());
                         self.active_turn_party_idx = None;
                         self.menu = None;
@@ -468,12 +495,21 @@ impl BattleState {
                 }
             }
             BattlePhase::Active => {
-                self.tick_active_phase(input, prev_move_x, prev_move_y, db, inventory, queued_sfx);
+                self.tick_active_phase(
+                    input,
+                    prev_move_x,
+                    prev_move_y,
+                    db,
+                    inventory,
+                    queued_sfx,
+                    mod_runtime,
+                );
                 BattleTickOutcome::Ongoing
             }
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn tick_active_phase(
         &mut self,
         input: InputFrame,
@@ -482,18 +518,19 @@ impl BattleState {
         db: &GameDatabase,
         inventory: &mut BTreeMap<String, u16>,
         queued_sfx: &mut Vec<String>,
+        mut mod_runtime: Option<&mut PendulumModRuntime>,
     ) {
         if !self.is_wait_paused() {
             for member in &mut self.party {
                 status::tick_combatant_statuses(member, &mut self.popups);
-                let inc = status::atb_increment_for(member);
+                let inc = status::atb_increment_for_rules(member, &db.rules);
                 if inc > 0 {
                     member.atb = member.atb.saturating_add(inc).min(ATB_MAX);
                 }
             }
             for enemy in &mut self.enemies {
                 status::tick_combatant_statuses(enemy, &mut self.popups);
-                let inc = status::atb_increment_for(enemy);
+                let inc = status::atb_increment_for_rules(enemy, &db.rules);
                 if inc > 0 {
                     enemy.atb = enemy.atb.saturating_add(inc).min(ATB_MAX);
                 }
@@ -505,7 +542,7 @@ impl BattleState {
         }
         self.collapse_orphaned_multipart_parts();
         if self.enemies.iter().all(|e| !e.is_alive()) {
-            let rewards = self.compute_rewards(db);
+            let rewards = self.compute_rewards_with_runtime(db, mod_runtime);
             queued_sfx.push("sfx.victory".to_string());
             self.active_turn_party_idx = None;
             self.menu = None;
@@ -535,8 +572,14 @@ impl BattleState {
         if self.active_turn_party_idx.is_none()
             && let Some(idx) = self.party.iter().position(BattleCombatant::is_ready)
         {
+            let actor_id = self.party[idx].def_id.clone();
+            if dispatch_battle_turn_hook(self.turn_counter, &actor_id, mod_runtime.as_deref_mut()) {
+                self.party[idx].atb = 0;
+                self.turn_counter = self.turn_counter.saturating_add(1);
+                return;
+            }
             if self.party[idx].is_confused() {
-                self.execute_confused_party_turn(idx, queued_sfx);
+                self.execute_confused_party_turn(idx, db, queued_sfx, mod_runtime);
                 return;
             }
             self.active_turn_party_idx = Some(idx);
@@ -556,17 +599,26 @@ impl BattleState {
         };
 
         if let Some(party_idx) = self.active_turn_party_idx {
-            self.handle_menu_input(party_idx, input, (nav_x, nav_y), db, inventory, queued_sfx);
+            self.handle_menu_input(
+                party_idx,
+                input,
+                (nav_x, nav_y),
+                db,
+                inventory,
+                queued_sfx,
+                mod_runtime.as_deref_mut(),
+            );
         }
 
         if matches!(self.phase, BattlePhase::Active)
             && !self.is_wait_paused()
             && let Some(enemy_idx) = self.enemies.iter().position(BattleCombatant::is_ready)
         {
-            self.execute_enemy_turn(enemy_idx, db, queued_sfx);
+            self.execute_enemy_turn_with_runtime(enemy_idx, db, queued_sfx, mod_runtime);
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn handle_menu_input(
         &mut self,
         party_idx: usize,
@@ -575,6 +627,7 @@ impl BattleState {
         db: &GameDatabase,
         inventory: &mut BTreeMap<String, u16>,
         queued_sfx: &mut Vec<String>,
+        mod_runtime: Option<&mut PendulumModRuntime>,
     ) {
         let Some(menu) = self.menu.clone() else {
             return;
@@ -777,8 +830,13 @@ impl BattleState {
                         first_alive(&self.enemies)
                     };
                     if let Some(target_idx) = target {
-                        self.execute_party_enemy_action(
-                            party_idx, action, target_idx, db, queued_sfx,
+                        self.execute_party_enemy_action_with_runtime(
+                            party_idx,
+                            action,
+                            target_idx,
+                            db,
+                            queued_sfx,
+                            mod_runtime,
                         );
                     }
                 }
@@ -911,57 +969,6 @@ impl BattleState {
             c.y_subpx = c.home_y_subpx;
         }
     }
-}
-
-fn first_matching(
-    list: &[BattleCombatant],
-    predicate: impl Fn(&BattleCombatant) -> bool,
-) -> Option<usize> {
-    list.iter().position(predicate)
-}
-
-fn first_alive(list: &[BattleCombatant]) -> Option<usize> {
-    first_matching(list, BattleCombatant::is_alive)
-}
-
-fn step_wrap(curr: usize, len: usize, delta: i8) -> usize {
-    if len == 0 {
-        return 0;
-    }
-    if delta < 0 {
-        (curr + len - 1) % len
-    } else if delta > 0 {
-        (curr + 1) % len
-    } else {
-        curr
-    }
-}
-
-fn step_matching(
-    list: &[BattleCombatant],
-    current: usize,
-    delta: i8,
-    predicate: impl Fn(&BattleCombatant) -> bool,
-) -> Option<usize> {
-    if list.is_empty() {
-        return None;
-    }
-    let len = list.len();
-    for step in 1..=len {
-        let candidate = if delta < 0 {
-            (current + len - (step % len)) % len
-        } else {
-            (current + step) % len
-        };
-        if predicate(&list[candidate]) {
-            return Some(candidate);
-        }
-    }
-    None
-}
-
-fn step_alive(list: &[BattleCombatant], current: usize, delta: i8) -> Option<usize> {
-    step_matching(list, current, delta, BattleCombatant::is_alive)
 }
 
 #[cfg(test)]
@@ -1197,6 +1204,7 @@ mod tests {
             scripts: BTreeMap::new(),
             palettes: BTreeMap::new(),
             sprite_anims: BTreeMap::new(),
+            rules: Default::default(),
         }
     }
 

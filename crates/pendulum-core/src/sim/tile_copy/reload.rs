@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use kit_state::ModStateFile;
 use pendulum_schema::MapDef;
 
 use crate::script::{ScriptHandlerKind, ScriptOp};
@@ -90,6 +91,7 @@ pub enum HotReloadTileEditPolicy {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HotReloadSnapshot {
     pub save: SaveData,
+    pub mod_state: ModStateFile,
     pub tile_edits: HotReloadTileEditPolicy,
     init_baseline: Option<InitReloadBaseline>,
 }
@@ -123,6 +125,7 @@ impl WorldSim {
         .then(|| InitReloadBaseline::capture(self, &save));
         HotReloadSnapshot {
             save,
+            mod_state: self.mod_state().clone(),
             tile_edits,
             init_baseline,
         }
@@ -160,7 +163,7 @@ impl WorldSim {
         if !replay || discarded {
             snapshot.save.map_tile_copies.clear();
         }
-        if let Err(err) = self.restore_save(&snapshot.save) {
+        if let Err(err) = self.restore_save_with_mod_state(&snapshot.save, snapshot.mod_state) {
             return self.reset_after_reload(format!("could not restore live save ({err})"));
         }
         if preserve_init && !discarded {

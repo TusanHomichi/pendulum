@@ -106,6 +106,8 @@ impl WorldSim {
             unlocked_endings: Vec::new(),
             active_ending: None,
             pre_ending_music: None,
+            mod_state: kit_state::ModStateFile::empty(),
+            mod_runtime: None,
         };
         sim.seed_missing_vitals();
         sim.reconcile_rom_flags_and_vars();

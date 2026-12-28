@@ -44,14 +44,14 @@ use kit_pack::content::ContentSpec;
 use kit_pack::key::KeyTy;
 use kit_pack::num::FloatPolicy;
 use kit_pack::ty::{
-    DocSpec, Encoding, Extras, Layout, PackSpec, Rows, SchemaDeriveOptions, TableSpec, Ty,
-    ty_from_schema,
+    DocSpec, Encoding, Extras, FieldDef, Layout, PackSpec, Rows, SchemaDeriveOptions, StructTy,
+    TableSpec, Ty, ty_from_schema,
 };
 use schemars::JsonSchema;
 
 use crate::{
     CharacterDef, DialogueEntry, EndingDef, EnemyAiDef, EnemyDef, EraDef, FlagDef, ItemDef, MapDef,
-    MinigameDef, PaletteDef, ShopDef, SpriteAnimDef, TechDef,
+    MinigameDef, PaletteDef, RuleEntryDef, ShopDef, SpriteAnimDef, TechDef,
 };
 
 /// Schema extension marking a field the kit treats as one opaque value
@@ -84,6 +84,7 @@ pub const FAMILIES: &[(&str, &str)] = &[
     ("maps", "maps"),
     ("palettes", "palettes"),
     ("sprite_anims", "sprites"),
+    ("rules", "rules"),
 ];
 
 /// Pack directory holding event scripts (assets: the latest pack's file is
@@ -137,6 +138,49 @@ fn file_doc<T: JsonSchema>() -> DocSpec {
     }
 }
 
+/// Per-slot patchable `rules/*.json` document spec: `formulas` and
+/// `rule_tables` are `MapObject` tables so overlays can add, edit, or delete
+/// individual formula slots and rule tables independently with field-level
+/// provenance and conflict tracking.
+fn rules_doc() -> DocSpec {
+    let (rule_entry_ty, _) = derived::<RuleEntryDef>();
+    let formulas = Ty::Table(Box::new(TableSpec {
+        name: None,
+        key: KeyTy::str(128),
+        encoding: Encoding::MapObject,
+        rows: Rows::Uniform(Ty::Str {
+            max_chars: 16_384,
+            charset: None,
+        }),
+        add: true,
+        delete: true,
+        min_rows: 0,
+        max_rows: None,
+    }));
+    let rule_tables = Ty::Table(Box::new(TableSpec {
+        name: None,
+        key: KeyTy::str(128),
+        encoding: Encoding::MapObject,
+        rows: Rows::Uniform(Ty::List {
+            item: Box::new(rule_entry_ty),
+            max_items: 256,
+        }),
+        add: true,
+        delete: true,
+        min_rows: 0,
+        max_rows: None,
+    }));
+    DocSpec {
+        root: Ty::Struct(StructTy::of(vec![
+            ("formulas", FieldDef::opt(formulas)),
+            ("rule_tables", FieldDef::opt(rule_tables)),
+        ])),
+        floats: FloatPolicy::Disallow,
+        layout: Layout::File,
+        extras: Extras::Refuse,
+    }
+}
+
 /// Builds one table document's type model.
 type TableDoc = fn(&str, Layout) -> DocSpec;
 
@@ -166,6 +210,7 @@ pub fn pack_spec() -> PackSpec {
     docs.insert("maps".to_owned(), file_doc::<MapDef>());
     docs.insert("palettes".to_owned(), file_doc::<PaletteDef>());
     docs.insert("sprite_anims".to_owned(), file_doc::<SpriteAnimDef>());
+    docs.insert("rules".to_owned(), rules_doc());
     PackSpec {
         docs,
         budgets: Vec::new(),

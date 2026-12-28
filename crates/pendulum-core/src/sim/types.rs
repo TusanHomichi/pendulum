@@ -414,11 +414,25 @@ pub struct PartyVitals {
 }
 
 impl PartyVitals {
-    /// Include completed levels using the same curve as battle rewards.
+    /// Include completed levels using the vanilla curve.
     /// Invalid save data can exceed the range of a checkpoint field.
     pub fn cumulative_exp(&self, def: &pendulum_schema::CharacterDef) -> Option<u32> {
+        self.cumulative_exp_with_rules(def, &crate::rules::CompiledRules::default())
+    }
+
+    /// Include completed levels using the mounted pack's `CompiledRules` curve
+    /// (matching battle victory level-up costs).
+    pub fn cumulative_exp_with_rules(
+        &self,
+        def: &pendulum_schema::CharacterDef,
+        rules: &crate::rules::CompiledRules,
+    ) -> Option<u32> {
         (1..self.level).try_fold(self.exp, |total, level| {
-            total.checked_add(crate::battle::exp_for_next_level_for(Some(def), level))
+            total.checked_add(crate::battle::exp_for_next_level_for_rules(
+                Some(def),
+                level,
+                rules,
+            ))
         })
     }
 }

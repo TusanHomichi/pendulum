@@ -20,6 +20,7 @@ use pendulum_schema::{
 use serde::de::DeserializeOwned;
 
 use crate::diagnostics::{Diagnostic, ValidationReport, suggest_closest};
+use crate::rules::compile_stack_rules;
 use crate::script::{
     ScriptHandlerKind, ScriptProgram, SpannedHandlerTarget, SpannedScriptOp,
     parse_spanned_with_diagnostics,
@@ -256,6 +257,10 @@ fn content_error_diagnostics(err: ContentError) -> Vec<Diagnostic> {
             vec![Diagnostic::error("vfs.load_order", message)]
         }
         ContentError::Pack { findings, .. } => findings.into_iter().map(finding).collect(),
+        ContentError::Rules { issues } => issues
+            .into_iter()
+            .map(|issue| Diagnostic::error(issue.code, issue.message))
+            .collect(),
         other => vec![Diagnostic::error("vfs.pack", other.to_string())],
     }
 }
@@ -361,6 +366,21 @@ pub(crate) fn validate_rules(
     );
 
     let (scripts, script_programs) = load_scripts(stack, diags);
+    let compiled_rules = match compile_stack_rules(stack.content()) {
+        Ok(compiled) => Ok(compiled),
+        Err(issues) => {
+            for issue in &issues {
+                let mut diag = Diagnostic::error(issue.code, issue.message.clone());
+                if let Some(doc) = &issue.doc
+                    && let Some(path) = doc_physical_path(stack, doc, issue.layer)
+                {
+                    diag = diag.with_file(path);
+                }
+                diags.push(diag);
+            }
+            Err(ContentError::Rules { issues })
+        }
+    };
 
     validate_entry_points(&locator, &packs, &maps, diags);
     validate_characters(&locator, &characters, &techs, &items, diags);
@@ -450,8 +470,41 @@ pub(crate) fn validate_rules(
             || script_programs,
             || palettes.into_values(),
             || sprite_anims.into_values(),
+            || compiled_rules,
         )
     })
+}
+
+fn doc_physical_path(
+    stack: &ContentStack,
+    doc: &str,
+    preferred_layer: Option<usize>,
+) -> Option<PathBuf> {
+    use kit_pack::loader::FileRole;
+    if let Some(layer) = preferred_layer
+        && let Some(pack_files) = stack.content().packs.get(layer)
+        && let Some(file) = pack_files.files.iter().find(|f| {
+            f.target.as_str() == doc
+                && matches!(f.role, FileRole::Doc | FileRole::Added | FileRole::Patch)
+        })
+    {
+        return stack
+            .packs()
+            .get(layer)
+            .map(|mounted| mounted.root.join(file.path.as_str()));
+    }
+    for (layer, pack_files) in stack.content().packs.iter().enumerate().rev() {
+        if let Some(file) = pack_files.files.iter().find(|f| {
+            f.target.as_str() == doc
+                && matches!(f.role, FileRole::Doc | FileRole::Added | FileRole::Patch)
+        }) {
+            return stack
+                .packs()
+                .get(layer)
+                .map(|mounted| mounted.root.join(file.path.as_str()));
+        }
+    }
+    None
 }
 
 fn load_record_table<'s, T: DeserializeOwned>(

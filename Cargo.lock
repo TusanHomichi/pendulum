@@ -106,6 +106,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3019c0b8d883a8a17df3129e417ef463c087807d245e8881a31d583dee1c0519"
 dependencies = [
  "cfg-if",
+ "getrandom 0.3.4",
  "getrandom 0.4.3",
  "once_cell",
  "serde",
@@ -3591,6 +3592,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "kit-expr"
+version = "0.4.0"
+source = "git+https://github.com/TusanHomichi/reborn-kit.git?rev=b4bbda7bcb7a68425a69c9341f3e1e5bf2a2bc30#b4bbda7bcb7a68425a69c9341f3e1e5bf2a2bc30"
+dependencies = [
+ "kit-diag",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "kit-io"
 version = "0.4.0"
 source = "git+https://github.com/TusanHomichi/reborn-kit.git?rev=b4bbda7bcb7a68425a69c9341f3e1e5bf2a2bc30#b4bbda7bcb7a68425a69c9341f3e1e5bf2a2bc30"
@@ -3622,6 +3633,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "kit-runtime"
+version = "0.4.0"
+source = "git+https://github.com/TusanHomichi/reborn-kit.git?rev=b4bbda7bcb7a68425a69c9341f3e1e5bf2a2bc30#b4bbda7bcb7a68425a69c9341f3e1e5bf2a2bc30"
+dependencies = [
+ "kit-pack",
+ "kit-state",
+ "serde",
+]
+
+[[package]]
+name = "kit-script"
+version = "0.4.0"
+source = "git+https://github.com/TusanHomichi/reborn-kit.git?rev=b4bbda7bcb7a68425a69c9341f3e1e5bf2a2bc30#b4bbda7bcb7a68425a69c9341f3e1e5bf2a2bc30"
+dependencies = [
+ "kit-expr",
+ "kit-pack",
+ "serde",
+]
+
+[[package]]
 name = "kit-settings"
 version = "0.4.0"
 source = "git+https://github.com/TusanHomichi/reborn-kit.git?rev=b4bbda7bcb7a68425a69c9341f3e1e5bf2a2bc30#b4bbda7bcb7a68425a69c9341f3e1e5bf2a2bc30"
@@ -3632,6 +3663,19 @@ dependencies = [
  "schemars",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "kit-state"
+version = "0.4.0"
+source = "git+https://github.com/TusanHomichi/reborn-kit.git?rev=b4bbda7bcb7a68425a69c9341f3e1e5bf2a2bc30#b4bbda7bcb7a68425a69c9341f3e1e5bf2a2bc30"
+dependencies = [
+ "kit-diag",
+ "kit-io",
+ "kit-pack",
+ "serde",
+ "serde_json",
+ "sha2",
 ]
 
 [[package]]
@@ -4796,8 +4840,12 @@ name = "pendulum-core"
 version = "0.2.0"
 dependencies = [
  "kit-diag",
+ "kit-expr",
  "kit-io",
  "kit-pack",
+ "kit-runtime",
+ "kit-script",
+ "kit-state",
  "kit-tiled",
  "kit-viewport",
  "pendulum-schema",
@@ -4831,6 +4879,7 @@ dependencies = [
  "kit-io",
  "kit-oracle",
  "kit-pack",
+ "kit-runtime",
  "pendulum-audio",
  "pendulum-core",
  "pendulum-importer",
@@ -4860,6 +4909,7 @@ version = "0.2.0"
 dependencies = [
  "jsonschema",
  "kit-diag",
+ "kit-expr",
  "kit-pack",
  "kit-settings",
  "schemars",

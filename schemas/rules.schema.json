@@ -1,0 +1,62 @@
+{
+  "$defs": {
+    "RuleEntryDef": {
+      "additionalProperties": false,
+      "description": "One ordered conditional rule entry matching `kit_expr::RuleEntry`.",
+      "properties": {
+        "id": {
+          "description": "Optional human-readable identifier for diagnostics and provenance.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "priority": {
+          "default": 0,
+          "description": "Evaluation priority (higher runs earlier; ties keep declaration order).",
+          "format": "int32",
+          "type": "integer"
+        },
+        "value": {
+          "description": "`kit-expr` value expression evaluated when `when` matches.",
+          "type": "string"
+        },
+        "when": {
+          "description": "Optional boolean `kit-expr` predicate; omitted means unconditional match.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "value"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Optional pack document overriding Pendulum formula slots and rule tables via\ndeterministic `kit-expr` expressions.\n\nUnoverridden slots always execute Pendulum's native compiled Rust defaults\nwith zero VM overhead.",
+  "properties": {
+    "formulas": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "description": "Formula slot overrides (`<slot_id>` -> `kit-expr` expression string).",
+      "type": "object"
+    },
+    "rule_tables": {
+      "additionalProperties": {
+        "items": {
+          "$ref": "#/$defs/RuleEntryDef"
+        },
+        "type": "array"
+      },
+      "description": "Conditional rule table overrides (`<table_id>` -> ordered rule entries).",
+      "type": "object"
+    }
+  },
+  "title": "RulesFileDef",
+  "type": "object"
+}

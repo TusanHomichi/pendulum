@@ -9,8 +9,12 @@ publish.workspace = true
 
 [dependencies]
 kit-diag.workspace = true
+kit-expr.workspace = true
 kit-io.workspace = true
 kit-pack.workspace = true
+kit-runtime.workspace = true
+kit-script.workspace = true
+kit-state.workspace = true
 kit-tiled.workspace = true
 kit-viewport.workspace = true
 pendulum-schema.workspace = true

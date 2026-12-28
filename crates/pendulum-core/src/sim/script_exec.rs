@@ -897,6 +897,10 @@ impl WorldSim {
                     encounter_id,
                     enemies,
                 } => {
+                    if self.dispatch_battle_start_hook(&encounter_id) {
+                        self.pending_ops.clear();
+                        return ScriptDrainOutcome::Interrupted;
+                    }
                     for id in &self.party.clone() {
                         self.ensure_party_vitals(id);
                     }
@@ -905,7 +909,7 @@ impl WorldSim {
                         party_starts.push((follower.x_subpx, follower.y_subpx));
                     }
                     match BattleState::start(
-                        encounter_id,
+                        &encounter_id,
                         &enemies,
                         self.battle_mode,
                         &self.party,

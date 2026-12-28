@@ -3,12 +3,14 @@ pub mod diagnostics;
 pub mod frame;
 pub mod hdma;
 pub mod inspect;
+pub mod mod_runtime;
 pub mod mode7;
 pub mod ppu;
 pub mod ppu_actor;
 mod ppu_gpu;
 mod ppu_overlay;
 mod ppu_png;
+pub mod rules;
 pub mod save_store;
 pub mod scaffold;
 pub mod script;
@@ -36,6 +38,17 @@ pub use inspect::{
     inspect_packs,
 };
 pub use kit_pack::{PackFingerprint, StackFingerprint};
+pub use mod_runtime::{
+    CAP_MOD_STATE_CROSS_PACK, CAP_MOD_STATE_READ, CAP_MOD_STATE_READ_ANY, CAP_MOD_STATE_WRITE,
+    CAP_SIM_AUDIO, CAP_SIM_BATTLE, CAP_SIM_DIALOGUE, CAP_SIM_ECONOMY, CAP_SIM_FIELD,
+    CAP_SIM_PROGRESSION, HOOK_BATTLE_DAMAGE, HOOK_BATTLE_START, HOOK_BATTLE_TURN,
+    HOOK_BATTLE_VICTORY, HOOK_FIELD_TICK, HOOK_MAP_ENTER, HookDispatchError, HookDispatchOutcome,
+    HookInstallError, PROVIDER_AI_POLICY, PROVIDER_BATTLE_DAMAGE, PROVIDER_PROGRESSION,
+    PendulumHook, PendulumHookContext, PendulumHookEvent, PendulumModCommand, PendulumModRuntime,
+    PendulumProvider, PendulumScriptHost, PendulumScriptOp, ProviderInstallError, PushCommandError,
+    RuntimeCloneError, pendulum_host_capabilities, provider_matches_slot, required_hook_capability,
+    required_provider_capability,
+};
 pub use mode7::{
     FLIGHT_TRANSITION_TICKS, FlightPhase, MODE7_CRAFT_SCREEN_V, Mode7Camera, OverworldFlightState,
     composite_mode7_ground_rgba, composite_mode7_ground_rgba_with_clocks, mode7_project_world,
@@ -59,6 +72,12 @@ pub use ppu_overlay::{
     rasterize_overlay_planes_with_clocks,
 };
 pub use ppu_png::decode_tile_sheet_png;
+pub use rules::{
+    CompiledRules, RULE_TABLE_AI_POLICY, RULE_TABLE_ELEMENTAL_MODIFIER_PCT, RulesIssue,
+    SLOT_ATB_INCREMENT, SLOT_CRIT_DAMAGE, SLOT_EVADE_CHANCE_PCT, SLOT_EXP_FOR_NEXT_LEVEL,
+    SLOT_PHYSICAL_DAMAGE, SLOT_TECH_HEAL, SLOT_TECH_MAGIC_DAMAGE, SLOT_TECH_PHYSICAL_DAMAGE,
+    compile_stack_rules, formula_catalog, rule_table_signatures,
+};
 pub use save_store::{SAVE_SLOT_COUNT, SaveSlotSummary, SaveStore, SaveStoreError};
 pub use scaffold::{
     ScaffoldError, ScaffoldOptions, ScaffoldOutcome, scaffold_pack, vscode_settings_json,
