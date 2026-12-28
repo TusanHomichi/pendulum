@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use pendulum_schema::{AoeGeometry, CharacterDef, Element, ItemDef, ItemKind, TechDef, TechKind};
 
+use crate::mod_runtime::PendulumModRuntime;
 use crate::rules::CompiledRules;
 use crate::vfs::GameDatabase;
 
@@ -10,10 +11,10 @@ use super::status::{
     default_duration, is_blind_miss, status_short_label,
 };
 use super::types::{
-    ACTION_ANIM_TICKS, BattleCombatant, BattlePhase, BattleRewards, CombatantSide, DamagePopup,
-    POPUP_MAX_TICKS, PendingPartyAction, PopupKind,
+    ACTION_ANIM_TICKS, BattleCombatant, BattlePhase, CombatantSide, DamagePopup, POPUP_MAX_TICKS,
+    PendingPartyAction, PopupKind,
 };
-use super::{BattleState, exp_for_next_level_for_rules, max_level_for};
+use super::{BattleState, resolve_physical_attack_damage_with_runtime};
 
 /// Returns all single techs known by `def` at `tech_points` (`starting_techs` + unlocked `learnable_techs`).
 pub fn learned_single_techs(
@@ -319,13 +320,14 @@ impl BattleState {
         );
     }
 
-    pub(super) fn execute_party_enemy_action(
+    pub(super) fn execute_party_enemy_action_with_runtime(
         &mut self,
         party_idx: usize,
         action: PendingPartyAction,
         target_idx: usize,
         db: &GameDatabase,
         queued_sfx: &mut Vec<String>,
+        mod_runtime: Option<&mut PendulumModRuntime>,
     ) {
         let Some(target) = self.enemies.get(target_idx).filter(|e| e.is_alive()) else {
             queued_sfx.push("sfx.buzzer".to_string());
@@ -340,6 +342,7 @@ impl BattleState {
         let (label, hit_element, hit_tech_id, hits) = match action {
             PendingPartyAction::Attack => {
                 let attacker = &self.party[party_idx];
+                let attacker_def_id = attacker.def_id.clone();
                 let blind_miss = is_blind_miss(attacker, Element::Physical, self.turn_counter);
                 let attacker_hit = attacker.hit;
                 let attacker_crit_rate = attacker.crit_rate;
@@ -355,25 +358,32 @@ impl BattleState {
                         target_idx,
                         &db.rules,
                     );
-                let mut raw = db.rules.physical_damage(caster_power, target.defense);
                 let is_crit = !blind_miss
                     && !evade_miss
                     && is_physical_crit(attacker_crit_rate, self.turn_counter, party_idx);
-                if is_crit {
-                    raw = db.rules.crit_damage(raw, caster_power, attacker_crit_rate);
-                }
-                let popup_start = self.popups.len();
-                let connected = apply_offensive_hit_with_rules(
-                    target,
-                    core_protected,
-                    raw,
-                    Element::Physical,
-                    &[],
-                    blind_miss || evade_miss,
+                let (raw, canceled) = resolve_physical_attack_damage_with_runtime(
+                    &attacker_def_id,
+                    &target.def_id,
+                    caster_power,
+                    target.defense,
+                    is_crit,
+                    attacker_crit_rate,
                     &db.rules,
-                    &mut self.popups,
-                    queued_sfx,
+                    mod_runtime,
                 );
+                let popup_start = self.popups.len();
+                let connected = !canceled
+                    && apply_offensive_hit_with_rules(
+                        target,
+                        core_protected,
+                        raw,
+                        Element::Physical,
+                        &[],
+                        blind_miss || evade_miss,
+                        &db.rules,
+                        &mut self.popups,
+                        queued_sfx,
+                    );
                 if connected {
                     target.times_hit = target.times_hit.saturating_add(1);
                     if is_crit {
@@ -880,61 +890,6 @@ impl BattleState {
             label,
             ticks_remaining: ACTION_ANIM_TICKS,
         };
-    }
-
-    pub(super) fn compute_rewards(&self, db: &GameDatabase) -> BattleRewards {
-        let mut exp = self.banked_exp;
-        let mut gold = self.banked_gold;
-        let mut tech_points = self.banked_tp;
-        let mut items = self.banked_drops.clone();
-        for enemy in &self.enemies {
-            exp = exp.saturating_add(enemy.exp_reward);
-            gold = gold.saturating_add(enemy.gold_reward);
-            tech_points = tech_points.saturating_add(enemy.tp_reward);
-            if let Some(item) = &enemy.drop_item {
-                items.push(item.clone());
-            }
-        }
-        let mut level_ups = Vec::new();
-        let mut learned_techs = Vec::new();
-        for member in &self.party {
-            let def = db.characters.get(&member.def_id);
-            let max_level = max_level_for(def);
-            let mut lvl = member.level.max(1);
-            let mut total_exp = member.exp.saturating_add(exp);
-            let mut gained = false;
-            while lvl < max_level {
-                let req = exp_for_next_level_for_rules(def, lvl, &db.rules);
-                if total_exp < req {
-                    break;
-                }
-                total_exp -= req;
-                lvl += 1;
-                gained = true;
-            }
-            if gained {
-                level_ups.push((member.name.clone(), lvl));
-            }
-            if let Some(def) = def {
-                let new_tp = member.tech_points.saturating_add(tech_points);
-                for entry in &def.learnable_techs {
-                    if member.tech_points < entry.tp_required
-                        && new_tp >= entry.tp_required
-                        && let Some(tech) = db.techs.get(&entry.tech_id)
-                    {
-                        learned_techs.push((member.name.clone(), tech.name.clone()));
-                    }
-                }
-            }
-        }
-        BattleRewards {
-            exp,
-            gold,
-            tech_points,
-            items,
-            level_ups,
-            learned_techs,
-        }
     }
 }
 

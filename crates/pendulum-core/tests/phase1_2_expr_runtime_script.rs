@@ -21,12 +21,13 @@ use kit_script::{
 use kit_state::{PairedSlotPaths, StateKey, StateLimits, commit_paired, read_paired_readonly};
 use pendulum_core::{
     BattleMode, BattlePhase, BattleState, CAP_MOD_STATE_READ, CAP_MOD_STATE_WRITE, CAP_SIM_AUDIO,
-    CAP_SIM_DIALOGUE, CAP_SIM_ECONOMY, ContentError, ContentStack, Direction, ElementalOutcome,
-    HOOK_BATTLE_DAMAGE, HOOK_BATTLE_TURN, InputFrame, PROVIDER_BATTLE_DAMAGE, PROVIDER_PROGRESSION,
-    PendulumHook, PendulumHookEvent, PendulumModCommand, PendulumModRuntime, PendulumProvider,
-    PendulumScriptOp, SLOT_ATB_INCREMENT, SLOT_EXP_FOR_NEXT_LEVEL, SLOT_PHYSICAL_DAMAGE, WorldSim,
-    pendulum_host_capabilities, physical_attack_raw_damage, resolve_elemental_damage,
-    validate_packs,
+    CAP_SIM_BATTLE, CAP_SIM_DIALOGUE, CAP_SIM_ECONOMY, ContentError, ContentStack, Direction,
+    ElementalOutcome, HOOK_BATTLE_DAMAGE, HOOK_BATTLE_TURN, HookInstallError, InputFrame,
+    PROVIDER_BATTLE_DAMAGE, PROVIDER_PROGRESSION, PendulumHook, PendulumHookEvent,
+    PendulumModCommand, PendulumModRuntime, PendulumProvider, PendulumScriptOp,
+    ProviderInstallError, PushCommandError, SLOT_ATB_INCREMENT, SLOT_EXP_FOR_NEXT_LEVEL,
+    SLOT_PHYSICAL_DAMAGE, WorldSim, pendulum_host_capabilities, physical_attack_raw_damage,
+    resolve_elemental_damage, validate_packs,
 };
 use pendulum_schema::Element;
 use serde_json::json;
@@ -441,6 +442,7 @@ fn runtime_hooks_providers_capability_commands_and_mod_state_work_end_to_end() {
                 CAP_MOD_STATE_READ,
                 CAP_MOD_STATE_WRITE,
                 CAP_SIM_AUDIO,
+                CAP_SIM_BATTLE,
                 CAP_SIM_DIALOGUE,
                 CAP_SIM_ECONOMY
             ]
@@ -451,14 +453,14 @@ fn runtime_hooks_providers_capability_commands_and_mod_state_work_end_to_end() {
         "mod_b",
         json!({
             "load_after": ["mod_a"],
-            "capabilities": [CAP_MOD_STATE_READ, CAP_SIM_DIALOGUE]
+            "capabilities": [CAP_MOD_STATE_READ, CAP_SIM_BATTLE, CAP_SIM_DIALOGUE]
         }),
         &[],
     );
     let mod_c = TempPack::overlay(
         "mod_c",
         json!({
-            "capabilities": [CAP_SIM_DIALOGUE]
+            "capabilities": [CAP_SIM_BATTLE, CAP_SIM_DIALOGUE]
         }),
         &[],
     );
@@ -508,7 +510,10 @@ fn runtime_hooks_providers_capability_commands_and_mod_state_work_end_to_end() {
             ),
         ])
         .expect_err("unordered Replace hooks must conflict");
-    assert!(matches!(err[0], HookError::UnorderedReplaceConflict(_)));
+    assert!(matches!(
+        err[0],
+        HookInstallError::Kit(HookError::UnorderedReplaceConflict(_))
+    ));
 
     // 2. Ordered 5-phase pipeline (`Observe -> Before -> Replace -> After`) with `mod_b`
     //    replacing `mod_a` via `load_after`.
@@ -524,11 +529,12 @@ fn runtime_hooks_providers_capability_commands_and_mod_state_work_end_to_end() {
                     priority: 10,
                 },
                 PendulumHook::new(|ctx| {
-                    // Observe phase forbids mutating commands.
+                    // Observe phase forbids mutating commands and event mutation.
                     assert!(
                         ctx.emit(PendulumModCommand::GrantGold { amount: 1 })
                             .is_err()
                     );
+                    assert!(ctx.event_mut().is_err());
                     Ok(())
                 }),
             ),
@@ -542,7 +548,9 @@ fn runtime_hooks_providers_capability_commands_and_mod_state_work_end_to_end() {
                     priority: 5,
                 },
                 PendulumHook::new(|ctx| {
-                    if let PendulumHookEvent::BattleDamage { damage, .. } = ctx.event {
+                    if let PendulumHookEvent::BattleDamage { damage, .. } =
+                        ctx.event_mut().map_err(|e| e.to_string())?
+                    {
                         *damage = damage.saturating_add(10);
                     }
                     Ok(())
@@ -569,7 +577,9 @@ fn runtime_hooks_providers_capability_commands_and_mod_state_work_end_to_end() {
                     priority: 0,
                 },
                 PendulumHook::new(|ctx| {
-                    if let PendulumHookEvent::BattleDamage { damage, .. } = ctx.event {
+                    if let PendulumHookEvent::BattleDamage { damage, .. } =
+                        ctx.event_mut().map_err(|e| e.to_string())?
+                    {
                         *damage = damage.saturating_mul(2);
                     }
                     ctx.emit(PendulumModCommand::EmitNotice {
@@ -615,10 +625,7 @@ fn runtime_hooks_providers_capability_commands_and_mod_state_work_end_to_end() {
                     phase: HookPhase::Before,
                     priority: 100,
                 },
-                PendulumHook::new(|ctx| {
-                    ctx.vetoed = true;
-                    Ok(())
-                }),
+                PendulumHook::new(|ctx| ctx.cancel().map_err(|e| e.to_string())),
             ),
         ])
         .expect("install ordered hooks");
@@ -631,7 +638,7 @@ fn runtime_hooks_providers_capability_commands_and_mod_state_work_end_to_end() {
     let outcome = runtime
         .dispatch_hook(&hook_damage, &mut dmg_event)
         .expect("dispatch damage hook");
-    assert!(!outcome.vetoed);
+    assert!(!outcome.canceled);
     assert!(outcome.replaced);
     assert_eq!(
         outcome.executed_handlers,
@@ -654,7 +661,7 @@ fn runtime_hooks_providers_capability_commands_and_mod_state_work_end_to_end() {
     let veto_outcome = runtime
         .dispatch_hook(&hook_turn, &mut turn_event)
         .expect("dispatch vetoed hook");
-    assert!(veto_outcome.vetoed);
+    assert!(veto_outcome.canceled);
     assert!(!veto_outcome.replaced);
 
     // 3. Capability & namespace enforcement on commands.
@@ -667,7 +674,9 @@ fn runtime_hooks_providers_capability_commands_and_mod_state_work_end_to_end() {
                 value: true,
             }
         ),
-        Err(CommandError::ForeignNamespace { .. })
+        Err(PushCommandError::Command(
+            CommandError::ForeignNamespace { .. }
+        ))
     ));
     assert!(matches!(
         runtime.push_command(
@@ -678,13 +687,17 @@ fn runtime_hooks_providers_capability_commands_and_mod_state_work_end_to_end() {
                 value: true,
             }
         ),
-        Err(CommandError::MissingCapability { ref capability, .. })
-            if capability == CAP_MOD_STATE_WRITE
+        Err(PushCommandError::Command(CommandError::MissingCapability {
+            ref capability,
+            ..
+        })) if capability == CAP_MOD_STATE_WRITE
     ));
     assert!(matches!(
         runtime.push_command(2, &pack_b, PendulumModCommand::GrantGold { amount: 99 }),
-        Err(CommandError::MissingCapability { ref capability, .. })
-            if capability == CAP_SIM_ECONOMY
+        Err(PushCommandError::Command(CommandError::MissingCapability {
+            ref capability,
+            ..
+        })) if capability == CAP_SIM_ECONOMY
     ));
 
     // Commit pending authorized commands atomically to ModStateFile + WorldSim.
@@ -734,7 +747,10 @@ fn runtime_hooks_providers_capability_commands_and_mod_state_work_end_to_end() {
             ),
         ])
         .expect_err("unordered providers must conflict");
-    assert!(matches!(prov_err[0], ProviderError::UnorderedConflict(_)));
+    assert!(matches!(
+        prov_err[0],
+        ProviderInstallError::Kit(ProviderError::UnorderedConflict(_))
+    ));
 
     runtime
         .install_providers([

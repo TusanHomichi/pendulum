@@ -1,23 +1,29 @@
 //! Pack-authored `kit-expr` formula overrides and conditional rule tables.
 //!
 //! Packs may declare optional `rules/<name>.json` documents (or overlays under
-//! `patches/rules/<name>.json`) containing formula overrides and ordered
-//! decision rule tables. Every expression is parsed, type-checked, and lowered
-//! to bounded bytecode at mount/validate time, and cross-overlay claims on the
-//! same formula slot or rule table are conflict-classified via
-//! [`Content::classify_semantic_resources`].
+//! `patches/rules/<name>.json`) containing per-slot patchable formula overrides
+//! and ordered decision rule tables. Every expression is parsed, type-checked,
+//! and lowered to bounded bytecode at mount/validate time, and cross-overlay
+//! claims on the same formula slot or rule table are conflict-classified via
+//! [`Content::classify_semantic_resources`] using per-slot write-ledger
+//! provenance ([`kit_pack::provenance::Ledger::last_writer_within`]).
 //!
 //! Unoverridden slots stay `None`, letting Pendulum execute its native compiled
-//! Rust defaults with zero VM overhead and bit-for-bit vanilla parity.
+//! Rust defaults with zero VM overhead and bit-for-bit vanilla parity. Runtime
+//! expression faults (such as division by zero or budget exhaustion) fall back
+//! safely to compiled Rust defaults while recording bounded deduplicated
+//! diagnostics on [`CompiledRules`].
 
-use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex};
 
 use kit_diag::suggest::closest;
 use kit_expr::{
-    CompileLimits, CompiledOverrides, CompiledRuleTable, EvalBudget, FormulaCatalog, HostRegistry,
-    NoHost, RuleTableLimits, Signature, Val, ValTy, eval,
+    CompileLimits, CompiledOverrides, CompiledRuleTable, EvalBudget, EvalError, FormulaCatalog,
+    HostRegistry, NoHost, RuleTableLimits, Signature, Val, ValTy, eval,
 };
+use kit_pack::error::Seg;
+use kit_pack::key::Key;
 use kit_pack::loader::{Content, FileRole, SemanticClaim};
 use kit_pack::report::KitPackErrorKind;
 use pendulum_schema::{
@@ -51,6 +57,8 @@ pub const RULE_TABLE_ELEMENTAL_MODIFIER_PCT: &str = "battle.elemental_modifier_p
 /// `(hp_pct: int, turn: int, times_hit: int, alive_allies: int, alive_party: int, has_status: bool) -> str`.
 /// Returns `"attack"`, `"wait"`, `"tech:<id>"`, or `""` to defer to `data/enemy_ai.json`.
 pub const RULE_TABLE_AI_POLICY: &str = "battle.ai_policy";
+
+const MAX_RUNTIME_ERRORS: usize = 64;
 
 /// Builds Pendulum's declared [`FormulaCatalog`].
 #[must_use]
@@ -155,6 +163,8 @@ pub struct RulesIssue {
     pub code: &'static str,
     /// Composed pack document path (e.g. `rules/combat.json`), when known.
     pub doc: Option<String>,
+    /// Authoritative mounted pack layer that wrote the offending slot, when known.
+    pub layer: Option<usize>,
     /// Human-readable error explanation.
     pub message: String,
 }
@@ -165,6 +175,9 @@ pub struct RulesIssue {
 pub struct CompiledRules {
     formulas: Arc<CompiledOverrides>,
     rule_tables: Arc<BTreeMap<String, CompiledRuleTable>>,
+    formula_sources: Arc<BTreeMap<String, String>>,
+    table_sources: Arc<BTreeMap<String, String>>,
+    runtime_errors: Arc<Mutex<BTreeSet<String>>>,
 }
 
 impl CompiledRules {
@@ -198,15 +211,69 @@ impl CompiledRules {
         self.rule_tables.contains_key(table)
     }
 
+    /// Pack identifier that supplied the winning formula for `slot`, if any.
+    #[must_use]
+    pub fn formula_owner(&self, slot: &str) -> Option<&str> {
+        self.formula_sources.get(slot).map(String::as_str)
+    }
+
+    /// Pack identifier that supplied the winning rule table for `table`, if any.
+    #[must_use]
+    pub fn rule_table_owner(&self, table: &str) -> Option<&str> {
+        self.table_sources.get(table).map(String::as_str)
+    }
+
+    /// Snapshot of deduplicated runtime expression faults recorded so far.
+    #[must_use]
+    pub fn runtime_errors(&self) -> Vec<String> {
+        let guard = self
+            .runtime_errors
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.iter().cloned().collect()
+    }
+
+    /// Drains and returns all recorded deduplicated runtime expression faults.
+    #[must_use]
+    pub fn drain_runtime_errors(&self) -> Vec<String> {
+        let mut guard = self
+            .runtime_errors
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let out: Vec<String> = guard.iter().cloned().collect();
+        guard.clear();
+        out
+    }
+
+    fn record_runtime_error(&self, kind: &str, slot: &str, err: &EvalError) {
+        let owner = match kind {
+            "formula" => self.formula_sources.get(slot).map(String::as_str),
+            _ => self.table_sources.get(slot).map(String::as_str),
+        }
+        .unwrap_or("<unknown>");
+        let msg = format!("{kind} `{slot}` (pack `{owner}`): {err}");
+        let mut guard = self
+            .runtime_errors
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if guard.len() < MAX_RUNTIME_ERRORS {
+            guard.insert(msg);
+        }
+    }
+
     fn eval_int(&self, slot: &str, inputs: &[Val]) -> Option<i64> {
         let program = self.formulas.get(slot)?;
-        eval(program, inputs, EvalBudget::default())
-            .ok()
-            .and_then(|v| v.as_int())
+        match eval(program, inputs, EvalBudget::default()) {
+            Ok(val) => val.as_int(),
+            Err(err) => {
+                self.record_runtime_error("formula", slot, &err);
+                None
+            }
+        }
     }
 
     /// Raw physical strike damage (`battle.physical_damage`), falling back to
-    /// the compiled Rust SNES 256-scale default when unoverridden.
+    /// the compiled Rust SNES 256-scale default when unoverridden or on fault.
     #[must_use]
     pub fn physical_damage(&self, power: u16, defense: u16) -> u32 {
         if let Some(val) = self.eval_int(
@@ -389,11 +456,14 @@ impl CompiledRules {
             Val::Bool(is_physical),
             Val::Bool(core_protected),
         ];
-        table
-            .eval_first(&inputs, &mut NoHost, EvalBudget::default())
-            .ok()
-            .flatten()
-            .and_then(|(_, v)| v.as_int())
+        match table.eval_first(&inputs, &mut NoHost, EvalBudget::default()) {
+            Ok(Some((_, val))) => val.as_int(),
+            Ok(None) => None,
+            Err(err) => {
+                self.record_runtime_error("rule_table", RULE_TABLE_ELEMENTAL_MODIFIER_PCT, &err);
+                None
+            }
+        }
     }
 
     /// Evaluates the optional `battle.ai_policy` rule table.
@@ -416,14 +486,14 @@ impl CompiledRules {
             Val::Int(alive_party as i64),
             Val::Bool(has_status),
         ];
-        table
-            .eval_first(&inputs, &mut NoHost, EvalBudget::default())
-            .ok()
-            .flatten()
-            .and_then(|(_, v)| match v {
-                Val::Str(s) if !s.is_empty() => Some(s),
-                _ => None,
-            })
+        match table.eval_first(&inputs, &mut NoHost, EvalBudget::default()) {
+            Ok(Some((_, Val::Str(s)))) if !s.is_empty() => Some(s),
+            Ok(_) => None,
+            Err(err) => {
+                self.record_runtime_error("rule_table", RULE_TABLE_AI_POLICY, &err);
+                None
+            }
+        }
     }
 }
 
@@ -459,17 +529,33 @@ pub(crate) fn parse_ai_policy_tag(tag: &str, db: &GameDatabase) -> Option<EnemyA
     None
 }
 
-/// Finds the highest mounted layer that contributed `doc_name`.
-fn doc_owning_layer(content: &Content, doc_name: &str) -> usize {
-    for (layer, pack_files) in content.packs.iter().enumerate().rev() {
+/// Finds the layer that introduced `doc_name` (layer `0` for a root `Doc`, or
+/// the overlay layer that `Added` it in an open family).
+fn doc_introducing_layer(content: &Content, doc_name: &str) -> usize {
+    for (layer, pack_files) in content.packs.iter().enumerate() {
         if pack_files.files.iter().any(|file| {
-            file.target.as_str() == doc_name
-                && matches!(file.role, FileRole::Doc | FileRole::Added | FileRole::Patch)
+            file.target.as_str() == doc_name && matches!(file.role, FileRole::Doc | FileRole::Added)
         }) {
             return layer;
         }
     }
     0
+}
+
+/// Resolves the authoritative layer that last wrote `(doc_name, field_name, key)`
+/// using `kit-pack`'s write ledger, falling back to [`doc_introducing_layer`].
+fn slot_owning_layer(content: &Content, doc_name: &str, field_name: &str, key: &str) -> usize {
+    if let Some(ledger) = content.ledger() {
+        let path = [
+            Seg::Doc(doc_name.to_owned()),
+            Seg::Field(field_name.to_owned()),
+            Seg::Key(Key::str(key)),
+        ];
+        if let Some(mod_ix) = ledger.last_writer_within(&path) {
+            return mod_ix as usize + 1;
+        }
+    }
+    doc_introducing_layer(content, doc_name)
 }
 
 /// Decodes, conflict-classifies, validates, and compiles all `rules/*.json`
@@ -485,6 +571,7 @@ pub fn compile_stack_rules(content: &Content) -> Result<CompiledRules, Vec<Rules
         vec![RulesIssue {
             code: "vfs.schema",
             doc: None,
+            layer: None,
             message: err.to_string(),
         }]
     })?;
@@ -504,18 +591,20 @@ pub fn compile_stack_rules(content: &Content) -> Result<CompiledRules, Vec<Rules
     let mut table_claims: Vec<(String, Option<CompiledRuleTable>)> = Vec::new();
 
     for (doc_name, rules_file) in docs {
-        let layer = doc_owning_layer(content, &doc_name);
-
         if let Err(errs) = catalog.compile_overrides(&rules_file.formulas, &compile_limits) {
             for err in errs {
+                let slot = err.slot();
+                let layer = slot_owning_layer(content, &doc_name, "formulas", slot);
                 issues.push(RulesIssue {
                     code: "vfs.rules",
                     doc: Some(doc_name.clone()),
+                    layer: Some(layer),
                     message: err.to_string(),
                 });
             }
         }
         for (slot_id, expr_src) in &rules_file.formulas {
+            let layer = slot_owning_layer(content, &doc_name, "formulas", slot_id);
             let resource = format!("formula:{slot_id}");
             claims.push(SemanticClaim::from_bytes(
                 resource,
@@ -528,6 +617,7 @@ pub fn compile_stack_rules(content: &Content) -> Result<CompiledRules, Vec<Rules
         }
 
         for (table_id, entries) in &rules_file.rule_tables {
+            let layer = slot_owning_layer(content, &doc_name, "rule_tables", table_id);
             let compiled = compile_one_rule_table(
                 table_id,
                 entries,
@@ -535,6 +625,7 @@ pub fn compile_stack_rules(content: &Content) -> Result<CompiledRules, Vec<Rules
                 &hosts,
                 &table_limits,
                 &doc_name,
+                layer,
                 &mut issues,
             );
             let canonical_bytes =
@@ -554,18 +645,21 @@ pub fn compile_stack_rules(content: &Content) -> Result<CompiledRules, Vec<Rules
     let resolution = content.classify_semantic_resources(&claims);
     if !resolution.is_ok() {
         for err in resolution.errors {
-            let (code, doc) = match &*err.kind {
+            let (code, doc, layer) = match &*err.kind {
                 KitPackErrorKind::SemanticDuplicate(dup) => {
-                    ("vfs.duplicate_id", Some(dup.later_source.clone()))
+                    let layer = content.packs.iter().position(|p| p.id == dup.pack);
+                    ("vfs.duplicate_id", Some(dup.later_source.clone()), layer)
                 }
                 KitPackErrorKind::SemanticConflict(conflict) => {
-                    ("vfs.conflict", Some(conflict.later_source.clone()))
+                    let layer = content.packs.iter().position(|p| p.id == conflict.later);
+                    ("vfs.conflict", Some(conflict.later_source.clone()), layer)
                 }
-                _ => ("vfs.rules", None),
+                _ => ("vfs.rules", None, None),
             };
             issues.push(RulesIssue {
                 code,
                 doc,
+                layer,
                 message: err.to_string(),
             });
         }
@@ -577,15 +671,20 @@ pub fn compile_stack_rules(content: &Content) -> Result<CompiledRules, Vec<Rules
 
     let mut winning_formulas = BTreeMap::new();
     let mut winning_tables = BTreeMap::new();
+    let mut formula_sources = BTreeMap::new();
+    let mut table_sources = BTreeMap::new();
+
     for (resource, winner) in resolution.winners {
         if resource.starts_with("formula:") {
             let (slot_id, expr_src) = &formula_claims[winner.claim_index];
             winning_formulas.insert(slot_id.clone(), expr_src.clone());
+            formula_sources.insert(slot_id.clone(), winner.pack.to_string());
         } else if resource.starts_with("rule_table:")
             && let Some(compiled) = table_claims[winner.claim_index].1.take()
         {
             let table_id = &table_claims[winner.claim_index].0;
             winning_tables.insert(table_id.clone(), compiled);
+            table_sources.insert(table_id.clone(), winner.pack.to_string());
         }
     }
 
@@ -596,6 +695,7 @@ pub fn compile_stack_rules(content: &Content) -> Result<CompiledRules, Vec<Rules
                 .map(|err| RulesIssue {
                     code: "vfs.rules",
                     doc: None,
+                    layer: None,
                     message: err.to_string(),
                 })
                 .collect::<Vec<_>>()
@@ -604,6 +704,9 @@ pub fn compile_stack_rules(content: &Content) -> Result<CompiledRules, Vec<Rules
     Ok(CompiledRules {
         formulas: Arc::new(formulas),
         rule_tables: Arc::new(winning_tables),
+        formula_sources: Arc::new(formula_sources),
+        table_sources: Arc::new(table_sources),
+        runtime_errors: Arc::new(Mutex::new(BTreeSet::new())),
     })
 }
 
@@ -615,6 +718,7 @@ fn compile_one_rule_table(
     hosts: &HostRegistry,
     table_limits: &RuleTableLimits,
     doc_name: &str,
+    layer: usize,
     issues: &mut Vec<RulesIssue>,
 ) -> Option<CompiledRuleTable> {
     let Some(sig) = table_sigs.get(table_id) else {
@@ -628,6 +732,7 @@ fn compile_one_rule_table(
         issues.push(RulesIssue {
             code: "vfs.rules",
             doc: Some(doc_name.to_owned()),
+            layer: Some(layer),
             message,
         });
         return None;
@@ -642,6 +747,7 @@ fn compile_one_rule_table(
                 issues.push(RulesIssue {
                     code: "vfs.rules",
                     doc: Some(doc_name.to_owned()),
+                    layer: Some(layer),
                     message: format!("rule table `{table_id}`: {err}"),
                 });
             }

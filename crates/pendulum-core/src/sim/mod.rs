@@ -2,6 +2,7 @@ mod endings;
 mod front_door;
 mod hazards;
 mod minigames;
+mod mod_hooks;
 mod overworld;
 mod rpg;
 mod script_exec;
@@ -123,6 +124,8 @@ pub struct WorldSim {
     pub(super) unlocked_endings: Vec<String>,
     pub(super) active_ending: Option<ActiveEnding>,
     pub(super) pre_ending_music: Option<String>,
+    pub(super) mod_state: kit_state::ModStateFile,
+    pub(super) mod_runtime: Option<Box<crate::mod_runtime::PendulumModRuntime>>,
 }
 
 impl WorldSim {
@@ -453,14 +456,21 @@ impl WorldSim {
         }
 
         if let Some(mut battle) = self.active_battle.take() {
-            match battle.tick_battle(
+            let mut rt = self.mod_runtime.take();
+            let outcome = battle.tick_battle_with_runtime(
                 input,
                 prev_x,
                 prev_y,
                 &self.db,
                 &mut self.inventory,
                 &mut self.queued_sfx,
-            ) {
+                rt.as_deref_mut(),
+            );
+            if let Some(mut runtime) = rt {
+                let _ = runtime.commit_commands(Some(self));
+                self.mod_runtime = Some(runtime);
+            }
+            match outcome {
                 BattleTickOutcome::Ongoing => {
                     if let Some(track) = battle.phase_music_override.take() {
                         self.active_music = Some(track);
@@ -470,7 +480,8 @@ impl WorldSim {
                     }
                     self.active_battle = Some(battle);
                 }
-                BattleTickOutcome::FinishedVictory(rewards) => {
+                BattleTickOutcome::FinishedVictory(mut rewards) => {
+                    self.dispatch_battle_victory_hook(&mut rewards);
                     self.apply_battle_victory(&battle, &rewards);
                     self.active_music = self.pre_battle_music.take();
                     self.drain_script_queue();
@@ -498,9 +509,11 @@ impl WorldSim {
 
         let entry_gen = self.map_entry_generation;
         self.step_active_map_tick(input, prev_y);
-        if self.map_entry_generation == entry_gen {
+        let map_changed = self.map_entry_generation != entry_gen;
+        if !map_changed {
             self.accumulate_overlay_camera_delta();
         }
+        self.step_field_mod_runtime(map_changed);
     }
 
     fn step_active_map_tick(&mut self, input: InputFrame, prev_y: i8) {

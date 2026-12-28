@@ -6,9 +6,10 @@ use std::collections::BTreeMap;
 use kit_pack::manifest::PackId;
 use kit_runtime::{CapabilitySet, CommandBuffer};
 use kit_script::{ExecContext, HostStep, ScriptHost, ScriptVal};
-use kit_state::{ModStateFile, StateKey};
+use kit_state::ModStateFile;
 
-use super::{CAP_MOD_STATE_CROSS_PACK, CAP_MOD_STATE_READ, PendulumModCommand};
+use super::PendulumModCommand;
+use super::hooks::authorize_read_state_key;
 
 /// Explicit typed host opcodes callable by `kit-script` coroutines running
 /// alongside Pendulum's existing `.script` event system.
@@ -55,26 +56,6 @@ impl<'a> PendulumScriptHost<'a> {
 
     fn caps_for(&self, pack: &PackId) -> CapabilitySet {
         self.grants.get(pack).cloned().unwrap_or_default()
-    }
-
-    fn authorize_read_key(&self, ctx: &ExecContext<'_>, key: &str) -> Result<StateKey, String> {
-        let caps = self.caps_for(ctx.owner);
-        if !caps.contains(CAP_MOD_STATE_READ) {
-            return Err(format!(
-                "pack `{}` lacks required capability `{CAP_MOD_STATE_READ}`",
-                ctx.owner
-            ));
-        }
-        let parsed =
-            StateKey::parse(key).map_err(|err| format!("invalid state key `{key}`: {err}"))?;
-        if parsed.pack_id() != ctx.owner.as_str() && !caps.contains(CAP_MOD_STATE_CROSS_PACK) {
-            return Err(format!(
-                "pack `{}` cannot read foreign state namespace `{}` (`{key}`)",
-                ctx.owner,
-                parsed.pack_id()
-            ));
-        }
-        Ok(parsed)
     }
 }
 
@@ -179,7 +160,8 @@ impl ScriptHost<PendulumScriptOp> for PendulumScriptHost<'_> {
     }
 
     fn read_flag(&mut self, ctx: &ExecContext<'_>, key: &str) -> Result<bool, String> {
-        let parsed = self.authorize_read_key(ctx, key)?;
+        let caps = self.caps_for(ctx.owner);
+        let parsed = authorize_read_state_key(ctx.owner, &caps, key)?;
         Ok(self.mod_state.flag(&parsed))
     }
 
@@ -199,7 +181,8 @@ impl ScriptHost<PendulumScriptOp> for PendulumScriptHost<'_> {
     }
 
     fn read_var(&mut self, ctx: &ExecContext<'_>, key: &str) -> Result<i64, String> {
-        let parsed = self.authorize_read_key(ctx, key)?;
+        let caps = self.caps_for(ctx.owner);
+        let parsed = authorize_read_state_key(ctx.owner, &caps, key)?;
         Ok(self.mod_state.var(&parsed))
     }
 

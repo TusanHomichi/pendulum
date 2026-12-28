@@ -39,12 +39,15 @@ pub use inspect::{
 };
 pub use kit_pack::{PackFingerprint, StackFingerprint};
 pub use mod_runtime::{
-    CAP_MOD_STATE_CROSS_PACK, CAP_MOD_STATE_READ, CAP_MOD_STATE_WRITE, CAP_SIM_AUDIO,
-    CAP_SIM_BATTLE, CAP_SIM_DIALOGUE, CAP_SIM_ECONOMY, HOOK_BATTLE_DAMAGE, HOOK_BATTLE_START,
-    HOOK_BATTLE_TURN, HOOK_BATTLE_VICTORY, HOOK_FIELD_TICK, HOOK_MAP_ENTER, HookDispatchError,
-    HookDispatchOutcome, PROVIDER_AI_POLICY, PROVIDER_BATTLE_DAMAGE, PROVIDER_PROGRESSION,
+    CAP_MOD_STATE_CROSS_PACK, CAP_MOD_STATE_READ, CAP_MOD_STATE_READ_ANY, CAP_MOD_STATE_WRITE,
+    CAP_SIM_AUDIO, CAP_SIM_BATTLE, CAP_SIM_DIALOGUE, CAP_SIM_ECONOMY, CAP_SIM_FIELD,
+    CAP_SIM_PROGRESSION, HOOK_BATTLE_DAMAGE, HOOK_BATTLE_START, HOOK_BATTLE_TURN,
+    HOOK_BATTLE_VICTORY, HOOK_FIELD_TICK, HOOK_MAP_ENTER, HookDispatchError, HookDispatchOutcome,
+    HookInstallError, PROVIDER_AI_POLICY, PROVIDER_BATTLE_DAMAGE, PROVIDER_PROGRESSION,
     PendulumHook, PendulumHookContext, PendulumHookEvent, PendulumModCommand, PendulumModRuntime,
-    PendulumProvider, PendulumScriptHost, PendulumScriptOp, pendulum_host_capabilities,
+    PendulumProvider, PendulumScriptHost, PendulumScriptOp, ProviderInstallError, PushCommandError,
+    pendulum_host_capabilities, provider_matches_slot, required_hook_capability,
+    required_provider_capability,
 };
 pub use mode7::{
     FLIGHT_TRANSITION_TICKS, FlightPhase, MODE7_CRAFT_SCREEN_V, Mode7Camera, OverworldFlightState,

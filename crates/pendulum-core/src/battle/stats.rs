@@ -1,12 +1,18 @@
 use std::collections::BTreeMap;
 
+use kit_runtime::HookId;
 use pendulum_schema::{
-    CharacterDef, CharacterStats, Element, ElementAffinity, ItemDef, ItemKind, LevelGrowthTier,
-    StatusEffect,
+    CharacterDef, CharacterStats, Element, ElementAffinity, EnemyAiAction, ItemDef, ItemKind,
+    LevelGrowthTier, StatusEffect,
 };
 
+use crate::mod_runtime::{HOOK_BATTLE_DAMAGE, PendulumHookEvent, PendulumModRuntime};
 use crate::rules::CompiledRules;
 use crate::sim::{EquipmentLoadout, PartyVitals};
+use crate::vfs::GameDatabase;
+
+use super::BattleState;
+use super::types::{BattleCombatant, BattleRewards};
 
 /// Legacy quadratic EXP curve used when a pack does not define `CharacterDef::exp_to_next`.
 pub(crate) fn exp_for_next_level(level: u8) -> u32 {
@@ -14,8 +20,41 @@ pub(crate) fn exp_for_next_level(level: u8) -> u32 {
 }
 
 /// EXP required for `def` to gain the next level from `level`, preferring retail `exp_to_next`.
+#[cfg(test)]
 pub(crate) fn exp_for_next_level_for(def: Option<&CharacterDef>, level: u8) -> u32 {
     exp_for_next_level_for_rules(def, level, &CompiledRules::default())
+}
+
+/// EXP required for `def` to gain the next level from `level`, honoring any
+/// mounted `progression.curve` provider or `progression.exp_for_next_level` rule override.
+pub(crate) fn exp_for_next_level_with_runtime(
+    def: Option<&CharacterDef>,
+    level: u8,
+    rules: &CompiledRules,
+    mod_runtime: Option<&PendulumModRuntime>,
+) -> u32 {
+    let table_exp = table_exp_for(def, level);
+    if let Some(req) = mod_runtime.and_then(|rt| rt.progression_exp_override(level, table_exp)) {
+        return req;
+    }
+    exp_for_next_level_for_rules(def, level, rules)
+}
+
+fn table_exp_for(def: Option<&CharacterDef>, level: u8) -> u32 {
+    if let Some(def) = def
+        && !def.exp_to_next.is_empty()
+    {
+        let idx = usize::from(level.saturating_sub(1));
+        if let Some(&req) = def.exp_to_next.get(idx)
+            && req > 0
+        {
+            return u32::from(req);
+        }
+        if let Some(&last) = def.exp_to_next.iter().rev().find(|&&v| v > 0) {
+            return u32::from(last);
+        }
+    }
+    0
 }
 
 /// EXP required for `def` to gain the next level from `level`, honoring any
@@ -25,19 +64,7 @@ pub(crate) fn exp_for_next_level_for_rules(
     level: u8,
     rules: &CompiledRules,
 ) -> u32 {
-    let mut table_exp = 0u32;
-    if let Some(def) = def
-        && !def.exp_to_next.is_empty()
-    {
-        let idx = usize::from(level.saturating_sub(1));
-        if let Some(&req) = def.exp_to_next.get(idx)
-            && req > 0
-        {
-            table_exp = u32::from(req);
-        } else if let Some(&last) = def.exp_to_next.iter().rev().find(|&&v| v > 0) {
-            table_exp = u32::from(last);
-        }
-    }
+    let table_exp = table_exp_for(def, level);
     if rules.has_formula(crate::rules::SLOT_EXP_FOR_NEXT_LEVEL) {
         return rules.exp_for_next_level(level, table_exp);
     }
@@ -46,6 +73,203 @@ pub(crate) fn exp_for_next_level_for_rules(
     } else {
         exp_for_next_level(level)
     }
+}
+
+/// Resolves raw physical strike damage through any registered `battle.damage_model`
+/// provider, `CompiledRules` formulas, and `battle.damage` hooks.
+/// Returns `(damage, canceled)`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn resolve_physical_attack_damage_with_runtime(
+    attacker_id: &str,
+    target_id: &str,
+    attacker_power: u16,
+    target_defense: u16,
+    is_crit: bool,
+    crit_rate: u8,
+    rules: &CompiledRules,
+    mod_runtime: Option<&mut PendulumModRuntime>,
+) -> (u32, bool) {
+    let mut base_raw = mod_runtime
+        .as_deref()
+        .and_then(|rt| rt.battle_damage_override(attacker_power, target_defense))
+        .unwrap_or_else(|| rules.physical_damage(attacker_power, target_defense));
+    if is_crit {
+        base_raw = rules.crit_damage(base_raw, attacker_power, crit_rate);
+    }
+    let Some(rt) = mod_runtime else {
+        return (base_raw, false);
+    };
+    let Ok(hook_id) = HookId::new(HOOK_BATTLE_DAMAGE) else {
+        return (base_raw, false);
+    };
+    if !rt.has_hooks_for(&hook_id) {
+        return (base_raw, false);
+    }
+    let mut event = PendulumHookEvent::BattleDamage {
+        attacker_id: attacker_id.to_string(),
+        target_id: target_id.to_string(),
+        damage: base_raw,
+    };
+    match rt.dispatch_with_default(&hook_id, &mut event, |ev| {
+        if let PendulumHookEvent::BattleDamage { damage, .. } = ev {
+            *damage = (*damage).max(1);
+        }
+    }) {
+        Ok(outcome) if outcome.canceled => (0, true),
+        Ok(_) => {
+            if let PendulumHookEvent::BattleDamage { damage, .. } = event {
+                (damage.max(1), false)
+            } else {
+                (base_raw, false)
+            }
+        }
+        Err(_) => (base_raw, false),
+    }
+}
+
+/// Evaluates any registered `battle.ai_policy` provider or pack `ai.policy` rule table
+/// for an enemy taking its turn.
+pub(crate) fn resolve_enemy_ai_policy_override(
+    enemy: &BattleCombatant,
+    enemies: &[BattleCombatant],
+    party: &[BattleCombatant],
+    db: &GameDatabase,
+    mod_runtime: Option<&PendulumModRuntime>,
+) -> Option<EnemyAiAction> {
+    let hp_pct = (u64::from(enemy.hp) * 100 / u64::from(enemy.max_hp.max(1))) as u32;
+    if let Some(tag) =
+        mod_runtime.and_then(|rt| rt.ai_policy_override(hp_pct, u32::from(enemy.ai_turns_taken)))
+        && let Some(action) = crate::rules::parse_ai_policy_tag(&tag, db)
+    {
+        return Some(action);
+    }
+    if !db.rules.has_rule_table(crate::rules::RULE_TABLE_AI_POLICY) {
+        return None;
+    }
+    let alive_allies = enemies.iter().filter(|e| e.is_alive()).count();
+    let alive_party = party.iter().filter(|p| p.is_alive()).count();
+    db.rules
+        .eval_ai_policy(
+            hp_pct,
+            u32::from(enemy.ai_turns_taken),
+            u32::from(enemy.times_hit),
+            alive_allies,
+            alive_party,
+            !enemy.statuses.is_empty(),
+        )
+        .and_then(|tag| crate::rules::parse_ai_policy_tag(&tag, db))
+}
+
+impl BattleState {
+    pub(super) fn compute_rewards_with_runtime(
+        &self,
+        db: &GameDatabase,
+        mod_runtime: Option<&PendulumModRuntime>,
+    ) -> BattleRewards {
+        let mut exp = self.banked_exp;
+        let mut gold = self.banked_gold;
+        let mut tech_points = self.banked_tp;
+        let mut items = self.banked_drops.clone();
+        for enemy in &self.enemies {
+            exp = exp.saturating_add(enemy.exp_reward);
+            gold = gold.saturating_add(enemy.gold_reward);
+            tech_points = tech_points.saturating_add(enemy.tp_reward);
+            if let Some(item) = &enemy.drop_item {
+                items.push(item.clone());
+            }
+        }
+        let mut level_ups = Vec::new();
+        let mut learned_techs = Vec::new();
+        for member in &self.party {
+            let def = db.characters.get(&member.def_id);
+            let max_level = max_level_for(def);
+            let mut lvl = member.level.max(1);
+            let mut total_exp = member.exp.saturating_add(exp);
+            let mut gained = false;
+            while lvl < max_level {
+                let req = exp_for_next_level_with_runtime(def, lvl, &db.rules, mod_runtime);
+                if total_exp < req {
+                    break;
+                }
+                total_exp -= req;
+                lvl += 1;
+                gained = true;
+            }
+            if gained {
+                level_ups.push((member.name.clone(), lvl));
+            }
+            if let Some(def) = def {
+                let new_tp = member.tech_points.saturating_add(tech_points);
+                for entry in &def.learnable_techs {
+                    if member.tech_points < entry.tp_required
+                        && new_tp >= entry.tp_required
+                        && let Some(tech) = db.techs.get(&entry.tech_id)
+                    {
+                        learned_techs.push((member.name.clone(), tech.name.clone()));
+                    }
+                }
+            }
+        }
+        BattleRewards {
+            exp,
+            gold,
+            tech_points,
+            items,
+            level_ups,
+            learned_techs,
+        }
+    }
+}
+
+pub(super) fn first_matching(
+    list: &[BattleCombatant],
+    predicate: impl Fn(&BattleCombatant) -> bool,
+) -> Option<usize> {
+    list.iter().position(predicate)
+}
+
+pub(super) fn first_alive(list: &[BattleCombatant]) -> Option<usize> {
+    first_matching(list, BattleCombatant::is_alive)
+}
+
+pub(super) fn step_wrap(curr: usize, len: usize, delta: i8) -> usize {
+    if len == 0 {
+        return 0;
+    }
+    if delta < 0 {
+        (curr + len - 1) % len
+    } else if delta > 0 {
+        (curr + 1) % len
+    } else {
+        curr
+    }
+}
+
+pub(super) fn step_matching(
+    list: &[BattleCombatant],
+    current: usize,
+    delta: i8,
+    predicate: impl Fn(&BattleCombatant) -> bool,
+) -> Option<usize> {
+    if list.is_empty() {
+        return None;
+    }
+    let len = list.len();
+    for step in 1..=len {
+        let candidate = if delta < 0 {
+            (current + len - (step % len)) % len
+        } else {
+            (current + step) % len
+        };
+        if predicate(&list[candidate]) {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+pub(super) fn step_alive(list: &[BattleCombatant], current: usize, delta: i8) -> Option<usize> {
+    step_matching(list, current, delta, BattleCombatant::is_alive)
 }
 
 /// Maximum reachable level for `def` (`99` when using a retail EXP table, otherwise `u8::MAX`).
@@ -301,6 +525,35 @@ pub(crate) fn collect_equipment_passives(
     }
 
     (affinities, immunities, auto_statuses)
+}
+
+#[cfg(test)]
+impl BattleState {
+    pub(super) fn execute_party_enemy_action(
+        &mut self,
+        party_idx: usize,
+        action: super::types::PendingPartyAction,
+        target_idx: usize,
+        db: &GameDatabase,
+        queued_sfx: &mut Vec<String>,
+    ) {
+        self.execute_party_enemy_action_with_runtime(
+            party_idx, action, target_idx, db, queued_sfx, None,
+        );
+    }
+
+    pub(super) fn execute_enemy_turn(
+        &mut self,
+        enemy_idx: usize,
+        db: &GameDatabase,
+        queued_sfx: &mut Vec<String>,
+    ) {
+        self.execute_enemy_turn_with_runtime(enemy_idx, db, queued_sfx, None);
+    }
+
+    pub(super) fn compute_rewards(&self, db: &GameDatabase) -> BattleRewards {
+        self.compute_rewards_with_runtime(db, None)
+    }
 }
 
 #[cfg(test)]

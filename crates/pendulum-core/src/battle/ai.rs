@@ -5,10 +5,10 @@ use pendulum_schema::{
     EnemyTargetPolicy, MultipartRole,
 };
 
+use crate::mod_runtime::PendulumModRuntime;
 use crate::rules::CompiledRules;
 use crate::vfs::GameDatabase;
 
-use super::BattleState;
 use super::status::{
     apply_offensive_hit_with_rules, apply_status, clear_all_statuses, is_blind_miss,
     status_short_label,
@@ -17,6 +17,7 @@ use super::types::{
     ACTION_ANIM_TICKS, BattleCombatant, BattlePhase, CombatantSide, DamagePopup, POPUP_MAX_TICKS,
     PopupKind,
 };
+use super::{BattleState, resolve_enemy_ai_policy_override};
 
 const MAX_AI_NESTING_DEPTH: usize = 4;
 
@@ -74,11 +75,12 @@ impl BattleState {
     }
 
     /// Executes an enemy's scheduled ATB turn using `data/enemy_ai.json` or fallback Strike.
-    pub(super) fn execute_enemy_turn(
+    pub(super) fn execute_enemy_turn_with_runtime(
         &mut self,
         enemy_idx: usize,
         db: &GameDatabase,
         queued_sfx: &mut Vec<String>,
+        mod_runtime: Option<&PendulumModRuntime>,
     ) {
         if !self
             .enemies
@@ -158,24 +160,13 @@ impl BattleState {
             return;
         }
 
-        let policy_override = if db.rules.has_rule_table(crate::rules::RULE_TABLE_AI_POLICY) {
-            let enemy = &self.enemies[enemy_idx];
-            let hp_pct = (u64::from(enemy.hp) * 100 / u64::from(enemy.max_hp.max(1))) as u32;
-            let alive_allies = self.enemies.iter().filter(|e| e.is_alive()).count();
-            let alive_party = self.party.iter().filter(|p| p.is_alive()).count();
-            db.rules
-                .eval_ai_policy(
-                    hp_pct,
-                    u32::from(enemy.ai_turns_taken),
-                    u32::from(enemy.times_hit),
-                    alive_allies,
-                    alive_party,
-                    !enemy.statuses.is_empty(),
-                )
-                .and_then(|tag| crate::rules::parse_ai_policy_tag(&tag, db))
-        } else {
-            None
-        };
+        let policy_override = resolve_enemy_ai_policy_override(
+            &self.enemies[enemy_idx],
+            &self.enemies,
+            &self.party,
+            db,
+            mod_runtime,
+        );
 
         let ai_def = self.enemies[enemy_idx]
             .ai_script

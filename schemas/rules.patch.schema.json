@@ -38,7 +38,59 @@
         "formulas": {
           "anyOf": [
             {
-              "$ref": "#/$defs/any"
+              "anyOf": [
+                {
+                  "additionalProperties": false,
+                  "patternProperties": {
+                    "^[a-z0-9_][a-z0-9_.]{0,127}$": {
+                      "maxLength": 16384,
+                      "type": "string"
+                    }
+                  },
+                  "properties": {
+                    "$add": {
+                      "additionalProperties": false,
+                      "minProperties": 1,
+                      "patternProperties": {
+                        "^[a-z0-9_][a-z0-9_.]{0,127}$": {
+                          "maxLength": 16384,
+                          "type": "string"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "$delete": {
+                      "items": {
+                        "pattern": "^[a-z0-9_][a-z0-9_.]{0,127}$",
+                        "type": "string"
+                      },
+                      "minItems": 1,
+                      "type": "array",
+                      "uniqueItems": true
+                    }
+                  },
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "$replace": {
+                      "additionalProperties": false,
+                      "patternProperties": {
+                        "^[a-z0-9_][a-z0-9_.]{0,127}$": {
+                          "maxLength": 16384,
+                          "type": "string"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "$replace"
+                  ],
+                  "type": "object"
+                }
+              ]
             },
             {
               "additionalProperties": false,
@@ -57,7 +109,179 @@
         "rule_tables": {
           "anyOf": [
             {
-              "$ref": "#/$defs/any"
+              "anyOf": [
+                {
+                  "additionalProperties": false,
+                  "patternProperties": {
+                    "^[a-z0-9_][a-z0-9_.]{0,127}$": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "id": {
+                            "anyOf": [
+                              {
+                                "type": "null"
+                              },
+                              {
+                                "maxLength": 4294967295,
+                                "type": "string"
+                              }
+                            ]
+                          },
+                          "priority": {
+                            "maximum": 2147483647,
+                            "minimum": -2147483648,
+                            "type": "integer"
+                          },
+                          "value": {
+                            "maxLength": 4294967295,
+                            "type": "string"
+                          },
+                          "when": {
+                            "anyOf": [
+                              {
+                                "type": "null"
+                              },
+                              {
+                                "maxLength": 4294967295,
+                                "type": "string"
+                              }
+                            ]
+                          }
+                        },
+                        "required": [
+                          "value"
+                        ],
+                        "type": "object"
+                      },
+                      "maxItems": 256,
+                      "type": "array"
+                    }
+                  },
+                  "properties": {
+                    "$add": {
+                      "additionalProperties": false,
+                      "minProperties": 1,
+                      "patternProperties": {
+                        "^[a-z0-9_][a-z0-9_.]{0,127}$": {
+                          "items": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "id": {
+                                "anyOf": [
+                                  {
+                                    "type": "null"
+                                  },
+                                  {
+                                    "maxLength": 4294967295,
+                                    "type": "string"
+                                  }
+                                ]
+                              },
+                              "priority": {
+                                "maximum": 2147483647,
+                                "minimum": -2147483648,
+                                "type": "integer"
+                              },
+                              "value": {
+                                "maxLength": 4294967295,
+                                "type": "string"
+                              },
+                              "when": {
+                                "anyOf": [
+                                  {
+                                    "type": "null"
+                                  },
+                                  {
+                                    "maxLength": 4294967295,
+                                    "type": "string"
+                                  }
+                                ]
+                              }
+                            },
+                            "required": [
+                              "value"
+                            ],
+                            "type": "object"
+                          },
+                          "maxItems": 256,
+                          "type": "array"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "$delete": {
+                      "items": {
+                        "pattern": "^[a-z0-9_][a-z0-9_.]{0,127}$",
+                        "type": "string"
+                      },
+                      "minItems": 1,
+                      "type": "array",
+                      "uniqueItems": true
+                    }
+                  },
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "$replace": {
+                      "additionalProperties": false,
+                      "patternProperties": {
+                        "^[a-z0-9_][a-z0-9_.]{0,127}$": {
+                          "items": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "id": {
+                                "anyOf": [
+                                  {
+                                    "type": "null"
+                                  },
+                                  {
+                                    "maxLength": 4294967295,
+                                    "type": "string"
+                                  }
+                                ]
+                              },
+                              "priority": {
+                                "maximum": 2147483647,
+                                "minimum": -2147483648,
+                                "type": "integer"
+                              },
+                              "value": {
+                                "maxLength": 4294967295,
+                                "type": "string"
+                              },
+                              "when": {
+                                "anyOf": [
+                                  {
+                                    "type": "null"
+                                  },
+                                  {
+                                    "maxLength": 4294967295,
+                                    "type": "string"
+                                  }
+                                ]
+                              }
+                            },
+                            "required": [
+                              "value"
+                            ],
+                            "type": "object"
+                          },
+                          "maxItems": 256,
+                          "type": "array"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "$replace"
+                  ],
+                  "type": "object"
+                }
+              ]
             },
             {
               "additionalProperties": false,
@@ -83,10 +307,64 @@
           "additionalProperties": false,
           "properties": {
             "formulas": {
-              "$ref": "#/$defs/any"
+              "additionalProperties": false,
+              "patternProperties": {
+                "^[a-z0-9_][a-z0-9_.]{0,127}$": {
+                  "maxLength": 16384,
+                  "type": "string"
+                }
+              },
+              "type": "object"
             },
             "rule_tables": {
-              "$ref": "#/$defs/any"
+              "additionalProperties": false,
+              "patternProperties": {
+                "^[a-z0-9_][a-z0-9_.]{0,127}$": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "id": {
+                        "anyOf": [
+                          {
+                            "type": "null"
+                          },
+                          {
+                            "maxLength": 4294967295,
+                            "type": "string"
+                          }
+                        ]
+                      },
+                      "priority": {
+                        "maximum": 2147483647,
+                        "minimum": -2147483648,
+                        "type": "integer"
+                      },
+                      "value": {
+                        "maxLength": 4294967295,
+                        "type": "string"
+                      },
+                      "when": {
+                        "anyOf": [
+                          {
+                            "type": "null"
+                          },
+                          {
+                            "maxLength": 4294967295,
+                            "type": "string"
+                          }
+                        ]
+                      }
+                    },
+                    "required": [
+                      "value"
+                    ],
+                    "type": "object"
+                  },
+                  "maxItems": 256,
+                  "type": "array"
+                }
+              },
+              "type": "object"
             }
           },
           "type": "object"

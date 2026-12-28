@@ -344,7 +344,7 @@ pub fn checkpoint_from_save_data(
                 speed: Some(stats.speed),
                 magic: Some(stats.magic),
                 magic_defense: Some(stats.magic_defense),
-                exp: vitals.cumulative_exp(def),
+                exp: vitals.cumulative_exp_with_rules(def, &db.rules),
                 tech_points: Some(tp),
                 known_techs: Some(known_techs),
             },

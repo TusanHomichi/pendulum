@@ -372,7 +372,7 @@ pub(crate) fn validate_rules(
             for issue in &issues {
                 let mut diag = Diagnostic::error(issue.code, issue.message.clone());
                 if let Some(doc) = &issue.doc
-                    && let Some(path) = doc_physical_path(stack, doc)
+                    && let Some(path) = doc_physical_path(stack, doc, issue.layer)
                 {
                     diag = diag.with_file(path);
                 }
@@ -475,8 +475,24 @@ pub(crate) fn validate_rules(
     })
 }
 
-fn doc_physical_path(stack: &ContentStack, doc: &str) -> Option<PathBuf> {
+fn doc_physical_path(
+    stack: &ContentStack,
+    doc: &str,
+    preferred_layer: Option<usize>,
+) -> Option<PathBuf> {
     use kit_pack::loader::FileRole;
+    if let Some(layer) = preferred_layer
+        && let Some(pack_files) = stack.content().packs.get(layer)
+        && let Some(file) = pack_files.files.iter().find(|f| {
+            f.target.as_str() == doc
+                && matches!(f.role, FileRole::Doc | FileRole::Added | FileRole::Patch)
+        })
+    {
+        return stack
+            .packs()
+            .get(layer)
+            .map(|mounted| mounted.root.join(file.path.as_str()));
+    }
     for (layer, pack_files) in stack.content().packs.iter().enumerate().rev() {
         if let Some(file) = pack_files.files.iter().find(|f| {
             f.target.as_str() == doc

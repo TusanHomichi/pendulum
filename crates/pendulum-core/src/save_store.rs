@@ -1,6 +1,10 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use kit_state::{
+    ModStateFile, PairedSlotPaths, StateError, StateLimits, commit_paired, erase_paired,
+    read_paired_readonly, recover_paired,
+};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -51,10 +55,13 @@ pub enum SaveStoreError {
         source: serde_json::Error,
     },
     #[error(transparent)]
+    State(#[from] StateError),
+    #[error(transparent)]
     Sim(#[from] SimError),
 }
 
-/// File-backed manager reading and writing JSON save slots in a dedicated directory.
+/// File-backed manager reading and writing JSON save slots in a dedicated directory,
+/// paired atomically with optional `kit-state` per-mod sidecar files.
 #[derive(Debug, Clone)]
 pub struct SaveStore {
     dir: PathBuf,
@@ -70,10 +77,19 @@ impl SaveStore {
     }
 
     pub fn slot_path(&self, slot: u8) -> Result<PathBuf, SaveStoreError> {
+        Ok(self.paired_slot_paths(slot)?.primary_path())
+    }
+
+    /// Returns the paired `(primary, mod_state)` paths for `slot` (`1..=SAVE_SLOT_COUNT`).
+    pub fn paired_slot_paths(&self, slot: u8) -> Result<PairedSlotPaths, SaveStoreError> {
         if !(1..=SAVE_SLOT_COUNT).contains(&slot) {
             return Err(SaveStoreError::InvalidSlot(slot));
         }
-        Ok(self.dir.join(format!("slot_{slot}.json")))
+        Ok(PairedSlotPaths::for_slot(
+            &self.dir,
+            &format!("slot_{slot}"),
+            "json",
+        )?)
     }
 
     /// Reads lightweight summaries for all `1..=SAVE_SLOT_COUNT` slots.
@@ -83,31 +99,53 @@ impl SaveStore {
             .collect()
     }
 
-    /// Atomically writes the portable save into `slot` (`1..=SAVE_SLOT_COUNT`).
+    /// Atomically writes the portable save and paired `ModStateFile` sidecar
+    /// into `slot` (`1..=SAVE_SLOT_COUNT`).
     pub fn save_slot(&self, slot: u8, sim: &WorldSim) -> Result<(), SaveStoreError> {
-        self.save_data_to_slot(slot, &sim.portable_save_data())
+        self.save_data_and_mod_state_to_slot(slot, &sim.portable_save_data(), sim.mod_state())
     }
 
-    /// Atomically writes `data` into `slot` (`1..=SAVE_SLOT_COUNT`).
+    /// Atomically writes `data` into `slot` (`1..=SAVE_SLOT_COUNT`) with no mod sidecar.
     pub fn save_data_to_slot(&self, slot: u8, data: &SaveData) -> Result<(), SaveStoreError> {
-        let path = self.slot_path(slot)?;
+        self.save_data_and_mod_state_to_slot(slot, data, &ModStateFile::empty())
+    }
+
+    /// Atomically writes `data` and an optional non-empty `mod_state` sidecar
+    /// into `slot` (`1..=SAVE_SLOT_COUNT`) using a `kit-state` paired transaction.
+    pub fn save_data_and_mod_state_to_slot(
+        &self,
+        slot: u8,
+        data: &SaveData,
+        mod_state: &ModStateFile,
+    ) -> Result<(), SaveStoreError> {
+        let paths = self.paired_slot_paths(slot)?;
         fs::create_dir_all(&self.dir).map_err(|source| SaveStoreError::Io {
             path: self.dir.clone(),
             source,
         })?;
+        let primary_path = paths.primary_path();
         let json = serde_json::to_string_pretty(data).map_err(|source| SaveStoreError::Json {
-            path: path.clone(),
+            path: primary_path,
             source,
         })?;
-        kit_io::replace_atomic(&path, json.as_bytes())
-            .map_err(|source| SaveStoreError::Io { path, source })?;
+        let sidecar = (!mod_state.is_empty()).then_some(mod_state);
+        commit_paired(&paths, json.as_bytes(), sidecar, &StateLimits::default())?;
         Ok(())
     }
 
-    /// Loads `slot` from disk and restores `sim` cleanly.
+    /// Atomically erases both the primary save and any paired mod sidecar in `slot`.
+    pub fn erase_slot(&self, slot: u8) -> Result<(), SaveStoreError> {
+        let paths = self.paired_slot_paths(slot)?;
+        erase_paired(&paths, &StateLimits::default())?;
+        Ok(())
+    }
+
+    /// Loads `slot` (and its paired `ModStateFile` sidecar, if present) from disk
+    /// and restores `sim` cleanly.
     pub fn load_slot(&self, slot: u8, sim: &mut WorldSim) -> Result<(), SaveStoreError> {
-        let data = self.read_slot_data(slot)?;
+        let (data, sidecar) = self.read_slot_paired(slot)?;
         sim.restore_save(&data)?;
+        *sim.mod_state_mut() = sidecar.unwrap_or_default();
         Ok(())
     }
 
@@ -117,25 +155,32 @@ impl SaveStore {
         slot: u8,
         sim: &mut WorldSim,
     ) -> Result<(), SaveStoreError> {
-        let cleared = self.read_slot_data(slot)?;
+        let (cleared, _sidecar) = self.read_slot_paired(slot)?;
         if cleared.clear_count == 0 {
             return Err(SaveStoreError::NotClearedForNewGamePlus(slot));
         }
         let ng_plus = sim.create_new_game_plus_save(&cleared)?;
         sim.restore_save(&ng_plus)?;
+        *sim.mod_state_mut() = ModStateFile::empty();
         Ok(())
     }
 
-    fn read_slot_data(&self, slot: u8) -> Result<SaveData, SaveStoreError> {
-        let path = self.slot_path(slot)?;
-        let raw = match fs::read_to_string(&path) {
-            Ok(text) => text,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                return Err(SaveStoreError::EmptySlot(slot));
-            }
-            Err(source) => return Err(SaveStoreError::Io { path, source }),
+    fn read_slot_paired(
+        &self,
+        slot: u8,
+    ) -> Result<(SaveData, Option<ModStateFile>), SaveStoreError> {
+        let paths = self.paired_slot_paths(slot)?;
+        let limits = StateLimits::default();
+        let _ = recover_paired(&paths, &limits)?;
+        let Some(view) = read_paired_readonly(&paths, &limits)? else {
+            return Err(SaveStoreError::EmptySlot(slot));
         };
-        serde_json::from_str(&raw).map_err(|source| SaveStoreError::Json { path, source })
+        let data =
+            serde_json::from_slice(&view.primary_bytes).map_err(|source| SaveStoreError::Json {
+                path: paths.primary_path(),
+                source,
+            })?;
+        Ok((data, view.sidecar))
     }
 
     fn read_summary(&self, slot: u8, db: &GameDatabase) -> SaveSlotSummary {
@@ -153,13 +198,13 @@ impl SaveStore {
             clear_count: 0,
             unlocked_endings_count: 0,
         };
-        let Ok(path) = self.slot_path(slot) else {
+        let Ok(paths) = self.paired_slot_paths(slot) else {
             return empty;
         };
-        let Ok(raw) = fs::read_to_string(path) else {
+        let Ok(Some(view)) = read_paired_readonly(&paths, &StateLimits::default()) else {
             return empty;
         };
-        let Ok(data) = serde_json::from_str::<SaveData>(&raw) else {
+        let Ok(data) = serde_json::from_slice::<SaveData>(&view.primary_bytes) else {
             return empty;
         };
         let compatible = validate_save_for_db(&data, db).is_ok();
@@ -460,6 +505,69 @@ mod tests {
         ));
         assert!(!store.list_slots(&db)[2].compatible);
         assert_eq!(sim.equipment("hero.traveler"), baseline_equip);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn paired_mod_state_sidecar_commits_restores_and_erases_atomically() {
+        let pack = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join("packs/sandbox");
+        let stack = ContentStack::mount([&pack]).expect("mount sandbox");
+        let db = stack.load_database().expect("load sandbox db");
+        let dir = temp_save_dir("paired-sidecar");
+        let store = SaveStore::new(&dir);
+
+        // Vanilla save with empty mod_state writes primary only (no sidecar file).
+        let vanilla_sim = WorldSim::new(db.clone()).expect("boot vanilla sim");
+        store.save_slot(2, &vanilla_sim).expect("save vanilla slot");
+        let vanilla_paths = store.paired_slot_paths(2).unwrap();
+        assert!(vanilla_paths.primary_path().exists());
+        assert!(!vanilla_paths.sidecar_path().exists());
+
+        // Modded save writes BOTH primary save and paired `mod_state.json` sidecar.
+        let mut modded_sim = WorldSim::new(db.clone()).expect("boot modded sim");
+        modded_sim.mod_state_mut().set_flag(
+            &kit_state::StateKey::parse("mod_a:field_ticked").unwrap(),
+            true,
+        );
+        modded_sim
+            .mod_state_mut()
+            .set_var(&kit_state::StateKey::parse("mod_a:coro_val").unwrap(), 77);
+        store.save_slot(1, &modded_sim).expect("save modded slot");
+        let mod_paths = store.paired_slot_paths(1).unwrap();
+        assert!(mod_paths.primary_path().exists());
+        assert!(mod_paths.sidecar_path().exists());
+
+        // Loading into a fresh sim restores BOTH primary save and mod sidecar.
+        let mut restored = WorldSim::new(db).expect("fresh sim");
+        store.load_slot(1, &mut restored).expect("load modded slot");
+        assert!(
+            restored
+                .mod_state()
+                .flag(&kit_state::StateKey::parse("mod_a:field_ticked").unwrap())
+        );
+        assert_eq!(
+            restored
+                .mod_state()
+                .var(&kit_state::StateKey::parse("mod_a:coro_val").unwrap()),
+            77
+        );
+
+        // Overwriting slot 1 with vanilla empty mod_state removes stale sidecar atomically.
+        store
+            .save_slot(1, &vanilla_sim)
+            .expect("overwrite with vanilla");
+        assert!(mod_paths.primary_path().exists());
+        assert!(!mod_paths.sidecar_path().exists());
+
+        // Re-save modded state and verify `erase_slot` removes both files cleanly.
+        store.save_slot(1, &modded_sim).expect("re-save modded");
+        assert!(mod_paths.sidecar_path().exists());
+        store.erase_slot(1).expect("erase slot 1");
+        assert!(!mod_paths.primary_path().exists());
+        assert!(!mod_paths.sidecar_path().exists());
 
         let _ = fs::remove_dir_all(&dir);
     }

@@ -905,7 +905,7 @@ impl WorldSim {
                         party_starts.push((follower.x_subpx, follower.y_subpx));
                     }
                     match BattleState::start(
-                        encounter_id,
+                        &encounter_id,
                         &enemies,
                         self.battle_mode,
                         &self.party,
@@ -923,6 +923,7 @@ impl WorldSim {
                             self.pre_battle_music = self.active_music.clone();
                             self.active_music = Some("battle_theme".to_string());
                             self.active_battle = Some(battle);
+                            self.dispatch_battle_start_hook(&encounter_id);
                             return ScriptDrainOutcome::Yielded;
                         }
                         Err(_) => {
