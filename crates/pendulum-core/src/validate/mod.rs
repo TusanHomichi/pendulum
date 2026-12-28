@@ -7,7 +7,6 @@ mod tests;
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use kit_diag::FileId;
@@ -672,8 +671,8 @@ fn load_scripts(
     let mut scripts = BTreeMap::new();
     let mut programs = BTreeMap::new();
     let mut first_error: Option<ContentError> = None;
-    for (stem, path) in stack.asset_files(pendulum_schema::spec::SCRIPTS_DIR, "script") {
-        let src = match fs::read_to_string(&path) {
+    for (stem, path, src_res) in stack.read_script_sources() {
+        let src = match src_res {
             Ok(s) => s,
             Err(err) => {
                 diags.push(

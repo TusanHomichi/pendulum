@@ -19,7 +19,7 @@ use kit_ui::cli::{
 };
 use pendulum_core::{
     BoundedPlanError, DiagnosticSeverity, PRESENTATION, load_bounded_plan,
-    pendulum_host_capabilities, schema_mappings, validate_packs,
+    pendulum_host_capabilities, schema_mappings, validate_and_mount,
 };
 use pendulum_schema::PendulumExt;
 use serde::Serialize;
@@ -155,10 +155,6 @@ struct OpenedCatalog {
     explicit_pack_ids: Vec<PackId>,
 }
 
-fn canonical_or_owned(path: &Path) -> PathBuf {
-    fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
-}
-
 fn open_catalog(
     packs_dir: Option<PathBuf>,
     extra_packs: Vec<PathBuf>,
@@ -177,26 +173,28 @@ fn open_catalog(
             explicit_pack_ids,
         });
     }
+    // Validate every explicit `--pack` path up front so missing, unreadable,
+    // or invalid explicit paths fail fatally even when combined with `--packs-dir`.
+    let explicit_pack_ids = if !extra_packs.is_empty() {
+        let explicit_catalog =
+            PackCatalog::<PendulumExt>::open_dirs(&extra_packs).map_err(|(dir, err)| {
+                format!("failed to open explicit --pack '{}': {err}", dir.display())
+            })?;
+        explicit_catalog
+            .found()
+            .iter()
+            .map(|fp| fp.pack.manifest.id.clone())
+            .collect()
+    } else {
+        Vec::new()
+    };
     let dir = packs_dir.unwrap_or_else(|| PathBuf::from("packs"));
-    let explicit_canon: Vec<PathBuf> = extra_packs.iter().map(|p| canonical_or_owned(p)).collect();
     let mut places = Vec::with_capacity(1 + extra_packs.len());
     places.push(ScanPath::Folder(dir));
     for pack in extra_packs {
         places.push(ScanPath::Pack(pack));
     }
     let catalog = PackCatalog::<PendulumExt>::scan(&places, &[]);
-    // Preserve exact identities and relative ordering of explicitly passed `--pack` args.
-    let mut explicit_pack_ids = Vec::new();
-    for canon in &explicit_canon {
-        if let Some(fp) = catalog.found().iter().find(|fp| {
-            fp.path
-                .as_deref()
-                .is_some_and(|p| canonical_or_owned(p) == *canon)
-        }) && !explicit_pack_ids.contains(&fp.pack.manifest.id)
-        {
-            explicit_pack_ids.push(fp.pack.manifest.id.clone());
-        }
-    }
     Ok(OpenedCatalog {
         catalog,
         explicit_only: false,
@@ -269,17 +267,17 @@ fn resolve_catalog_plan(
     }
 
     if !opened.explicit_pack_ids.is_empty() {
-        let mut first_selectable_root: Option<&PackId> = None;
+        let mut selectable_roots: Vec<&PackId> = Vec::new();
         let mut entries = Vec::new();
         for id in &opened.explicit_pack_ids {
             let Some(fp) = catalog.get(id) else {
-                continue;
+                return Err(format!(
+                    "explicit --pack `{id}` is missing or duplicated in the opened pack catalog"
+                ));
             };
             match fp.pack.manifest.kind {
                 PackKind::Base | PackKind::Sandbox => {
-                    if first_selectable_root.is_none() {
-                        first_selectable_root = Some(id);
-                    }
+                    selectable_roots.push(id);
                 }
                 PackKind::TotalConversion | PackKind::Overlay => {
                     entries.push(ModEntry {
@@ -289,6 +287,14 @@ fn resolve_catalog_plan(
                 }
             }
         }
+        if selectable_roots.len() > 1 {
+            let ids: Vec<&str> = selectable_roots.iter().map(|id| id.as_str()).collect();
+            return Err(format!(
+                "multiple conflicting selectable roots supplied via --pack ({}); pass --root <id> or remove one root",
+                ids.join(", ")
+            ));
+        }
+        let first_selectable_root = selectable_roots.first().copied();
         return Ok(catalog.plan(&[], first_selectable_root, &entries));
     }
 
@@ -316,13 +322,35 @@ fn collect_pendulum_domain_diagnostics(
     if pack_dirs.len() != order.len() {
         return (Vec::new(), Vec::new());
     }
-    let report = validate_packs(&pack_dirs);
+    let (report, mounted) = validate_and_mount(&pack_dirs);
     let mut errors = Vec::new();
     let mut warnings = Vec::new();
     for diag in report.diagnostics {
         match diag.severity {
             DiagnosticSeverity::Error => errors.push(diag.to_string()),
             DiagnosticSeverity::Warning => warnings.push(diag.to_string()),
+        }
+    }
+    // Also run client-level Naga WGSL parse + semantic + pipeline-interface
+    // validation so semantic shader errors surface in `mods validate`/`inspect`.
+    if let Some(mounted) = mounted {
+        let (shaders, _) =
+            crate::presentation::build_shader_overrides_with_diagnostics(mounted.stack());
+        for diag in shaders.diagnostics() {
+            let reasons: Vec<String> = diag.errors.iter().map(ToString::to_string).collect();
+            let entry = format!(
+                "warning[vfs.shader]: shader override `{}` from pack `{}` fell back to built-in shader (Naga/WGSL): {}",
+                diag.slot_id,
+                diag.owner,
+                reasons.join("; ")
+            );
+            let already_reported = warnings.iter().any(|w| {
+                w.contains(&format!("`{}`", diag.slot_id))
+                    && w.contains(&format!("`{}`", diag.owner))
+            });
+            if !already_reported {
+                warnings.push(entry);
+            }
         }
     }
     (errors, warnings)
@@ -890,6 +918,64 @@ mod tests {
                 .iter()
                 .any(|w| w.as_str().unwrap_or("").contains("vfs.shader")),
             "expected vfs.shader warning in mods inspect report, got: {iv}"
+        );
+
+        // Missing explicit `--pack` alongside `--packs-dir` MUST fail fatally with valid JSON!
+        let missing_explicit = run_mods_command(ModsCommand::Inspect {
+            packs_dir: Some(empty.clone()),
+            extra_packs: vec![sandbox_dir(), empty.join("does_not_exist")],
+            root: None,
+            json: true,
+        })
+        .expect_err("missing explicit --pack must fail fatally");
+        let mv: serde_json::Value =
+            serde_json::from_str(&missing_explicit).expect("valid json on missing explicit pack");
+        assert_eq!(mv["ready"], false);
+        assert!(
+            mv["mount_errors"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| e.as_str().unwrap_or("").contains("does_not_exist")),
+            "expected missing pack error in mount_errors, got: {mv}"
+        );
+
+        // Semantic WGSL type error (`return 123;`) surfaces in `mods validate --json` warnings via Naga!
+        let sem_shader = empty.join("sem_shader_mod");
+        fs::create_dir_all(sem_shader.join("assets/shaders")).unwrap();
+        fs::write(
+            sem_shader.join("mod.json"),
+            json!({
+                "schema_version": 1,
+                "id": "sem_shader_mod",
+                "name": "Semantic Shader Err",
+                "version": "0.1.0",
+                "kind": "overlay",
+                "requires": { "sandbox": "*" }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(
+            sem_shader.join("assets/shaders/battle.effect.wgsl"),
+            "@fragment fn fs_main(@location(0) color: vec4<f32>) -> @location(0) vec4<f32> { return 123; }",
+        )
+        .unwrap();
+        let naga_val = run_mods_command(ModsCommand::Validate {
+            packs_dir: None,
+            extra_packs: vec![sandbox_dir(), sem_shader],
+            root: None,
+            json: true,
+        })
+        .expect("naga shader fallback surfaces as warning");
+        let nv: serde_json::Value = serde_json::from_str(&naga_val).unwrap();
+        assert!(
+            nv["warnings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|w| w.as_str().unwrap_or("").contains("Naga/WGSL")),
+            "expected Naga semantic warning in mods validate report, got: {nv}"
         );
 
         let _ = fs::remove_dir_all(&empty);

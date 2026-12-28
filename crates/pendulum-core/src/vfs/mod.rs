@@ -583,6 +583,110 @@ impl ContentStack {
             .collect()
     }
 
+    /// Reads every `(layer, file, bytes_result)` supplying any of `candidates`
+    /// through this stack's bounded [`BoundedPackSource`] (no raw `fs::read`).
+    pub fn read_all_candidate_assets<S: AsRef<str>>(
+        &self,
+        candidates: &[S],
+    ) -> Vec<(usize, PathBuf, Result<Vec<u8>, SourceError>)> {
+        let parsed: Vec<RelPath> = candidates
+            .iter()
+            .filter_map(|rel| RelPath::parse(rel.as_ref()).ok())
+            .collect();
+        let refs: Vec<&RelPath> = parsed.iter().collect();
+        self.content
+            .resolve_all_candidates(&refs)
+            .into_iter()
+            .map(|asset| (asset.layer, self.asset_path(&asset), asset.read()))
+            .collect()
+    }
+
+    /// Reads an asset at pack path `rel_path` through this stack's bounded
+    /// [`BoundedPackSource`].
+    pub fn read_asset_bytes(
+        &self,
+        rel_path: impl AsRef<Path>,
+    ) -> Option<Result<Vec<u8>, SourceError>> {
+        let rel = RelPath::parse(rel_path.as_ref().to_str()?).ok()?;
+        let asset = self.content.asset(&rel)?;
+        Some(asset.read())
+    }
+
+    /// Reads a resolved on-disk file belonging to one of this stack's mounted
+    /// packs through `kit_io::open_regular_under_root` bounded by
+    /// [`MAX_PACK_ASSET_BYTES`], or falls back to a bounded nonblocking regular
+    /// file read when `path` is outside mounted pack roots (e.g. unit test tmp
+    /// fixtures).
+    pub fn read_bounded_regular_file(
+        &self,
+        path: &Path,
+        max_bytes: usize,
+    ) -> Result<Vec<u8>, std::io::Error> {
+        use std::io::Read as _;
+        let file = self
+            .packs
+            .iter()
+            .find_map(|pack| {
+                let rel = path.strip_prefix(&pack.root).ok()?;
+                let segs: Option<Vec<&str>> = rel
+                    .components()
+                    .map(|c| match c {
+                        std::path::Component::Normal(s) => s.to_str(),
+                        _ => None,
+                    })
+                    .collect();
+                let segs = segs?;
+                (!segs.is_empty()).then(|| kit_io::open_regular_under_root(&pack.root, &segs))
+            })
+            .unwrap_or_else(|| kit_io::open_regular_nonblocking(path))
+            .map_err(|err| std::io::Error::other(err.to_string()))?;
+        let meta = file.metadata()?;
+        if meta.len() > max_bytes as u64 {
+            return Err(std::io::Error::other(format!(
+                "file '{}' is {} bytes, exceeding maximum of {max_bytes} bytes",
+                path.display(),
+                meta.len()
+            )));
+        }
+        let mut buf = Vec::with_capacity((meta.len() as usize).min(max_bytes));
+        file.take(max_bytes as u64 + 1).read_to_end(&mut buf)?;
+        if buf.len() > max_bytes {
+            return Err(std::io::Error::other(format!(
+                "file '{}' is {} bytes, exceeding maximum of {max_bytes} bytes",
+                path.display(),
+                buf.len()
+            )));
+        }
+        Ok(buf)
+    }
+
+    /// Reads every `.script` asset under `scripts/` through this stack's
+    /// bounded [`BoundedPackSource`].
+    pub(crate) fn read_script_sources(
+        &self,
+    ) -> Vec<(String, PathBuf, Result<String, std::io::Error>)> {
+        let Ok(dir) = RelPath::parse(SCRIPTS_DIR) else {
+            return Vec::new();
+        };
+        self.content
+            .assets_in_dir(&dir)
+            .into_iter()
+            .filter_map(|(rel, asset)| {
+                let stem = rel.file_name().strip_suffix("script")?.strip_suffix('.')?;
+                let path = self.asset_path(&asset);
+                let text = asset
+                    .read()
+                    .map_err(|err| std::io::Error::other(err.to_string()))
+                    .and_then(|bytes| {
+                        String::from_utf8(bytes).map_err(|err| {
+                            std::io::Error::new(std::io::ErrorKind::InvalidData, err)
+                        })
+                    });
+                Some((stem.to_owned(), path, text))
+            })
+            .collect()
+    }
+
     /// Every asset directly under `dir` with extension `ext`, by file stem,
     /// each from the latest pack that supplies it.
     pub fn asset_files(&self, dir: &str, ext: &str) -> BTreeMap<String, PathBuf> {
@@ -693,8 +797,8 @@ impl ContentStack {
 
     fn load_script_programs(&self) -> Result<BTreeMap<String, ScriptProgram>, ContentError> {
         let mut scripts = BTreeMap::new();
-        for (stem, path) in self.asset_files(SCRIPTS_DIR, "script") {
-            let src = std::fs::read_to_string(&path).map_err(|source| ContentError::Io {
+        for (stem, path, src_res) in self.read_script_sources() {
+            let src = src_res.map_err(|source| ContentError::Io {
                 path: path.clone(),
                 source,
             })?;

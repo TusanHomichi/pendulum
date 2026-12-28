@@ -1,5 +1,6 @@
+mod cues;
+
 use std::collections::BTreeMap;
-use std::fs;
 use std::num::NonZeroU32;
 use std::path::Path;
 use std::sync::Arc;
@@ -18,53 +19,23 @@ use pendulum_audio::{
     live_nspc_stream, render_brr_sample_pcm, render_spc_one_shot_pcm, render_spc_sfx_bank_pcm,
     silent_spc_stream, spc_stream, supports_shared_nspc_sfx,
 };
-use pendulum_core::DEFAULT_AUDIO_CUE_EXTENSIONS;
+use pendulum_core::ContentStack;
 use pendulum_schema::{AudioSettings, AudioSource};
 
 use crate::settings_store::SettingsState;
 use crate::world::{SimResource, WorldSyncSet};
+
+use cues::{
+    CuePlaybackGain, ResolvedCuePlayback, effective_cue_gain, is_ambient_sfx_id,
+    live_nspc_sfx_routing, read_bounded_audio_bytes, resolve_ambient_with_cues,
+    resolve_music_with_cues, resolve_sfx_with_cues,
+};
 
 const MAX_SPC_SFX_FRAMES: usize = (DSP_SAMPLE_RATE as usize) * 3;
 const MAX_BRR_SFX_FRAMES: usize = (DSP_SAMPLE_RATE as usize) * 2;
 const RETAIL_SFX_BANK_ARAM: u16 = 0x2F00;
 const RETAIL_SFX_BANK_MAX_LEN: usize = 0x1800;
 const MAX_LOOPING_SFX_ENTITIES: usize = 8;
-
-/// Per-entity cue gain multiplier and bus preserved across volume changes.
-#[derive(Component, Debug, Clone, Copy)]
-struct CuePlaybackGain {
-    bus: AudioBus,
-    scale: f32,
-}
-
-/// Resolved logical cue playback metadata attached to a track or SFX asset.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct ResolvedCuePlayback<T> {
-    pub(crate) asset: T,
-    pub(crate) bus: AudioBus,
-    pub(crate) volume_scale: f32,
-    pub(crate) pitch_speed: f32,
-    pub(crate) looping: bool,
-    pub(crate) cue_key: Option<String>,
-}
-
-fn pitch_cents_to_speed(pitch_cents: i16) -> f32 {
-    2.0_f32
-        .powf(f32::from(pitch_cents) / 1200.0)
-        .clamp(0.25, 4.0)
-}
-
-fn channel_gain_for_bus(gains: ChannelGains, bus: AudioBus) -> f32 {
-    match bus {
-        AudioBus::Music => gains.music,
-        AudioBus::Ambient => gains.ambient,
-        AudioBus::Sfx | AudioBus::Voice | AudioBus::Ui => gains.sfx,
-    }
-}
-
-fn effective_cue_gain(gains: ChannelGains, bus: AudioBus, scale: f32) -> f32 {
-    (channel_gain_for_bus(gains, bus) * scale).clamp(0.0, 2.0)
-}
 
 /// Streamable Bevy asset wrapping a raw `.spc` snapshot buffer.
 #[derive(Asset, TypePath, Clone, Debug)]
@@ -115,15 +86,23 @@ enum PendingLiveMusic {
     Stop,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct ActiveCueKey {
+    bus: AudioBus,
+    scale: f32,
+    pitch_speed: f32,
+    looping: bool,
+}
+
 #[derive(Resource, Default)]
 struct AudioPlaybackState {
     rendered_pack_generation: u64,
     active_source: Option<AudioSource>,
     active_map_id: String,
     active_resolved: Option<ResolvedTrack>,
-    active_music_cue: Option<(AudioBus, f32, f32)>,
+    active_music_cue: Option<ActiveCueKey>,
     active_ambient: Option<ResolvedTrack>,
-    active_ambient_cue: Option<(AudioBus, f32, f32)>,
+    active_ambient_cue: Option<ActiveCueKey>,
     music_entity: Option<Entity>,
     live_nspc_entity: Option<Entity>,
     live_nspc_handle: Option<LiveNspcHandle>,
@@ -134,6 +113,7 @@ struct AudioPlaybackState {
     last_music_gain: f32,
     last_ambient_gain: f32,
     last_sfx_gain: f32,
+    last_synced_channel_gains: Option<ChannelGains>,
     sfx_pcm_cache: BTreeMap<ResolvedSfx, Option<Handle<PcmAudioAsset>>>,
     sfx_resolver_cache: SfxResolverCache,
     brr_bank_cache: BTreeMap<String, Arc<[u8]>>,
@@ -258,6 +238,7 @@ pub fn plugin(app: &mut App) {
                 sync_music_playback,
                 sync_ambient_playback,
                 drain_and_play_sfx,
+                sync_cross_bus_sink_gains,
             )
                 .chain()
                 .after(WorldSyncSet),
@@ -272,12 +253,9 @@ fn sync_music_playback(
     mut spc_assets: ResMut<Assets<SpcTrackAsset>>,
     mut live_assets: ResMut<Assets<SingleUseStreamAsset>>,
     mut ext_music_assets: ResMut<Assets<ExternalMusicAsset>>,
+    mut pcm_assets: ResMut<Assets<PcmAudioAsset>>,
     mut state: ResMut<AudioPlaybackState>,
-    mut music_sinks: Query<(&mut AudioSink, Option<&CuePlaybackGain>), With<MusicPlaybackEntity>>,
-    mut live_sinks: Query<
-        &mut AudioSink,
-        (With<LiveNspcPlaybackEntity>, Without<MusicPlaybackEntity>),
-    >,
+    mut live_sinks: Query<&mut AudioSink, With<LiveNspcPlaybackEntity>>,
 ) {
     state.sync_pack_and_source(
         &mut commands,
@@ -295,23 +273,37 @@ fn sync_music_playback(
             &settings.settings.audio,
         )
     });
-    let (desired, cue_bus, cue_scale, pitch_speed) = match desired_cue {
-        Some(cue) => (Some(cue.asset), cue.bus, cue.volume_scale, cue.pitch_speed),
-        None => (None, AudioBus::Music, 1.0, 1.0),
+    let (desired, cue_bus, cue_scale, pitch_speed, looping) = match desired_cue {
+        Some(cue) => (
+            Some(cue.asset),
+            cue.bus,
+            cue.volume_scale,
+            cue.pitch_speed,
+            cue.looping,
+        ),
+        None => (None, AudioBus::Music, 1.0, 1.0, true),
     };
     let effective_music_gain = effective_cue_gain(gains, cue_bus, cue_scale);
-    let cue_meta = desired.as_ref().map(|_| (cue_bus, cue_scale, pitch_speed));
+    let cue_meta = desired.as_ref().map(|_| ActiveCueKey {
+        bus: cue_bus,
+        scale: cue_scale,
+        pitch_speed,
+        looping,
+    });
 
     if desired != state.active_resolved || cue_meta != state.active_music_cue {
         let shared_driver = sim_res
             .stack
             .resolve_file("audio/sfx/sfx_driver.spc")
-            .and_then(|p| read_cached_audio_blob(&p, &mut state.brr_bank_cache));
+            .and_then(|p| {
+                read_cached_audio_blob(Some(&sim_res.stack), &p, &mut state.brr_bank_cache)
+            });
 
         if let (Some(ResolvedTrack::Spc(path)), Some(driver)) = (&desired, shared_driver)
             && effective_music_gain > 0.0
+            && looping
             && (pitch_speed - 1.0).abs() < 1e-4
-            && let Ok(song_bytes) = fs::read(path)
+            && let Ok(song_bytes) = read_bounded_audio_bytes(Some(&sim_res.stack), path)
             && supports_shared_nspc_sfx(
                 &song_bytes,
                 &driver,
@@ -344,6 +336,7 @@ fn sync_music_playback(
         state.active_music_cue = cue_meta;
         switch_music_track_with_cue(
             &mut commands,
+            Some(&sim_res.stack),
             desired,
             effective_music_gain,
             CuePlaybackGain {
@@ -351,8 +344,10 @@ fn sync_music_playback(
                 scale: cue_scale,
             },
             pitch_speed,
+            looping,
             &mut spc_assets,
             &mut ext_music_assets,
+            &mut pcm_assets,
             &mut state,
         );
         return;
@@ -360,12 +355,6 @@ fn sync_music_playback(
 
     if (effective_music_gain - state.last_music_gain).abs() > 1e-4 {
         state.last_music_gain = effective_music_gain;
-        for (mut sink, cg) in &mut music_sinks {
-            let vol = cg.map_or(effective_music_gain, |c| {
-                effective_cue_gain(gains, c.bus, c.scale)
-            });
-            sink.set_volume(Volume::Linear(vol));
-        }
         if state.live_nspc_playing_music {
             if effective_music_gain <= 0.0 {
                 state.set_live_music(PendingLiveMusic::Stop);
@@ -379,10 +368,6 @@ fn sync_music_playback(
             }
         }
     }
-}
-
-fn is_ambient_sfx_id(sfx_id: &str) -> bool {
-    sfx_id.starts_with("ambient.")
 }
 
 fn resolve_active_ambient(
@@ -408,13 +393,6 @@ fn resolve_active_ambient(
     })
 }
 
-type AmbientSinkQuery<'w, 's> = Query<
-    'w,
-    's,
-    (&'static mut AudioSink, Option<&'static CuePlaybackGain>),
-    Or<(With<AmbientPlaybackEntity>, With<AmbientSfxPlaybackEntity>)>,
->;
-
 #[allow(clippy::too_many_arguments)]
 fn sync_ambient_playback(
     mut commands: Commands,
@@ -422,8 +400,8 @@ fn sync_ambient_playback(
     settings: Res<SettingsState>,
     mut spc_assets: ResMut<Assets<SpcTrackAsset>>,
     mut ext_music_assets: ResMut<Assets<ExternalMusicAsset>>,
+    mut pcm_assets: ResMut<Assets<PcmAudioAsset>>,
     mut state: ResMut<AudioPlaybackState>,
-    mut ambient_sinks: AmbientSinkQuery,
 ) {
     state.sync_pack_and_source(
         &mut commands,
@@ -433,18 +411,30 @@ fn sync_ambient_playback(
 
     let gains = AudioRouter::gains(&settings.settings.audio);
     let desired_cue = resolve_active_ambient(&sim_res, &settings.settings.audio);
-    let (desired, cue_bus, cue_scale, pitch_speed) = match desired_cue {
-        Some(cue) => (Some(cue.asset), cue.bus, cue.volume_scale, cue.pitch_speed),
-        None => (None, AudioBus::Ambient, 1.0, 1.0),
+    let (desired, cue_bus, cue_scale, pitch_speed, looping) = match desired_cue {
+        Some(cue) => (
+            Some(cue.asset),
+            cue.bus,
+            cue.volume_scale,
+            cue.pitch_speed,
+            cue.looping,
+        ),
+        None => (None, AudioBus::Ambient, 1.0, 1.0, true),
     };
     let effective_ambient_gain = effective_cue_gain(gains, cue_bus, cue_scale);
-    let cue_meta = desired.as_ref().map(|_| (cue_bus, cue_scale, pitch_speed));
+    let cue_meta = desired.as_ref().map(|_| ActiveCueKey {
+        bus: cue_bus,
+        scale: cue_scale,
+        pitch_speed,
+        looping,
+    });
 
     if desired != state.active_ambient || cue_meta != state.active_ambient_cue {
         let state = &mut *state;
         state.active_ambient_cue = cue_meta;
-        replace_looping_track(
+        replace_track_entity(
             &mut commands,
+            Some(&sim_res.stack),
             &mut state.ambient_entity,
             &mut state.active_ambient,
             &mut state.last_ambient_gain,
@@ -455,87 +445,34 @@ fn sync_ambient_playback(
                 scale: cue_scale,
             },
             pitch_speed,
+            looping,
             LoopingChannel::Ambient,
             &mut spc_assets,
             &mut ext_music_assets,
+            &mut pcm_assets,
         );
-    }
-
-    if (effective_ambient_gain - state.last_ambient_gain).abs() > 1e-4 {
+    } else if (effective_ambient_gain - state.last_ambient_gain).abs() > 1e-4 {
         state.last_ambient_gain = effective_ambient_gain;
-        for (mut sink, cg) in &mut ambient_sinks {
-            let vol = cg.map_or(effective_ambient_gain, |c| {
-                effective_cue_gain(gains, c.bus, c.scale)
-            });
-            sink.set_volume(Volume::Linear(vol));
-        }
     }
-}
-
-#[cfg(test)]
-fn switch_music_track(
-    commands: &mut Commands,
-    desired: Option<ResolvedTrack>,
-    music_gain: f32,
-    spc_assets: &mut Assets<SpcTrackAsset>,
-    ext_music_assets: &mut Assets<ExternalMusicAsset>,
-    state: &mut AudioPlaybackState,
-) {
-    switch_music_track_with_cue(
-        commands,
-        desired,
-        music_gain,
-        CuePlaybackGain {
-            bus: AudioBus::Music,
-            scale: 1.0,
-        },
-        1.0,
-        spc_assets,
-        ext_music_assets,
-        state,
-    );
-}
-
-#[cfg(test)]
-fn switch_ambient_track(
-    commands: &mut Commands,
-    desired: Option<ResolvedTrack>,
-    ambient_gain: f32,
-    spc_assets: &mut Assets<SpcTrackAsset>,
-    ext_music_assets: &mut Assets<ExternalMusicAsset>,
-    state: &mut AudioPlaybackState,
-) {
-    replace_looping_track(
-        commands,
-        &mut state.ambient_entity,
-        &mut state.active_ambient,
-        &mut state.last_ambient_gain,
-        desired,
-        ambient_gain,
-        CuePlaybackGain {
-            bus: AudioBus::Ambient,
-            scale: 1.0,
-        },
-        1.0,
-        LoopingChannel::Ambient,
-        spc_assets,
-        ext_music_assets,
-    );
 }
 
 #[allow(clippy::too_many_arguments)]
 fn switch_music_track_with_cue(
     commands: &mut Commands,
+    stack: Option<&ContentStack>,
     desired: Option<ResolvedTrack>,
     music_gain: f32,
     cue_gain: CuePlaybackGain,
     pitch_speed: f32,
+    looping: bool,
     spc_assets: &mut Assets<SpcTrackAsset>,
     ext_music_assets: &mut Assets<ExternalMusicAsset>,
+    pcm_assets: &mut Assets<PcmAudioAsset>,
     state: &mut AudioPlaybackState,
 ) {
-    replace_looping_track(
+    replace_track_entity(
         commands,
+        stack,
         &mut state.music_entity,
         &mut state.active_resolved,
         &mut state.last_music_gain,
@@ -543,15 +480,18 @@ fn switch_music_track_with_cue(
         music_gain,
         cue_gain,
         pitch_speed,
+        looping,
         LoopingChannel::Music,
         spc_assets,
         ext_music_assets,
+        pcm_assets,
     );
 }
 
 #[allow(clippy::too_many_arguments)]
-fn replace_looping_track(
+fn replace_track_entity(
     commands: &mut Commands,
+    stack: Option<&ContentStack>,
     slot_entity: &mut Option<Entity>,
     slot_resolved: &mut Option<ResolvedTrack>,
     slot_gain: &mut f32,
@@ -559,9 +499,11 @@ fn replace_looping_track(
     gain: f32,
     cue_gain: CuePlaybackGain,
     pitch_speed: f32,
+    looping: bool,
     channel: LoopingChannel,
     spc_assets: &mut Assets<SpcTrackAsset>,
     ext_music_assets: &mut Assets<ExternalMusicAsset>,
+    pcm_assets: &mut Assets<PcmAudioAsset>,
 ) {
     if let Some(prev) = slot_entity.take() {
         commands.entity(prev).despawn();
@@ -570,12 +512,51 @@ fn replace_looping_track(
     *slot_gain = gain;
 
     if let Some(track) = desired {
+        if !looping {
+            // Non-looping music/ambient cues play once via finite PcmAudioAsset
+            // instead of wrapping in continuous looping stream decoders.
+            let playback = PlaybackSettings::DESPAWN
+                .with_volume(Volume::Linear(gain))
+                .with_speed(pitch_speed);
+            let pcm_handle = match &track {
+                ResolvedTrack::External(path) => decode_audio_file(path).ok().map(|pcm| {
+                    pcm_assets.add(PcmAudioAsset {
+                        pcm: Arc::new(pcm),
+                        looping: false,
+                    })
+                }),
+                ResolvedTrack::Spc(path) => read_bounded_audio_bytes(stack, path)
+                    .ok()
+                    .and_then(|bytes| render_spc_one_shot_pcm(&bytes, MAX_SPC_SFX_FRAMES).ok())
+                    .map(|pcm| {
+                        pcm_assets.add(PcmAudioAsset {
+                            pcm: Arc::new(pcm),
+                            looping: false,
+                        })
+                    }),
+            };
+            *slot_entity = pcm_handle.map(|handle| match channel {
+                LoopingChannel::Music => commands
+                    .spawn((MusicPlaybackEntity, cue_gain, AudioPlayer(handle), playback))
+                    .id(),
+                LoopingChannel::Ambient => commands
+                    .spawn((
+                        AmbientPlaybackEntity,
+                        cue_gain,
+                        AudioPlayer(handle),
+                        playback,
+                    ))
+                    .id(),
+            });
+            return;
+        }
+
         let playback = PlaybackSettings::ONCE
             .with_volume(Volume::Linear(gain))
             .with_speed(pitch_speed);
         let spawned = match &track {
             ResolvedTrack::Spc(path) => {
-                load_spc_music(path, spc_assets).map(|handle| match channel {
+                load_spc_music(stack, path, spc_assets).map(|handle| match channel {
                     LoopingChannel::Music => commands
                         .spawn((MusicPlaybackEntity, cue_gain, AudioPlayer(handle), playback))
                         .id(),
@@ -617,11 +598,7 @@ fn drain_and_play_sfx(
     mut pcm_assets: ResMut<Assets<PcmAudioAsset>>,
     mut live_assets: ResMut<Assets<SingleUseStreamAsset>>,
     mut state: ResMut<AudioPlaybackState>,
-    mut sfx_sinks: Query<(&mut AudioSink, Option<&CuePlaybackGain>), With<SfxPlaybackEntity>>,
-    mut live_sinks: Query<
-        &mut AudioSink,
-        (With<LiveNspcPlaybackEntity>, Without<SfxPlaybackEntity>),
-    >,
+    mut live_sinks: Query<&mut AudioSink, With<LiveNspcPlaybackEntity>>,
 ) {
     state.sync_pack_and_source(
         &mut commands,
@@ -639,10 +616,6 @@ fn drain_and_play_sfx(
     let gains = AudioRouter::gains(&settings.settings.audio);
     if (gains.sfx - state.last_sfx_gain).abs() > 1e-4 {
         state.last_sfx_gain = gains.sfx;
-        for (mut sink, cg) in &mut sfx_sinks {
-            let vol = cg.map_or(gains.sfx, |c| effective_cue_gain(gains, c.bus, c.scale));
-            sink.set_volume(Volume::Linear(vol));
-        }
         if !state.live_nspc_playing_music {
             for mut sink in &mut live_sinks {
                 sink.set_volume(Volume::Linear(gains.sfx));
@@ -677,9 +650,6 @@ fn drain_and_play_sfx(
                 .live_nspc_handle
                 .as_ref()
                 .is_none_or(LiveNspcHandle::accepts_shared_bank_sfx);
-            // Use `state.last_music_gain` (effective music gain including any
-            // per-cue volume multiplier) so shared N-SPC hardware volume stays
-            // consistent with the active live N-SPC sink gain.
             if can_use_live
                 && (cue.pitch_speed - 1.0).abs() < 1e-4
                 && !cue.looping
@@ -689,8 +659,16 @@ fn drain_and_play_sfx(
                     target_gain,
                 )
                 && let (Some(driver), Some(bank)) = (
-                    read_cached_audio_blob(driver_path, &mut state.brr_bank_cache),
-                    read_cached_audio_blob(bank_path, &mut state.brr_bank_cache),
+                    read_cached_audio_blob(
+                        Some(&sim_res.stack),
+                        driver_path,
+                        &mut state.brr_bank_cache,
+                    ),
+                    read_cached_audio_blob(
+                        Some(&sim_res.stack),
+                        bank_path,
+                        &mut state.brr_bank_cache,
+                    ),
                 )
             {
                 if state.pending_live_music.is_some() {
@@ -716,7 +694,12 @@ fn drain_and_play_sfx(
             }
         }
 
-        if let Some(handle) = load_or_cache_sfx(&cue.asset, &mut pcm_assets, &mut state) {
+        if let Some(handle) = load_or_cache_sfx(
+            Some(&sim_res.stack),
+            &cue.asset,
+            &mut pcm_assets,
+            &mut state,
+        ) {
             let cue_gain = CuePlaybackGain {
                 bus: cue.bus,
                 scale: cue.volume_scale,
@@ -765,217 +748,36 @@ fn drain_and_play_sfx(
     }
 }
 
-fn resolve_cue_entry_for_track(
-    stack: &pendulum_core::ContentStack,
-    db: &pendulum_core::GameDatabase,
-    keys: &[String],
-    exts: &[&str],
-) -> Option<ResolvedCuePlayback<ResolvedTrack>> {
-    for key in keys {
-        if let Some(resolved) =
-            db.presentation
-                .resolve_audio_cue_with_extensions(key, stack.content(), exts)
-            && let Some(path) = stack.resolve_file(resolved.asset_path.as_str())
-        {
-            let asset = if resolved.asset_path.as_str().ends_with(".spc") {
-                ResolvedTrack::Spc(path)
-            } else {
-                ResolvedTrack::External(path)
-            };
-            return Some(ResolvedCuePlayback {
-                asset,
-                bus: resolved.bus,
-                volume_scale: f32::from(resolved.volume_pct) / 100.0,
-                pitch_speed: pitch_cents_to_speed(resolved.pitch_cents),
-                looping: resolved.looping,
-                cue_key: Some(resolved.cue_id),
-            });
-        }
+/// Recomputes effective linear gain for EVERY active [`CuePlaybackGain`] sink
+/// (music, ambient, and SFX, including cross-bus cues) whenever ANY channel
+/// gain changes.
+fn sync_cross_bus_sink_gains(
+    settings: Res<SettingsState>,
+    mut state: ResMut<AudioPlaybackState>,
+    mut all_cue_sinks: Query<(&mut AudioSink, &CuePlaybackGain)>,
+) {
+    let gains = AudioRouter::gains(&settings.settings.audio);
+    let changed = state.last_synced_channel_gains.is_none_or(|prev| {
+        (prev.music - gains.music).abs() > 1e-4
+            || (prev.sfx - gains.sfx).abs() > 1e-4
+            || (prev.ambient - gains.ambient).abs() > 1e-4
+    });
+    if !changed {
+        return;
     }
-    None
-}
-
-fn resolve_cue_entry_for_sfx(
-    stack: &pendulum_core::ContentStack,
-    db: &pendulum_core::GameDatabase,
-    keys: &[String],
-    exts: &[&str],
-) -> Option<ResolvedCuePlayback<ResolvedSfx>> {
-    for key in keys {
-        if let Some(resolved) =
-            db.presentation
-                .resolve_audio_cue_with_extensions(key, stack.content(), exts)
-            && let Some(path) = stack.resolve_file(resolved.asset_path.as_str())
-        {
-            let asset = if resolved.asset_path.as_str().ends_with(".spc") {
-                ResolvedSfx::Spc(path)
-            } else {
-                ResolvedSfx::External(path)
-            };
-            return Some(ResolvedCuePlayback {
-                asset,
-                bus: resolved.bus,
-                volume_scale: f32::from(resolved.volume_pct) / 100.0,
-                pitch_speed: pitch_cents_to_speed(resolved.pitch_cents),
-                looping: resolved.looping,
-                cue_key: Some(resolved.cue_id),
-            });
-        }
+    state.last_synced_channel_gains = Some(gains);
+    for (mut sink, cg) in &mut all_cue_sinks {
+        let vol = effective_cue_gain(gains, cg.bus, cg.scale);
+        sink.set_volume(Volume::Linear(vol));
     }
-    None
-}
-
-/// Resolves a music track ID through pack `audio_cues/*.json` respecting
-/// `audio.source` (`AudioSource::AuthenticSpc` keeps authentic SPC ahead of
-/// external `.ogg`/`.wav` cue overrides; `AudioSource::ModOverride` prefers
-/// logical cues first).
-pub(crate) fn resolve_music_with_cues(
-    stack: &pendulum_core::ContentStack,
-    db: &pendulum_core::GameDatabase,
-    track_id: &str,
-    audio: &AudioSettings,
-) -> Option<ResolvedCuePlayback<ResolvedTrack>> {
-    let keys = [track_id.to_owned(), format!("bgm.{track_id}")];
-    let wrap_router = |track: ResolvedTrack| ResolvedCuePlayback {
-        asset: track,
-        bus: AudioBus::Music,
-        volume_scale: 1.0,
-        pitch_speed: 1.0,
-        looping: true,
-        cue_key: None,
-    };
-    match audio.source {
-        AudioSource::ModOverride => {
-            resolve_cue_entry_for_track(stack, db, &keys, DEFAULT_AUDIO_CUE_EXTENSIONS)
-                .or_else(|| AudioRouter::resolve_music(stack, track_id, audio).map(wrap_router))
-        }
-        AudioSource::AuthenticSpc => {
-            if let Some(spc_cue) = resolve_cue_entry_for_track(stack, db, &keys, &["spc"]) {
-                return Some(spc_cue);
-            }
-            if let Some(router_track) = AudioRouter::resolve_music(stack, track_id, audio) {
-                if matches!(router_track, ResolvedTrack::Spc(_)) {
-                    return Some(wrap_router(router_track));
-                }
-                return resolve_cue_entry_for_track(stack, db, &keys, DEFAULT_AUDIO_CUE_EXTENSIONS)
-                    .or_else(|| Some(wrap_router(router_track)));
-            }
-            resolve_cue_entry_for_track(stack, db, &keys, DEFAULT_AUDIO_CUE_EXTENSIONS)
-        }
-    }
-}
-
-/// Resolves an ambient track ID through pack `audio_cues/*.json` (`<id>` or
-/// `ambient.<id>`) respecting `audio.source`.
-pub(crate) fn resolve_ambient_with_cues(
-    stack: &pendulum_core::ContentStack,
-    db: &pendulum_core::GameDatabase,
-    track_id: &str,
-    audio: &AudioSettings,
-) -> Option<ResolvedCuePlayback<ResolvedTrack>> {
-    let keys = [track_id.to_owned(), format!("ambient.{track_id}")];
-    let wrap_router = |track: ResolvedTrack| ResolvedCuePlayback {
-        asset: track,
-        bus: AudioBus::Ambient,
-        volume_scale: 1.0,
-        pitch_speed: 1.0,
-        looping: true,
-        cue_key: None,
-    };
-    match audio.source {
-        AudioSource::ModOverride => {
-            resolve_cue_entry_for_track(stack, db, &keys, DEFAULT_AUDIO_CUE_EXTENSIONS)
-                .or_else(|| AudioRouter::resolve_ambient(stack, track_id, audio).map(wrap_router))
-        }
-        AudioSource::AuthenticSpc => {
-            if let Some(spc_cue) = resolve_cue_entry_for_track(stack, db, &keys, &["spc"]) {
-                return Some(spc_cue);
-            }
-            if let Some(router_track) = AudioRouter::resolve_ambient(stack, track_id, audio) {
-                if matches!(router_track, ResolvedTrack::Spc(_)) {
-                    return Some(wrap_router(router_track));
-                }
-                return resolve_cue_entry_for_track(stack, db, &keys, DEFAULT_AUDIO_CUE_EXTENSIONS)
-                    .or_else(|| Some(wrap_router(router_track)));
-            }
-            resolve_cue_entry_for_track(stack, db, &keys, DEFAULT_AUDIO_CUE_EXTENSIONS)
-        }
-    }
-}
-
-/// Resolves an SFX ID through pack `audio_cues/*.json` (`<id>` or `sfx.<id>`)
-/// respecting `audio.source`.
-pub(crate) fn resolve_sfx_with_cues(
-    stack: &pendulum_core::ContentStack,
-    db: &pendulum_core::GameDatabase,
-    sfx_id: &str,
-    audio: &AudioSettings,
-    cache: &mut SfxResolverCache,
-) -> Option<ResolvedCuePlayback<ResolvedSfx>> {
-    let keys = [sfx_id.to_owned(), format!("sfx.{sfx_id}")];
-    let default_bus = if is_ambient_sfx_id(sfx_id) {
-        AudioBus::Ambient
-    } else {
-        AudioBus::Sfx
-    };
-    let wrap_router = |sfx: ResolvedSfx| ResolvedCuePlayback {
-        asset: sfx,
-        bus: default_bus,
-        volume_scale: 1.0,
-        pitch_speed: 1.0,
-        looping: false,
-        cue_key: None,
-    };
-    match audio.source {
-        AudioSource::ModOverride => {
-            resolve_cue_entry_for_sfx(stack, db, &keys, DEFAULT_AUDIO_CUE_EXTENSIONS)
-                .or_else(|| cache.resolve(stack, sfx_id, audio).map(wrap_router))
-        }
-        AudioSource::AuthenticSpc => {
-            if let Some(spc_cue) = resolve_cue_entry_for_sfx(stack, db, &keys, &["spc"]) {
-                return Some(spc_cue);
-            }
-            if let Some(router_sfx) = cache.resolve(stack, sfx_id, audio) {
-                if !matches!(router_sfx, ResolvedSfx::External(_)) {
-                    return Some(wrap_router(router_sfx));
-                }
-                return resolve_cue_entry_for_sfx(stack, db, &keys, DEFAULT_AUDIO_CUE_EXTENSIONS)
-                    .or_else(|| Some(wrap_router(router_sfx)));
-            }
-            resolve_cue_entry_for_sfx(stack, db, &keys, DEFAULT_AUDIO_CUE_EXTENSIONS)
-        }
-    }
-}
-
-/// Computes `(sink_gain, hw_vol)` when an N-SPC bank SFX can share the live APU without
-/// distorting either channel's requested gain.
-///
-/// Returns `None` when music is actively playing at a lower gain than `target_gain` (or muted),
-/// signaling the caller to route the SFX through the dedicated `PcmAudioAsset` sink so SFX
-/// plays at its full requested `target_gain` while music stays at `music_gain`.
-fn live_nspc_sfx_routing(
-    live_playing_music: bool,
-    music_gain: f32,
-    target_gain: f32,
-) -> Option<(f32, u8)> {
-    if target_gain <= 0.0 {
-        return None;
-    }
-    if !live_playing_music {
-        return Some((target_gain, 0x7F));
-    }
-    if music_gain <= 1e-4 || target_gain > music_gain + 1e-4 {
-        return None;
-    }
-    let hw_vol = ((target_gain / music_gain).clamp(0.0, 1.0) * 127.0).round() as u8;
-    Some((music_gain, hw_vol))
 }
 
 fn load_spc_music(
+    stack: Option<&ContentStack>,
     path: &Path,
     assets: &mut Assets<SpcTrackAsset>,
 ) -> Option<Handle<SpcTrackAsset>> {
-    match fs::read(path) {
+    match read_bounded_audio_bytes(stack, path) {
         Ok(bytes) => match spc_stream(&bytes) {
             Ok(_) => Some(assets.add(SpcTrackAsset {
                 bytes: bytes.into(),
@@ -1006,6 +808,7 @@ fn load_ext_music(
 }
 
 fn load_or_cache_sfx(
+    stack: Option<&ContentStack>,
     key: &ResolvedSfx,
     assets: &mut Assets<PcmAudioAsset>,
     state: &mut AudioPlaybackState,
@@ -1022,7 +825,7 @@ fn load_or_cache_sfx(
                 None
             }
         },
-        ResolvedSfx::Spc(path) => match fs::read(path) {
+        ResolvedSfx::Spc(path) => match read_bounded_audio_bytes(stack, path) {
             Ok(bytes) => match render_spc_one_shot_pcm(&bytes, MAX_SPC_SFX_FRAMES) {
                 Ok(pcm) => Some(pcm),
                 Err(err) => {
@@ -1041,8 +844,9 @@ fn load_or_cache_sfx(
             bank_aram_addr,
             sfx_id,
         } => {
-            let driver_bytes = read_cached_audio_blob(driver_path, &mut state.brr_bank_cache);
-            let bank_bytes = read_cached_audio_blob(bank_path, &mut state.brr_bank_cache);
+            let driver_bytes =
+                read_cached_audio_blob(stack, driver_path, &mut state.brr_bank_cache);
+            let bank_bytes = read_cached_audio_blob(stack, bank_path, &mut state.brr_bank_cache);
             match (driver_bytes, bank_bytes) {
                 (Some(driver), Some(bank)) => match render_spc_sfx_bank_pcm(
                     &driver,
@@ -1069,7 +873,7 @@ fn load_or_cache_sfx(
             loop_offset,
             pitch,
             adsr,
-        } => read_cached_audio_blob(samples_path, &mut state.brr_bank_cache).map(|raw| {
+        } => read_cached_audio_blob(stack, samples_path, &mut state.brr_bank_cache).map(|raw| {
             render_brr_sample_pcm(
                 &raw,
                 *start_offset,
@@ -1092,6 +896,7 @@ fn load_or_cache_sfx(
 }
 
 fn read_cached_audio_blob(
+    stack: Option<&ContentStack>,
     path: &Path,
     cache: &mut BTreeMap<String, Arc<[u8]>>,
 ) -> Option<Arc<[u8]>> {
@@ -1099,7 +904,7 @@ fn read_cached_audio_blob(
     if let Some(cached) = cache.get(&key) {
         return Some(Arc::clone(cached));
     }
-    match fs::read(path) {
+    match read_bounded_audio_bytes(stack, path) {
         Ok(raw) => {
             let arc: Arc<[u8]> = raw.into();
             cache.insert(key, Arc::clone(&arc));
@@ -1114,9 +919,68 @@ fn read_cached_audio_blob(
 
 #[cfg(test)]
 mod tests {
+    use super::cues::pitch_cents_to_speed;
     use super::*;
     use pendulum_audio::DecodedPcm;
+    use std::fs;
     use std::path::PathBuf;
+
+    fn switch_music_track(
+        commands: &mut Commands,
+        desired: Option<ResolvedTrack>,
+        music_gain: f32,
+        spc_assets: &mut Assets<SpcTrackAsset>,
+        ext_music_assets: &mut Assets<ExternalMusicAsset>,
+        pcm_assets: &mut Assets<PcmAudioAsset>,
+        state: &mut AudioPlaybackState,
+    ) {
+        switch_music_track_with_cue(
+            commands,
+            None,
+            desired,
+            music_gain,
+            CuePlaybackGain {
+                bus: AudioBus::Music,
+                scale: 1.0,
+            },
+            1.0,
+            true,
+            spc_assets,
+            ext_music_assets,
+            pcm_assets,
+            state,
+        );
+    }
+
+    fn switch_ambient_track(
+        commands: &mut Commands,
+        desired: Option<ResolvedTrack>,
+        ambient_gain: f32,
+        spc_assets: &mut Assets<SpcTrackAsset>,
+        ext_music_assets: &mut Assets<ExternalMusicAsset>,
+        pcm_assets: &mut Assets<PcmAudioAsset>,
+        state: &mut AudioPlaybackState,
+    ) {
+        replace_track_entity(
+            commands,
+            None,
+            &mut state.ambient_entity,
+            &mut state.active_ambient,
+            &mut state.last_ambient_gain,
+            desired,
+            ambient_gain,
+            CuePlaybackGain {
+                bus: AudioBus::Ambient,
+                scale: 1.0,
+            },
+            1.0,
+            true,
+            LoopingChannel::Ambient,
+            spc_assets,
+            ext_music_assets,
+            pcm_assets,
+        );
+    }
 
     #[test]
     fn spc_track_asset_falls_back_to_silence_without_panicking_on_corrupt_bytes() {
@@ -1309,8 +1173,6 @@ mod tests {
         fs::write(&wind_wav, &wav_bytes).unwrap();
         fs::write(&map_wav, &wav_bytes).unwrap();
 
-        // The packs' files are listed when they mount, so each removal below
-        // is followed by a remount, as a reload does.
         let mount = || {
             let stack = ContentStack::mount(std::slice::from_ref(&root)).unwrap();
             let db = stack.load_database().unwrap();
@@ -1332,7 +1194,6 @@ mod tests {
         };
         assert!((AudioRouter::gains(&audio_settings).ambient - 0.2).abs() < 1e-6);
 
-        // Precedence: map ID > active wind hazard ("wind") > era ID.
         assert_eq!(
             resolve_active_ambient(&sim_res, &audio_settings).map(|c| c.asset),
             Some(ResolvedTrack::External(map_wav.clone()))
@@ -1352,26 +1213,29 @@ mod tests {
         assert!(is_ambient_sfx_id("ambient.gust"));
         assert!(!is_ambient_sfx_id("sfx.cursor"));
 
-        // Removing the current ambient track cleans up spawned AmbientPlaybackEntity & asset handle.
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, AssetPlugin::default()))
             .init_asset::<SpcTrackAsset>()
             .init_asset::<ExternalMusicAsset>()
+            .init_asset::<PcmAudioAsset>()
             .init_resource::<AudioPlaybackState>();
         {
             let world = app.world_mut();
             world.resource_scope(|world, mut spc_assets: Mut<Assets<SpcTrackAsset>>| {
                 world.resource_scope(|world, mut ext_assets: Mut<Assets<ExternalMusicAsset>>| {
-                    world.resource_scope(|world, mut state: Mut<AudioPlaybackState>| {
-                        let mut commands = world.commands();
-                        switch_ambient_track(
-                            &mut commands,
-                            Some(ResolvedTrack::External(era_wav)),
-                            0.2,
-                            &mut spc_assets,
-                            &mut ext_assets,
-                            &mut state,
-                        );
+                    world.resource_scope(|world, mut pcm_assets: Mut<Assets<PcmAudioAsset>>| {
+                        world.resource_scope(|world, mut state: Mut<AudioPlaybackState>| {
+                            let mut commands = world.commands();
+                            switch_ambient_track(
+                                &mut commands,
+                                Some(ResolvedTrack::External(era_wav)),
+                                0.2,
+                                &mut spc_assets,
+                                &mut ext_assets,
+                                &mut pcm_assets,
+                                &mut state,
+                            );
+                        });
                     });
                 });
             });
@@ -1385,16 +1249,19 @@ mod tests {
             let world = app.world_mut();
             world.resource_scope(|world, mut spc_assets: Mut<Assets<SpcTrackAsset>>| {
                 world.resource_scope(|world, mut ext_assets: Mut<Assets<ExternalMusicAsset>>| {
-                    world.resource_scope(|world, mut state: Mut<AudioPlaybackState>| {
-                        let mut commands = world.commands();
-                        switch_ambient_track(
-                            &mut commands,
-                            None,
-                            0.0,
-                            &mut spc_assets,
-                            &mut ext_assets,
-                            &mut state,
-                        );
+                    world.resource_scope(|world, mut pcm_assets: Mut<Assets<PcmAudioAsset>>| {
+                        world.resource_scope(|world, mut state: Mut<AudioPlaybackState>| {
+                            let mut commands = world.commands();
+                            switch_ambient_track(
+                                &mut commands,
+                                None,
+                                0.0,
+                                &mut spc_assets,
+                                &mut ext_assets,
+                                &mut pcm_assets,
+                                &mut state,
+                            );
+                        });
                     });
                 });
             });
@@ -1435,22 +1302,26 @@ mod tests {
         app.add_plugins((MinimalPlugins, AssetPlugin::default()))
             .init_asset::<SpcTrackAsset>()
             .init_asset::<ExternalMusicAsset>()
+            .init_asset::<PcmAudioAsset>()
             .init_resource::<AudioPlaybackState>();
 
         let apply_switch = |app: &mut App, desired: Option<ResolvedTrack>| {
             let world = app.world_mut();
             world.resource_scope(|world, mut spc_assets: Mut<Assets<SpcTrackAsset>>| {
                 world.resource_scope(|world, mut ext_assets: Mut<Assets<ExternalMusicAsset>>| {
-                    world.resource_scope(|world, mut state: Mut<AudioPlaybackState>| {
-                        let mut commands = world.commands();
-                        switch_music_track(
-                            &mut commands,
-                            desired,
-                            1.0,
-                            &mut spc_assets,
-                            &mut ext_assets,
-                            &mut state,
-                        );
+                    world.resource_scope(|world, mut pcm_assets: Mut<Assets<PcmAudioAsset>>| {
+                        world.resource_scope(|world, mut state: Mut<AudioPlaybackState>| {
+                            let mut commands = world.commands();
+                            switch_music_track(
+                                &mut commands,
+                                desired,
+                                1.0,
+                                &mut spc_assets,
+                                &mut ext_assets,
+                                &mut pcm_assets,
+                                &mut state,
+                            );
+                        });
                     });
                 });
             });
@@ -1489,19 +1360,112 @@ mod tests {
     }
 
     #[test]
+    fn music_cue_honors_non_looping_one_shot_vs_looping_decoder() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock after epoch")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("pendulum-music-looping-{nanos}"));
+        fs::create_dir_all(&root).unwrap();
+        let wav = root.join("jingle.wav");
+        fs::write(
+            &wav,
+            pendulum_audio::sandbox_synth::encode_wav_pcm16_mono(&[1_000, -1_000], 22_050),
+        )
+        .unwrap();
+
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<SpcTrackAsset>()
+            .init_asset::<ExternalMusicAsset>()
+            .init_asset::<PcmAudioAsset>()
+            .init_resource::<AudioPlaybackState>();
+
+        // looping: false -> plays as finite one-shot PcmAudioAsset (NOT ExternalMusicAsset).
+        {
+            let world = app.world_mut();
+            world.resource_scope(|world, mut spc_assets: Mut<Assets<SpcTrackAsset>>| {
+                world.resource_scope(|world, mut ext_assets: Mut<Assets<ExternalMusicAsset>>| {
+                    world.resource_scope(|world, mut pcm_assets: Mut<Assets<PcmAudioAsset>>| {
+                        world.resource_scope(|world, mut state: Mut<AudioPlaybackState>| {
+                            let mut commands = world.commands();
+                            switch_music_track_with_cue(
+                                &mut commands,
+                                None,
+                                Some(ResolvedTrack::External(wav.clone())),
+                                1.0,
+                                CuePlaybackGain {
+                                    bus: AudioBus::Music,
+                                    scale: 1.0,
+                                },
+                                1.0,
+                                false,
+                                &mut spc_assets,
+                                &mut ext_assets,
+                                &mut pcm_assets,
+                                &mut state,
+                            );
+                        });
+                    });
+                });
+            });
+            app.update();
+        }
+        assert_eq!(app.world().resource::<Assets<PcmAudioAsset>>().len(), 1);
+        assert_eq!(
+            app.world().resource::<Assets<ExternalMusicAsset>>().len(),
+            0
+        );
+
+        // looping: true -> plays as continuous looping ExternalMusicAsset.
+        {
+            let world = app.world_mut();
+            world.resource_scope(|world, mut spc_assets: Mut<Assets<SpcTrackAsset>>| {
+                world.resource_scope(|world, mut ext_assets: Mut<Assets<ExternalMusicAsset>>| {
+                    world.resource_scope(|world, mut pcm_assets: Mut<Assets<PcmAudioAsset>>| {
+                        world.resource_scope(|world, mut state: Mut<AudioPlaybackState>| {
+                            let mut commands = world.commands();
+                            switch_music_track_with_cue(
+                                &mut commands,
+                                None,
+                                Some(ResolvedTrack::External(wav)),
+                                1.0,
+                                CuePlaybackGain {
+                                    bus: AudioBus::Music,
+                                    scale: 1.0,
+                                },
+                                1.0,
+                                true,
+                                &mut spc_assets,
+                                &mut ext_assets,
+                                &mut pcm_assets,
+                                &mut state,
+                            );
+                        });
+                    });
+                });
+            });
+            app.update();
+        }
+        assert_eq!(
+            app.world().resource::<Assets<ExternalMusicAsset>>().len(),
+            1
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn live_nspc_sfx_routing_decouples_when_sfx_exceeds_music_gain() {
-        // Music quieter than SFX (or muted): bypass shared live APU so SFX is never clamped.
         assert_eq!(live_nspc_sfx_routing(true, 0.0, 1.0), None);
         assert_eq!(live_nspc_sfx_routing(true, 0.2, 0.8), None);
-        // Music louder than or equal to SFX: share live APU with exact relative hardware volume.
         assert_eq!(live_nspc_sfx_routing(true, 1.0, 0.5), Some((1.0, 64)));
         assert_eq!(live_nspc_sfx_routing(true, 0.8, 0.8), Some((0.8, 127)));
-        // Idle (no music playing): use live APU directly at target SFX gain.
         assert_eq!(live_nspc_sfx_routing(false, 0.0, 0.7), Some((0.7, 127)));
     }
 
     #[test]
-    fn logical_audio_cues_resolve_primary_fallback_and_volume_in_client_router() {
+    fn logical_audio_cues_resolve_primary_fallback_source_mode_and_cross_bus_gain() {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .expect("clock after epoch")
@@ -1545,10 +1509,9 @@ mod tests {
         .unwrap();
 
         let sandbox = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packs/sandbox");
-        let stack = pendulum_core::ContentStack::mount([&sandbox, &dir]).expect("mount");
+        let stack = ContentStack::mount([&sandbox, &dir]).expect("mount");
         let db = stack.load_database().expect("load db");
 
-        // 1. ModOverride honors external `.wav` cues, fallback stems, volume_pct, bus, pitch_cents.
         let mod_audio = AudioSettings {
             source: AudioSource::ModOverride,
             ..AudioSettings::default()
@@ -1570,7 +1533,6 @@ mod tests {
         );
         assert!((sfx.volume_scale - 0.60).abs() < 1e-4);
 
-        // 2. AuthenticSpc keeps authentic `.spc` ahead of external `.wav` cues!
         let auth_audio = AudioSettings {
             source: AudioSource::AuthenticSpc,
             ..AudioSettings::default()
@@ -1582,13 +1544,24 @@ mod tests {
             ResolvedTrack::Spc(dir.join("assets/audio/music/clockwork_town.spc"))
         );
 
-        // 3. Muted cue (`volume_pct = 0`) stays silent across arbitrary channel volume gains!
-        let loud_gains = ChannelGains {
-            music: 1.0,
-            sfx: 1.0,
-            ambient: 1.0,
-        };
-        assert_eq!(effective_cue_gain(loud_gains, AudioBus::Music, 0.0), 0.0);
+        // Cross-bus gain calculation: an SFX routed to AudioBus::Music mutes immediately
+        // when music_volume == 0 even while sfx_volume == 100!
+        let muted_music_gains = AudioRouter::gains(&AudioSettings {
+            master_volume: 100,
+            music_volume: 0,
+            sfx_volume: 100,
+            ambient_volume: 100,
+            ..AudioSettings::default()
+        });
+        assert_eq!(
+            effective_cue_gain(muted_music_gains, AudioBus::Music, 1.0),
+            0.0
+        );
+        assert!(effective_cue_gain(muted_music_gains, AudioBus::Sfx, 1.0) > 0.99);
+        assert_eq!(
+            effective_cue_gain(muted_music_gains, AudioBus::Sfx, 0.0),
+            0.0
+        );
         assert!((pitch_cents_to_speed(1200) - 2.0).abs() < 1e-4);
         assert!((pitch_cents_to_speed(-1200) - 0.5).abs() < 1e-4);
 

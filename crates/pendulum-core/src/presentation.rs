@@ -251,70 +251,101 @@ pub fn compile_stack_presentation(
     }
 }
 
-fn lookup_theme_source(
+fn lookup_theme_source_for_category(
+    category: &'static str,
     sources: &BTreeMap<String, (String, usize)>,
-    theme: &ThemeSpec,
-    limits: &ThemeLimits,
     err: &ThemeError,
     category_fallbacks: &BTreeMap<&'static str, (String, usize)>,
     fallback: Option<&(String, usize)>,
 ) -> (Option<String>, Option<usize>) {
-    let prefixed: Option<String> = match err {
-        ThemeError::InvalidFontStem { key, .. } => Some(format!("font:{key}")),
-        ThemeError::MetricOutOfRange { key, value, .. } => {
-            if theme.spacing.get(key) == Some(value) && *value > limits.max_metric_px {
-                Some(format!("spacing:{key}"))
-            } else if theme.borders.get(key) == Some(value) && *value > limits.max_metric_px {
-                Some(format!("border:{key}"))
-            } else if sources.contains_key(&format!("spacing:{key}")) {
-                Some(format!("spacing:{key}"))
-            } else {
-                Some(format!("border:{key}"))
-            }
-        }
-        ThemeError::InvalidTokenKey { key } => {
-            if theme.colors.contains_key(key) {
-                Some(format!("color:{key}"))
-            } else if theme.spacing.contains_key(key) {
-                Some(format!("spacing:{key}"))
-            } else if theme.borders.contains_key(key) {
-                Some(format!("border:{key}"))
-            } else if theme.fonts.contains_key(key) {
-                Some(format!("font:{key}"))
-            } else {
-                None
-            }
-        }
-        ThemeError::LimitExceeded { limit, .. } => {
-            let cat = if limit.contains("color") {
-                Some("color")
-            } else if limit.contains("spacing") {
-                Some("spacing")
-            } else if limit.contains("border") {
-                Some("border")
-            } else if limit.contains("font") {
-                Some("font")
-            } else {
-                None
-            };
-            if let Some(c) = cat
-                && let Some((doc, layer)) = category_fallbacks.get(c)
-            {
-                return (Some(doc.clone()), Some(*layer));
-            }
-            None
-        }
+    let key = match err {
+        ThemeError::InvalidTokenKey { key }
+        | ThemeError::InvalidFontStem { key, .. }
+        | ThemeError::MetricOutOfRange { key, .. } => Some(key.as_str()),
         _ => None,
     };
-    if let Some(k) = prefixed
-        && let Some((doc, layer)) = sources.get(&k)
+    if let Some(k) = key
+        && let Some((doc, layer)) = sources.get(&format!("{category}:{k}"))
     {
+        return (Some(doc.clone()), Some(*layer));
+    }
+    if let Some((doc, layer)) = category_fallbacks.get(category) {
         return (Some(doc.clone()), Some(*layer));
     }
     match fallback {
         Some((doc, layer)) => (Some(doc.clone()), Some(*layer)),
         None => (None, None),
     }
+}
+
+/// Validates each theme category independently so diagnostic attribution never
+/// confuses identically named keys across `colors`, `spacing`, `borders`, and
+/// `fonts`.
+fn validate_theme_by_category(
+    theme: &ThemeSpec,
+    limits: &ThemeLimits,
+    prefix: &str,
+    key_sources: &BTreeMap<String, (String, usize)>,
+    category_fallbacks: &BTreeMap<&'static str, (String, usize)>,
+    last_source: Option<&(String, usize)>,
+    issues: &mut Vec<PresentationIssue>,
+) -> bool {
+    let mut ok = true;
+    let categories: [(&'static str, ThemeSpec); 4] = [
+        (
+            "color",
+            ThemeSpec {
+                colors: theme.colors.clone(),
+                ..ThemeSpec::default()
+            },
+        ),
+        (
+            "spacing",
+            ThemeSpec {
+                spacing: theme.spacing.clone(),
+                ..ThemeSpec::default()
+            },
+        ),
+        (
+            "border",
+            ThemeSpec {
+                borders: theme.borders.clone(),
+                ..ThemeSpec::default()
+            },
+        ),
+        (
+            "font",
+            ThemeSpec {
+                fonts: theme.fonts.clone(),
+                ..ThemeSpec::default()
+            },
+        ),
+    ];
+    for (category, slice) in categories {
+        if let Err(errs) = slice.validate(limits) {
+            ok = false;
+            for err in errs {
+                let (doc, layer) = lookup_theme_source_for_category(
+                    category,
+                    key_sources,
+                    &err,
+                    category_fallbacks,
+                    last_source,
+                );
+                issues.push(PresentationIssue {
+                    code: "vfs.theme",
+                    doc,
+                    layer,
+                    message: if prefix.is_empty() {
+                        err.to_string()
+                    } else {
+                        format!("{prefix}: {err}")
+                    },
+                });
+            }
+        }
+    }
+    ok
 }
 
 fn lookup_cue_source(
@@ -476,23 +507,15 @@ fn compile_themes(
     }
 
     let limits = ThemeLimits::default();
-    if let Err(errs) = out.theme.validate(&limits) {
-        for err in errs {
-            let (doc, layer) = lookup_theme_source(
-                &key_sources,
-                &out.theme,
-                &limits,
-                &err,
-                &category_fallbacks,
-                last_source.as_ref(),
-            );
-            issues.push(PresentationIssue {
-                code: "vfs.theme",
-                doc,
-                layer,
-                message: err.to_string(),
-            });
-        }
+    if !validate_theme_by_category(
+        &out.theme,
+        &limits,
+        "",
+        &key_sources,
+        &category_fallbacks,
+        last_source.as_ref(),
+        issues,
+    ) {
         return;
     }
 
@@ -504,24 +527,15 @@ fn compile_themes(
     merged.spacing.extend(out.theme.spacing.clone());
     merged.borders.extend(out.theme.borders.clone());
     merged.fonts.extend(out.theme.fonts.clone());
-    if let Err(errs) = merged.validate(&limits) {
-        for err in errs {
-            let (doc, layer) = lookup_theme_source(
-                &key_sources,
-                &merged,
-                &limits,
-                &err,
-                &category_fallbacks,
-                last_source.as_ref(),
-            );
-            issues.push(PresentationIssue {
-                code: "vfs.theme",
-                doc,
-                layer,
-                message: format!("merged moddable theme: {err}"),
-            });
-        }
-    }
+    let _ = validate_theme_by_category(
+        &merged,
+        &limits,
+        "merged moddable theme",
+        &key_sources,
+        &category_fallbacks,
+        last_source.as_ref(),
+        issues,
+    );
 }
 
 fn compile_audio_cues(

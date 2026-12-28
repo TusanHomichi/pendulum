@@ -1,4 +1,4 @@
-use bevy::asset::{AssetPath, embedded_asset, embedded_path};
+use bevy::asset::uuid_handle;
 use bevy::camera::visibility::RenderLayers;
 use bevy::camera::{ClearColorConfig, ScalingMode, Viewport};
 use bevy::image::ImageSampler;
@@ -8,9 +8,9 @@ use bevy::shader::{Shader, ShaderRef};
 use bevy::sprite_render::{AlphaMode2d, Material2d, Material2dPlugin};
 use kit_bevy_host::DisplayOutputTarget;
 use kit_bevy_shell::presentation::ShaderOverrides;
-use pendulum_core::{SHADER_SLOT_BATTLE_EFFECT, SHADER_SLOT_POST_CRT};
+use pendulum_core::{BUILTIN_BATTLE_EFFECT_WGSL, SHADER_SLOT_BATTLE_EFFECT, SHADER_SLOT_POST_CRT};
 
-use crate::presentation::build_validated_pack_shader;
+use crate::presentation::{BUILTIN_POST_CRT_WGSL, build_validated_pack_shader};
 use pendulum_core::viewport::{
     SNES_LOGICAL_HEIGHT, SNES_LOGICAL_WIDTH, ViewportMetrics, ViewportRect,
     compute_local_bottom_blank_rows, resolve_bottom_blank_rows,
@@ -108,22 +108,20 @@ pub(crate) struct CrtPostMaterial {
     params: CrtPostUniform,
 }
 
-fn crt_post_shader_asset_path() -> AssetPath<'static> {
-    AssetPath::from_path_buf(embedded_path!("crt_post.wgsl")).with_source("embedded")
-}
+/// Dedicated static shader handles populated synchronously in `Assets<Shader>`
+/// (eliminating async `AssetServer` load races with mod overrides).
+const CRT_POST_SHADER_HANDLE: Handle<Shader> = uuid_handle!("8c3f6a70-2e63-44a4-9f31-1b96d8351c01");
+const BATTLE_EFFECT_SHADER_HANDLE: Handle<Shader> =
+    uuid_handle!("8c3f6a70-2e63-44a4-9f31-1b96d8351c02");
 
 impl Material2d for CrtPostMaterial {
     fn fragment_shader() -> ShaderRef {
-        ShaderRef::Path(crt_post_shader_asset_path())
+        ShaderRef::Handle(CRT_POST_SHADER_HANDLE)
     }
 
     fn alpha_mode(&self) -> AlphaMode2d {
         AlphaMode2d::Opaque
     }
-}
-
-fn battle_effect_shader_asset_path() -> AssetPath<'static> {
-    AssetPath::from_path_buf(embedded_path!("battle_effect.wgsl")).with_source("embedded")
 }
 
 /// Optional fullscreen battle-effect overlay material bound to the
@@ -135,12 +133,19 @@ pub(crate) struct BattleEffectMaterial {}
 
 impl Material2d for BattleEffectMaterial {
     fn fragment_shader() -> ShaderRef {
-        ShaderRef::Path(battle_effect_shader_asset_path())
+        ShaderRef::Handle(BATTLE_EFFECT_SHADER_HANDLE)
     }
 
     fn alpha_mode(&self) -> AlphaMode2d {
         AlphaMode2d::Blend
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AppliedShaderKey {
+    pub(crate) owner: Option<String>,
+    pub(crate) used_fallback: bool,
+    pub(crate) wgsl: String,
 }
 
 #[derive(Component)]
@@ -159,12 +164,12 @@ struct UiCamera;
 pub(crate) struct PostProcessState {
     pub(crate) material: Option<Handle<CrtPostMaterial>>,
     pub(crate) crt_shader: Option<Handle<Shader>>,
-    pub(crate) applied_crt_wgsl: Option<String>,
+    pub(crate) applied_crt: Option<AppliedShaderKey>,
     pub(crate) active_crt_override_owner: Option<String>,
     pub(crate) used_crt_fallback: bool,
     pub(crate) battle_effect_material: Option<Handle<BattleEffectMaterial>>,
     pub(crate) battle_effect_shader: Option<Handle<Shader>>,
-    pub(crate) applied_battle_effect_wgsl: Option<String>,
+    pub(crate) applied_battle_effect: Option<AppliedShaderKey>,
     pub(crate) active_battle_effect_owner: Option<String>,
 }
 
@@ -242,9 +247,6 @@ fn post_process_uniform_from_inputs(inputs: &PostProcessInputs<'_>) -> CrtPostUn
 }
 
 pub fn plugin(app: &mut App) {
-    embedded_asset!(app, "crt_post.wgsl");
-    embedded_asset!(app, "battle_effect.wgsl");
-
     app.add_plugins((
         Material2dPlugin::<CrtPostMaterial>::default(),
         Material2dPlugin::<BattleEffectMaterial>::default(),
@@ -275,8 +277,21 @@ fn setup_post_process_stage(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<CrtPostMaterial>>,
     mut battle_materials: Option<ResMut<Assets<BattleEffectMaterial>>>,
+    mut shader_assets: Option<ResMut<Assets<Shader>>>,
     mut state: ResMut<PostProcessState>,
 ) {
+    if let Some(shaders) = shader_assets.as_deref_mut() {
+        let _ = shaders.insert(
+            &CRT_POST_SHADER_HANDLE,
+            Shader::from_wgsl(BUILTIN_POST_CRT_WGSL.to_owned(), "crt_post.wgsl"),
+        );
+        state.crt_shader = Some(CRT_POST_SHADER_HANDLE);
+        let _ = shaders.insert(
+            &BATTLE_EFFECT_SHADER_HANDLE,
+            Shader::from_wgsl(BUILTIN_BATTLE_EFFECT_WGSL.to_owned(), "battle_effect.wgsl"),
+        );
+        state.battle_effect_shader = Some(BATTLE_EFFECT_SHADER_HANDLE);
+    }
     let mat_handle = materials.add(CrtPostMaterial {
         scene_texture: scene_rt.image.clone(),
         params: post_process_uniform_from_inputs(&inputs),
@@ -350,7 +365,6 @@ fn sync_post_process_stage(
     mut battle_quad_q: Query<&mut Visibility, With<BattleEffectQuad>>,
     shader_overrides: Option<Res<ShaderOverrides>>,
     mut shader_assets: Option<ResMut<Assets<Shader>>>,
-    asset_server: Option<Res<AssetServer>>,
 ) {
     let viewport = &inputs.0;
     let target_w = viewport.metrics.logical_width.round().max(1.0) as u32;
@@ -388,25 +402,23 @@ fn sync_post_process_stage(
             overrides.as_ref(),
             SHADER_SLOT_POST_CRT,
             "crt_post.wgsl",
-            crt_post_shader_asset_path,
+            CRT_POST_SHADER_HANDLE,
             &mut state.crt_shader,
-            &mut state.applied_crt_wgsl,
+            &mut state.applied_crt,
             &mut state.active_crt_override_owner,
             Some(&mut state.used_crt_fallback),
             shader_assets.as_deref_mut(),
-            asset_server.as_deref(),
         );
         sync_slot_shader_asset(
             overrides.as_ref(),
             SHADER_SLOT_BATTLE_EFFECT,
             "battle_effect.wgsl",
-            battle_effect_shader_asset_path,
+            BATTLE_EFFECT_SHADER_HANDLE,
             &mut state.battle_effect_shader,
-            &mut state.applied_battle_effect_wgsl,
+            &mut state.applied_battle_effect,
             &mut state.active_battle_effect_owner,
             None,
             shader_assets.as_deref_mut(),
-            asset_server.as_deref(),
         );
     }
 
@@ -432,18 +444,22 @@ fn sync_slot_shader_asset(
     overrides: &ShaderOverrides,
     slot_id: &str,
     shader_file: &str,
-    asset_path: fn() -> AssetPath<'static>,
+    static_handle: Handle<Shader>,
     handle_slot: &mut Option<Handle<Shader>>,
-    applied_wgsl: &mut Option<String>,
+    applied_key: &mut Option<AppliedShaderKey>,
     active_owner: &mut Option<String>,
     used_fallback_out: Option<&mut bool>,
     shader_assets: Option<&mut Assets<Shader>>,
-    asset_server: Option<&AssetServer>,
 ) {
     let Some(resolved) = overrides.resolve(slot_id) else {
         return;
     };
-    if applied_wgsl.as_deref() == Some(resolved.wgsl) {
+    let next_key = AppliedShaderKey {
+        owner: resolved.owner.map(|o| o.as_str().to_owned()),
+        used_fallback: resolved.used_fallback,
+        wgsl: resolved.wgsl.to_owned(),
+    };
+    if applied_key.as_ref() == Some(&next_key) {
         return;
     }
     let next_shader = if resolved.owner.is_some() {
@@ -451,32 +467,17 @@ fn sync_slot_shader_asset(
     } else {
         Shader::from_wgsl(resolved.wgsl.to_owned(), shader_file.to_owned())
     };
-    match (shader_assets, asset_server) {
-        (Some(shaders), Some(server)) => {
-            let handle = handle_slot
-                .get_or_insert_with(|| server.load(asset_path()))
-                .clone();
-            // Only mark as applied AFTER the handle's asset is actually inserted
-            // and ready (prevents skipping reapplication on async load races).
-            if shaders.insert(&handle, next_shader).is_err() {
-                return;
-            }
+    if let Some(shaders) = shader_assets {
+        if shaders.insert(&static_handle, next_shader).is_err() {
+            return;
         }
-        (Some(shaders), None) => {
-            let handle = handle_slot
-                .get_or_insert_with(|| shaders.add(next_shader.clone()))
-                .clone();
-            if shaders.insert(&handle, next_shader).is_err() {
-                return;
-            }
-        }
-        (None, _) => {}
+        *handle_slot = Some(static_handle);
     }
-    *applied_wgsl = Some(resolved.wgsl.to_owned());
-    *active_owner = resolved.owner.map(|o| o.as_str().to_owned());
+    *active_owner = next_key.owner.clone();
     if let Some(flag) = used_fallback_out {
-        *flag = resolved.used_fallback;
+        *flag = next_key.used_fallback;
     }
+    *applied_key = Some(next_key);
 }
 
 #[cfg(test)]

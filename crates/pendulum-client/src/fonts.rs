@@ -1,4 +1,3 @@
-use std::fs;
 use std::path::PathBuf;
 
 use bevy::prelude::*;
@@ -208,8 +207,9 @@ fn resolve_pack_font_override(
     fonts: &mut Assets<Font>,
 ) -> Option<(PathBuf, Handle<Font>)> {
     // The latest pack's font wins; within one pack, candidates in order.
-    for (_, path) in stack.resolve_all_candidates(candidates) {
-        let bytes = match fs::read(&path) {
+    // Reads flow through the stack's BoundedPackSource (single-FD, confined, capped).
+    for (_, path, bytes_res) in stack.read_all_candidate_assets(candidates) {
+        let bytes = match bytes_res {
             Ok(bytes) => bytes,
             Err(err) => {
                 warn!("failed to read pack font {}: {err}", path.display());
@@ -243,6 +243,7 @@ fn resolve_pack_font_override(
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
     use std::path::{Path, PathBuf};
     use std::time::{SystemTime, UNIX_EPOCH};
 

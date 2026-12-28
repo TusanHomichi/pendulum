@@ -26,6 +26,8 @@ use super::MountedPack;
 
 /// General pre-allocation byte cap for non-WASM, non-WGSL pack assets (16 MiB).
 pub const MAX_PACK_ASSET_BYTES: usize = 16 * 1024 * 1024;
+/// Pre-allocation byte cap for `mod.json` manifests (1 MiB).
+pub const MAX_MANIFEST_BYTES: usize = 1024 * 1024;
 
 #[derive(Debug, Clone)]
 struct AssetSizeExceededError {
@@ -46,33 +48,26 @@ impl fmt::Display for AssetSizeExceededError {
 impl std::error::Error for AssetSizeExceededError {}
 
 /// [`PackSource`] decorator enforcing per-extension byte caps BEFORE allocating
-/// full file buffers (`.wasm` <= 2 MiB, `.wgsl` <= 64 KiB, general <= 16 MiB)
-/// using single-FD `kit_io::open_regular_under_root` on disk-backed packs.
+/// full file buffers (`mod.json` <= 1 MiB, `.wasm` <= 2 MiB, `.wgsl` <= 64 KiB,
+/// general <= 16 MiB) using single-FD `kit_io::open_regular_under_root` on
+/// disk-backed packs.
 pub struct BoundedPackSource {
     inner: Arc<dyn PackSource>,
-    cached_manifest: Option<Arc<[u8]>>,
 }
 
 impl BoundedPackSource {
     /// Wraps `inner` with Pendulum's pre-allocation file-size and regular-file bounds.
     #[must_use]
     pub fn new(inner: Arc<dyn PackSource>) -> Self {
-        Self {
-            inner,
-            cached_manifest: None,
-        }
-    }
-
-    fn with_cached_manifest(inner: Arc<dyn PackSource>, manifest_bytes: Vec<u8>) -> Self {
-        Self {
-            inner,
-            cached_manifest: Some(manifest_bytes.into()),
-        }
+        Self { inner }
     }
 
     /// Maximum allowed file size in bytes for `path`.
     #[must_use]
     pub fn max_bytes_for(path: &RelPath) -> usize {
+        if path.as_str() == MANIFEST_FILE {
+            return MAX_MANIFEST_BYTES;
+        }
         match path.extension() {
             Some("wasm") => pendulum_wasm_policy().max_module_bytes,
             Some("wgsl") => ShaderLimits::default().max_wgsl_bytes,
@@ -103,11 +98,6 @@ impl PackSource for BoundedPackSource {
     }
 
     fn read(&self, path: &RelPath) -> Result<Vec<u8>, SourceError> {
-        if path.as_str() == MANIFEST_FILE
-            && let Some(cached) = &self.cached_manifest
-        {
-            return Ok(cached.to_vec());
-        }
         let max_bytes = Self::max_bytes_for(path);
         if let Some(root) = self.inner.path()
             && root.is_dir()
@@ -191,10 +181,6 @@ pub fn load_bounded_plan(
                 .path()
                 .map(Path::to_path_buf)
                 .unwrap_or_else(|| PathBuf::from(pack.source.label()));
-            let cached_manifest = catalog
-                .sources()
-                .file(pack.manifest_file)
-                .map(|f| f.text.as_bytes().to_vec());
             (
                 root,
                 Arc::clone(&pack.source),
@@ -202,7 +188,6 @@ pub fn load_bounded_plan(
                 pack.manifest.version.clone(),
                 pack.manifest.kind,
                 pack.manifest_file,
-                cached_manifest,
             )
         })
         .collect();
@@ -212,20 +197,13 @@ pub fn load_bounded_plan(
     let mut manifest_files = Vec::with_capacity(expected.len());
 
     let mut scratch_sources = SourceMap::new();
-    for (
-        root,
-        raw_source,
-        expected_id,
-        expected_ver,
-        expected_kind,
-        orig_manifest_file,
-        cached_manifest,
-    ) in expected
+    for (root, raw_source, expected_id, expected_ver, expected_kind, orig_manifest_file) in expected
     {
-        let bounded_source: Arc<dyn PackSource> = match cached_manifest {
-            Some(bytes) => Arc::new(BoundedPackSource::with_cached_manifest(raw_source, bytes)),
-            None => Arc::new(BoundedPackSource::new(raw_source)),
-        };
+        // Read raw manifest bytes (preserving any UTF-8 BOM) through
+        // `BoundedPackSource` so manifest size caps and regular-file
+        // confinement always apply, while keeping `catalog.sources()` at a
+        // single parse per manifest.
+        let bounded_source: Arc<dyn PackSource> = Arc::new(BoundedPackSource::new(raw_source));
         let mut opened =
             open_pack::<PendulumExt>(bounded_source, &mut scratch_sources).map_err(|error| {
                 BoundedPlanError::Reopen {

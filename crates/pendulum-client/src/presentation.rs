@@ -99,8 +99,15 @@ pub struct ShaderLoadDiagnostics {
 }
 
 /// Runs full `naga` WGSL front-end parsing, semantic validation
-/// (`naga::valid::Validator`), and fragment entry-point interface verification.
-fn validate_wgsl_with_naga(wgsl: &str, expected_fragment_entry: &str) -> Result<(), String> {
+/// (`naga::valid::Validator`), fragment entry-point return-type checking
+/// (`vec4<f32>` at `@location(0)`), and slot binding-interface verification so
+/// shaders referencing unavailable `@group`/`@binding` slots fail closed before
+/// touching the GPU pipeline.
+fn validate_wgsl_with_naga(
+    slot_id: &str,
+    wgsl: &str,
+    expected_fragment_entry: &str,
+) -> Result<(), String> {
     let module = naga::front::wgsl::parse_str(wgsl).map_err(|err| err.emit_to_string(wgsl))?;
     let mut validator = naga::valid::Validator::new(
         naga::valid::ValidationFlags::all(),
@@ -109,16 +116,76 @@ fn validate_wgsl_with_naga(wgsl: &str, expected_fragment_entry: &str) -> Result<
     validator
         .validate(&module)
         .map_err(|err| err.emit_to_string(wgsl))?;
-    let has_entry = module
+
+    // 1. Verify expected fragment entry point exists and outputs `@location(0) vec4<f32>`.
+    let Some(ep) = module
         .entry_points
         .iter()
-        .any(|ep| ep.stage == naga::ShaderStage::Fragment && ep.name == expected_fragment_entry);
-    if !has_entry {
+        .find(|ep| ep.stage == naga::ShaderStage::Fragment && ep.name == expected_fragment_entry)
+    else {
         return Err(format!(
             "WGSL module is missing fragment entry point `{expected_fragment_entry}`"
         ));
+    };
+    verify_fragment_output_vec4_f32(&module, &ep.function)?;
+
+    // 2. Verify all declared `@group`/`@binding` globals fit this slot's pipeline layout.
+    for (_, global) in module.global_variables.iter() {
+        if let Some(binding) = &global.binding {
+            let allowed = match slot_id {
+                SHADER_SLOT_POST_CRT => {
+                    binding.group <= 1 || (binding.group == 2 && binding.binding <= 2)
+                }
+                SHADER_SLOT_BATTLE_EFFECT => binding.group <= 1,
+                _ => false,
+            };
+            if !allowed {
+                return Err(format!(
+                    "shader slot `{slot_id}` does not expose @group({}) @binding({})",
+                    binding.group, binding.binding
+                ));
+            }
+        }
     }
     Ok(())
+}
+
+fn is_vec4_f32(module: &naga::Module, ty_handle: naga::Handle<naga::Type>) -> bool {
+    matches!(
+        module.types[ty_handle].inner,
+        naga::TypeInner::Vector {
+            size: naga::VectorSize::Quad,
+            scalar: naga::Scalar::F32,
+        }
+    )
+}
+
+fn verify_fragment_output_vec4_f32(
+    module: &naga::Module,
+    func: &naga::Function,
+) -> Result<(), String> {
+    let Some(result) = &func.result else {
+        return Err(
+            "fragment entry point must return a vec4<f32> color at @location(0)".to_owned(),
+        );
+    };
+    if matches!(
+        result.binding,
+        Some(naga::Binding::Location { location: 0, .. })
+    ) && is_vec4_f32(module, result.ty)
+    {
+        return Ok(());
+    }
+    if let naga::TypeInner::Struct { members, .. } = &module.types[result.ty].inner {
+        let has_loc0_color = members.iter().any(|m| {
+            matches!(m.binding, Some(naga::Binding::Location { location: 0, .. }))
+                && is_vec4_f32(module, m.ty)
+        });
+        if has_loc0_color {
+            return Ok(());
+        }
+    }
+    Err("fragment entry point must return a vec4<f32> color at @location(0)".to_owned())
 }
 
 /// Builds a Bevy [`ShaderOverrides`] resource plus real asset-load errors for
@@ -158,7 +225,8 @@ pub fn build_shader_overrides_with_diagnostics(
             )
             .is_ok()
             && let Some(expected_entry) = expected_entries.get(&shader.slot_id)
-            && let Err(detail) = validate_wgsl_with_naga(&shader.wgsl, expected_entry)
+            && let Err(detail) =
+                validate_wgsl_with_naga(&shader.slot_id, &shader.wgsl, expected_entry)
         {
             warn!(
                 "shader override `{}` from pack `{}` failed Naga validation; falling back to built-in: {detail}",
@@ -475,6 +543,31 @@ mod tests {
         assert_eq!(
             shaders_sem.diagnostics()[0].owner.as_str(),
             "broken_wgsl_semantic"
+        );
+
+        // 3. Unavailable `@group(9) @binding(9)` uniform fails pipeline interface validation!
+        let bad_binding_wgsl = r#"
+            @group(9) @binding(9) var<uniform> bogus: vec4<f32>;
+            @fragment
+            fn fs_main(@location(0) color: vec4<f32>) -> @location(0) vec4<f32> {
+                return color + bogus;
+            }
+        "#;
+        let overlay_bind = TempOverlay::new(
+            "broken_wgsl_binding",
+            &[("assets/shaders/battle.effect.wgsl", bad_binding_wgsl)],
+        );
+        let stack_bind =
+            ContentStack::mount([sandbox_dir(), overlay_bind.0.clone()]).expect("mount");
+        let (shaders_bind, load_errors_bind) = build_shader_overrides_with_diagnostics(&stack_bind);
+        assert!(load_errors_bind.is_empty());
+        let resolved_bind = shaders_bind.resolve(SHADER_SLOT_BATTLE_EFFECT).unwrap();
+        assert!(resolved_bind.used_fallback);
+        assert!(resolved_bind.owner.is_none());
+        assert_eq!(shaders_bind.diagnostics().len(), 1);
+        assert_eq!(
+            shaders_bind.diagnostics()[0].owner.as_str(),
+            "broken_wgsl_binding"
         );
     }
 
