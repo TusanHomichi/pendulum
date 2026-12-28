@@ -308,12 +308,13 @@ pub fn parse_sram_slot_checkpoint(
 }
 
 /// Captures a [`CheckpointSnapshot`] directly from a live Pendulum [`WorldSim`],
-/// honoring both mounted pack rules and any attached progression provider.
+/// honoring both mounted pack rules and any attached progression provider
+/// (preserving `None` if cumulative EXP overflows `u32`).
 pub fn checkpoint_from_world_sim(label: impl Into<String>, sim: &WorldSim) -> CheckpointSnapshot {
     let mut snapshot = checkpoint_from_save_data(label, &sim.to_save_data(), sim.db());
     for (id, ch) in &mut snapshot.characters {
-        if let Some(exp) = sim.character_cumulative_exp(id) {
-            ch.exp = Some(exp);
+        if sim.db().characters.contains_key(id) && sim.party_vitals(id).is_some() {
+            ch.exp = sim.character_cumulative_exp(id);
         }
     }
     snapshot

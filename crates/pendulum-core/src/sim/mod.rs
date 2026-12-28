@@ -510,11 +510,10 @@ impl WorldSim {
 
         let entry_gen = self.map_entry_generation;
         self.step_active_map_tick(input, prev_y);
-        let map_changed = self.map_entry_generation != entry_gen;
-        if !map_changed {
+        if self.map_entry_generation == entry_gen {
             self.accumulate_overlay_camera_delta();
         }
-        self.step_field_mod_runtime(map_changed);
+        self.step_field_mod_runtime();
     }
 
     fn step_active_map_tick(&mut self, input: InputFrame, prev_y: i8) {
@@ -697,6 +696,7 @@ impl WorldSim {
             });
         }
         self.overlay_last_cam_px = self.logical_camera_top_left_px();
+        self.dispatch_map_enter_hook();
         Ok(())
     }
 

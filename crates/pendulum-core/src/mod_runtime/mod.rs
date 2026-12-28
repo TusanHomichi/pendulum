@@ -175,7 +175,8 @@ impl fmt::Debug for PendulumProvider {
 }
 
 /// Error returned when cloning a [`PendulumModRuntime`] would drop active
-/// `kit-script` coroutine state.
+/// `kit-script` coroutine state or silently reset monotonic `CoroutineId`
+/// allocation.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum RuntimeCloneError {
     /// Active coroutines exist in `kit-script::ScriptScheduler` (which cannot
@@ -183,6 +184,14 @@ pub enum RuntimeCloneError {
     /// [`PendulumModRuntime::clone_with_reset_transient`].
     #[error("cannot clone mod runtime while {active_coroutines} coroutine(s) are active")]
     ActiveCoroutines { active_coroutines: usize },
+    /// Coroutines have previously been spawned in this scheduler; creating a
+    /// fresh `ScriptScheduler` would silently reset monotonic `CoroutineId`
+    /// allocation. Call [`PendulumModRuntime::reset_transient_state`] or
+    /// [`PendulumModRuntime::clone_with_reset_transient`] explicitly instead.
+    #[error(
+        "cannot clone mod runtime after coroutines have been spawned without resetting transient state"
+    )]
+    CoroutineHistoryCannotBeCloned,
 }
 
 /// Deterministic mod runtime coordinating `kit-runtime`, `kit-script`, and
@@ -199,6 +208,7 @@ pub struct PendulumModRuntime {
     budget: RuntimeBudget,
     state_limits: StateLimits,
     scheduler: ScriptScheduler<PendulumScriptOp>,
+    coroutines_spawned: bool,
     mod_state: ModStateFile,
     notices: Vec<String>,
 }
@@ -210,13 +220,19 @@ impl PendulumModRuntime {
     /// # Errors
     ///
     /// Returns [`RuntimeCloneError::ActiveCoroutines`] if any `kit-script`
-    /// coroutines are currently active, preventing silent divergence.
+    /// coroutines are currently active, or
+    /// [`RuntimeCloneError::CoroutineHistoryCannotBeCloned`] if coroutines were
+    /// previously spawned since the last transient reset (preventing silent
+    /// `CoroutineId` sequence reset).
     pub fn try_clone(&self) -> Result<Self, RuntimeCloneError> {
         let active = self.scheduler.active_count();
         if active > 0 {
             return Err(RuntimeCloneError::ActiveCoroutines {
                 active_coroutines: active,
             });
+        }
+        if self.coroutines_spawned {
+            return Err(RuntimeCloneError::CoroutineHistoryCannotBeCloned);
         }
         Ok(Self {
             order: self.order.clone(),
@@ -229,6 +245,7 @@ impl PendulumModRuntime {
             budget: self.budget,
             state_limits: self.state_limits,
             scheduler: ScriptScheduler::new(SchedulerLimits::default()),
+            coroutines_spawned: false,
             mod_state: self.mod_state.clone(),
             notices: self.notices.clone(),
         })
@@ -251,19 +268,21 @@ impl PendulumModRuntime {
             budget: self.budget,
             state_limits: self.state_limits,
             scheduler: ScriptScheduler::new(SchedulerLimits::default()),
+            coroutines_spawned: false,
             mod_state: self.mod_state.clone(),
             notices: Vec::new(),
         }
     }
 
-    /// Clears transient execution state (active coroutines, pending commands,
-    /// dispatch tracker, and transient notices) while preserving registered
-    /// hooks, providers, pack order, capability grants, and persistent
-    /// `mod_state`.
+    /// Clears transient execution state (active coroutines, coroutine ID
+    /// history, pending commands, dispatch tracker, and transient notices)
+    /// while preserving registered hooks, providers, pack order, capability
+    /// grants, and persistent `mod_state`.
     pub fn reset_transient_state(&mut self) {
         self.commands.clear();
         self.tracker = DispatchTracker::new();
         self.scheduler = ScriptScheduler::new(SchedulerLimits::default());
+        self.coroutines_spawned = false;
         self.notices.clear();
     }
 
@@ -317,6 +336,7 @@ impl PendulumModRuntime {
             budget: RuntimeBudget::default(),
             state_limits: StateLimits::default(),
             scheduler: ScriptScheduler::new(SchedulerLimits::default()),
+            coroutines_spawned: false,
             mod_state: ModStateFile::empty(),
             notices: Vec::new(),
         }
@@ -752,8 +772,10 @@ impl PendulumModRuntime {
         &mut self,
         sim: Option<&mut WorldSim>,
     ) -> Result<Vec<CommandEnvelope<PendulumModCommand>>, StateError> {
-        let mut staged_state = self.mod_state.clone();
-        let mut state_touched = false;
+        if self.commands.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut staged_state: Option<ModStateFile> = None;
         for env in self.commands.entries() {
             match &env.command {
                 PendulumModCommand::SetFlag { key, value } => {
@@ -761,16 +783,18 @@ impl PendulumModRuntime {
                         key: key.clone(),
                         reason,
                     })?;
-                    staged_state.set_flag(&parsed, *value);
-                    state_touched = true;
+                    staged_state
+                        .get_or_insert_with(|| self.mod_state.clone())
+                        .set_flag(&parsed, *value);
                 }
                 PendulumModCommand::SetVar { key, value } => {
                     let parsed = StateKey::parse(key).map_err(|reason| StateError::InvalidKey {
                         key: key.clone(),
                         reason,
                     })?;
-                    staged_state.set_var(&parsed, *value);
-                    state_touched = true;
+                    staged_state
+                        .get_or_insert_with(|| self.mod_state.clone())
+                        .set_var(&parsed, *value);
                 }
                 PendulumModCommand::EmitNotice { .. }
                 | PendulumModCommand::QueueSfx { .. }
@@ -778,14 +802,13 @@ impl PendulumModRuntime {
                 | PendulumModCommand::GrantItem { .. } => {}
             }
         }
-        if state_touched {
-            staged_state.validate(&self.state_limits)?;
-            let _ = staged_state.to_json_bytes(&self.state_limits)?;
+        if let Some(ref staged) = staged_state {
+            staged.validate(&self.state_limits)?;
         }
 
         let drained = self.commands.drain();
-        if state_touched {
-            self.mod_state = staged_state;
+        if let Some(staged) = staged_state {
+            self.mod_state = staged;
         }
         for env in &drained {
             if let PendulumModCommand::EmitNotice { text } = &env.command {
@@ -816,7 +839,9 @@ impl PendulumModRuntime {
                 message: format!("pack `{owner}` does not match layer {layer}"),
             }));
         }
-        self.scheduler.spawn(layer, owner, program)
+        let id = self.scheduler.spawn(layer, owner, program)?;
+        self.coroutines_spawned = true;
+        Ok(id)
     }
 
     /// Steps all active mod coroutines once in ascending [`CoroutineId`] order.

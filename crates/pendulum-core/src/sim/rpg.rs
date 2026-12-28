@@ -780,6 +780,7 @@ impl WorldSim {
 
     pub fn restore_save(&mut self, save: &SaveData) -> Result<(), SimError> {
         validate_save_for_db(save, &self.db)?;
+        self.reset_mod_runtime_transient_state();
         self.apply_saved_script_state(save);
         self.parked_vehicles = save.parked_vehicles.clone();
         self.current_era = None;

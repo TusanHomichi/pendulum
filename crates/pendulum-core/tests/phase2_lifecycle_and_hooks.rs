@@ -13,15 +13,16 @@ use kit_pack::manifest::PackId;
 use kit_runtime::{
     CapabilitySet, HookId, HookMeta, HookPhase, PackOrderGraph, ProviderSlotId, ProviderSource,
 };
-use kit_script::{Instr, ScriptProgram, ScriptVal, YieldKind};
+use kit_script::{Instr, SchedulerBudget, ScriptProgram, ScriptVal, YieldKind};
 use kit_state::{StateError, StateKey, StateLimits};
 use pendulum_core::{
     ATB_MAX, BattleMode, BattlePhase, BattleState, BattleTickOutcome, CAP_MOD_STATE_READ,
     CAP_MOD_STATE_WRITE, CAP_SIM_BATTLE, CAP_SIM_ECONOMY, CAP_SIM_FIELD, ContentStack, Direction,
-    HOOK_BATTLE_DAMAGE, HOOK_BATTLE_START, HOOK_BATTLE_TURN, HOOK_BATTLE_VICTORY, InputFrame,
-    PROVIDER_BATTLE_DAMAGE, PendulumHook, PendulumHookEvent, PendulumModCommand,
+    HOOK_BATTLE_DAMAGE, HOOK_BATTLE_START, HOOK_BATTLE_TURN, HOOK_BATTLE_VICTORY, HOOK_MAP_ENTER,
+    InputFrame, PROVIDER_BATTLE_DAMAGE, PendulumHook, PendulumHookEvent, PendulumModCommand,
     PendulumModRuntime, PendulumProvider, PendulumScriptOp, RuntimeCloneError, SaveStore, WorldSim,
 };
+use pendulum_schema::StatusEffect;
 
 fn sandbox_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packs/sandbox")
@@ -388,19 +389,40 @@ fn battle_turn_tech_damage_and_enemy_attack_hooks_all_fire_and_honor_cancellatio
     assert_eq!(500 - tech_battle.enemies[0].hp, 77);
     assert!(dmg_hits.load(Ordering::SeqCst) >= 1);
 
-    // Enemy physical attack routes through PROVIDER_BATTLE_DAMAGE (33) when no damage hook overrides it.
-    let (mut rt_enemy_prov, pack_a) = runtime_for_pack_a(&[CAP_SIM_BATTLE]);
-    rt_enemy_prov
+    // Enemy physical attack routes through BOTH PROVIDER_BATTLE_DAMAGE (33)
+    // AND HOOK_BATTLE_DAMAGE (+10 -> 43).
+    let (mut rt_enemy_combo, pack_a) = runtime_for_pack_a(&[CAP_SIM_BATTLE]);
+    rt_enemy_combo
         .install_providers([(
             ProviderSlotId::new(PROVIDER_BATTLE_DAMAGE).unwrap(),
             ProviderSource {
                 layer: 1,
-                pack: pack_a,
+                pack: pack_a.clone(),
                 provider_id: "flat_33".to_owned(),
             },
             PendulumProvider::BattleDamage(Arc::new(|_, _| 33)),
         )])
         .expect("install damage provider");
+    rt_enemy_combo
+        .install_hooks([(
+            HookId::new(HOOK_BATTLE_DAMAGE).unwrap(),
+            HookMeta {
+                layer: 1,
+                pack: pack_a,
+                handler_id: "plus_ten".to_owned(),
+                phase: HookPhase::After,
+                priority: 0,
+            },
+            PendulumHook::new(|ctx| {
+                if let PendulumHookEvent::BattleDamage { damage, .. } =
+                    ctx.event_mut().map_err(|e| e.to_string())?
+                {
+                    *damage = damage.saturating_add(10);
+                }
+                Ok(())
+            }),
+        )])
+        .expect("install damage hook");
     let mut enemy_battle = start_active_battle(&sim, &db);
     enemy_battle.party[0].hp = 200;
     enemy_battle.party[0].max_hp = 200;
@@ -414,9 +436,80 @@ fn battle_turn_tech_damage_and_enemy_attack_hooks_all_fire_and_honor_cancellatio
         &db,
         &mut inv,
         &mut sfx,
-        Some(&mut rt_enemy_prov),
+        Some(&mut rt_enemy_combo),
     );
-    assert_eq!(200 - enemy_battle.party[0].hp, 33);
+    assert_eq!(200 - enemy_battle.party[0].hp, 43);
+
+    // Confused party strike AND confused enemy strike both honor PROVIDER_BATTLE_DAMAGE
+    // + HOOK_BATTLE_DAMAGE (+10 -> 43), and canceling HOOK_BATTLE_DAMAGE prevents damage.
+    let mut confused_battle = start_active_battle(&sim, &db);
+    confused_battle.party[0].hp = 200;
+    confused_battle.party[0].max_hp = 200;
+    confused_battle.enemies[0].hp = 200;
+    confused_battle.enemies[0].max_hp = 200;
+    confused_battle.enemies[0].elemental_affinities.clear();
+    confused_battle.party[0]
+        .statuses
+        .insert(StatusEffect::Chaos, 3);
+    confused_battle.party[0].atb = ATB_MAX;
+    confused_battle.enemies[0].atb = 0;
+    confused_battle.tick_battle_with_runtime(
+        InputFrame::default(),
+        0,
+        0,
+        &db,
+        &mut inv,
+        &mut sfx,
+        Some(&mut rt_enemy_combo),
+    );
+    assert_eq!(200 - confused_battle.enemies[0].hp, 43);
+
+    confused_battle.phase = BattlePhase::Active;
+    confused_battle.party[0].atb = 0;
+    confused_battle.enemies[0]
+        .statuses
+        .insert(StatusEffect::Chaos, 3);
+    confused_battle.enemies[0].atb = ATB_MAX;
+    confused_battle.tick_battle_with_runtime(
+        InputFrame::default(),
+        0,
+        0,
+        &db,
+        &mut inv,
+        &mut sfx,
+        Some(&mut rt_enemy_combo),
+    );
+    assert_eq!(200 - confused_battle.party[0].hp, 43);
+
+    // Canceling battle.damage suppresses confused strike damage cleanly.
+    let (mut rt_cancel_dmg, pack_a) = runtime_for_pack_a(&[CAP_SIM_BATTLE]);
+    rt_cancel_dmg
+        .install_hooks([(
+            HookId::new(HOOK_BATTLE_DAMAGE).unwrap(),
+            HookMeta {
+                layer: 1,
+                pack: pack_a,
+                handler_id: "cancel_confused_dmg".to_owned(),
+                phase: HookPhase::Before,
+                priority: 0,
+            },
+            PendulumHook::new(|ctx| ctx.cancel().map_err(|e| e.to_string())),
+        )])
+        .expect("install cancel damage hook");
+    let enemy_hp_before = confused_battle.enemies[0].hp;
+    confused_battle.phase = BattlePhase::Active;
+    confused_battle.party[0].atb = ATB_MAX;
+    confused_battle.enemies[0].atb = 0;
+    confused_battle.tick_battle_with_runtime(
+        InputFrame::default(),
+        0,
+        0,
+        &db,
+        &mut inv,
+        &mut sfx,
+        Some(&mut rt_cancel_dmg),
+    );
+    assert_eq!(confused_battle.enemies[0].hp, enemy_hp_before);
 }
 
 #[test]
@@ -555,14 +648,16 @@ fn victory_hook_resolves_before_victory_screen_and_honors_cancellation_and_start
             }),
         )])
         .expect("install cancel battle.start hook");
-    // Modify entry map's init script in a fresh copy so entering `map_id` triggers `start_battle`.
+    // Modify entry map's init script in a fresh copy so entering `map_id` triggers
+    // `start_battle` followed by victory-only flag & gold ops.
     let enemy_id = custom_db.enemies.keys().next().unwrap().clone();
     let trigger_src = format!(
-        "handler init(\"{map_id}\") {{\n    start_battle(\"cancel_test\", \"{enemy_id}\")\n}}\n"
+        "handler init(\"{map_id}\") {{\n    start_battle(\"cancel_test\", \"{enemy_id}\")\n    set_flag(\"victory_only_flag\", true)\n    give_gold(999)\n}}\n"
     );
     let program = pendulum_core::ScriptProgram::parse(&trigger_src).expect("parse script");
     custom_db.scripts.insert(script_id, program);
     let mut sim_cancel = WorldSim::new(custom_db).expect("boot sim");
+    let gold_before_cancel = sim_cancel.gold();
     // Re-enter map AFTER attaching the canceling hook.
     sim_cancel.attach_mod_runtime(rt_cancel_start);
     sim_cancel.enter_map(&map_id, None).expect("re-enter map");
@@ -571,6 +666,11 @@ fn victory_hook_resolves_before_victory_screen_and_honors_cancellation_and_start
         sim_cancel.active_battle().is_none(),
         "canceled battle.start must not enter battle"
     );
+    assert!(
+        !sim_cancel.flag("victory_only_flag"),
+        "canceled battle.start must abort victory-only script operations"
+    );
+    assert_eq!(sim_cancel.gold(), gold_before_cancel);
 }
 
 #[test]
@@ -588,7 +688,7 @@ fn runtime_try_clone_preserves_pending_commands_and_rejects_active_coroutines() 
     let prog = Arc::new(ScriptProgram::<PendulumScriptOp>::new(
         0,
         vec![],
-        vec![Instr::Yield(YieldKind::WaitFrames(3)), Instr::Halt],
+        vec![Instr::Yield(YieldKind::WaitFrames(1)), Instr::Halt],
     ));
     runtime.spawn_coroutine(1, pack_a, prog).expect("spawn");
     assert_eq!(
@@ -598,10 +698,23 @@ fn runtime_try_clone_preserves_pending_commands_and_rejects_active_coroutines() 
         }
     );
 
-    // Explicit reset clone succeeds cleanly.
+    // Even after the coroutine finishes (`active_coroutines() == 0`), `try_clone`
+    // refuses to silently reset monotonic `CoroutineId` allocation until an
+    // explicit transient reset is performed.
+    let _ = runtime.tick_coroutines(1, SchedulerBudget::default());
+    let _ = runtime.tick_coroutines(2, SchedulerBudget::default());
+    assert_eq!(runtime.active_coroutines(), 0);
+    assert_eq!(
+        runtime.try_clone().unwrap_err(),
+        RuntimeCloneError::CoroutineHistoryCannotBeCloned
+    );
+
+    // Explicit reset clone succeeds cleanly, and `reset_transient_state` restores `try_clone`.
     let reset_clone = runtime.clone_with_reset_transient();
     assert_eq!(reset_clone.active_coroutines(), 0);
     assert!(reset_clone.pending_commands().is_empty());
+    runtime.reset_transient_state();
+    assert!(runtime.try_clone().is_ok());
 }
 
 #[test]
@@ -662,4 +775,133 @@ fn commit_commands_enforces_state_limits_atomically_before_mutating_state() {
             .mod_state()
             .flag(&StateKey::parse("mod_a:second").unwrap())
     );
+}
+
+#[test]
+fn restore_save_and_load_slot_install_state_before_map_enter_and_attach_preserves_state() {
+    let db = ContentStack::mount([sandbox_dir()])
+        .expect("mount sandbox")
+        .load_database()
+        .expect("load db");
+    let dir = temp_dir("restore-before-init");
+    let store = SaveStore::new(&dir);
+
+    // Save slot 1 with `mod_a:slot_tag = 42`.
+    let mut slot_sim = WorldSim::new(db.clone()).expect("slot sim");
+    slot_sim
+        .mod_state_mut()
+        .set_var(&StateKey::parse("mod_a:slot_tag").unwrap(), 42);
+    store.save_slot(1, &slot_sim).expect("save slot 1");
+
+    // Live sim has `mod_a:slot_tag = 7`, a pending `GrantGold(500)`, an active coroutine,
+    // and a `field.map_enter` hook recording what `mod_a:slot_tag` it observes on map entry.
+    let mut sim = WorldSim::new(db.clone()).expect("live sim");
+    let (mut rt, pack_a) = runtime_for_pack_a(&[
+        CAP_SIM_FIELD,
+        CAP_MOD_STATE_READ,
+        CAP_MOD_STATE_WRITE,
+        CAP_SIM_ECONOMY,
+    ]);
+    let observed = Arc::new(std::sync::Mutex::new(Vec::<(String, i64)>::new()));
+    let obs_ref = Arc::clone(&observed);
+    rt.install_hooks([(
+        HookId::new(HOOK_MAP_ENTER).unwrap(),
+        HookMeta {
+            layer: 1,
+            pack: pack_a.clone(),
+            handler_id: "observe_map_enter".to_owned(),
+            phase: HookPhase::Observe,
+            priority: 0,
+        },
+        PendulumHook::new(move |ctx| {
+            let map_id = match ctx.event() {
+                PendulumHookEvent::MapEnter { map_id } => map_id.clone(),
+                _ => String::new(),
+            };
+            let tag = ctx.read_mod_var("mod_a:slot_tag")?;
+            obs_ref.lock().unwrap().push((map_id, tag));
+            Ok(())
+        }),
+    )])
+    .expect("install map_enter hook");
+    sim.attach_mod_runtime(rt);
+    sim.mod_state_mut()
+        .set_var(&StateKey::parse("mod_a:slot_tag").unwrap(), 7);
+
+    // Replacing an attached runtime with a new empty runtime preserves persistent `mod_state`!
+    let (mut replacement_rt, _) = runtime_for_pack_a(&[
+        CAP_SIM_FIELD,
+        CAP_MOD_STATE_READ,
+        CAP_MOD_STATE_WRITE,
+        CAP_SIM_ECONOMY,
+    ]);
+    let obs_ref2 = Arc::clone(&observed);
+    replacement_rt
+        .install_hooks([(
+            HookId::new(HOOK_MAP_ENTER).unwrap(),
+            HookMeta {
+                layer: 1,
+                pack: pack_a.clone(),
+                handler_id: "observe_map_enter_2".to_owned(),
+                phase: HookPhase::Observe,
+                priority: 0,
+            },
+            PendulumHook::new(move |ctx| {
+                let map_id = match ctx.event() {
+                    PendulumHookEvent::MapEnter { map_id } => map_id.clone(),
+                    _ => String::new(),
+                };
+                let tag = ctx.read_mod_var("mod_a:slot_tag")?;
+                obs_ref2.lock().unwrap().push((map_id, tag));
+                Ok(())
+            }),
+        )])
+        .expect("install map_enter hook on replacement");
+    sim.attach_mod_runtime(replacement_rt);
+    assert_eq!(
+        sim.mod_state()
+            .var(&StateKey::parse("mod_a:slot_tag").unwrap()),
+        7
+    );
+
+    // 1. Direct `enter_map` fires `field.map_enter` once, and ticking the field does NOT double-fire.
+    let map_id = db.entry_map.clone();
+    sim.enter_map(&map_id, None).expect("direct enter_map");
+    assert_eq!(observed.lock().unwrap().len(), 1);
+    assert_eq!(observed.lock().unwrap()[0], (map_id.clone(), 7));
+    sim.tick(InputFrame::default());
+    assert_eq!(observed.lock().unwrap().len(), 1);
+
+    // 2. Direct `restore_save` clears stale pending commands & coroutines BEFORE map init runs.
+    let stale_prog = Arc::new(ScriptProgram::<PendulumScriptOp>::new(
+        0,
+        vec![],
+        vec![Instr::Yield(YieldKind::WaitFrames(2)), Instr::Halt],
+    ));
+    sim.mod_runtime_mut()
+        .unwrap()
+        .spawn_coroutine(1, pack_a.clone(), Arc::clone(&stale_prog))
+        .expect("spawn stale");
+    sim.mod_runtime_mut()
+        .unwrap()
+        .push_command(1, &pack_a, PendulumModCommand::GrantGold { amount: 500 })
+        .expect("push stale gold");
+    let clean_save = slot_sim.portable_save_data();
+    sim.restore_save(&clean_save).expect("direct restore_save");
+    assert_eq!(sim.mod_runtime().unwrap().active_coroutines(), 0);
+    assert!(sim.mod_runtime().unwrap().pending_commands().is_empty());
+    assert_eq!(sim.gold(), clean_save.gold);
+
+    // 3. `SaveStore::load_slot` installs slot 1's `mod_state` (tag = 42) and clears stale
+    //    pending commands BEFORE map init's `field.map_enter` hook fires!
+    observed.lock().unwrap().clear();
+    sim.mod_runtime_mut()
+        .unwrap()
+        .push_command(1, &pack_a, PendulumModCommand::GrantGold { amount: 500 })
+        .expect("push stale gold before load_slot");
+    store.load_slot(1, &mut sim).expect("load slot 1");
+    assert_eq!(sim.gold(), clean_save.gold);
+    assert_eq!(observed.lock().unwrap().as_slice(), &[(map_id, 42)]);
+
+    let _ = fs::remove_dir_all(&dir);
 }

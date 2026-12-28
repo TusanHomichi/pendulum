@@ -119,37 +119,57 @@ impl BattleState {
             {
                 let core_protected = self.is_core_protected(ally_idx);
                 let target = &mut self.enemies[ally_idx];
-                let mit = 256u32.saturating_sub(u32::from(target.defense).min(255));
-                let raw = ((u32::from(power) * 2).saturating_mul(mit) >> 8).max(1);
-                target_pos = Some((target.x_subpx, target.y_subpx));
-                apply_offensive_hit_with_rules(
-                    target,
-                    core_protected,
-                    raw,
+                let (raw, canceled) = resolve_enemy_attack_damage_with_runtime(
+                    &enemy_def_id,
+                    power,
+                    100,
                     Element::Physical,
-                    &[],
-                    blind_miss,
-                    &db.rules,
-                    &mut self.popups,
-                    queued_sfx,
+                    &target.def_id,
+                    target.defense,
+                    target.magic_defense,
+                    mod_runtime.as_deref_mut(),
                 );
-                self.collapse_orphaned_multipart_parts();
+                target_pos = Some((target.x_subpx, target.y_subpx));
+                if !canceled {
+                    apply_offensive_hit_with_rules(
+                        target,
+                        core_protected,
+                        raw,
+                        Element::Physical,
+                        &[],
+                        blind_miss,
+                        &db.rules,
+                        &mut self.popups,
+                        queued_sfx,
+                    );
+                    self.collapse_orphaned_multipart_parts();
+                }
             } else if let Some(p_idx) = self.pick_party_target(EnemyTargetPolicy::Rotating) {
                 let target = &mut self.party[p_idx];
-                let mit = 256u32.saturating_sub(u32::from(target.defense).min(255));
-                let raw = ((u32::from(power) * 2).saturating_mul(mit) >> 8).max(1);
-                target_pos = Some((target.x_subpx, target.y_subpx));
-                apply_offensive_hit_with_rules(
-                    target,
-                    false,
-                    raw,
+                let (raw, canceled) = resolve_enemy_attack_damage_with_runtime(
+                    &enemy_def_id,
+                    power,
+                    100,
                     Element::Physical,
-                    &[],
-                    blind_miss,
-                    &db.rules,
-                    &mut self.popups,
-                    queued_sfx,
+                    &target.def_id,
+                    target.defense,
+                    target.magic_defense,
+                    mod_runtime.as_deref_mut(),
                 );
+                target_pos = Some((target.x_subpx, target.y_subpx));
+                if !canceled {
+                    apply_offensive_hit_with_rules(
+                        target,
+                        false,
+                        raw,
+                        Element::Physical,
+                        &[],
+                        blind_miss,
+                        &db.rules,
+                        &mut self.popups,
+                        queued_sfx,
+                    );
+                }
             }
             queued_sfx.push("sfx.enemy_hit".to_string());
             decrement_cooldowns(&mut self.enemies[enemy_idx].rule_cooldowns);

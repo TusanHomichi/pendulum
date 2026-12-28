@@ -96,16 +96,38 @@ impl Clone for WorldSim {
 impl WorldSim {
     /// Attaches a [`PendulumModRuntime`] to this world simulation.
     ///
-    /// If the simulation already holds loaded per-mod save state and the
-    /// attached runtime's state is empty, the simulation's state is moved into
-    /// the runtime so it becomes the single source of truth.
+    /// If the simulation (or a previously attached runtime) already holds
+    /// persistent per-mod save state and the newly attached runtime's state is
+    /// empty, the existing state is transferred into the new runtime so it
+    /// remains the single source of truth.
     pub fn attach_mod_runtime(&mut self, mut runtime: PendulumModRuntime) {
-        if runtime.mod_state().is_empty() && !self.mod_state.is_empty() {
-            *runtime.mod_state_mut() = std::mem::take(&mut self.mod_state);
-        } else {
-            self.mod_state = ModStateFile::empty();
+        let existing_state = match self.mod_runtime.as_deref_mut() {
+            Some(old_rt) => std::mem::take(old_rt.mod_state_mut()),
+            None => std::mem::take(&mut self.mod_state),
+        };
+        if runtime.mod_state().is_empty() && !existing_state.is_empty() {
+            *runtime.mod_state_mut() = existing_state;
         }
+        self.mod_state = ModStateFile::empty();
         self.mod_runtime = Some(Box::new(runtime));
+    }
+
+    /// Validates `save`, resets transient mod runtime state, installs
+    /// `mod_state`, and then restores `save` so map initialization and entry
+    /// hooks observe the incoming slot's state with no leaked transient state.
+    pub fn restore_save_with_mod_state(
+        &mut self,
+        save: &super::SaveData,
+        mod_state: ModStateFile,
+    ) -> Result<(), super::SimError> {
+        super::validate_save_for_db(save, &self.db)?;
+        self.reset_mod_runtime_transient_state();
+        let prev_state = std::mem::replace(self.mod_state_mut(), mod_state);
+        if let Err(err) = self.restore_save(save) {
+            *self.mod_state_mut() = prev_state;
+            return Err(err);
+        }
+        Ok(())
     }
 
     /// Returns a reference to the attached [`PendulumModRuntime`], if any.
@@ -186,14 +208,13 @@ impl WorldSim {
         canceled
     }
 
-    /// Advances attached mod runtime hooks (`field.map_enter` / `field.tick`),
-    /// deterministic coroutines (`kit-script`), and commits pending mod commands.
-    pub(super) fn step_field_mod_runtime(&mut self, map_changed: bool) {
+    /// Dispatches `field.map_enter` hooks on every successful map entry and
+    /// commits any resulting mod commands.
+    pub(super) fn dispatch_map_enter_hook(&mut self) {
         let Some(mut rt) = self.mod_runtime.take() else {
             return;
         };
-        if map_changed
-            && let Ok(hook_id) = HookId::new(HOOK_MAP_ENTER)
+        if let Ok(hook_id) = HookId::new(HOOK_MAP_ENTER)
             && rt.has_hooks_for(&hook_id)
         {
             let mut event = PendulumHookEvent::MapEnter {
@@ -201,6 +222,18 @@ impl WorldSim {
             };
             let _ = rt.dispatch_with_default(&hook_id, &mut event, |_| {});
         }
+        if rt.commit_commands(Some(self)).is_err() {
+            rt.clear_pending_commands();
+        }
+        self.mod_runtime = Some(rt);
+    }
+
+    /// Advances attached mod runtime `field.tick` hooks, deterministic
+    /// coroutines (`kit-script`), and commits pending mod commands.
+    pub(super) fn step_field_mod_runtime(&mut self) {
+        let Some(mut rt) = self.mod_runtime.take() else {
+            return;
+        };
         if let Ok(hook_id) = HookId::new(HOOK_FIELD_TICK)
             && rt.has_hooks_for(&hook_id)
         {

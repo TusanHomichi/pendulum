@@ -898,7 +898,8 @@ impl WorldSim {
                     enemies,
                 } => {
                     if self.dispatch_battle_start_hook(&encounter_id) {
-                        continue;
+                        self.pending_ops.clear();
+                        return ScriptDrainOutcome::Interrupted;
                     }
                     for id in &self.party.clone() {
                         self.ensure_party_vitals(id);

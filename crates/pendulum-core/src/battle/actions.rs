@@ -260,6 +260,7 @@ impl BattleState {
         party_idx: usize,
         db: &GameDatabase,
         queued_sfx: &mut Vec<String>,
+        mod_runtime: Option<&mut PendulumModRuntime>,
     ) {
         if !self
             .party
@@ -269,6 +270,7 @@ impl BattleState {
             return;
         }
         let caster_name = self.party[party_idx].name.clone();
+        let attacker_def_id = self.party[party_idx].def_id.clone();
         let caster_power = self.party[party_idx].power;
         let blind_miss =
             is_blind_miss(&self.party[party_idx], Element::Physical, self.turn_counter);
@@ -283,35 +285,57 @@ impl BattleState {
         {
             let target = &mut self.party[ally_idx];
             primary_pos = (target.x_subpx, target.y_subpx);
-            let raw = db.rules.physical_damage(caster_power, target.defense);
-            apply_offensive_hit_with_rules(
-                target,
+            let (raw, canceled) = resolve_physical_attack_damage_with_runtime(
+                &attacker_def_id,
+                &target.def_id,
+                caster_power,
+                target.defense,
                 false,
-                raw,
-                Element::Physical,
-                &[],
-                blind_miss,
+                0,
                 &db.rules,
-                &mut self.popups,
-                queued_sfx,
+                mod_runtime,
             );
+            if !canceled {
+                apply_offensive_hit_with_rules(
+                    target,
+                    false,
+                    raw,
+                    Element::Physical,
+                    &[],
+                    blind_miss,
+                    &db.rules,
+                    &mut self.popups,
+                    queued_sfx,
+                );
+            }
         } else if let Some(enemy_idx) = self.enemies.iter().position(BattleCombatant::is_alive) {
             let core_protected = self.is_core_protected(enemy_idx);
             let target = &mut self.enemies[enemy_idx];
             primary_pos = (target.x_subpx, target.y_subpx);
-            let raw = db.rules.physical_damage(caster_power, target.defense);
-            apply_offensive_hit_with_rules(
-                target,
-                core_protected,
-                raw,
-                Element::Physical,
-                &[],
-                blind_miss,
+            let (raw, canceled) = resolve_physical_attack_damage_with_runtime(
+                &attacker_def_id,
+                &target.def_id,
+                caster_power,
+                target.defense,
+                false,
+                0,
                 &db.rules,
-                &mut self.popups,
-                queued_sfx,
+                mod_runtime,
             );
-            self.collapse_orphaned_multipart_parts();
+            if !canceled {
+                apply_offensive_hit_with_rules(
+                    target,
+                    core_protected,
+                    raw,
+                    Element::Physical,
+                    &[],
+                    blind_miss,
+                    &db.rules,
+                    &mut self.popups,
+                    queued_sfx,
+                );
+                self.collapse_orphaned_multipart_parts();
+            }
         }
         queued_sfx.push("sfx.attack".to_string());
         self.finish_party_action(

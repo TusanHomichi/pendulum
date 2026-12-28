@@ -117,4 +117,32 @@ fn live_checkpoint_honors_attached_progression_provider() {
     // Levels 1->2 (10) + 2->3 (20) + 3->4 (30) + 5 current EXP = 65.
     let live = checkpoint_from_world_sim("live", &sim);
     assert_eq!(live.characters["pc_0"].exp, Some(65));
+
+    // When the attached progression provider overflows `u32`, live checkpoint
+    // surfaces `None` explicitly instead of falling back to the unoverridden curve.
+    let (mut overflow_sim, _) = build_parity_world_sim();
+    overflow_sim.restore_save(&save).expect("restore level 4");
+    let pack_b = PackId::new("mod_b").unwrap();
+    let order_b =
+        PackOrderGraph::from_layers(vec![PackId::new("base").unwrap(), pack_b.clone()], &[])
+            .expect("order");
+    let mut caps_b = CapabilitySet::new();
+    caps_b.insert(CAP_SIM_PROGRESSION);
+    let mut grants_b = BTreeMap::new();
+    grants_b.insert(pack_b.clone(), caps_b);
+    let mut overflow_rt = PendulumModRuntime::from_order_and_grants(order_b, grants_b);
+    overflow_rt
+        .install_providers([(
+            ProviderSlotId::new(PROVIDER_PROGRESSION).unwrap(),
+            ProviderSource {
+                layer: 1,
+                pack: pack_b,
+                provider_id: "overflow_curve".to_owned(),
+            },
+            PendulumProvider::Progression(Arc::new(|_, _| u32::MAX)),
+        )])
+        .expect("install overflowing progression provider");
+    overflow_sim.attach_mod_runtime(overflow_rt);
+    let overflow_live = checkpoint_from_world_sim("overflow", &overflow_sim);
+    assert_eq!(overflow_live.characters["pc_0"].exp, None);
 }

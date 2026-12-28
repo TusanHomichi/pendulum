@@ -163,10 +163,9 @@ impl WorldSim {
         if !replay || discarded {
             snapshot.save.map_tile_copies.clear();
         }
-        if let Err(err) = self.restore_save(&snapshot.save) {
+        if let Err(err) = self.restore_save_with_mod_state(&snapshot.save, snapshot.mod_state) {
             return self.reset_after_reload(format!("could not restore live save ({err})"));
         }
-        *self.mod_state_mut() = snapshot.mod_state;
         if preserve_init && !discarded {
             self.map_tile_copy_provenance = TileCopyProvenance::InitOnly;
         }

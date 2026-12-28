@@ -579,7 +579,7 @@ impl BattleState {
                 return;
             }
             if self.party[idx].is_confused() {
-                self.execute_confused_party_turn(idx, db, queued_sfx);
+                self.execute_confused_party_turn(idx, db, queued_sfx, mod_runtime);
                 return;
             }
             self.active_turn_party_idx = Some(idx);
