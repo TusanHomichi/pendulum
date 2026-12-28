@@ -599,21 +599,21 @@ mod tests {
         assert_ne!(fp_layered.sha256, fp_first.sha256);
     }
 
-    #[test]
-    fn inspect_reports_fingerprint_error_when_asset_disappears_after_mount() {
-        fn copy_tree(from: &Path, to: &Path) {
-            fs::create_dir_all(to).expect("create dir");
-            for entry in fs::read_dir(from).expect("read dir") {
-                let entry = entry.expect("dir entry");
-                let dest = to.join(entry.file_name());
-                if entry.file_type().expect("file type").is_dir() {
-                    copy_tree(&entry.path(), &dest);
-                } else {
-                    fs::copy(entry.path(), dest).expect("copy file");
-                }
+    fn copy_tree(from: &Path, to: &Path) {
+        fs::create_dir_all(to).expect("create dir");
+        for entry in fs::read_dir(from).expect("read dir") {
+            let entry = entry.expect("dir entry");
+            let dest = to.join(entry.file_name());
+            if entry.file_type().expect("file type").is_dir() {
+                copy_tree(&entry.path(), &dest);
+            } else {
+                fs::copy(entry.path(), dest).expect("copy file");
             }
         }
+    }
 
+    #[test]
+    fn inspect_reports_fingerprint_error_when_asset_disappears_after_mount() {
         let sandbox = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packs/sandbox");
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -657,5 +657,128 @@ mod tests {
         assert_eq!(json["stack_fingerprint_error"], err);
         assert_eq!(json["packs"][0]["id"], "sandbox");
         assert_eq!(json["validation_errors"], 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn inspect_and_discovery_reject_unix_fifo_assets_without_hanging() {
+        use std::process::Command;
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        struct TempDirGuard(PathBuf);
+        impl Drop for TempDirGuard {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let (tx, rx) = mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            let sandbox = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packs/sandbox");
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .expect("clock after epoch")
+                .as_nanos();
+            let root = TempDirGuard(std::env::temp_dir().join(format!(
+                "pendulum-inspect-fifo-{}-{nanos}",
+                std::process::id()
+            )));
+            fs::create_dir_all(&root.0).expect("create temp root");
+
+            // 1. A pack containing a Unix FIFO asset is rejected promptly by
+            //    `inspect_packs` and `PackSet::scan` without blocking.
+            let packs_dir = root.0.join("packs");
+            let fifo_pack = packs_dir.join("sandbox_fifo");
+            copy_tree(&sandbox, &fifo_pack);
+            let fifo_asset = fifo_pack.join("audio/sfx/pipe.wav");
+            let status = Command::new("mkfifo")
+                .arg(&fifo_asset)
+                .status()
+                .expect("spawn mkfifo for pack discovery test");
+            assert!(status.success(), "mkfifo must succeed");
+
+            let report = inspect_packs([&fifo_pack]).expect_err("FIFO pack must be rejected");
+            assert!(
+                report.diagnostics.iter().any(|d| {
+                    d.code == "vfs.io"
+                        && d.message.contains("non-regular files are not allowed")
+                        && d.message.contains("pipe.wav")
+                }),
+                "unexpected diagnostics for FIFO pack: {:?}",
+                report.diagnostics
+            );
+
+            let scanned = crate::vfs::PackSet::scan(&packs_dir, &[]);
+            assert!(scanned.found().is_empty(), "{scanned:?}");
+            assert_eq!(scanned.invalid().len(), 1, "{scanned:?}");
+            assert!(
+                scanned.incomplete().is_none(),
+                "non-regular FIFO is a deterministic validation failure, not unreadable I/O: {:?}",
+                scanned.incomplete()
+            );
+            assert!(
+                scanned.invalid()[0]
+                    .error
+                    .to_string()
+                    .contains("non-regular files are not allowed"),
+                "{:?}",
+                scanned.invalid()[0]
+            );
+
+            // 2. Swapping a mounted asset for a Unix FIFO after mounting fails
+            //    fingerprinting cleanly (`stack_fingerprint_error`) without blocking.
+            let swapped_pack = root.0.join("sandbox_swapped");
+            copy_tree(&sandbox, &swapped_pack);
+            let (report, mounted) = validate_and_mount([&swapped_pack]);
+            let mounted = mounted.expect("mount clean sandbox copy");
+            let (stack, db_res) = mounted.into_stack_and_database();
+            let db = db_res.expect("valid sandbox database");
+
+            let target_asset = swapped_pack.join("audio/sfx/cursor.wav");
+            fs::remove_file(&target_asset).expect("remove original asset");
+            let status = Command::new("mkfifo")
+                .arg(&target_asset)
+                .status()
+                .expect("spawn mkfifo for post-mount swap test");
+            assert!(status.success(), "mkfifo swap must succeed");
+
+            let inspection = build_inspection(&stack, Some(&db), &report);
+            assert!(inspection.stack_fingerprint.is_none());
+            let err = inspection
+                .stack_fingerprint_error
+                .as_deref()
+                .expect("stack_fingerprint_error must be set for FIFO asset");
+            assert!(
+                err.contains("cursor.wav") && err.contains("non-regular files are not allowed"),
+                "unexpected fingerprint error: {err}"
+            );
+            let human = inspection.format_human();
+            assert!(
+                human.contains(&format!("Stack fingerprint: unavailable ({err})")),
+                "{human}"
+            );
+            let json: serde_json::Value =
+                serde_json::from_str(&inspection.to_json_pretty()).expect("parse inspection json");
+            assert!(json["stack_fingerprint"].is_null());
+            assert_eq!(json["stack_fingerprint_error"], err);
+
+            let _ = tx.send(());
+        });
+
+        match rx.recv_timeout(Duration::from_secs(5)) {
+            Ok(()) => handle
+                .join()
+                .expect("FIFO regression test worker thread panicked"),
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                if let Err(payload) = handle.join() {
+                    std::panic::resume_unwind(payload);
+                }
+                panic!("FIFO regression test worker exited without signaling completion");
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                panic!("FIFO regression test timed out; blocked on Unix FIFO");
+            }
+        }
     }
 }
