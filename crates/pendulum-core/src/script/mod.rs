@@ -266,6 +266,10 @@ pub enum ScriptOp {
         track_id: String,
     },
     StopMusic,
+    SetMusicVolume {
+        volume_pct: u8,
+        ticks: u16,
+    },
     PlaySfx {
         sfx_id: String,
     },
@@ -400,6 +404,8 @@ pub enum ScriptOp {
         character_id: String,
     },
     HealParty,
+    HealPartyHp,
+    HealPartyMp,
     SetEra {
         era_id: String,
     },

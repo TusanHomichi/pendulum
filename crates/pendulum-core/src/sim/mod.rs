@@ -43,7 +43,8 @@ pub use types::{
     SimError, SpecialScreen, WALK_SPEED_SUBPX,
 };
 use types::{
-    ActiveMove, CameraPanState, FadeTween, interpolate_subpx, resolve_map_spawn, subpx_to_px,
+    ActiveMove, CameraPanState, FadeTween, MusicVolumeTween, interpolate_subpx, resolve_map_spawn,
+    subpx_to_px,
 };
 pub use vars::{parse_rom_flag_name, parse_rom_var_name};
 
@@ -92,6 +93,8 @@ pub struct WorldSim {
     pub(super) vehicle_name_override: Option<String>,
     pub(super) active_music: Option<String>,
     pub(super) pre_battle_music: Option<String>,
+    pub(super) music_volume_scale: f32,
+    pub(super) music_volume_tween: Option<MusicVolumeTween>,
     pub(super) active_dialogue: Option<ActiveDialogue>,
     pub(super) active_choice: Option<ActiveChoice>,
     pub(super) active_choice_branches: Vec<Vec<ScriptOp>>,
@@ -330,6 +333,11 @@ impl WorldSim {
         self.active_music.as_deref()
     }
 
+    /// Script-driven linear music volume multiplier in `0.0..=1.0` (`0xEB` volume ramp).
+    pub fn music_volume_scale(&self) -> f32 {
+        self.music_volume_scale
+    }
+
     pub fn active_dialogue(&self) -> Option<&ActiveDialogue> {
         self.active_dialogue.as_ref()
     }
@@ -445,6 +453,7 @@ impl WorldSim {
         self.tick += 1;
         self.snapshot_prev_positions();
         self.step_screen_shake();
+        self.step_music_volume_tween();
 
         if self.active_game_over.is_some() {
             return;
@@ -673,6 +682,7 @@ impl WorldSim {
         self.facing = facing;
         self.capture_suppressed_exits_at_player();
         self.active_music = map.music.clone();
+        self.reset_music_volume();
         self.rebuild_followers_snapped();
         self.actors = map
             .actors
@@ -3095,5 +3105,183 @@ handler activate("boss_actor") {
             ..InputFrame::default()
         });
         assert!(sim.flag("got_drop"));
+    }
+
+    #[test]
+    fn script_partial_party_heals_and_music_volume_ramp_execute_cleanly() {
+        use pendulum_schema::{
+            ActorSpawn, CharacterDef, CharacterStats, MapKind, MapSpawn, SpawnAnchor,
+        };
+
+        // Reject out-of-range music volume (> 100).
+        assert!(
+            crate::ScriptProgram::parse("handler init(\"m\") {\n  set_music_volume(101, 2)\n}\n")
+                .is_err()
+        );
+
+        let mut characters = BTreeMap::new();
+        characters.insert(
+            "pc_0".to_string(),
+            CharacterDef {
+                name: "Hero".to_string(),
+                sprite: "hero".to_string(),
+                portrait: None,
+                level: 1,
+                base_stats: CharacterStats {
+                    hp: 100,
+                    mp: 20,
+                    power: 10,
+                    speed: 10,
+                    magic: 10,
+                    defense: 10,
+                    magic_defense: 10,
+                },
+                hit: 10,
+                evade: 10,
+                starting_techs: Vec::new(),
+                learnable_techs: Vec::new(),
+                starting_equipment: Vec::new(),
+                growth: None,
+                exp_to_next: Vec::new(),
+            },
+        );
+        let mut maps = BTreeMap::new();
+        maps.insert(
+            "clinic".to_string(),
+            MapDef {
+                id: "clinic".to_string(),
+                name: "Clinic".to_string(),
+                width: 8,
+                height: 6,
+                tile_size: 16,
+                bottom_blank_rows: 0,
+                kind: MapKind::Interior,
+                era: None,
+                mode7: None,
+                wind_hazard: None,
+                hdma: None,
+                tileset: None,
+                palette: None,
+                music: Some("clinic_bgm".to_string()),
+                script: Some("clinic".to_string()),
+                tile_animations: Vec::new(),
+                tile_copy: None,
+                layers: Vec::new(),
+                collision: vec![false; 8 * 6],
+                spawns: vec![MapSpawn {
+                    id: "default".to_string(),
+                    tile_x: 2,
+                    tile_y: 2,
+                    facing: "right".to_string(),
+                    anchor: SpawnAnchor::Center,
+                }],
+                exits: Vec::new(),
+                actors: vec![
+                    ActorSpawn {
+                        id: "nurse".to_string(),
+                        name: "Nurse".to_string(),
+                        sprite: "npc".to_string(),
+                        tile_x: 3,
+                        tile_y: 2,
+                        solid: true,
+                        tint: [255; 4],
+                    },
+                    ActorSpawn {
+                        id: "sage".to_string(),
+                        name: "Sage".to_string(),
+                        sprite: "npc".to_string(),
+                        tile_x: 1,
+                        tile_y: 2,
+                        solid: true,
+                        tint: [255; 4],
+                    },
+                ],
+            },
+        );
+        let mut scripts = BTreeMap::new();
+        scripts.insert(
+            "clinic".to_string(),
+            crate::ScriptProgram::parse(
+                r#"
+handler activate("nurse") {
+  set_music_volume(40, 4)
+  heal_party_hp()
+}
+handler activate("sage") {
+  heal_party_mp()
+  play_music("stage_bgm")
+}
+"#,
+            )
+            .expect("parse clinic script"),
+        );
+        let db = GameDatabase {
+            pack_ids: vec!["partial_heal_test".to_string()],
+            entry_map: "clinic".to_string(),
+            entry_spawn: Some("default".to_string()),
+            characters,
+            items: BTreeMap::new(),
+            techs: BTreeMap::new(),
+            enemies: BTreeMap::new(),
+            enemy_ai: BTreeMap::new(),
+            shops: BTreeMap::new(),
+            eras: BTreeMap::new(),
+            minigames: BTreeMap::new(),
+            endings: BTreeMap::new(),
+            flags: BTreeMap::new(),
+            dialogue: BTreeMap::new(),
+            maps,
+            palettes: BTreeMap::new(),
+            scripts,
+            sprite_anims: BTreeMap::new(),
+            rules: Default::default(),
+            presentation: Default::default(),
+        };
+
+        let mut sim = WorldSim::new(db).expect("boot sim");
+        let hero_id = sim.party()[0].clone();
+        sim.ensure_party_vitals(&hero_id);
+        let (max_hp, max_mp) = {
+            let v = sim.party_vitals.get_mut(&hero_id).expect("vitals");
+            v.hp = 1;
+            v.mp = 0;
+            (v.max_hp, v.max_mp)
+        };
+        assert_eq!((max_hp, max_mp), (100, 20));
+        assert!((sim.music_volume_scale() - 1.0).abs() < 1e-6);
+
+        // Activate nurse (facing right toward x=3,y=2): heals HP only and starts non-blocking 4-tick ramp to 40%.
+        sim.facing = Direction::Right;
+        sim.tick(InputFrame {
+            confirm_pressed: true,
+            ..InputFrame::default()
+        });
+        let v_after_hp = sim.party_vitals.get(&hero_id).expect("vitals");
+        assert_eq!(v_after_hp.hp, max_hp);
+        assert_eq!(v_after_hp.mp, 0);
+        assert!(
+            !sim.is_script_busy(),
+            "set_music_volume must not block script drain"
+        );
+        // Advance 2 ticks: halfway between 1.0 and 0.4 -> 0.70.
+        sim.tick(InputFrame::default());
+        sim.tick(InputFrame::default());
+        assert!((sim.music_volume_scale() - 0.70).abs() < 0.01);
+        // Advance 2 more ticks: reaches target 0.40.
+        sim.tick(InputFrame::default());
+        sim.tick(InputFrame::default());
+        assert!((sim.music_volume_scale() - 0.40).abs() < 1e-5);
+
+        // Damage HP again, then activate sage (facing left toward x=1,y=2): heals MP only and resets music volume via play_music.
+        sim.party_vitals.get_mut(&hero_id).expect("vitals").hp = 2;
+        sim.facing = Direction::Left;
+        sim.tick(InputFrame {
+            confirm_pressed: true,
+            ..InputFrame::default()
+        });
+        let v_after_mp = sim.party_vitals.get(&hero_id).expect("vitals");
+        assert_eq!(v_after_mp.hp, 2);
+        assert_eq!(v_after_mp.mp, max_mp);
+        assert!((sim.music_volume_scale() - 1.0).abs() < 1e-6);
     }
 }

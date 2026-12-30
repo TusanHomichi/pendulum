@@ -64,6 +64,7 @@ fn default_enemies() -> BTreeMap<String, EnemyDef> {
                 defense: 5,
                 magic_defense: 5,
             },
+            stamina: 0,
             hit: 8,
             evade: 4,
             exp: 5,

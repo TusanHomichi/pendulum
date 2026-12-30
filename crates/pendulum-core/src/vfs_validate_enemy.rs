@@ -31,7 +31,7 @@ pub(crate) fn collect_enemy_ai_rules_errors(
             0,
             &mut errors,
         );
-        collect_ai_action_errors(ai_id, &rule.action, 0, &mut errors);
+        collect_ai_action_errors(ai_id, &rule.action, known_enemies, 0, &mut errors);
         out.extend(errors.into_iter().map(|err| (rule_idx, err)));
     }
     out
@@ -91,8 +91,14 @@ fn collect_ai_condition_errors(
                 format!("chance percentage {pct} exceeds 100"),
             );
         }
+        EnemyAiCondition::AlivePartyLessThan { count: 0 } => {
+            push_ai_error(errors, ai_id, "alive_party_less_than.count must be >= 1");
+        }
         EnemyAiCondition::EnemyPresent { enemy_id }
-        | EnemyAiCondition::EnemyAbsent { enemy_id } => {
+        | EnemyAiCondition::EnemyAbsent { enemy_id }
+        | EnemyAiCondition::AllEnemiesOfKind { enemy_id }
+        | EnemyAiCondition::AnyEnemyNotOfKind { enemy_id, .. }
+        | EnemyAiCondition::AllyTargetIs { enemy_id, .. } => {
             if enemy_id.trim().is_empty() {
                 push_ai_error(errors, ai_id, "enemy_id must not be empty");
             } else if let Some(enemies) = known_enemies
@@ -140,6 +146,7 @@ fn collect_ai_condition_errors(
 fn collect_ai_action_errors(
     ai_id: &str,
     action: &EnemyAiAction,
+    known_enemies: Option<&BTreeSet<&str>>,
     depth: usize,
     errors: &mut Vec<ContentError>,
 ) {
@@ -158,6 +165,30 @@ fn collect_ai_action_errors(
                     errors,
                     ai_id,
                     "modify_stats must contain at least one stat change",
+                );
+            }
+        }
+        EnemyAiAction::AdjustAiCounter {
+            delta: 0,
+            reset: false,
+            ..
+        } => {
+            push_ai_error(
+                errors,
+                ai_id,
+                "adjust_ai_counter must either reset or specify a non-zero delta",
+            );
+        }
+        EnemyAiAction::Transform { enemy_id, .. } => {
+            if enemy_id.trim().is_empty() {
+                push_ai_error(errors, ai_id, "transform.enemy_id must not be empty");
+            } else if let Some(enemies) = known_enemies
+                && !enemies.contains(enemy_id.as_str())
+            {
+                push_ai_error(
+                    errors,
+                    ai_id,
+                    format!("transform references missing enemy '{enemy_id}'"),
                 );
             }
         }
@@ -180,7 +211,7 @@ fn collect_ai_action_errors(
                 push_ai_error(errors, ai_id, "cycle must contain at least one action");
             }
             for child in steps {
-                collect_ai_action_errors(ai_id, child, depth + 1, errors);
+                collect_ai_action_errors(ai_id, child, known_enemies, depth + 1, errors);
             }
         }
         EnemyAiAction::ReviveMultipartPart { hp_pct, .. } if *hp_pct == 0 || *hp_pct > 100 => {
@@ -199,7 +230,7 @@ fn collect_ai_action_errors(
                 );
             }
             for child in choices {
-                collect_ai_action_errors(ai_id, child, depth + 1, errors);
+                collect_ai_action_errors(ai_id, child, known_enemies, depth + 1, errors);
             }
         }
         EnemyAiAction::Sequence { steps, .. } => {
@@ -207,7 +238,7 @@ fn collect_ai_action_errors(
                 push_ai_error(errors, ai_id, "sequence must contain at least one action");
             }
             for child in steps {
-                collect_ai_action_errors(ai_id, child, depth + 1, errors);
+                collect_ai_action_errors(ai_id, child, known_enemies, depth + 1, errors);
             }
         }
         _ => {}
@@ -368,4 +399,105 @@ pub(crate) fn validate_enemy_phases(
         validate_single_enemy_phase_transitions(enemy_id, enemy, enemies)?;
     }
     validate_enemy_phase_cycles(enemies)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pendulum_schema::{EnemyAiRule, EnemyTargetPolicy};
+
+    #[test]
+    fn validates_new_enemy_ai_conditions_and_actions() {
+        let known = BTreeSet::from(["enemy_001"]);
+
+        let bad_party_count = EnemyAiDef {
+            turn_rules: vec![EnemyAiRule {
+                condition: EnemyAiCondition::AlivePartyLessThan { count: 0 },
+                action: EnemyAiAction::Wait {
+                    label: "Wait".to_string(),
+                },
+                cooldown_turns: 0,
+            }],
+            counter_rules: Vec::new(),
+        };
+        assert!(
+            validate_single_enemy_ai("ai_bad_cnt", &bad_party_count, Some(&known), None).is_err()
+        );
+
+        let bad_transform = EnemyAiDef {
+            turn_rules: vec![EnemyAiRule {
+                condition: EnemyAiCondition::Always,
+                action: EnemyAiAction::Transform {
+                    label: "Shift".to_string(),
+                    enemy_id: "enemy_999".to_string(),
+                    reset_hp: false,
+                },
+                cooldown_turns: 0,
+            }],
+            counter_rules: Vec::new(),
+        };
+        assert!(
+            validate_single_enemy_ai("ai_bad_xform", &bad_transform, Some(&known), None).is_err()
+        );
+
+        let bad_counter = EnemyAiDef {
+            turn_rules: vec![EnemyAiRule {
+                condition: EnemyAiCondition::Always,
+                action: EnemyAiAction::AdjustAiCounter {
+                    label: "Noop".to_string(),
+                    delta: 0,
+                    reset: false,
+                },
+                cooldown_turns: 0,
+            }],
+            counter_rules: Vec::new(),
+        };
+        assert!(validate_single_enemy_ai("ai_bad_adj", &bad_counter, Some(&known), None).is_err());
+
+        let bad_ally_cond = EnemyAiDef {
+            turn_rules: vec![EnemyAiRule {
+                condition: EnemyAiCondition::AllyTargetIs {
+                    target: EnemyTargetPolicy::NearestAlly,
+                    enemy_id: "enemy_999".to_string(),
+                },
+                action: EnemyAiAction::Wait {
+                    label: "Wait".to_string(),
+                },
+                cooldown_turns: 0,
+            }],
+            counter_rules: Vec::new(),
+        };
+        assert!(
+            validate_single_enemy_ai("ai_bad_ally", &bad_ally_cond, Some(&known), None).is_err()
+        );
+
+        let valid = EnemyAiDef {
+            turn_rules: vec![EnemyAiRule {
+                condition: EnemyAiCondition::AllOf {
+                    conditions: vec![
+                        EnemyAiCondition::AlivePartyLessThan { count: 2 },
+                        EnemyAiCondition::AllEnemiesOfKind {
+                            enemy_id: "enemy_001".to_string(),
+                        },
+                    ],
+                },
+                action: EnemyAiAction::Transform {
+                    label: "Shift".to_string(),
+                    enemy_id: "enemy_001".to_string(),
+                    reset_hp: true,
+                },
+                cooldown_turns: 0,
+            }],
+            counter_rules: vec![EnemyAiRule {
+                condition: EnemyAiCondition::OnDamaged,
+                action: EnemyAiAction::AdjustAiCounter {
+                    label: "Charge".to_string(),
+                    delta: 1,
+                    reset: false,
+                },
+                cooldown_turns: 0,
+            }],
+        };
+        assert!(validate_single_enemy_ai("ai_ok", &valid, Some(&known), None).is_ok());
+    }
 }

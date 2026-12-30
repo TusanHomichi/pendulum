@@ -167,6 +167,7 @@ impl BattleState {
                 magic: stats.magic,
                 defense: stats.defense,
                 magic_defense: stats.magic_defense,
+                stamina: 0,
                 hit,
                 evade,
                 crit_rate,
@@ -197,6 +198,8 @@ impl BattleState {
                 phase_index: 0,
                 ai_turns_taken: 0,
                 times_hit: 0,
+                ai_counter: 0,
+                last_attacker_party_idx: None,
                 rule_cooldowns: BTreeMap::new(),
                 counter_cooldowns: BTreeMap::new(),
                 ai_cycle_cursors: BTreeMap::new(),
@@ -252,6 +255,7 @@ impl BattleState {
                 magic: stats.magic,
                 defense: stats.defense,
                 magic_defense: stats.magic_defense,
+                stamina: def.stamina,
                 hit: def.hit,
                 evade: def.evade,
                 crit_rate: 0,
@@ -282,6 +286,8 @@ impl BattleState {
                 phase_index: 0,
                 ai_turns_taken: 0,
                 times_hit: 0,
+                ai_counter: 0,
+                last_attacker_party_idx: None,
                 rule_cooldowns: BTreeMap::new(),
                 counter_cooldowns: BTreeMap::new(),
                 ai_cycle_cursors: BTreeMap::new(),
@@ -1049,6 +1055,7 @@ mod tests {
                     defense: 6,
                     magic_defense: 4,
                 },
+                stamina: 0,
                 hit: 0,
                 evade: 0,
                 exp: 12,
@@ -1229,6 +1236,7 @@ mod tests {
             magic: 5,
             defense: 5,
             magic_defense: 5,
+            stamina: 0,
             hit: 0,
             evade: 0,
             crit_rate: 0,
@@ -1259,6 +1267,8 @@ mod tests {
             phase_index: 0,
             ai_turns_taken: 0,
             times_hit: 0,
+            ai_counter: 0,
+            last_attacker_party_idx: None,
             rule_cooldowns: BTreeMap::new(),
             counter_cooldowns: BTreeMap::new(),
             ai_cycle_cursors: BTreeMap::new(),
@@ -4711,5 +4721,245 @@ mod tests {
         // NOT the preceding generic OnMagicHit catch-all.
         battle.trigger_enemy_counter(0, Element::Lightning, None, false, &db, &mut sfx);
         assert_eq!(battle.enemies[0].defense, 95);
+    }
+
+    #[test]
+    fn cartridge_ai_counters_stat_predicates_transform_and_target_selectors_execute_deterministically()
+     {
+        use pendulum_schema::{
+            EnemyAiAction, EnemyAiCondition, EnemyAiDef, EnemyAiRule, EnemyStatChange,
+            EnemyStatKind, EnemyStatOp, EnemyTargetPolicy,
+        };
+
+        let mut db = test_db();
+        let map = db.maps.values().next().expect("test map").clone();
+        let base_enemy = db.enemies["enemy.beetle"].clone();
+
+        let mut form_b = base_enemy.clone();
+        form_b.name = "Form B".to_string();
+        form_b.stats.hp = 500;
+        form_b.stats.power = 300;
+        form_b.stamina = 42;
+        form_b.ai_script = Some("ai.form_b".to_string());
+        db.enemies.insert("enemy.form_b".to_string(), form_b);
+
+        db.enemy_ai.insert(
+            "ai.form_b".to_string(),
+            EnemyAiDef {
+                turn_rules: vec![
+                    EnemyAiRule {
+                        condition: EnemyAiCondition::TurnModulo {
+                            every: 2,
+                            offset: 0,
+                        },
+                        action: EnemyAiAction::ModifyStats {
+                            label: "Form B Opener".to_string(),
+                            changes: vec![EnemyStatChange::Power {
+                                op: EnemyStatOp::Add,
+                                value: 10,
+                            }],
+                            target: EnemyTargetPolicy::SelfTarget,
+                        },
+                        cooldown_turns: 0,
+                    },
+                    EnemyAiRule {
+                        condition: EnemyAiCondition::TurnModulo {
+                            every: 2,
+                            offset: 1,
+                        },
+                        action: EnemyAiAction::Attack {
+                            label: "Form B Followup".to_string(),
+                            power_pct: 100,
+                            element: Element::Physical,
+                            target: EnemyTargetPolicy::FarthestParty,
+                            inflicts_status: Vec::new(),
+                        },
+                        cooldown_turns: 0,
+                    },
+                ],
+                counter_rules: Vec::new(),
+            },
+        );
+
+        let mut boss_part = base_enemy.clone();
+        boss_part.name = "Boss Bit".to_string();
+        boss_part.stats.hp = 200;
+        boss_part.multipart_group = Some("boss_grp".to_string());
+        boss_part.multipart_role = MultipartRole::Part;
+        db.enemies.insert("enemy.boss_part".to_string(), boss_part);
+
+        let mut boss = base_enemy.clone();
+        boss.name = "Boss A".to_string();
+        boss.stats.hp = 600;
+        boss.stamina = 10;
+        boss.multipart_group = Some("boss_grp".to_string());
+        boss.multipart_role = MultipartRole::Core;
+        boss.protected_while_parts_alive = true;
+        boss.ai_script = Some("ai.state_machine".to_string());
+        db.enemies.insert("enemy.boss_a".to_string(), boss);
+
+        db.enemy_ai.insert(
+            "ai.state_machine".to_string(),
+            EnemyAiDef {
+                turn_rules: vec![
+                    // Rule 0: once ai_counter >= 1 AND Stamina == 10 -> Transform into enemy.form_b preserving HP
+                    EnemyAiRule {
+                        condition: EnemyAiCondition::AllOf {
+                            conditions: vec![
+                                EnemyAiCondition::AiCounterAtLeast { count: 1 },
+                                EnemyAiCondition::StatEquals {
+                                    target: EnemyTargetPolicy::SelfTarget,
+                                    stat: EnemyStatKind::Stamina,
+                                    value: 10,
+                                },
+                            ],
+                        },
+                        action: EnemyAiAction::Transform {
+                            label: "Shift B".to_string(),
+                            enemy_id: "enemy.form_b".to_string(),
+                            reset_hp: false,
+                        },
+                        cooldown_turns: 0,
+                    },
+                    // Rule 1: while AlivePartyLessThan 2 -> strike LastAttacker
+                    EnemyAiRule {
+                        condition: EnemyAiCondition::AlivePartyLessThan { count: 2 },
+                        action: EnemyAiAction::Attack {
+                            label: "Revenge".to_string(),
+                            power_pct: 100,
+                            element: Element::Physical,
+                            target: EnemyTargetPolicy::LastAttacker,
+                            inflicts_status: Vec::new(),
+                        },
+                        cooldown_turns: 0,
+                    },
+                    // Rule 2: when NearestAlly is enemy.beetle -> boost own Stamina via ModifyStats
+                    EnemyAiRule {
+                        condition: EnemyAiCondition::AllyTargetIs {
+                            target: EnemyTargetPolicy::NearestAlly,
+                            enemy_id: "enemy.beetle".to_string(),
+                        },
+                        action: EnemyAiAction::ModifyStats {
+                            label: "Focus".to_string(),
+                            changes: vec![EnemyStatChange::Stamina {
+                                op: EnemyStatOp::Set,
+                                value: 10,
+                            }],
+                            target: EnemyTargetPolicy::SelfTarget,
+                        },
+                        cooldown_turns: 0,
+                    },
+                    // Rule 3: default -> strike FarthestParty
+                    EnemyAiRule {
+                        condition: EnemyAiCondition::Always,
+                        action: EnemyAiAction::Attack {
+                            label: "Snipe".to_string(),
+                            power_pct: 100,
+                            element: Element::Physical,
+                            target: EnemyTargetPolicy::FarthestParty,
+                            inflicts_status: Vec::new(),
+                        },
+                        cooldown_turns: 0,
+                    },
+                ],
+                counter_rules: vec![EnemyAiRule {
+                    condition: EnemyAiCondition::OnDamaged,
+                    action: EnemyAiAction::AdjustAiCounter {
+                        label: "Charge".to_string(),
+                        delta: 1,
+                        reset: false,
+                    },
+                    cooldown_turns: 0,
+                }],
+            },
+        );
+
+        let party = vec!["hero.a".to_string(), "hero.b".to_string()];
+        let starts = vec![
+            (30 * SUBPIXELS_PER_PIXEL, 40 * SUBPIXELS_PER_PIXEL),
+            (120 * SUBPIXELS_PER_PIXEL, 40 * SUBPIXELS_PER_PIXEL),
+        ];
+        let mut battle = BattleState::start(
+            "state_machine_test",
+            &[
+                "enemy.boss_a".to_string(),
+                "enemy.beetle".to_string(),
+                "enemy.boss_part".to_string(),
+            ],
+            BattleMode::Active,
+            &party,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &starts,
+            Direction::Right,
+            &map,
+            &db,
+        )
+        .expect("start battle");
+        battle.phase = BattlePhase::Active;
+        // Position hero.a far left (x=10) and hero.b near enemy (x=100), boss at x=110, beetle nearest ally (x=120), part farther (x=160).
+        battle.party[0].x_subpx = 10 * SUBPIXELS_PER_PIXEL;
+        battle.party[1].x_subpx = 100 * SUBPIXELS_PER_PIXEL;
+        battle.enemies[0].x_subpx = 110 * SUBPIXELS_PER_PIXEL;
+        battle.enemies[1].x_subpx = 120 * SUBPIXELS_PER_PIXEL;
+        battle.enemies[2].x_subpx = 160 * SUBPIXELS_PER_PIXEL;
+        battle.enemies[0].stamina = 5;
+
+        let mut sfx = Vec::new();
+        // Turn 1: NearestAlly is enemy.beetle -> Rule 2 sets boss stamina = 10.
+        battle.enemies[0].atb = ATB_MAX;
+        battle.execute_enemy_turn(0, &db, &mut sfx);
+        assert_eq!(battle.enemies[0].stamina, 10);
+
+        // Party slot 1 strikes boss while protected by boss_part -> attack hits (0 dmg immune) is not counted, so defeat protection is cleared when boss_part is dead, OR trigger counter on a non-protected hit; first test with protected_while_parts_alive = false on hit, keeping boss_part alive to verify orphan collapse on transform!
+        battle.enemies[0].protected_while_parts_alive = false;
+        battle.party[1].atb = ATB_MAX;
+        battle.execute_party_enemy_action(1, PendingPartyAction::Attack, 0, &db, &mut sfx);
+        assert_eq!(battle.enemies[0].last_attacker_party_idx, Some(1));
+        assert_eq!(battle.enemies[0].ai_counter, 1);
+        assert!(
+            battle.enemies[2].is_alive(),
+            "boss_part stays alive before transform"
+        );
+
+        // Re-enable core protection before transform to verify Transform clears it AND collapses the orphaned living Part.
+        battle.enemies[0].protected_while_parts_alive = true;
+        let hp_before = battle.enemies[0].hp;
+        battle.enemies[0].atb = ATB_MAX;
+        battle.execute_enemy_turn(0, &db, &mut sfx);
+        assert_eq!(battle.enemies[0].def_id, "enemy.form_b");
+        assert_eq!(battle.enemies[0].stamina, 42);
+        assert_eq!(battle.enemies[0].hp, hp_before.min(500));
+        assert_eq!(battle.enemies[0].ai_turns_taken, 0);
+        assert_eq!(battle.enemies[0].ai_counter, 0);
+        assert_eq!(battle.enemies[0].last_attacker_party_idx, None);
+        assert_eq!(battle.enemies[0].multipart_group, None);
+        assert_eq!(battle.enemies[0].multipart_role, MultipartRole::Standard);
+        assert!(!battle.enemies[0].protected_while_parts_alive);
+        assert!(
+            !battle.enemies[2].is_alive(),
+            "surviving Part must collapse when the sole Core transforms out of its group"
+        );
+        assert!(
+            battle.enemies[1].is_alive(),
+            "unrelated Standard ally must stay alive when boss_grp collapses"
+        );
+
+        // Form B's first turn runs TurnModulo(every: 2, offset: 0) opener (Power 300 + 10 -> 310, uncapped).
+        battle.enemies[0].atb = ATB_MAX;
+        battle.execute_enemy_turn(0, &db, &mut sfx);
+        assert_eq!(battle.enemies[0].power, 310);
+        assert!(matches!(
+            &battle.phase,
+            BattlePhase::ActionAnim { label, .. } if label == "Form B Opener"
+        ));
+
+        // Form B's second turn runs TurnModulo(every: 2, offset: 1) targeting FarthestParty (party[0] at x=10).
+        let p0_hp_before = battle.party[0].hp;
+        let p1_hp_before = battle.party[1].hp;
+        battle.enemies[0].atb = ATB_MAX;
+        battle.execute_enemy_turn(0, &db, &mut sfx);
+        assert!(battle.party[0].hp < p0_hp_before);
+        assert_eq!(battle.party[1].hp, p1_hp_before);
     }
 }

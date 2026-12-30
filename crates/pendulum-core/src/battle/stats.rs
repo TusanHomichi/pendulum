@@ -458,9 +458,12 @@ fn apply_stat_op(stat: &mut u16, op: EnemyStatOp, value: u16) {
 
 pub(super) fn apply_enemy_stat_change(target: &mut BattleCombatant, change: EnemyStatChange) {
     match change {
+        EnemyStatChange::Stamina { op, value } => apply_stat_op(&mut target.stamina, op, value),
         EnemyStatChange::Power { op, value } => apply_stat_op(&mut target.power, op, value),
         EnemyStatChange::Speed { op, value } => apply_stat_op(&mut target.speed, op, value),
         EnemyStatChange::Magic { op, value } => apply_stat_op(&mut target.magic, op, value),
+        EnemyStatChange::Hit { op, value } => apply_stat_op(&mut target.hit, op, value),
+        EnemyStatChange::Evade { op, value } => apply_stat_op(&mut target.evade, op, value),
         EnemyStatChange::Defense { op, value } => {
             apply_stat_op(&mut target.defense, op, value);
             target.defense = target.defense.min(255);

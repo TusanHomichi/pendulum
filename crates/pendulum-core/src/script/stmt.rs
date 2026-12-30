@@ -43,6 +43,7 @@ pub(crate) const KNOWN_COMMANDS: &[&str] = &[
     "warp",
     "play_music",
     "stop_music",
+    "set_music_volume",
     "play_sfx",
     "wait",
     "move_actor",
@@ -77,6 +78,8 @@ pub(crate) const KNOWN_COMMANDS: &[&str] = &[
     "remove_party",
     "set_party_leader",
     "heal_party",
+    "heal_party_hp",
+    "heal_party_mp",
     "set_era",
     "travel_era",
     "start_battle",
@@ -286,6 +289,25 @@ pub(super) fn parse_statement(
         "stop_music" => {
             expect_argc(ctx, line, name, &args, 0)?;
             ScriptOp::StopMusic
+        }
+        "set_music_volume" => {
+            expect_argc_range(ctx, line, name, &args, 1, 2)?;
+            let volume_pct = parse_u8(ctx, line, "volume_pct", args[0])?;
+            if volume_pct > 100 {
+                ctx.push_error(
+                    "script.syntax",
+                    slice_span(line, args[0]),
+                    line.raw,
+                    format!("music volume percentage `{volume_pct}` exceeds 100"),
+                    Some("use an integer in 0..=100".to_string()),
+                );
+                return None;
+            }
+            let ticks = match args.get(1) {
+                Some(&tok) => parse_u16(ctx, line, "ticks", tok)?,
+                None => 0,
+            };
+            ScriptOp::SetMusicVolume { volume_pct, ticks }
         }
         "play_sfx" => {
             expect_argc(ctx, line, name, &args, 1)?;
@@ -599,6 +621,14 @@ pub(super) fn parse_statement(
         "heal_party" => {
             expect_argc(ctx, line, name, &args, 0)?;
             ScriptOp::HealParty
+        }
+        "heal_party_hp" => {
+            expect_argc(ctx, line, name, &args, 0)?;
+            ScriptOp::HealPartyHp
+        }
+        "heal_party_mp" => {
+            expect_argc(ctx, line, name, &args, 0)?;
+            ScriptOp::HealPartyMp
         }
         "set_era" => {
             expect_argc(ctx, line, name, &args, 1)?;

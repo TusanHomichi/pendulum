@@ -682,6 +682,7 @@ fn eval_core_enemy_ai_code(base_db: &GameDatabase, case: &EnemyAiModelCase) -> u
                 defense: 4,
                 magic_defense: 4,
             },
+            stamina: 0,
             hit: 0,
             evade: 0,
             exp: 0,

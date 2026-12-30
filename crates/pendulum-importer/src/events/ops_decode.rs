@@ -689,9 +689,19 @@ pub(crate) fn emit_extended_event_op(
         0xB1 => {
             out.push(Stmt::Leaf(LeafStmt::wait("wait(1)".to_string(), 1)));
         }
-        // $C0:3C4C — audio volume fade (stop music cleanly when fading to silence).
-        0xEB if ln >= 3 && ev[pos + 2] == 0 => {
-            out.push(Stmt::Leaf(LeafStmt::music("stop_music()".to_string())));
+        // $C0:3C4C — audio volume ramp `(speed, target_vol)`: fade-to-silence stops music;
+        // non-zero target volume ramps linear music volume scale non-blockingly.
+        0xEB if ln >= 3 => {
+            let target_vol = ev[pos + 2];
+            if target_vol == 0 {
+                out.push(Stmt::Leaf(LeafStmt::music("stop_music()".to_string())));
+            } else {
+                let volume_pct = ((u16::from(target_vol) * 100 + 127) / 255).clamp(1, 100);
+                let ticks = u16::from(ev[pos + 1]);
+                out.push(Stmt::Leaf(LeafStmt::music(format!(
+                    "set_music_volume({volume_pct}, {ticks})"
+                ))));
+            }
         }
         // Delegate remaining Bank `$C0` opcodes (`0x08`, `0x09`, `0x29`, `0x2E`, `0x2F`, `0x33`,
         // `0x47`, `0x4E`, `0x88`, `0x8A`, `0x8F`, `0xAF`, `0xC7`, `0xD5`, `0xF9`, `0xFA`, `0xFE`, `0xFF`).

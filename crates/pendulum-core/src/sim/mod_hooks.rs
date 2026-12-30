@@ -55,6 +55,8 @@ impl Clone for WorldSim {
             vehicle_name_override: self.vehicle_name_override.clone(),
             active_music: self.active_music.clone(),
             pre_battle_music: self.pre_battle_music.clone(),
+            music_volume_scale: self.music_volume_scale,
+            music_volume_tween: self.music_volume_tween,
             active_dialogue: self.active_dialogue.clone(),
             active_choice: self.active_choice.clone(),
             active_choice_branches: self.active_choice_branches.clone(),

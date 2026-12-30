@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub use data::{
     AoeGeometry, CharacterDef, CharacterGrowth, CharacterStats, DialogueEntry, DialogueTable,
     Element, ElementAffinity, EndingDef, EnemyAiAction, EnemyAiCondition, EnemyAiDef, EnemyAiRule,
-    EnemyDef, EnemyPhaseTransition, EnemyPhaseTrigger, EnemyStatChange, EnemyStatOp,
+    EnemyDef, EnemyPhaseTransition, EnemyPhaseTrigger, EnemyStatChange, EnemyStatKind, EnemyStatOp,
     EnemyTargetPolicy, EraDef, FlagDef, ItemDef, ItemKind, LevelGrowthTier, MinigameDef,
     MinigameKind, Mode7RaceConfig, MultipartRole, ShopDef, StatusEffect, TechDef, TechKind,
     TechLearnEntry, TimedReflexConfig,

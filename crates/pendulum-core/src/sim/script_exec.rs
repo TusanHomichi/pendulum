@@ -547,9 +547,14 @@ impl WorldSim {
                 }
                 ScriptOp::PlayMusic { track_id } => {
                     self.active_music = Some(track_id);
+                    self.reset_music_volume();
                 }
                 ScriptOp::StopMusic => {
                     self.active_music = None;
+                    self.reset_music_volume();
+                }
+                ScriptOp::SetMusicVolume { volume_pct, ticks } => {
+                    self.set_music_volume(volume_pct, ticks);
                 }
                 ScriptOp::PlaySfx { sfx_id } => {
                     self.queued_sfx.push(sfx_id);
@@ -841,16 +846,9 @@ impl WorldSim {
                     }
                     self.sync_followers_after_party_change();
                 }
-                ScriptOp::HealParty => {
-                    for id in self.roster.clone() {
-                        self.ensure_party_vitals(&id);
-                        if let Some(vitals) = self.party_vitals.get_mut(&id) {
-                            vitals.hp = vitals.max_hp;
-                            vitals.mp = vitals.max_mp;
-                        }
-                    }
-                    self.queued_sfx.push("sfx.heal".to_string());
-                }
+                ScriptOp::HealParty => self.heal_party_vitals(true, true),
+                ScriptOp::HealPartyHp => self.heal_party_vitals(true, false),
+                ScriptOp::HealPartyMp => self.heal_party_vitals(false, true),
                 ScriptOp::SetEra { era_id } => {
                     if self.db.eras.contains_key(&era_id) {
                         self.current_era = Some(era_id);

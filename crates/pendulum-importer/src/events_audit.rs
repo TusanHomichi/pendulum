@@ -259,14 +259,12 @@ pub fn classify_event_instruction(ev: &[u8], pos: usize, ln: usize) -> OpcodeLow
                 OpcodeLoweringClass::Unsupported
             }
         }
-        // Volume fade `0xEB`: only fade-to-silence is lowered.
+        // Volume ramp `0xEB`: zero target stops music, non-zero ramps music volume scale.
         0xEB => {
             if ln < 3 {
                 OpcodeLoweringClass::Malformed
-            } else if ev[pos + 2] == 0 {
-                OpcodeLoweringClass::Implemented
             } else {
-                OpcodeLoweringClass::Unsupported
+                OpcodeLoweringClass::Implemented
             }
         }
         // Sound command `0xEC`: only music (`0x10`, `0x11`, `0x14`) and SFX (`0x18..=0x1A`) lower.
@@ -312,8 +310,8 @@ pub fn classify_event_instruction(ev: &[u8], pos: usize, ln: usize) -> OpcodeLow
                 OpcodeLoweringClass::Malformed
             }
         }
-        // Explicitly unimplemented PPU/brightness opcodes (length parsed only).
-        0x29 | 0x2F | 0xF9 | 0xFA => OpcodeLoweringClass::Unsupported,
+        // Explicitly unimplemented BG3 credits/overlay text opcodes (length parsed only).
+        0x29 | 0x2F => OpcodeLoweringClass::Unsupported,
         // Special `0xFF <subop>` dispatch: distinguish implemented vs approximated vs unsupported.
         0xFF => {
             if ln < 2 {
@@ -358,7 +356,7 @@ pub fn classify_event_instruction(ev: &[u8], pos: usize, ln: usize) -> OpcodeLow
         | 0xEA
         | 0xED..=0xEE
         | 0xF0..=0xF4
-        | 0xF8 => OpcodeLoweringClass::Implemented,
+        | 0xF8..=0xFA => OpcodeLoweringClass::Implemented,
         _ => OpcodeLoweringClass::Unsupported,
     }
 }
@@ -387,7 +385,7 @@ pub const fn is_decoded_event_opcode(opcode: u8) -> bool {
             | 0xDC..=0xE8
             | 0xEA..=0xEE
             | 0xF0..=0xF4
-            | 0xF8
+            | 0xF8..=0xFA
             | 0xFE..=0xFF
     )
 }
@@ -765,5 +763,27 @@ mod tests {
         assert_eq!(summary.jump_targets_checked, 3);
         assert_eq!(summary.jump_targets_out_of_range, 2);
         assert_eq!(summary.jump_targets_truncated, 1);
+    }
+
+    #[test]
+    fn audit_classifies_0xeb_volume_ramp_and_0xf9_0xfa_partial_heals_as_implemented() {
+        let ev = [
+            0xEB, 0x20, 0x80, // 3B non-zero volume ramp -> set_music_volume
+            0xEB, 0x00, 0x00, // 3B zero target -> stop_music
+            0xF9, // 1B heal_party_hp
+            0xFA, // 1B heal_party_mp
+            0x00, // 1B return
+        ];
+        let mut summary = EventAuditSummary::default();
+        audit_fn_slice(101, &ev, 0, ev.len(), &mut summary);
+        assert_eq!(summary.total_instructions, 5);
+        assert_eq!(summary.decoded_instructions, 5);
+        assert_eq!(summary.implemented_instructions, 4);
+        assert_eq!(summary.metadata_only_instructions, 1);
+        assert_eq!(summary.skipped_instructions, 0);
+        assert_eq!(
+            classify_event_instruction(&[0xEB, 0x20], 0, 2),
+            OpcodeLoweringClass::Malformed
+        );
     }
 }

@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use pendulum_schema::{
     AoeGeometry, Element, EnemyAiAction, EnemyAiCondition, EnemyAiDef, EnemyAiRule, EnemyDef,
-    EnemyStatChange, EnemyStatOp, EnemyTargetPolicy, StatusEffect,
+    EnemyStatChange, EnemyStatKind, EnemyStatOp, EnemyTargetPolicy, StatusEffect,
 };
 
 use crate::export::ImportError;
@@ -107,36 +107,44 @@ fn parse_enemy_ai_stream(
             continue;
         }
 
-        let Some(term_rel) = bytes[pos..].iter().position(|&b| b == 0xFE || b == 0xFF) else {
-            break;
+        let cond_start = pos;
+        let mut cond_end = None;
+        while pos < bytes.len() {
+            match bytes[pos] {
+                0xFE => {
+                    cond_end = Some(pos);
+                    pos += 1;
+                    break;
+                }
+                0xFF => {
+                    pos += 1;
+                    section += 1;
+                    break;
+                }
+                _ => {
+                    if pos + 4 > bytes.len() {
+                        pos = bytes.len();
+                        break;
+                    }
+                    pos += 4;
+                }
+            }
+        }
+        let Some(cond_end) = cond_end else {
+            continue;
         };
-        if bytes[pos + term_rel] == 0xFF {
-            pos += term_rel + 1;
-            section += 1;
+        let cond_bytes = &bytes[cond_start..cond_end];
+        if cond_bytes.is_empty() {
             continue;
         }
 
-        let cond_bytes = &bytes[pos..pos + term_rel];
-        if cond_bytes.is_empty() || !cond_bytes.len().is_multiple_of(4) {
-            break;
-        }
-        pos += term_rel + 1;
-
-        let act_rel = bytes[pos..]
-            .iter()
-            .position(|&b| b == 0xFE || b == 0xFF)
-            .unwrap_or(bytes.len() - pos);
-        let act_bytes = &bytes[pos..pos + act_rel];
-        pos += act_rel;
-        if bytes.get(pos) == Some(&0xFE) {
-            pos += 1;
-        }
+        let (next_pos, mut actions) = decode_action_stream(rom, bytes, pos, known_enemies);
+        pos = next_pos;
 
         let Some(condition) = decode_condition_block(cond_bytes, section == 1, known_enemies)
         else {
             continue;
         };
-        let mut actions = decode_action_block(rom, act_bytes);
         if actions.is_empty() {
             continue;
         }
@@ -259,6 +267,22 @@ fn decode_condition_clause(
             EnemyAiCondition::Always
         }),
         0x01 => Some(EnemyAiCondition::HpBelowPct { pct: 50 }),
+        // $C1:8F11 — status bit test on party (`p1 == 0`) or enemies (`p1 != 0`), byte `$5E4A + p2`.
+        0x02 if p2 == 1 => {
+            let statuses = decode_status_mask(p3);
+            (statuses.len() == 1).then(|| EnemyAiCondition::StatusActive {
+                on_enemies: p1 != 0,
+                status: statuses[0],
+            })
+        }
+        // $C1:8F87 — target selector `p1` matches enemy species `p2`.
+        0x03 => {
+            let target = decode_ally_target(p1)?;
+            let enemy_id = format!("enemy_{p2:03}");
+            known_enemies
+                .contains(&enemy_id)
+                .then_some(EnemyAiCondition::AllyTargetIs { target, enemy_id })
+        }
         0x04 => {
             let enemy_id = format!("enemy_{p2:03}");
             if !known_enemies.contains(&enemy_id) {
@@ -273,13 +297,32 @@ fn decode_condition_clause(
         0x05 => Some(EnemyAiCondition::AliveAlliesLessThan {
             count: usize::from(p1).saturating_add(1).max(1),
         }),
-        0x07 => Some(EnemyAiCondition::TimesHitAtLeast {
-            count: u16::from(p1),
-        }),
+        // $C1:9082 — explicit per-enemy AI counter (`$B320,X`, mutated by action `0x0D`).
+        0x07 => match p2 {
+            0x00 => Some(EnemyAiCondition::AiCounterAtLeast {
+                count: u16::from(p1),
+            }),
+            0x01 => Some(EnemyAiCondition::AiCounterAtMost {
+                count: u16::from(p1),
+            }),
+            _ => None,
+        },
         0x08 => {
             let hp = u32::from(u16::from_le_bytes([p2, p3]));
             (hp > 0).then_some(EnemyAiCondition::HpBelow { hp })
         }
+        // $C1:9130 — target `p1` stat `p2` strictly below `p3`.
+        0x09 => Some(EnemyAiCondition::StatBelow {
+            target: decode_cond_target(p1)?,
+            stat: decode_stat_kind(p2)?,
+            value: u16::from(p3),
+        }),
+        // $C1:91F9 — target `p1` stat `p2` strictly above `p3`.
+        0x0B => Some(EnemyAiCondition::StatAbove {
+            target: decode_cond_target(p1)?,
+            stat: decode_stat_kind(p2)?,
+            value: u16::from(p3),
+        }),
         0x11 => Some(EnemyAiCondition::OnMagicHit),
         0x12 => match (p1, p2) {
             (0x00, 0x01) => Some(EnemyAiCondition::OnPhysicalHit),
@@ -289,6 +332,9 @@ fn decode_condition_clause(
             }),
             _ => None,
         },
+        // $C1:94D2 — `$B19E & 0x10 == ((p1 & 1) << 4)`. Bit 4 clear (`p1 == 0`) is a PC hit;
+        // bit 4 set (`p1 == 1`) is an enemy-to-enemy signal tech (left unmodeled to avoid false counters).
+        0x13 if p1 == 0 && p3 == 0 => Some(EnemyAiCondition::OnDamaged),
         0x15 => {
             if (p1 & 0x80) != 0 {
                 Some(EnemyAiCondition::OnElementHit {
@@ -314,46 +360,90 @@ fn decode_condition_clause(
                 None
             }
         }
+        // $C1:95DA — `rand_byte % 0x64 (100) < p1`.
         0x17 => {
-            if p1 >= 0x40 {
+            if p1 >= 100 {
                 Some(if in_counters {
                     EnemyAiCondition::OnDamaged
                 } else {
                     EnemyAiCondition::Always
                 })
             } else {
-                let pct = if p1 == 0 {
-                    0
-                } else {
-                    ((u16::from(p1) * 100 + 32) / 64).clamp(1, 99) as u8
-                };
-                Some(EnemyAiCondition::ChancePct { pct })
+                Some(EnemyAiCondition::ChancePct { pct: p1 })
             }
         }
+        // $C1:95FA (shared by `0x18` and `0x23..=0x27`) — target `p2` stat `p3` equals `p1`.
+        0x18 | 0x23..=0x27 => Some(EnemyAiCondition::StatEquals {
+            target: decode_cond_target(p2)?,
+            stat: decode_stat_kind(p3)?,
+            value: u16::from(p1),
+        }),
+        // $C1:9656 — check whether all living enemies match species `p1` (or any differs when `p3 != 0`).
+        0x1A => {
+            let enemy_id = format!("enemy_{p1:03}");
+            if !known_enemies.contains(&enemy_id) {
+                return None;
+            }
+            if p3 != 0 {
+                Some(EnemyAiCondition::AnyEnemyNotOfKind {
+                    enemy_id,
+                    exclude_self: p2 != 0,
+                })
+            } else if p2 == 0 {
+                Some(EnemyAiCondition::AllEnemiesOfKind { enemy_id })
+            } else {
+                None
+            }
+        }
+        // $C1:96A5 — alive party members `< p1 + 1`.
+        0x1B => Some(EnemyAiCondition::AlivePartyLessThan {
+            count: usize::from(p1).saturating_add(1).max(1),
+        }),
         0x20 => Some(EnemyAiCondition::OnDefeated),
         _ => None,
     }
 }
 
-fn decode_action_block(rom: &RomImage, buf: &[u8]) -> Vec<EnemyAiAction> {
+fn decode_action_stream(
+    rom: &RomImage,
+    bytes: &[u8],
+    start: usize,
+    known_enemies: &BTreeSet<String>,
+) -> (usize, Vec<EnemyAiAction>) {
     let mut actions = Vec::new();
-    let mut pos = 0usize;
-    while pos < buf.len() {
-        let Some((next_pos, maybe_action)) = parse_one_action_cmd(rom, buf, pos, 0) else {
-            break;
-        };
-        if let Some(action) = maybe_action {
-            actions.push(action);
+    let mut pos = start;
+    while pos < bytes.len() {
+        match bytes[pos] {
+            0xFE => {
+                pos += 1;
+                break;
+            }
+            0xFF => {
+                // Leave the section terminator for the outer stream loop.
+                break;
+            }
+            _ => {
+                let Some((next_pos, maybe_action)) =
+                    parse_one_action_cmd(rom, bytes, pos, known_enemies, 0)
+                else {
+                    pos = bytes.len();
+                    break;
+                };
+                if let Some(action) = maybe_action {
+                    actions.push(action);
+                }
+                pos = next_pos;
+            }
         }
-        pos = next_pos;
     }
-    actions
+    (pos, actions)
 }
 
 fn parse_one_action_cmd(
     rom: &RomImage,
     buf: &[u8],
     pos: usize,
+    known_enemies: &BTreeSet<String>,
     depth: usize,
 ) -> Option<(usize, Option<EnemyAiAction>)> {
     let &op = buf.get(pos)?;
@@ -365,7 +455,8 @@ fn parse_one_action_cmd(
         let mut branches = Vec::with_capacity(4);
         let mut all_modeled = true;
         for _ in 0..4 {
-            let (next_cursor, maybe_branch) = parse_one_action_cmd(rom, buf, cursor, depth + 1)?;
+            let (next_cursor, maybe_branch) =
+                parse_one_action_cmd(rom, buf, cursor, known_enemies, depth + 1)?;
             cursor = next_cursor;
             if let Some(branch) = maybe_branch {
                 branches.push(branch);
@@ -407,6 +498,17 @@ fn parse_one_action_cmd(
             })
         }
         0x02 => Some(decode_enemy_tech_action(rom, cmd[1], cmd[2])),
+        // $C1:9B8D — swap/transform into enemy form `cmd[1]` (`cmd[3] == 0` preserves HP, non-zero resets HP).
+        0x07 => {
+            let enemy_id = format!("enemy_{:03}", cmd[1]);
+            known_enemies
+                .contains(&enemy_id)
+                .then(|| EnemyAiAction::Transform {
+                    label: format!("Shift {:02X}", cmd[1]),
+                    enemy_id,
+                    reset_hp: cmd[3] != 0,
+                })
+        }
         0x0A => Some(EnemyAiAction::Flee {
             label: "Flee".to_string(),
         }),
@@ -431,24 +533,41 @@ fn parse_one_action_cmd(
             };
             decode_stat_modify_action(&[cmd[1], mag], op, EnemyTargetPolicy::SelfTarget, label)
         }
+        // $C1:9DCE — mutate per-enemy AI counter `$B320,X` (bit `0x40` reset, bit `0x04` increment).
+        0x0D => {
+            let flags = cmd[1];
+            if (flags & 0x40) != 0 {
+                Some(EnemyAiAction::AdjustAiCounter {
+                    label: "Reset Counter".to_string(),
+                    delta: 0,
+                    reset: true,
+                })
+            } else if (flags & 0x04) != 0 {
+                Some(EnemyAiAction::AdjustAiCounter {
+                    label: "Charge".to_string(),
+                    delta: 1,
+                    reset: false,
+                })
+            } else {
+                None
+            }
+        }
+        // $C1:9E63 — display battle message `cmd[1]` (if non-zero) and end turn.
+        0x0F => Some(EnemyAiAction::Wait {
+            label: if cmd[1] == 0 {
+                "Wait".to_string()
+            } else {
+                format!("Message {:02X}", cmd[1])
+            },
+        }),
         0x11 => decode_stat_modify_action(
             &cmd[1..9],
             EnemyStatOp::Set,
             EnemyTargetPolicy::SelfTarget,
             "Stat Shift",
         ),
-        0x13 => decode_stat_modify_action(
-            &cmd[1..9],
-            EnemyStatOp::Add,
-            EnemyTargetPolicy::SelfTarget,
-            "Stat Boost",
-        ),
-        0x14 => decode_stat_modify_action(
-            &cmd[1..9],
-            EnemyStatOp::Sub,
-            EnemyTargetPolicy::SelfTarget,
-            "Stat Drop",
-        ),
+        // $C1:A188 / $C1:A3D1 — 4-pair signed stat delta (bit 7 set => Sub `val & 0x7F`, clear => Add `val`).
+        0x14 => decode_signed_stat_modify_action(&cmd[1..9], EnemyTargetPolicy::SelfTarget),
         0x16 => decode_revive_ally_action(cmd[1], cmd[2]).map(|revive| {
             let changes = decode_stat_changes(&cmd[3..11], EnemyStatOp::Set);
             if changes.is_empty() {
@@ -490,14 +609,15 @@ fn parse_one_action_cmd(
     Some((pos + len, action))
 }
 
+/// Verified Bank `$FD:BA4A` AI action command lengths.
 const fn action_cmd_len(op: u8) -> Option<usize> {
     match op {
-        0x00 | 0x01 | 0x03 | 0x05 | 0x06 | 0x07 | 0x08 | 0x09 | 0x0C | 0x10 => Some(4),
+        0x00 | 0x01 | 0x03 | 0x05 | 0x06 | 0x07 | 0x08 | 0x0C | 0x10 => Some(4),
         0x02 => Some(6),
-        0x0A | 0x0D => Some(3),
+        0x09 | 0x0E | 0x0F => Some(2),
+        0x0A | 0x0D | 0x13 => Some(3),
         0x0B => Some(5),
-        0x0E | 0x0F => Some(2),
-        0x11 | 0x13 | 0x14 => Some(10),
+        0x11 | 0x14 => Some(10),
         0x12 | 0x15 => Some(16),
         0x16 => Some(12),
         _ => None,
@@ -542,20 +662,14 @@ fn decode_enemy_tech_action(rom: &RomImage, tech_id: u8, ai_target: u8) -> Enemy
             match tgt[0] {
                 0x00 => EnemyTargetPolicy::SelfTarget,
                 0x02 => EnemyTargetPolicy::AllEnemies,
-                _ => {
-                    if ai_target == 0x03 {
-                        EnemyTargetPolicy::SelfTarget
-                    } else if matches!(ai_target, 0x00..=0x02) {
-                        EnemyTargetPolicy::AllEnemies
-                    } else {
-                        EnemyTargetPolicy::LowestHp
-                    }
-                }
+                _ => decode_ally_target(ai_target).unwrap_or(if matches!(ai_target, 0x00..=0x02) {
+                    EnemyTargetPolicy::AllEnemies
+                } else {
+                    EnemyTargetPolicy::LowestHp
+                }),
             }
-        } else if ai_target == 0x03 {
-            EnemyTargetPolicy::SelfTarget
         } else {
-            EnemyTargetPolicy::AllEnemies
+            decode_ally_target(ai_target).unwrap_or(EnemyTargetPolicy::AllEnemies)
         };
 
         if (has_meta && eff[0] == 0x03) || (!has_meta && ai_target == 0x03) {
@@ -605,13 +719,63 @@ fn decode_enemy_tech_action(rom: &RomImage, tech_id: u8, ai_target: u8) -> Enemy
     }
 }
 
+/// Decodes Bank `$C1:B8BB` target selector codes for offensive actions against the party.
 const fn decode_party_target(code: u8) -> EnemyTargetPolicy {
     match code {
         0x01 => EnemyTargetPolicy::AllParty,
+        0x04 => EnemyTargetPolicy::LastAttacker,
+        0x05 => EnemyTargetPolicy::RandomParty,
+        0x06 => EnemyTargetPolicy::NearestParty,
+        0x07 => EnemyTargetPolicy::FarthestParty,
         0x08 => EnemyTargetPolicy::LowestHp,
-        // 0x04 (last attacker), 0x05 (random PC), 0x06 (nearest PC), 0x07 (farthest PC),
-        // and other unmodeled single-target selectors default to Rotating.
+        0x37 => EnemyTargetPolicy::HighestHp,
         _ => EnemyTargetPolicy::Rotating,
+    }
+}
+
+/// Decodes Bank `$C1:B8BB` enemy-side target selectors used by condition `0x03`.
+const fn decode_ally_target(code: u8) -> Option<EnemyTargetPolicy> {
+    match code {
+        0x03 => Some(EnemyTargetPolicy::SelfTarget),
+        0x15 => Some(EnemyTargetPolicy::OtherAllies),
+        0x16 => Some(EnemyTargetPolicy::AllEnemies),
+        0x17 => Some(EnemyTargetPolicy::NearestAlly),
+        0x18 => Some(EnemyTargetPolicy::FarthestAlly),
+        _ => None,
+    }
+}
+
+/// Decodes Bank `$C1:B8BB` combatant target selectors used by stat conditions (`0x09`, `0x0B`, `0x18`).
+const fn decode_cond_target(code: u8) -> Option<EnemyTargetPolicy> {
+    match code {
+        0x01 => Some(EnemyTargetPolicy::AllParty),
+        0x03 => Some(EnemyTargetPolicy::SelfTarget),
+        0x04 => Some(EnemyTargetPolicy::LastAttacker),
+        0x05 => Some(EnemyTargetPolicy::RandomParty),
+        0x06 => Some(EnemyTargetPolicy::NearestParty),
+        0x07 => Some(EnemyTargetPolicy::FarthestParty),
+        0x08 => Some(EnemyTargetPolicy::LowestHp),
+        0x15 => Some(EnemyTargetPolicy::OtherAllies),
+        0x16 => Some(EnemyTargetPolicy::AllEnemies),
+        0x17 => Some(EnemyTargetPolicy::NearestAlly),
+        0x18 => Some(EnemyTargetPolicy::FarthestAlly),
+        0x37 => Some(EnemyTargetPolicy::HighestHp),
+        _ => None,
+    }
+}
+
+/// Maps Bank `$7E:5E2D` combatant stat offsets (`+0x37..=+0x3E`) to [`EnemyStatKind`].
+const fn decode_stat_kind(stat_off: u8) -> Option<EnemyStatKind> {
+    match stat_off {
+        0x37 => Some(EnemyStatKind::Stamina),
+        0x38 => Some(EnemyStatKind::Speed),
+        0x39 => Some(EnemyStatKind::Magic),
+        0x3A => Some(EnemyStatKind::Hit),
+        0x3B => Some(EnemyStatKind::Evade),
+        0x3C => Some(EnemyStatKind::MagicDefense),
+        0x3D => Some(EnemyStatKind::Power),
+        0x3E => Some(EnemyStatKind::Defense),
+        _ => None,
     }
 }
 
@@ -633,9 +797,12 @@ fn decode_revive_ally_action(hp_mode: u8, tech_id: u8) -> Option<EnemyAiAction> 
 
 fn stat_change_same_target(a: &EnemyStatChange, b: &EnemyStatChange) -> bool {
     match (a, b) {
-        (EnemyStatChange::Power { .. }, EnemyStatChange::Power { .. })
+        (EnemyStatChange::Stamina { .. }, EnemyStatChange::Stamina { .. })
+        | (EnemyStatChange::Power { .. }, EnemyStatChange::Power { .. })
         | (EnemyStatChange::Speed { .. }, EnemyStatChange::Speed { .. })
         | (EnemyStatChange::Magic { .. }, EnemyStatChange::Magic { .. })
+        | (EnemyStatChange::Hit { .. }, EnemyStatChange::Hit { .. })
+        | (EnemyStatChange::Evade { .. }, EnemyStatChange::Evade { .. })
         | (EnemyStatChange::Defense { .. }, EnemyStatChange::Defense { .. })
         | (EnemyStatChange::MagicDefense { .. }, EnemyStatChange::MagicDefense { .. }) => true,
         (
@@ -646,6 +813,37 @@ fn stat_change_same_target(a: &EnemyStatChange, b: &EnemyStatChange) -> bool {
     }
 }
 
+fn decode_single_stat_change(stat_off: u8, op: EnemyStatOp, val: u8) -> Option<EnemyStatChange> {
+    let value = u16::from(val);
+    match stat_off {
+        0x37 => Some(EnemyStatChange::Stamina { op, value }),
+        0x38 => Some(EnemyStatChange::Speed { op, value }),
+        0x39 => Some(EnemyStatChange::Magic { op, value }),
+        0x3A => Some(EnemyStatChange::Hit { op, value }),
+        0x3B => Some(EnemyStatChange::Evade { op, value }),
+        0x3C => Some(EnemyStatChange::MagicDefense { op, value }),
+        0x3D => Some(EnemyStatChange::Power { op, value }),
+        0x3E => Some(EnemyStatChange::Defense { op, value }),
+        0x3F if op == EnemyStatOp::Set => Some(EnemyStatChange::ElementAffinity {
+            element: Element::Lightning,
+            affinity: decode_element_affinity(val),
+        }),
+        0x40 if op == EnemyStatOp::Set => Some(EnemyStatChange::ElementAffinity {
+            element: Element::Shadow,
+            affinity: decode_element_affinity(val),
+        }),
+        0x41 if op == EnemyStatOp::Set => Some(EnemyStatChange::ElementAffinity {
+            element: Element::Water,
+            affinity: decode_element_affinity(val),
+        }),
+        0x42 if op == EnemyStatOp::Set => Some(EnemyStatChange::ElementAffinity {
+            element: Element::Fire,
+            affinity: decode_element_affinity(val),
+        }),
+        _ => None,
+    }
+}
+
 fn decode_stat_changes(stat_pairs: &[u8], op: EnemyStatOp) -> Vec<EnemyStatChange> {
     let mut changes = Vec::new();
     let (pairs, _) = stat_pairs.as_chunks::<2>();
@@ -653,32 +851,7 @@ fn decode_stat_changes(stat_pairs: &[u8], op: EnemyStatOp) -> Vec<EnemyStatChang
         if op != EnemyStatOp::Set && val == 0 {
             continue;
         }
-        let value = u16::from(val);
-        let change = match stat_off {
-            0x38 => Some(EnemyStatChange::Speed { op, value }),
-            0x39 => Some(EnemyStatChange::Magic { op, value }),
-            0x3C => Some(EnemyStatChange::MagicDefense { op, value }),
-            0x3D => Some(EnemyStatChange::Power { op, value }),
-            0x3E => Some(EnemyStatChange::Defense { op, value }),
-            0x3F if op == EnemyStatOp::Set => Some(EnemyStatChange::ElementAffinity {
-                element: Element::Lightning,
-                affinity: decode_element_affinity(val),
-            }),
-            0x40 if op == EnemyStatOp::Set => Some(EnemyStatChange::ElementAffinity {
-                element: Element::Shadow,
-                affinity: decode_element_affinity(val),
-            }),
-            0x41 if op == EnemyStatOp::Set => Some(EnemyStatChange::ElementAffinity {
-                element: Element::Water,
-                affinity: decode_element_affinity(val),
-            }),
-            0x42 if op == EnemyStatOp::Set => Some(EnemyStatChange::ElementAffinity {
-                element: Element::Fire,
-                affinity: decode_element_affinity(val),
-            }),
-            _ => None,
-        };
-        let Some(change) = change else {
+        let Some(change) = decode_single_stat_change(stat_off, op, val) else {
             continue;
         };
         if op == EnemyStatOp::Set
@@ -692,6 +865,47 @@ fn decode_stat_changes(stat_pairs: &[u8], op: EnemyStatOp) -> Vec<EnemyStatChang
         }
     }
     changes
+}
+
+fn decode_signed_stat_modify_action(
+    stat_pairs: &[u8],
+    target: EnemyTargetPolicy,
+) -> Option<EnemyAiAction> {
+    let mut changes = Vec::new();
+    let mut has_add = false;
+    let mut has_sub = false;
+    let (pairs, _) = stat_pairs.as_chunks::<2>();
+    for &[stat_off, raw] in pairs {
+        let (op, mag) = if (raw & 0x80) != 0 {
+            (EnemyStatOp::Sub, raw & 0x7F)
+        } else {
+            (EnemyStatOp::Add, raw)
+        };
+        if mag == 0 {
+            continue;
+        }
+        if let Some(change) = decode_single_stat_change(stat_off, op, mag) {
+            if op == EnemyStatOp::Sub {
+                has_sub = true;
+            } else {
+                has_add = true;
+            }
+            changes.push(change);
+        }
+    }
+    if changes.is_empty() {
+        return None;
+    }
+    let label = match (has_add, has_sub) {
+        (true, false) => "Stat Boost",
+        (false, true) => "Stat Drop",
+        _ => "Stat Shift",
+    };
+    Some(EnemyAiAction::ModifyStats {
+        label: label.to_string(),
+        changes,
+        target,
+    })
 }
 
 fn decode_stat_modify_action(
@@ -766,6 +980,7 @@ pub(crate) mod tests {
                 defense: 12,
                 magic_defense: 10,
             },
+            stamina: 0,
             hit: 0,
             evade: 0,
             exp: 80,
@@ -953,7 +1168,7 @@ pub(crate) mod tests {
                 label: "Attack 00".to_string(),
                 power_pct: 100,
                 element: Element::Physical,
-                target: EnemyTargetPolicy::Rotating,
+                target: EnemyTargetPolicy::NearestParty,
                 inflicts_status: Vec::new(),
             }
         );
@@ -994,7 +1209,7 @@ pub(crate) mod tests {
                 label: "Attack 01".to_string(),
                 power_pct: 115,
                 element: Element::Physical,
-                target: EnemyTargetPolicy::Rotating,
+                target: EnemyTargetPolicy::NearestParty,
                 inflicts_status: Vec::new(),
             }
         );
@@ -1027,11 +1242,11 @@ pub(crate) mod tests {
             0x02, 0x20, 0x01, 0x00, 0x00, 0x00, // Tech 20 -> 0x01 (AllParty)
             0x12, 0x21, 0x05, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,    // 16-byte Tech 21
             0xFE, //
-            // Turn Rule 1: cond 0x17 prob 0x20 (32/64 => ChancePct 50) -> 0x16 (12-byte revive 0x7A mode 0 + 4-stat Set at cmd[3..11])
-            0x17, 0x20, 0x00, 0x00, 0xFE, //
+            // Turn Rule 1: cond 0x17 prob 0x32 (50/100 => ChancePct 50) -> 0x16 (12-byte revive 0x7A mode 0 + 4-stat Set at cmd[3..11])
+            0x17, 0x32, 0x00, 0x00, 0xFE, //
             0x16, 0x00, 0x7A, 0x3E, 0x7F, 0x3C, 0x32, 0x39, 0x1E, 0x38, 0x0C, 0x00, 0xFE, //
             0xFF, //
-            // Counter Rule 0: OnElementHit(Fire=0x10) -> Attack 02 (0x04 last attacker -> Rotating), intentionally no trailing 0xFE/0xFF!
+            // Counter Rule 0: OnElementHit(Fire=0x10) -> Attack 02 (0x04 LastAttacker), intentionally no trailing 0xFE/0xFF!
             0x15, 0x10, 0x00, 0x00, 0xFE, //
             0x01, 0x02, 0x04, 0x00, //
         ];
@@ -1042,13 +1257,13 @@ pub(crate) mod tests {
 
         // Next script starts right at ptr_006, verifying pointer-table upper bound prevents bleed.
         let stream_006 = [
-            // Turn Rule 0: cond 0x17 prob 0x40 (full 64 => Always) with Attack 00 (missing 0xFE before 0xFF)
-            0x17, 0x40, 0x00, 0x00, 0xFE, //
+            // Turn Rule 0: cond 0x17 prob 0x64 (full 100 => Always) with Attack 00 (missing 0xFE before 0xFF)
+            0x17, 0x64, 0x00, 0x00, 0xFE, //
             0x01, 0x00, 0x06, 0x00, //
             0xFF, //
-            // Counter Rule 0: multi-clause OnElementHit(Lightning) AND unsupported 0x0B -> must be skipped (never broadened!)
+            // Counter Rule 0: multi-clause OnElementHit(Lightning) AND unsupported 0x0C -> must be skipped (never broadened!)
             0x15, 0x80, 0x00, 0x00, //
-            0x0B, 0x03, 0x3E, 0x96, 0xFE, //
+            0x0C, 0x06, 0x00, 0x00, 0xFE, //
             0x0C, 0x3E, 0x20, 0x9F, 0xFE, //
             // Counter Rule 1: multi-clause HpBelowPct(50) AND OnElementHit(Shadow) -> AllOf
             0x01, 0x03, 0x00, 0x00, //
@@ -1094,12 +1309,12 @@ pub(crate) mod tests {
             0x15, 0x20, 0x08, 0x00, 0x00, //
             0x12, 0x06, 0x39, 0x14, 0x3E, 0x18, 0x00, 0x00, 0x00, 0x00, 0x00, //
             0xFE, //
-            // Turn Rule 4: cond 0x04 EnemyPresent (enemy_058, p3=1) AND cond 0x07 TimesHitAtLeast(2) -> AllOf
+            // Turn Rule 4: cond 0x04 EnemyPresent (enemy_058, p3=1) AND cond 0x07 AiCounterAtLeast(2) -> AllOf
             0x04, 0x00, 0x3A, 0x01, //
             0x07, 0x02, 0x00, 0x00, 0xFE, //
             0x01, 0x00, 0x06, 0x00, 0xFE, //
-            // Turn Rule 5: unsupported standalone cond 0x18 (skipped cleanly, never broadened)
-            0x18, 0x63, 0x03, 0x37, 0xFE, //
+            // Turn Rule 5: unsupported standalone cond 0x18 on non-stat offset 0x29 (skipped cleanly, never broadened)
+            0x18, 0x3D, 0x04, 0x29, 0xFE, //
             0x01, 0x01, 0x06, 0x00, 0xFE, //
             // Turn Rule 6: cond 0x04 referencing missing enemy_099 (skipped cleanly instead of dangling ref)
             0x04, 0x00, 0x63, 0x00, 0xFE, //
@@ -1242,7 +1457,7 @@ pub(crate) mod tests {
                 label: "Attack 02".to_string(),
                 power_pct: 115,
                 element: Element::Physical,
-                target: EnemyTargetPolicy::Rotating,
+                target: EnemyTargetPolicy::LastAttacker,
                 inflicts_status: Vec::new(),
             }
         );
@@ -1306,7 +1521,7 @@ pub(crate) mod tests {
                         power: 30,
                         element: Element::Fire,
                         aoe: AoeGeometry::Single,
-                        target: EnemyTargetPolicy::Rotating,
+                        target: EnemyTargetPolicy::RandomParty,
                         inflicts_status: Vec::new(),
                     },
                     EnemyAiAction::ModifyStats {
@@ -1364,7 +1579,7 @@ pub(crate) mod tests {
                     EnemyAiCondition::EnemyPresent {
                         enemy_id: "enemy_058".to_string(),
                     },
-                    EnemyAiCondition::TimesHitAtLeast { count: 2 },
+                    EnemyAiCondition::AiCounterAtLeast { count: 2 },
                 ],
             }
         );
@@ -1384,30 +1599,30 @@ pub(crate) mod tests {
         write_synthetic_enemy_tech(&mut bytes, 0x24, 0x12, 0x03, 0, 0, 10, 0x07);
 
         let stream_008 = [
-            // Turn Rule 0: cond 0x05 allies<3 -> 0x0F text + 0x10 support revive (0xAA)
+            // Turn Rule 0: cond 0x05 allies<3 -> 0x0F battle message wait + 0x10 support revive (0xAA) => Cycle
             0x05, 0x02, 0x00, 0x00, 0xFE, //
             0x0F, 0x51, //
             0x10, 0x01, 0xAA, 0x00, //
             0xFE, //
-            // Turn Rule 1: cond 0x01 -> 0x11 multi-stat Set (0x3B unmodeled skipped, 0x3E overwritten 150->127, 0x3C=50)
+            // Turn Rule 1: cond 0x01 -> 0x11 multi-stat Set (0x3B Evade=1, 0x3E overwritten 150->127, 0x3C=50)
             0x01, 0x03, 0x00, 0x00, 0xFE, //
             0x11, 0x3B, 0x01, 0x3E, 0x96, 0x3E, 0x7F, 0x3C, 0x32, 0x63, //
             0xFE, //
-            // Turn Rule 2: Always -> 0x13 multi-stat Add (0x3D+10, 0x37+0 skipped, 0x3D+5 kept, 0x39+8)
+            // Turn Rule 2: Always -> 0x14 4-pair signed Add/Sub (0x3D+10, 0x37+0 skipped, 0x3D+5 kept, 0x39+8)
             0x00, 0x00, 0x00, 0x00, 0xFE, //
-            0x13, 0x3D, 0x0A, 0x37, 0x00, 0x3D, 0x05, 0x39, 0x08, 0x00, //
+            0x14, 0x3D, 0x0A, 0x37, 0x00, 0x3D, 0x05, 0x39, 0x08, 0x00, //
             0xFE, //
-            // Turn Rule 3: Always -> standalone 0x0D/0x07/0x0F/0x0B(0x37) only -> skipped (NOT Wait)
+            // Turn Rule 3: Always -> unmodeled 3-byte 0x13 (ATB delta) + 2-byte 0x09 + unknown 0x0B(0x00) => skipped cleanly
             0x00, 0x00, 0x00, 0x00, 0xFE, //
-            0x0F, 0x41, //
-            0x0D, 0x40, 0x00, //
-            0x0B, 0x37, 0x05, 0x00, 0x00, //
+            0x13, 0x03, 0x08, //
+            0x09, 0x01, //
+            0x0B, 0x00, 0x05, 0x00, 0x00, //
             0xFE, //
-            // Turn Rule 4: Always -> Rand4 with one unmodeled child (0x0B 0x37) -> skipped cleanly
+            // Turn Rule 4: Always -> Rand4 with one unmodeled child (0x13 ATB delta) -> skipped cleanly
             0x00, 0x00, 0x00, 0x00, 0xFE, //
             0x04, //
             0x01, 0x00, 0x05, 0x00, //
-            0x0B, 0x37, 0x02, 0x00, 0x00, //
+            0x13, 0x03, 0x02, //
             0x01, 0x00, 0x05, 0x00, //
             0x01, 0x01, 0x05, 0x00, //
             0xFE, //
@@ -1432,16 +1647,16 @@ pub(crate) mod tests {
             0xFE, //
             // Turn Rule 9: Always -> 0x16 mode 2 (25% revive) with no combat stats -> standalone ReviveAlly
             0x00, 0x00, 0x00, 0x00, 0xFE, //
-            0x16, 0x02, 0x7C, 0x37, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, //
+            0x16, 0x02, 0x7C, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, //
             0xFE, //
             // Turn Rule 10: Always -> 0x16 unsupported mode 4 -> skipped cleanly
             0x00, 0x00, 0x00, 0x00, 0xFE, //
             0x16, 0x04, 0x7D, 0x3E, 0x7F, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, //
             0xFE, //
             0xFF, //
-            // Counter Rule 0: OnElementHit(Water=0x20) -> 0x14 multi-stat Sub (0x3E-100, 0x3E-20, 0x37-0, 0x3C-30)
+            // Counter Rule 0: OnElementHit(Water=0x20) -> 0x14 multi-stat Sub (bit 7 set: 0x3E-100, 0x3E-20, 0x37-0, 0x3C-30)
             0x15, 0x20, 0x00, 0x00, 0xFE, //
-            0x14, 0x3E, 0x64, 0x3E, 0x14, 0x37, 0x00, 0x3C, 0x1E, 0x3E, //
+            0x14, 0x3E, 0xE4, 0x3E, 0x94, 0x37, 0x80, 0x3C, 0x9E, 0x3E, //
             0xFE, //
             // Counter Rule 1: OnElementHit(Fire=0x10) -> 0x12 Tech 24 + 4 elemental affinity Set shifts + Power
             0x15, 0x10, 0x00, 0x00, 0xFE, //
@@ -1476,11 +1691,18 @@ pub(crate) mod tests {
         assert_eq!(ai8.turn_rules.len(), 7);
         assert_eq!(
             ai8.turn_rules[0].action,
-            EnemyAiAction::ReviveAlly {
-                label: "Revive AA".to_string(),
-                hp_pct: 50,
-                fixed_hp: None,
-                revive_all: true,
+            EnemyAiAction::Cycle {
+                steps: vec![
+                    EnemyAiAction::Wait {
+                        label: "Message 51".to_string(),
+                    },
+                    EnemyAiAction::ReviveAlly {
+                        label: "Revive AA".to_string(),
+                        hp_pct: 50,
+                        fixed_hp: None,
+                        revive_all: true,
+                    },
+                ],
             }
         );
         assert_eq!(
@@ -1488,6 +1710,10 @@ pub(crate) mod tests {
             EnemyAiAction::ModifyStats {
                 label: "Stat Shift".to_string(),
                 changes: vec![
+                    EnemyStatChange::Evade {
+                        op: EnemyStatOp::Set,
+                        value: 1,
+                    },
                     EnemyStatChange::Defense {
                         op: EnemyStatOp::Set,
                         value: 127,
@@ -1669,17 +1895,305 @@ pub(crate) mod tests {
                         label: "Attack 00".to_string(),
                         power_pct: 100,
                         element: Element::Physical,
-                        target: EnemyTargetPolicy::Rotating,
+                        target: EnemyTargetPolicy::NearestParty,
                         inflicts_status: Vec::new(),
                     },
                     EnemyAiAction::Attack {
                         label: "Attack 01".to_string(),
                         power_pct: 115,
                         element: Element::Physical,
-                        target: EnemyTargetPolicy::Rotating,
+                        target: EnemyTargetPolicy::NearestParty,
                         inflicts_status: Vec::new(),
                     },
                 ],
+            }
+        );
+    }
+
+    #[test]
+    fn decodes_cartridge_verified_ai_counters_stat_predicates_transforms_and_targets() {
+        let mut bytes = vec![0u8; HIROM_4MB_SIZE];
+        // Tech 0x25: single-target ally support heal delegating target selection to AI byte (tgt0 = 0x01).
+        write_synthetic_enemy_tech(&mut bytes, 0x25, 0x0C, 0x03, 0, 0, 6, 0x01);
+
+        // Enemy 0x09 exercises all newly verified Bank $C1 conditions, actions, stat offsets,
+        // target selectors, and true $FD:BA4A lengths (0x09 = 2B, 0x13 = 3B).
+        let stream_009 = [
+            // Turn Rule 0: cond 0x18 (self Stamina == 10) -> 0x0D Charge + 0x07 Transform(enemy_010, reset_hp=false)
+            0x18, 0x0A, 0x03, 0x37, 0xFE, //
+            0x0D, 0x04, 0x00, //
+            0x07, 0x0A, 0x7D, 0x00, //
+            0xFE, //
+            // Turn Rule 1: cond 0x23 (shared $C1:95FA StatEquals: self Stamina == 1) -> 0x0D Reset Counter
+            0x23, 0x01, 0x03, 0x37, 0xFE, //
+            0x0D, 0x40, 0x18, //
+            0xFE, //
+            // Turn Rule 2: cond 0x09 (self Evade < 90) AND cond 0x0B (NearestAlly Defense > 192) -> 0x0F Message 00 ("Wait") + 0x01 Attack(FarthestParty=0x07)
+            0x09, 0x03, 0x3B, 0x5A, //
+            0x0B, 0x17, 0x3E, 0xC0, 0xFE, //
+            0x0F, 0x00, //
+            0x01, 0x00, 0x07, 0x00, //
+            0xFE, //
+            // Turn Rule 3: cond 0x02 (enemy Sleep) -> 0x01 Attack(HighestHp=0x37)
+            0x02, 0x01, 0x01, 0x02, 0xFE, //
+            0x01, 0x00, 0x37, 0x00, //
+            0xFE, //
+            // Turn Rule 4: cond 0x03 (NearestAlly is enemy_010) -> 0x07 Transform(enemy_010, reset_hp=true)
+            0x03, 0x17, 0x0A, 0x00, 0xFE, //
+            0x07, 0x0A, 0x7D, 0x01, //
+            0xFE, //
+            // Turn Rule 5: cond 0x1A (AllEnemiesOfKind enemy_009) -> 0x13 (3B unmodeled) + 0x09 (2B unmodeled) + 0x01 Attack(RandomParty=0x05)
+            0x1A, 0x09, 0x00, 0x00, 0xFE, //
+            0x13, 0x03, 0x08, //
+            0x09, 0x01, //
+            0x01, 0x00, 0x05, 0x00, //
+            0xFE, //
+            // Turn Rule 6: cond 0x1B (AlivePartyLessThan 2) -> 0x14 mixed signed (Stamina+10, Hit-5)
+            0x1B, 0x01, 0x00, 0x00, 0xFE, //
+            0x14, 0x37, 0x0A, 0x3A, 0x85, 0x00, 0x00, 0x00, 0x00, 0x00, //
+            0xFE, //
+            // Turn Rule 7: cond 0x17 (p1 = 0x20 = 32% direct out of 100) -> 0x0B Set Stamina=99
+            0x17, 0x20, 0x00, 0x00, 0xFE, //
+            0x0B, 0x37, 0x63, 0x00, 0x00, //
+            0xFE, //
+            // Turn Rule 8: cond 0x07 (p2=1 => AiCounterAtMost 2) -> 0x07 missing enemy_099 (skipped)
+            0x07, 0x02, 0x01, 0x00, 0xFE, //
+            0x07, 0x63, 0x7D, 0x00, //
+            0xFE, //
+            // Turn Rule 9: cond 0x07 (p2=1 => AiCounterAtMost 2) -> 0x01 Attack(LastAttacker=0x04)
+            0x07, 0x02, 0x01, 0x00, 0xFE, //
+            0x01, 0x00, 0x04, 0x00, //
+            0xFE, //
+            // Turn Rule 10: boundary-aware 0xFE/0xFF operands (cond 0x18 value=0xFF, action 0x04 Rand4 containing 0x14 with -126=0xFE and -127=0xFF, plus 0x02 support heal -> NearestAlly=0x17)
+            0x18, 0xFF, 0x03, 0x3E, 0xFE, //
+            0x04, //
+            0x14, 0x3E, 0xFE, 0x3C, 0xFF, 0x00, 0x00, 0x00, 0x00, 0x00, //
+            0x02, 0x25, 0x17, 0x00, 0x00, 0x00, //
+            0x01, 0x00, 0x04, 0x00, //
+            0x01, 0x01, 0x05, 0x00, //
+            0xFE, //
+            0xFF, //
+            // Counter Rule 0: cond 0x13 (p1=1 enemy-to-enemy signal tech) -> skipped cleanly
+            0x13, 0x01, 0x00, 0x00, 0xFE, //
+            0x01, 0x00, 0x04, 0x00, 0xFE, //
+            // Counter Rule 1: cond 0x13 (p1=0 PC hit) -> OnDamaged + Charge
+            0x13, 0x00, 0x00, 0x00, 0xFE, //
+            0x0D, 0x04, 0x00, 0xFE, //
+            0xFF,
+        ];
+        bytes[0x0C_9300..0x0C_9300 + stream_009.len()].copy_from_slice(&stream_009);
+        bytes[ENEMY_AI_PTRS_OFFSET + 18..ENEMY_AI_PTRS_OFFSET + 20]
+            .copy_from_slice(&0x9300u16.to_le_bytes());
+
+        let rom = RomImage::from_bytes(bytes).expect("synthetic rom");
+        let mut enemies = BTreeMap::from([
+            ("enemy_009".to_string(), sample_enemy()),
+            ("enemy_010".to_string(), sample_enemy()),
+        ]);
+        let ai_table = extract_enemy_ai(&rom, &mut enemies).expect("extract ai");
+        let ai9 = &ai_table["ai_enemy_009"];
+
+        assert_eq!(ai9.turn_rules.len(), 10);
+        assert_eq!(
+            ai9.turn_rules[0].condition,
+            EnemyAiCondition::StatEquals {
+                target: EnemyTargetPolicy::SelfTarget,
+                stat: EnemyStatKind::Stamina,
+                value: 10,
+            }
+        );
+        assert_eq!(
+            ai9.turn_rules[0].action,
+            EnemyAiAction::Cycle {
+                steps: vec![
+                    EnemyAiAction::AdjustAiCounter {
+                        label: "Charge".to_string(),
+                        delta: 1,
+                        reset: false,
+                    },
+                    EnemyAiAction::Transform {
+                        label: "Shift 0A".to_string(),
+                        enemy_id: "enemy_010".to_string(),
+                        reset_hp: false,
+                    },
+                ],
+            }
+        );
+        assert_eq!(
+            ai9.turn_rules[1].condition,
+            EnemyAiCondition::StatEquals {
+                target: EnemyTargetPolicy::SelfTarget,
+                stat: EnemyStatKind::Stamina,
+                value: 1,
+            }
+        );
+        assert_eq!(
+            ai9.turn_rules[1].action,
+            EnemyAiAction::AdjustAiCounter {
+                label: "Reset Counter".to_string(),
+                delta: 0,
+                reset: true,
+            }
+        );
+        assert_eq!(
+            ai9.turn_rules[2].condition,
+            EnemyAiCondition::AllOf {
+                conditions: vec![
+                    EnemyAiCondition::StatBelow {
+                        target: EnemyTargetPolicy::SelfTarget,
+                        stat: EnemyStatKind::Evade,
+                        value: 90,
+                    },
+                    EnemyAiCondition::StatAbove {
+                        target: EnemyTargetPolicy::NearestAlly,
+                        stat: EnemyStatKind::Defense,
+                        value: 192,
+                    },
+                ],
+            }
+        );
+        assert_eq!(
+            ai9.turn_rules[2].action,
+            EnemyAiAction::Cycle {
+                steps: vec![
+                    EnemyAiAction::Wait {
+                        label: "Wait".to_string(),
+                    },
+                    EnemyAiAction::Attack {
+                        label: "Attack 00".to_string(),
+                        power_pct: 100,
+                        element: Element::Physical,
+                        target: EnemyTargetPolicy::FarthestParty,
+                        inflicts_status: Vec::new(),
+                    },
+                ],
+            }
+        );
+        assert_eq!(
+            ai9.turn_rules[3].condition,
+            EnemyAiCondition::StatusActive {
+                on_enemies: true,
+                status: StatusEffect::Sleep,
+            }
+        );
+        assert!(matches!(
+            &ai9.turn_rules[3].action,
+            EnemyAiAction::Attack {
+                target: EnemyTargetPolicy::HighestHp,
+                ..
+            }
+        ));
+        assert_eq!(
+            ai9.turn_rules[4].condition,
+            EnemyAiCondition::AllyTargetIs {
+                target: EnemyTargetPolicy::NearestAlly,
+                enemy_id: "enemy_010".to_string(),
+            }
+        );
+        assert_eq!(
+            ai9.turn_rules[4].action,
+            EnemyAiAction::Transform {
+                label: "Shift 0A".to_string(),
+                enemy_id: "enemy_010".to_string(),
+                reset_hp: true,
+            }
+        );
+        assert_eq!(
+            ai9.turn_rules[5].condition,
+            EnemyAiCondition::AllEnemiesOfKind {
+                enemy_id: "enemy_009".to_string(),
+            }
+        );
+        assert!(matches!(
+            &ai9.turn_rules[5].action,
+            EnemyAiAction::Attack {
+                target: EnemyTargetPolicy::RandomParty,
+                ..
+            }
+        ));
+        assert_eq!(
+            ai9.turn_rules[6].condition,
+            EnemyAiCondition::AlivePartyLessThan { count: 2 }
+        );
+        assert_eq!(
+            ai9.turn_rules[6].action,
+            EnemyAiAction::ModifyStats {
+                label: "Stat Shift".to_string(),
+                changes: vec![
+                    EnemyStatChange::Stamina {
+                        op: EnemyStatOp::Add,
+                        value: 10,
+                    },
+                    EnemyStatChange::Hit {
+                        op: EnemyStatOp::Sub,
+                        value: 5,
+                    },
+                ],
+                target: EnemyTargetPolicy::SelfTarget,
+            }
+        );
+        assert_eq!(
+            ai9.turn_rules[7].condition,
+            EnemyAiCondition::ChancePct { pct: 32 }
+        );
+        assert_eq!(
+            ai9.turn_rules[8].condition,
+            EnemyAiCondition::AiCounterAtMost { count: 2 }
+        );
+        assert!(matches!(
+            &ai9.turn_rules[8].action,
+            EnemyAiAction::Attack {
+                target: EnemyTargetPolicy::LastAttacker,
+                ..
+            }
+        ));
+        assert_eq!(
+            ai9.turn_rules[9].condition,
+            EnemyAiCondition::StatEquals {
+                target: EnemyTargetPolicy::SelfTarget,
+                stat: EnemyStatKind::Defense,
+                value: 255,
+            }
+        );
+        let EnemyAiAction::RandomChoice { choices } = &ai9.turn_rules[9].action else {
+            panic!(
+                "expected RandomChoice containing 0xFE/0xFF operands and NearestAlly support heal"
+            );
+        };
+        assert_eq!(choices.len(), 4);
+        assert_eq!(
+            choices[0],
+            EnemyAiAction::ModifyStats {
+                label: "Stat Drop".to_string(),
+                changes: vec![
+                    EnemyStatChange::Defense {
+                        op: EnemyStatOp::Sub,
+                        value: 126,
+                    },
+                    EnemyStatChange::MagicDefense {
+                        op: EnemyStatOp::Sub,
+                        value: 127,
+                    },
+                ],
+                target: EnemyTargetPolicy::SelfTarget,
+            }
+        );
+        assert_eq!(
+            choices[1],
+            EnemyAiAction::Heal {
+                label: "Mend 25".to_string(),
+                power: 72,
+                target: EnemyTargetPolicy::NearestAlly,
+            }
+        );
+        assert_eq!(ai9.counter_rules.len(), 1);
+        assert_eq!(ai9.counter_rules[0].condition, EnemyAiCondition::OnDamaged);
+        assert_eq!(
+            ai9.counter_rules[0].action,
+            EnemyAiAction::AdjustAiCounter {
+                label: "Charge".to_string(),
+                delta: 1,
+                reset: false,
             }
         );
     }

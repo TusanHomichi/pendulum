@@ -276,6 +276,57 @@
         },
         {
           "properties": {
+            "delta": {
+              "default": 0,
+              "format": "int16",
+              "maximum": 32767,
+              "minimum": -32768,
+              "type": "integer"
+            },
+            "kind": {
+              "const": "adjust_ai_counter",
+              "type": "string"
+            },
+            "label": {
+              "default": "Wait",
+              "type": "string"
+            },
+            "reset": {
+              "default": false,
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "enemy_id": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "transform",
+              "type": "string"
+            },
+            "label": {
+              "type": "string"
+            },
+            "reset_hp": {
+              "default": false,
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind",
+            "label",
+            "enemy_id"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
             "fixed_hp": {
               "format": "uint32",
               "minimum": 0,
@@ -584,6 +635,24 @@
         },
         {
           "properties": {
+            "count": {
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "kind": {
+              "const": "alive_party_less_than",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "count"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
             "enemy_id": {
               "type": "string"
             },
@@ -616,6 +685,62 @@
         },
         {
           "properties": {
+            "enemy_id": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "all_enemies_of_kind",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "enemy_id"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "enemy_id": {
+              "type": "string"
+            },
+            "exclude_self": {
+              "default": false,
+              "type": "boolean"
+            },
+            "kind": {
+              "const": "any_enemy_not_of_kind",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "enemy_id"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "enemy_id": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "ally_target_is",
+              "type": "string"
+            },
+            "target": {
+              "$ref": "#/$defs/EnemyTargetPolicy"
+            }
+          },
+          "required": [
+            "kind",
+            "target",
+            "enemy_id"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
             "count": {
               "format": "uint16",
               "maximum": 65535,
@@ -630,6 +755,145 @@
           "required": [
             "kind",
             "count"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "count": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "kind": {
+              "const": "ai_counter_at_least",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "count"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "count": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "kind": {
+              "const": "ai_counter_at_most",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "count"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "stat_equals",
+              "type": "string"
+            },
+            "stat": {
+              "$ref": "#/$defs/EnemyStatKind"
+            },
+            "target": {
+              "$ref": "#/$defs/EnemyTargetPolicy"
+            },
+            "value": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "target",
+            "stat",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "stat_below",
+              "type": "string"
+            },
+            "stat": {
+              "$ref": "#/$defs/EnemyStatKind"
+            },
+            "target": {
+              "$ref": "#/$defs/EnemyTargetPolicy"
+            },
+            "value": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "target",
+            "stat",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "stat_above",
+              "type": "string"
+            },
+            "stat": {
+              "$ref": "#/$defs/EnemyStatKind"
+            },
+            "target": {
+              "$ref": "#/$defs/EnemyTargetPolicy"
+            },
+            "value": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "target",
+            "stat",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "status_active",
+              "type": "string"
+            },
+            "on_enemies": {
+              "default": false,
+              "type": "boolean"
+            },
+            "status": {
+              "$ref": "#/$defs/StatusEffect"
+            }
+          },
+          "required": [
+            "kind",
+            "status"
           ],
           "type": "object"
         },
@@ -797,6 +1061,29 @@
               "$ref": "#/$defs/EnemyStatOp"
             },
             "stat": {
+              "const": "stamina",
+              "type": "string"
+            },
+            "value": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "stat",
+            "op",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "op": {
+              "$ref": "#/$defs/EnemyStatOp"
+            },
+            "stat": {
               "const": "power",
               "type": "string"
             },
@@ -844,6 +1131,52 @@
             },
             "stat": {
               "const": "magic",
+              "type": "string"
+            },
+            "value": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "stat",
+            "op",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "op": {
+              "$ref": "#/$defs/EnemyStatOp"
+            },
+            "stat": {
+              "const": "hit",
+              "type": "string"
+            },
+            "value": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "stat",
+            "op",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "op": {
+              "$ref": "#/$defs/EnemyStatOp"
+            },
+            "stat": {
+              "const": "evade",
               "type": "string"
             },
             "value": {
@@ -928,6 +1261,20 @@
         }
       ]
     },
+    "EnemyStatKind": {
+      "description": "Enemy battle stat addressed by AI stat-comparison conditions (`0x09`, `0x0B`, `0x18`, `0x23..=0x27`).",
+      "enum": [
+        "stamina",
+        "speed",
+        "magic",
+        "hit",
+        "evade",
+        "magic_defense",
+        "power",
+        "defense"
+      ],
+      "type": "string"
+    },
     "EnemyStatOp": {
       "description": "Arithmetic mode used when an enemy AI action mutates a combat stat.",
       "enum": [
@@ -941,11 +1288,18 @@
       "description": "Target selection strategy for an enemy AI action.",
       "enum": [
         "rotating",
+        "random_party",
+        "nearest_party",
+        "farthest_party",
+        "last_attacker",
         "lowest_hp",
         "highest_hp",
         "self_target",
         "all_party",
         "all_enemies",
+        "other_allies",
+        "nearest_ally",
+        "farthest_ally",
         "dead_multipart_part"
       ],
       "type": "string"

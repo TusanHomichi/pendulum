@@ -401,10 +401,27 @@ pub(crate) fn emit_remaining_event_op(
                 }
             }
         }
+        // $C0:3E6E (`0xF9` -> $C2:8D05 full HP) & $C0:3E75 (`0xFA` -> $C2:8D45 full MP).
+        0xF9 => {
+            out.push(Stmt::Leaf(LeafStmt::sync_state(
+                "heal_party_hp()".to_string(),
+                Vec::new(),
+                Vec::new(),
+                None,
+            )));
+        }
+        0xFA => {
+            out.push(Stmt::Leaf(LeafStmt::sync_state(
+                "heal_party_mp()".to_string(),
+                Vec::new(),
+                Vec::new(),
+                None,
+            )));
+        }
         // $C0:4892 (`0x88` CGRAM/palette flash/fade), $C0:4A4E (`0x2E` color-math blend),
-        // $C0:3F12 (`0x2F` color-math intensity), $C0:3F26 (`0xFE` 18B inline flash/beam),
-        // $C0:3E84 (`0x29`), $C0:3E6E (`0xF9`), $C0:3E75 (`0xFA`) brightness/layer cues.
-        0x88 | 0x2E | 0x2F | 0xFE | 0x29 | 0xF9 | 0xFA => {
+        // $C0:3F12 (`0x2F` BG3 overlay text), $C0:3F26 (`0xFE` 18B inline flash/beam),
+        // $C0:3E84 (`0x29` BG3 overlay text).
+        0x88 | 0x2E | 0x2F | 0xFE | 0x29 => {
             emit_ppu_color_effect_op(ev, pos, ln, op, state, out);
         }
         // $C0:3FAF — Mode 7 / special screen / ending / scroll sub-opcodes (`0xFF <subop>`).

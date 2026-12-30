@@ -347,6 +347,7 @@ pub fn extract_enemies(rom: &RomImage) -> Result<BTreeMap<String, EnemyDef>, Imp
                     magic: u16::from(stats[10]),
                     magic_defense: u16::from(stats[13]),
                 },
+                stamina: u16::from(stats[8]),
                 hit: u16::from(stats[11]),
                 evade: u16::from(stats[12]),
                 exp: u32::from(u16::from_le_bytes([rewards[0], rewards[1]])),
