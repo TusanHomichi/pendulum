@@ -1,0 +1,73 @@
+{
+  "conary": "note v1",
+  "change": "4ya7sw01ajmprrvfx8dstczn9z",
+  "repo": {
+    "owner": "TusanHomichi",
+    "name": "pendulum"
+  },
+  "pr": 154,
+  "url": "https://github.com/TusanHomichi/pendulum/pull/154",
+  "summary": "docs: run software Vulkan checks with the installed Mesa driver",
+  "task": null,
+  "author": {
+    "kind": "agent",
+    "login": "TusanHomichi",
+    "id": 41281403,
+    "session": null
+  },
+  "landing": {
+    "revision": "f7de6f1c77a3d0e88c1630d2fac18b8d1fe93fedbe4027966e8d9409017cc648",
+    "before": "b71e0eb9fc52108d3f0a413b38739efa0b522890",
+    "after": "26a01dd2597084f03b9566b79771a32af60043e2",
+    "by": {
+      "kind": "merge",
+      "login": "TusanHomichi",
+      "id": 41281403
+    },
+    "at": 1798669547000
+  },
+  "evidence": [
+    {
+      "kind": "ci",
+      "check": "changes",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/52852135437/job/163612171744"
+    },
+    {
+      "kind": "ci",
+      "check": "links",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/52852135437/job/163612171214"
+    },
+    {
+      "kind": "ci",
+      "check": "house",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/52852134855/job/163612169924"
+    },
+    {
+      "kind": "ci",
+      "check": "house/title (#154)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/52852134855"
+    },
+    {
+      "kind": "ci",
+      "check": "house/file-size (#154)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/52852134855"
+    },
+    {
+      "kind": "ci",
+      "check": "house/branch (#154)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/52852134855"
+    },
+    {
+      "kind": "ci",
+      "check": "house/mention (#154)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/52852134855"
+    }
+  ]
+}
