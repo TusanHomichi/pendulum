@@ -1,0 +1,169 @@
+{
+  "conary": "note v1",
+  "change": "67ntexx5pbrfc0e7tjt2vj1z7g",
+  "repo": {
+    "owner": "TusanHomichi",
+    "name": "pendulum"
+  },
+  "pr": 148,
+  "url": "https://github.com/TusanHomichi/pendulum/pull/148",
+  "summary": "ci: pin linux release builds to ubuntu-22.04 and harden portable smoke checks",
+  "task": null,
+  "author": {
+    "kind": "agent",
+    "login": "TusanHomichi",
+    "id": 41281403,
+    "session": null
+  },
+  "landing": {
+    "revision": "ddf4efa3cd690da16a03cdf71af5b4130bbfda0033d5e93d41c8150faaebf059",
+    "before": "3c2954b33117c1ad10499dea312475ae14fde902",
+    "after": "5cd0d9a3999d744b835089af031516d2ceefefa4",
+    "by": {
+      "kind": "merge",
+      "login": "TusanHomichi",
+      "id": 41281403
+    },
+    "at": 1798650179000
+  },
+  "evidence": [
+    {
+      "kind": "ci",
+      "check": "rust",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/52785015952/job/163383503496"
+    },
+    {
+      "kind": "ci",
+      "check": "changes",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/52785015952/job/163383384725"
+    },
+    {
+      "kind": "ci",
+      "check": "links",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/52785015952/job/163383384643"
+    },
+    {
+      "kind": "ci",
+      "check": "build (x86_64-unknown-linux-gnu)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/52785014620/job/163383381253"
+    },
+    {
+      "kind": "ci",
+      "check": "build (aarch64-unknown-linux-gnu)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/52785014620/job/163383380971"
+    },
+    {
+      "kind": "ci",
+      "check": "house",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/52785014852/job/163383380819"
+    },
+    {
+      "kind": "ci",
+      "check": "house/title (#148)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/52785014852"
+    },
+    {
+      "kind": "ci",
+      "check": "house/file-size (#148)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/52785014852"
+    },
+    {
+      "kind": "ci",
+      "check": "house/branch (#148)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/52785014852"
+    },
+    {
+      "kind": "ci",
+      "check": "house/mention (#148)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/52785014852"
+    },
+    {
+      "kind": "ci",
+      "check": "build (aarch64-apple-darwin)",
+      "result": "error",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/52785014620/job/163383381283"
+    },
+    {
+      "kind": "ci",
+      "check": "build (x86_64-pc-windows-msvc)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/52785014620/job/163383381237"
+    },
+    {
+      "kind": "ci",
+      "check": "build (x86_64-unknown-linux-gnu)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/52785014620/job/163406891591"
+    },
+    {
+      "kind": "ci",
+      "check": "build (x86_64-apple-darwin)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/52785014620/job/163406869355"
+    },
+    {
+      "kind": "ci",
+      "check": "build (aarch64-unknown-linux-gnu)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/52785014620/job/163406793742"
+    },
+    {
+      "kind": "ci",
+      "check": "build (x86_64-pc-windows-msvc)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/52785014620/job/163406793682"
+    },
+    {
+      "kind": "ci",
+      "check": "build (x86_64-apple-darwin)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/52785014620/job/163383381328"
+    },
+    {
+      "kind": "ci",
+      "check": "build (x86_64-pc-windows-msvc)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/52785014620/job/163417156366"
+    },
+    {
+      "kind": "ci",
+      "check": "build (aarch64-unknown-linux-gnu)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/52785014620/job/163417150643"
+    },
+    {
+      "kind": "ci",
+      "check": "build (x86_64-unknown-linux-gnu)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/52785014620/job/163417064173"
+    },
+    {
+      "kind": "ci",
+      "check": "build (x86_64-apple-darwin)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/52785014620/job/163417062395"
+    },
+    {
+      "kind": "ci",
+      "check": "build (aarch64-apple-darwin)",
+      "result": "error",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/52785014620/job/163406791496"
+    },
+    {
+      "kind": "ci",
+      "check": "build (aarch64-apple-darwin)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/52785014620/job/163417060779"
+    }
+  ]
+}
