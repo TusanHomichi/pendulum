@@ -346,6 +346,79 @@ pub(crate) fn push_conditional_stmt(
     }
 }
 
+/// Returns `true` when any path through `stmts` reads `StateKey::RomLocal(slot)`
+/// before that slot is unconditionally written.
+pub(crate) fn reads_local_before_write(stmts: &[Stmt], slot: u8) -> bool {
+    let target = StateKey::RomLocal(slot);
+    for stmt in stmts {
+        match stmt {
+            Stmt::Leaf(leaf) => {
+                if leaf.reads.contains(&target) {
+                    return true;
+                }
+                if leaf.writes.contains(&target) {
+                    return false;
+                }
+            }
+            Stmt::If {
+                cond,
+                then_body,
+                else_body,
+            } => {
+                let mut cond_reads = BTreeSet::new();
+                cond.collect_reads(&mut cond_reads);
+                if cond_reads.contains(&target) {
+                    return true;
+                }
+                if reads_local_before_write(then_body, slot)
+                    || reads_local_before_write(else_body, slot)
+                {
+                    return true;
+                }
+                if !else_body.is_empty()
+                    && must_write_local(then_body, slot)
+                    && must_write_local(else_body, slot)
+                {
+                    return false;
+                }
+            }
+            Stmt::Choice { options, .. } => {
+                if options
+                    .iter()
+                    .any(|(_, body)| reads_local_before_write(body, slot))
+                {
+                    return true;
+                }
+                if !options.is_empty()
+                    && options.iter().all(|(_, body)| must_write_local(body, slot))
+                {
+                    return false;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn must_write_local(stmts: &[Stmt], slot: u8) -> bool {
+    let target = StateKey::RomLocal(slot);
+    stmts.iter().any(|stmt| match stmt {
+        Stmt::Leaf(leaf) => leaf.writes.contains(&target),
+        Stmt::If {
+            then_body,
+            else_body,
+            ..
+        } => {
+            !else_body.is_empty()
+                && must_write_local(then_body, slot)
+                && must_write_local(else_body, slot)
+        }
+        Stmt::Choice { options, .. } => {
+            !options.is_empty() && options.iter().all(|(_, body)| must_write_local(body, slot))
+        }
+    })
+}
+
 /// Returns `true` when any emitted statement in `stmts` is a `copy_tiles` op.
 pub(crate) fn contains_copy_tiles(stmts: &[Stmt]) -> bool {
     stmts.iter().any(|stmt| match stmt {

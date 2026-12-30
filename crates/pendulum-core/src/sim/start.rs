@@ -82,6 +82,7 @@ impl WorldSim {
             active_shop: None,
             active_special_screen: None,
             active_battle: None,
+            active_battle_removed_slots_var: None,
             active_game_over: None,
             battle_mode: BattleMode::Active,
             pending_ops: VecDeque::new(),

@@ -879,6 +879,7 @@ impl WorldSim {
         self.active_shop = None;
         self.active_special_screen = None;
         self.active_battle = None;
+        self.active_battle_removed_slots_var = None;
         self.active_game_over = None;
         self.pre_battle_music = None;
         self.active_minigame = None;

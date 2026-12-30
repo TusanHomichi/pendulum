@@ -165,6 +165,33 @@ pub(crate) fn detect_player_coord_vars(ev: &[u8], fn_starts: &[usize]) -> Option
     detect_slice_player_coord_vars(ev, start, end)
 }
 
+/// Returns `(vx, vy)` when `obj_00` slot 0 continuously polls `0x22 0x00 <vx> <vy>`
+/// (`get_player_pos`) inside its post-`0x00` background coroutine loop (`0x11` back-edge
+/// enclosing the `0x22` instruction).
+pub(crate) fn detect_polled_player_coord_vars(ev: &[u8], fn_starts: &[usize]) -> Option<(u8, u8)> {
+    let f0 = obj_slot(ev, 0, 0);
+    let (start, end) = fn_range(ev, fn_starts, f0)?;
+    let post_start = find_post_init_start(ev, start, end)?;
+    let mut pos = post_start;
+    let mut coord_hit: Option<(usize, u8, u8)> = None;
+    while pos < end {
+        let op = ev[pos];
+        let ln = op_len(ev, pos, end).min(end - pos).max(1);
+        if op == 0x22 && ln >= 4 && ev[pos + 1] == 0x00 && coord_hit.is_none() {
+            coord_hit = Some((pos, ev[pos + 2], ev[pos + 3]));
+        } else if op == 0x11
+            && ln >= 2
+            && let Some((coord_pos, vx, vy)) = coord_hit
+            && let Some(loop_target) = (pos + 1).checked_sub(usize::from(ev[pos + 1]))
+            && loop_target <= coord_pos
+        {
+            return Some((vx, vy));
+        }
+        pos += ln;
+    }
+    None
+}
+
 /// Finds the first top-level `0x00` in `[start..end]` and returns the byte offset right after
 /// any consecutive `0x00` bytes.
 pub(crate) fn find_post_init_start(ev: &[u8], start: usize, end: usize) -> Option<usize> {

@@ -203,6 +203,7 @@ impl BattleState {
                 rule_cooldowns: BTreeMap::new(),
                 counter_cooldowns: BTreeMap::new(),
                 ai_cycle_cursors: BTreeMap::new(),
+                field_slot: None,
             });
         }
 
@@ -291,6 +292,7 @@ impl BattleState {
                 rule_cooldowns: BTreeMap::new(),
                 counter_cooldowns: BTreeMap::new(),
                 ai_cycle_cursors: BTreeMap::new(),
+                field_slot: None,
             });
         }
 
@@ -1272,6 +1274,7 @@ mod tests {
             rule_cooldowns: BTreeMap::new(),
             counter_cooldowns: BTreeMap::new(),
             ai_cycle_cursors: BTreeMap::new(),
+            field_slot: None,
         };
         let targets = vec![
             dummy(100, 100, true),

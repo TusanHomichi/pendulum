@@ -9,19 +9,21 @@ use std::collections::{BTreeMap, BTreeSet};
 use pendulum_schema::{ActorSpawn, DialogueEntry, MapDef, MapKind, MapSpawn};
 
 use self::controllers::{
-    detect_player_coord_vars, extract_coord_poll_triggers, find_post_init_start,
-    is_controller_post_cutscene, is_obj0_post_cutscene, snap_to_nearest_walkable,
+    detect_player_coord_vars, detect_polled_player_coord_vars, extract_coord_poll_triggers,
+    find_post_init_start, is_controller_post_cutscene, is_obj0_post_cutscene,
+    snap_to_nearest_walkable,
 };
 use self::copies::TileCopySink;
+use self::ops_decode::push_cartridge_coord_offset;
 use self::phase::{
-    Stmt, assemble_init_handler_audited, collect_referenced_flags, contains_copy_tiles,
-    render_stmts,
+    LeafStmt, StateKey, Stmt, assemble_init_handler_audited, collect_referenced_flags,
+    contains_copy_tiles, reads_local_before_write, render_stmts,
 };
 use crate::events_init::{
     InitProbe, collect_written_local_vars, decompile_actor_init_setup, init_has_spriteless_path,
     probe_object_init,
 };
-use crate::events_mem::op_len;
+use crate::events_mem::{op_len, rom_local_var_name};
 use crate::events_ops::{
     ActorTarget, DecompileCtx, DecompileState, LocInfo, MAX_INLINED_CALLS_PER_HANDLER,
     OBJ_SLOT_TABLE_BYTES, WarpTargetInfo, decompile_slice, decompile_slice_with_stop, fn_range,
@@ -29,12 +31,12 @@ use crate::events_ops::{
 };
 use crate::export::ImportError;
 use crate::maps::{
-    INDOOR_LOCATION_COUNT, LOCATION_STRIDE, LOCATION_TABLE_OFFSET, location_metatile_bounds,
-    location_metatile_origin,
+    INDOOR_LOCATION_COUNT, LOCATION_STRIDE, LOCATION_TABLE_OFFSET, RawMap, load_raw_map_cached,
+    location_metatile_bounds, location_metatile_origin,
 };
 use crate::rom::RomImage;
 use crate::text::EVENT_PTR_TABLE_OFFSET;
-use crate::tile_copy::{MapTileCopyReqs, TileCopyImportAudit};
+use crate::tile_copy::{MapTileCopyReqs, StaticShapeProof, TileCopyImportAudit};
 use crate::tilesets::decompress_snes_ptr;
 
 #[cfg(test)]
@@ -180,6 +182,7 @@ pub fn extract_location_events_with_context(
     }
 
     let mut ev_cache: BTreeMap<usize, Option<Vec<u8>>> = BTreeMap::new();
+    let mut raw_map_cache: BTreeMap<usize, Option<RawMap>> = BTreeMap::new();
     let mut npc_indices = BTreeSet::new();
     let mut referenced_flags = BTreeSet::new();
     let mut extra_spawns: BTreeMap<String, BTreeMap<String, MapSpawn>> = BTreeMap::new();
@@ -283,6 +286,10 @@ pub fn extract_location_events_with_context(
             .filter(|_| !has_dynamic_enemy(ev, &fn_starts, n_objs));
         let written_local_vars = collect_written_local_vars(ev, &fn_starts);
         let coord_vars = detect_player_coord_vars(ev, &fn_starts);
+        let polled_coord_vars = detect_polled_player_coord_vars(ev, &fn_starts);
+        let raw_map_id = usize::from(u16::from_le_bytes([rec[4], rec[5]]));
+        let shape_proof = load_raw_map_cached(rom, &mut raw_map_cache, raw_map_id)?
+            .map(|raw| StaticShapeProof::new(raw, ev, &fn_starts));
         let mut handler_blocks: BTreeMap<(&'static str, String), Vec<String>> = BTreeMap::new();
         let mut spawned_obj_indices: Vec<(usize, String, bool)> = Vec::new();
         let mut coord_trigger_objs = BTreeSet::new();
@@ -296,6 +303,7 @@ pub fn extract_location_events_with_context(
             let ctx = DecompileCtx {
                 map_id: &map.id,
                 has_l3,
+                shape_proof: shape_proof.as_ref(),
                 ev,
                 bounds,
                 n_objs,
@@ -391,6 +399,7 @@ pub fn extract_location_events_with_context(
                                 }];
                             }
                         }
+                        prepend_polled_player_pos(&mut body_stmts, polled_coord_vars, bounds);
                         let mut touch_body = Vec::new();
                         collect_referenced_flags(&body_stmts, &mut referenced_flags);
                         render_stmts(&body_stmts, 1, &mut touch_body);
@@ -455,7 +464,8 @@ pub fn extract_location_events_with_context(
                         in_map_load_slot: false,
                         copies: TileCopySink::new(&mut map_tile_copy_reqs, &mut tile_copy_audit),
                     };
-                    let act_stmts = decompile_slice(&ctx, a_start, a_end, &mut act_state);
+                    let mut act_stmts = decompile_slice(&ctx, a_start, a_end, &mut act_state);
+                    prepend_polled_player_pos(&mut act_stmts, polled_coord_vars, bounds);
                     collect_referenced_flags(&act_stmts, &mut referenced_flags);
                     render_stmts(&act_stmts, 1, &mut act_body);
                 }
@@ -484,7 +494,8 @@ pub fn extract_location_events_with_context(
                         in_map_load_slot: false,
                         copies: TileCopySink::new(&mut map_tile_copy_reqs, &mut tile_copy_audit),
                     };
-                    let touch_stmts = decompile_slice(&ctx, t_start, t_end, &mut touch_state);
+                    let mut touch_stmts = decompile_slice(&ctx, t_start, t_end, &mut touch_state);
+                    prepend_polled_player_pos(&mut touch_stmts, polled_coord_vars, bounds);
                     collect_referenced_flags(&touch_stmts, &mut referenced_flags);
                     render_stmts(&touch_stmts, 1, &mut touch_body);
                 }
@@ -559,6 +570,7 @@ pub fn extract_location_events_with_context(
         let init_ctx = DecompileCtx {
             map_id: &map.id,
             has_l3,
+            shape_proof: shape_proof.as_ref(),
             ev,
             bounds,
             n_objs,
@@ -906,6 +918,31 @@ pub(crate) fn scan_string_table_in_slice(ev: &[u8], start: usize, end: usize) ->
     None
 }
 
+fn prepend_polled_player_pos(
+    stmts: &mut Vec<Stmt>,
+    polled_coord_vars: Option<(u8, u8)>,
+    bounds: LocInfo,
+) {
+    let Some((vx, vy)) = polled_coord_vars else {
+        return;
+    };
+    if stmts.is_empty()
+        || !(reads_local_before_write(stmts, vx) || reads_local_before_write(stmts, vy))
+    {
+        return;
+    }
+    let vx_name = rom_local_var_name(vx);
+    let vy_name = rom_local_var_name(vy);
+    let mut prefix = vec![Stmt::Leaf(LeafStmt::sync_state(
+        format!("get_player_pos(\"{vx_name}\", \"{vy_name}\")"),
+        Vec::new(),
+        vec![StateKey::RomLocal(vx), StateKey::RomLocal(vy)],
+        None,
+    ))];
+    push_cartridge_coord_offset(&mut prefix, vx, vy, bounds);
+    stmts.splice(0..0, prefix);
+}
+
 fn render_script_source(
     map_id: &str,
     handlers: &BTreeMap<(&'static str, String), Vec<String>>,
@@ -1027,7 +1064,7 @@ mod tests {
             0xCA, 0x02, // give_item("item_002", 1)
             0x1B, // face_actor("obj_02", "left")
             0x96, 15, 10, // move_actor("obj_02", 10, 10)
-            0xE7, 16, 11, // camera_scroll(12, 12, 30)
+            0xE7, 16, 11, // camera_scroll(12, 12)
             0xAD, 12, // wait(12)
             0xE8, 0x05, // play_sfx("sfx_05")
             0xD0, 0x01, // add_party("pc_1")
@@ -1118,7 +1155,7 @@ mod tests {
         assert!(
             extracted.scripts[0]
                 .source
-                .contains("camera_scroll(12, 12, 30)")
+                .contains("camera_scroll(12, 12)")
         );
         let program =
             ScriptProgram::parse(&extracted.scripts[0].source).expect("decompiled script parses");
@@ -1494,7 +1531,7 @@ mod tests {
             0xD8, 0x04, 0x20, // start_battle using map enemy actor (enemy_004)
             0x97, 3, 4, // move_player(6, 8)
             0xA7, 0x01, // face_player("down")
-            0xE7, 1, 1, // camera_scroll(2, 2, 30)
+            0xE7, 1, 1, // camera_scroll(2, 2)
             0xD8, 0x01, 0x02, // collect the live actors
             0xE7, 1, 1, 0xE6, 0, 0, 0, 0, // camera_reset(30)
             0xD8, 0x03, 0x04, // no explicit scroll left
@@ -1729,7 +1766,7 @@ mod tests {
             0xE7, 6, 6, // camera_scroll to out-of-bounds tile (12, 12) -> skip
             0x96, 3, 2, // move_actor("obj_01", 6, 4) -> keep
             0x97, 2, 3, // move_player(4, 6) -> keep
-            0xE7, 1, 2, // camera_scroll(2, 4, 30) -> keep
+            0xE7, 1, 2, // camera_scroll(2, 4) -> keep
             0x00,
         ]);
 
@@ -1779,7 +1816,7 @@ mod tests {
         let src = &extracted.scripts[0].source;
         assert!(src.contains("move_actor(\"obj_01\", 6, 4)"), "{src}");
         assert!(src.contains("move_player(4, 6)"), "{src}");
-        assert!(src.contains("camera_scroll(2, 4, 30)"), "{src}");
+        assert!(src.contains("camera_scroll(2, 4)"), "{src}");
         assert!(!src.contains("(10,"), "{src}");
         assert!(!src.contains("10, 4"), "{src}");
         assert!(!src.contains("4, 10"), "{src}");
@@ -4032,6 +4069,113 @@ mod tests {
         assert!(
             src.contains("set_actor_sprite(\"obj_01\", \"npc_150\")"),
             "{src}"
+        );
+    }
+
+    #[test]
+    fn obj00_polled_player_coords_refresh_handlers_with_crop_offset_and_actor_init_priority() {
+        let mut rom_bytes = vec![0u8; crate::HIROM_4MB_SIZE];
+        let loc0 = LOCATION_TABLE_OFFSET;
+        rom_bytes[loc0 + 8..loc0 + 10].copy_from_slice(&0u16.to_le_bytes());
+        // Nonzero crop origin (x0 = 5, y0 = 3) spanning 8x8 metatiles (16x16 tiles).
+        rom_bytes[loc0 + 10..loc0 + 14].copy_from_slice(&[5, 3, 12, 10]);
+
+        let n_objs = 3usize;
+        let mut ev = vec![0u8; 1 + n_objs * OBJ_SLOT_TABLE_BYTES];
+        ev[0] = n_objs as u8;
+        let set_slot = |ev_buf: &mut [u8], obj: usize, slot: usize, abs_idx: usize| {
+            let rel = (abs_idx - 1) as u16;
+            let off = 1 + obj * OBJ_SLOT_TABLE_BYTES + slot * 2;
+            ev_buf[off..off + 2].copy_from_slice(&rel.to_le_bytes());
+        };
+
+        // obj_00: init ends at 0x00, then continuously polls player coords into (0x06, 0x07).
+        let o0_init = ev.len();
+        ev.extend_from_slice(&[
+            0x00, // end of init
+            0x22, 0x00, 0x06, 0x07, // get_player_pos("rom_7f02_06", "rom_7f02_07")
+            0x11, 0x05, // loop back 5 bytes to 0x22
+        ]);
+
+        // obj_01: sets initial 0x8E priority 0x33 (51) in slot-0 init; activate guards on
+        // cartridge X == 7 (local metatile 2 + crop x0 = 5) without calling 0x22 itself.
+        let o1_init = ev.len();
+        ev.extend_from_slice(&[0x8B, 0x07, 0x05, 0x8E, 0x33, 0x00]);
+        let o1_act = ev.len();
+        ev.extend_from_slice(&[
+            0x12, 0x06, 0x07, 0x00, 0x04, // if var("rom_7f02_06", "==", 7) else skip 3B
+            0xE8, 0x01, // play_sfx("sfx_01")
+            0x00,
+        ]);
+
+        // obj_02: activate already refreshes 0x06/0x07 before reading -> MUST NOT duplicate.
+        let o2_init = ev.len();
+        ev.extend_from_slice(&[0x8B, 0x08, 0x06, 0x00]);
+        let o2_act = ev.len();
+        ev.extend_from_slice(&[
+            0x22, 0x00, 0x06, 0x07, // own get_player_pos (also gets crop offset!)
+            0x12, 0x06, 0x07, 0x00, 0x04, // if var("rom_7f02_06", "==", 7)
+            0xE8, 0x02, // play_sfx("sfx_02")
+            0x00,
+        ]);
+
+        for slot in 0..16 {
+            set_slot(&mut ev, 0, slot, o0_init);
+            set_slot(&mut ev, 1, slot, o1_init);
+            set_slot(&mut ev, 2, slot, o2_init);
+        }
+        set_slot(&mut ev, 1, 1, o1_act);
+        set_slot(&mut ev, 2, 1, o2_act);
+
+        let lz = wrap_lzss_literals(&ev);
+        rom_bytes[0x37_0000..0x37_0000 + lz.len()].copy_from_slice(&lz);
+        rom_bytes[EVENT_PTR_TABLE_OFFSET..EVENT_PTR_TABLE_OFFSET + 3]
+            .copy_from_slice(&[0x00, 0x00, 0xF7]);
+
+        let rom = RomImage::from_bytes(rom_bytes).expect("synthetic rom");
+        let mut maps = vec![make_empty_map("loc_000", 16, 16)];
+        let extracted = extract_location_events(&rom, &mut maps, &BTreeMap::new())
+            .expect("extract polled player coords");
+        let src = &extracted.scripts[0].source;
+        let program = ScriptProgram::parse(src).expect("generated script parses");
+
+        assert!(
+            src.contains("set_actor_priority(\"obj_01\", 51)"),
+            "actor slot-0 init 0x8E must emit set_actor_priority:\n{src}"
+        );
+
+        let obj1_block = src
+            .split("handler activate(\"obj_01\") {")
+            .nth(1)
+            .and_then(|s| s.split("\n}\n").next())
+            .expect("obj_01 activate handler");
+        assert!(
+            obj1_block
+                .trim_start()
+                .starts_with("get_player_pos(\"rom_7f02_06\", \"rom_7f02_07\")\n  add_var(\"rom_7f02_06\", 5)\n  add_var(\"rom_7f02_07\", 3)"),
+            "obj_01 must refresh polled player coords with crop origin offset (5, 3):\n{obj1_block}"
+        );
+        let obj2_block = src
+            .split("handler activate(\"obj_02\") {")
+            .nth(1)
+            .and_then(|s| s.split("\n}\n").next())
+            .expect("obj_02 activate handler");
+        assert_eq!(
+            obj2_block
+                .matches("get_player_pos(\"rom_7f02_06\", \"rom_7f02_07\")")
+                .count(),
+            1,
+            "obj_02 must not duplicate its own get_player_pos:\n{obj2_block}"
+        );
+        assert!(
+            obj2_block.contains("add_var(\"rom_7f02_06\", 5)")
+                && obj2_block.contains("add_var(\"rom_7f02_07\", 3)"),
+            "explicit 0x22 must also apply nonzero crop origin offset:\n{obj2_block}"
+        );
+        assert!(
+            program
+                .handler(&ScriptHandlerKind::Activate, "obj_01")
+                .is_some()
         );
     }
 

@@ -125,7 +125,7 @@ impl ActorState {
             anim_override: None,
             anim_looping: false,
             pose_override: None,
-            sprite_priority: 0,
+            sprite_priority: crate::ppu_actor::DEFAULT_ACTOR_SPRITE_PRIORITY,
             palette_override: None,
             speed_override_subpx: None,
         }
@@ -224,13 +224,27 @@ pub(crate) struct ActiveMove {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum CameraPanMode {
+    /// Linear interpolation across a fixed number of 60Hz ticks.
+    Duration {
+        start_x_px: f32,
+        start_y_px: f32,
+        elapsed_ticks: u16,
+        total_ticks: u16,
+    },
+    /// Independent per-axis constant pixel stepping (`$C0:91AC`: `1 px/tick`).
+    StepPerTick {
+        current_x_px: f32,
+        current_y_px: f32,
+        speed_px: f32,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct CameraPanState {
-    pub(crate) start_x_px: f32,
-    pub(crate) start_y_px: f32,
     pub(crate) target_x_px: f32,
     pub(crate) target_y_px: f32,
-    pub(crate) elapsed_ticks: u16,
-    pub(crate) total_ticks: u16,
+    pub(crate) mode: CameraPanMode,
     pub(crate) clear_on_finish: bool,
 }
 

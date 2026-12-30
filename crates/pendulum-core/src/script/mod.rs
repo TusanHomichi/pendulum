@@ -374,10 +374,13 @@ pub enum ScriptOp {
         ticks: u16,
     },
     /// Position the top-left of the logical frame at a tile boundary.
+    ///
+    /// When `ticks` is `None`, pans each axis independently at `1 px/tick` (`$C0:91AC`).
+    /// When `ticks` is `Some(0)`, snaps immediately; `Some(n)` interpolates over `n` ticks.
     CameraScroll {
         tile_x: u16,
         tile_y: u16,
-        ticks: u16,
+        ticks: Option<u16>,
     },
     CameraReset {
         ticks: u16,
@@ -421,7 +424,8 @@ pub enum ScriptOp {
         encounter_id: String,
         /// In priority order. Distinct actors can compete for the same slot.
         candidates: Vec<FieldEnemy>,
-        /// Optional variable assigned the original slot mask on victory.
+        /// Optional variable assigned the `$FD:AAB0` removed-slot bitmask on battle exit
+        /// (victory, flee, or defeat).
         removed_slots: Option<String>,
     },
     StartMinigame {

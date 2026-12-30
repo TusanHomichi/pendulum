@@ -157,9 +157,19 @@ impl WorldSim {
         Ok(())
     }
 
+    /// Writes the `$FD:AAB0` 8-bit removed-slot mask (`$7F:01EE`) to the active field battle's
+    /// bound variable on every battle exit (`$C1:845A`: victory, flee, or defeat).
+    fn commit_battle_removed_slots(&mut self, battle: &BattleState) {
+        if let Some(var_name) = self.active_battle_removed_slots_var.take() {
+            self.set_var_value(&var_name, u16::from(battle.removed_slots_mask()));
+        }
+    }
+
     pub(super) fn apply_battle_victory(&mut self, battle: &BattleState, rewards: &BattleRewards) {
-        // Retail Bank $7F:01EC battle outcome byte (`0` = victory, non-zero = fled/defeat).
+        // Retail Bank $7F:01EC battle outcome byte (`0` = victory or flee at $C1:817A/$C1:81F9,
+        // `1` = defeat at $C1:813F).
         self.set_var_value("rom_7f01ec", 0);
+        self.commit_battle_removed_slots(battle);
         self.gold = self.gold.saturating_add(rewards.gold);
         for item_id in &rewards.items {
             let entry = self.inventory.entry(item_id.clone()).or_insert(0);
@@ -236,7 +246,10 @@ impl WorldSim {
     }
 
     pub(super) fn apply_battle_flee(&mut self, battle: &BattleState) {
-        self.set_var_value("rom_7f01ec", 1);
+        // Retail $C1:81F9 writes `$7F:01EC = 0` on party escape and runs `$C1:845A` -> `$FD:AAB0`
+        // to store only enemy slots removed before fleeing into `$7F:01EE`.
+        self.set_var_value("rom_7f01ec", 0);
+        self.commit_battle_removed_slots(battle);
         for member in &battle.party {
             let Some(def) = self.db.characters.get(&member.def_id) else {
                 continue;
@@ -253,6 +266,10 @@ impl WorldSim {
     }
 
     pub(super) fn apply_battle_defeat(&mut self, battle: &BattleState) {
+        // Retail $C1:813F writes `$7F:01EC = 1` on party defeat and runs `$C1:845A` -> `$FD:AAB0`
+        // to store enemy slots removed before defeat into `$7F:01EE`.
+        self.set_var_value("rom_7f01ec", 1);
+        self.commit_battle_removed_slots(battle);
         self.active_shop = None;
         self.active_special_screen = None;
         self.active_dialogue = None;

@@ -75,11 +75,13 @@ fn pick_desired_command(
         }
     }
 
-    // 2. Heal wounded allies (< 40% HP) via healing Tech or Tonic/Full Tonic/Elixir.
+    // 2. Heal wounded allies (< 60% HP in multi-member parties so AoE bursts don't one-shot
+    //    low-HP early-game members, < 40% in solo duels to conserve MP) via healing Tech or item.
+    let heal_pct = if battle.party.len() >= 2 { 60 } else { 40 };
     let wounded_count = battle
         .party
         .iter()
-        .filter(|c| c.is_alive() && c.hp.saturating_mul(100) < c.max_hp.saturating_mul(40))
+        .filter(|c| c.is_alive() && c.hp.saturating_mul(100) < c.max_hp.saturating_mul(heal_pct))
         .count();
     if wounded_count > 0 {
         let best_heal_tech = selectable
@@ -128,6 +130,7 @@ fn pick_desired_command(
         .collect();
     let high_def_boss = alive_enemies.iter().any(|(_, e)| e.defense >= 180);
     let tanky_boss = alive_enemies.iter().any(|(_, e)| e.max_hp >= 800);
+    let total_enemy_hp: u32 = alive_enemies.iter().map(|(_, e)| e.hp).sum();
 
     // 3. Restore MP with an Ether if facing a high-defense boss and magic techs are dry.
     if high_def_boss {
@@ -163,8 +166,9 @@ fn pick_desired_command(
         }
     }
 
-    // 4. Offensive single Tech when facing multiple enemies, high-def bosses, or tanky bosses.
-    if alive_enemies.len() >= 2 || high_def_boss || tanky_boss {
+    // 4. Offensive Single/Dual Tech when facing dangerous multi-enemy packs or bosses
+    //    (conserving MP on low-HP dungeon trash so early-game heroes enter bosses ready).
+    if (alive_enemies.len() >= 2 && total_enemy_hp >= 220) || high_def_boss || tanky_boss {
         let best_off_tech = selectable
             .iter()
             .enumerate()
@@ -173,7 +177,7 @@ fn pick_desired_command(
                     return None;
                 }
                 let t = db.techs.get(tid)?;
-                if t.kind != TechKind::Single
+                if !matches!(t.kind, TechKind::Single | TechKind::Dual)
                     || t.targets_allies
                     || t.is_heal
                     || t.revive

@@ -48,6 +48,8 @@ pub struct RawMap {
     /// One pair of bank bits per cell in the `l1_w * l1_h` property grid.
     /// [`RawMap::L1_BANK_BIT`] adds `256` to L1 and [`RawMap::L2_BANK_BIT`] adds `256` to L2.
     pub metatile_banks: Vec<u8>,
+    /// Five-bit `$C0:9AE3` elevation collision shape (`p0 >> 2`) per cell in `l1_w * l1_h`.
+    pub metatile_shapes: Vec<u8>,
     pub solid: Vec<bool>,
 }
 
@@ -172,6 +174,7 @@ pub fn decode_raw_map(bytes: &[u8]) -> Option<RawMap> {
 
     let mut solid = Vec::with_capacity(l1_len);
     let mut metatile_banks = Vec::with_capacity(l1_len);
+    let mut metatile_shapes = Vec::with_capacity(l1_len);
     let mut pos = layers_end;
     while pos + 3 <= bytes.len() && solid.len() < l1_len {
         let p0 = bytes[pos];
@@ -190,14 +193,17 @@ pub fn decode_raw_map(bytes: &[u8]) -> Option<RawMap> {
         };
 
         // $C0:A5F5 expands the first property byte into $7E:30C0.
-        // BG1 ($C0:762D) and BG2 ($C0:79EA) use its bottom two bits.
+        // BG1 ($C0:762D) and BG2 ($C0:79EA) use its bottom two bits; $C0:9AE3 uses `p0 >> 2`.
         let bank_bits = p0_val & (RawMap::L1_BANK_BIT | RawMap::L2_BANK_BIT);
+        let shape_bits = p0_val >> 2;
         let count = run.min(l1_len - solid.len());
         solid.extend(std::iter::repeat_n(solid_metatile(p0_val, p2), count));
         metatile_banks.extend(std::iter::repeat_n(bank_bits, count));
+        metatile_shapes.extend(std::iter::repeat_n(shape_bits, count));
     }
     solid.resize(l1_len, false);
     metatile_banks.resize(l1_len, 0);
+    metatile_shapes.resize(l1_len, 0);
 
     Some(RawMap {
         l1_w,
@@ -212,8 +218,29 @@ pub fn decode_raw_map(bytes: &[u8]) -> Option<RawMap> {
         l2,
         l3,
         metatile_banks,
+        metatile_shapes,
         solid,
     })
+}
+
+/// Decompresses and decodes `raw_map_id` from `MAP_PTRS_OFFSET`, memoizing the result in `cache`.
+pub(crate) fn load_raw_map_cached<'a>(
+    rom: &RomImage,
+    cache: &'a mut BTreeMap<usize, Option<RawMap>>,
+    raw_map_id: usize,
+) -> Result<Option<&'a RawMap>, ImportError> {
+    if raw_map_id >= MAP_COUNT {
+        return Ok(None);
+    }
+    let entry = match cache.entry(raw_map_id) {
+        std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+        std::collections::btree_map::Entry::Vacant(entry) => {
+            let ptr24 = rom.read_u24(MAP_PTRS_OFFSET + raw_map_id * 3)?;
+            let decoded = decompress_snes_ptr(rom, ptr24)?.and_then(|bytes| decode_raw_map(&bytes));
+            entry.insert(decoded)
+        }
+    };
+    Ok(entry.as_ref())
 }
 
 /// Static projection for the pack's single collision grid. $C0:9AE3 selects

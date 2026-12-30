@@ -67,6 +67,37 @@ pub(super) fn replace_enemy_with_def(
 }
 
 impl BattleState {
+    /// Attaches original field-encounter slot indices (`0..=7`) to each initial enemy
+    /// in encounter order (`start_field_battle`, `$C0:04ED` / `$FD:B2A6`).
+    #[must_use]
+    pub fn with_field_slots(mut self, slots: &[u8]) -> Self {
+        for (enemy, &slot) in self.enemies.iter_mut().zip(slots) {
+            if slot < 8 {
+                enemy.field_slot = Some(slot);
+            }
+        }
+        self
+    }
+
+    /// Packs per-slot enemy removal marks into the 8-bit bitmask written to `$7F:01EE` on
+    /// battle exit (`$C1:845A` -> `$FD:AAB0`): KO'd, collapsed, or fled field-slot enemies
+    /// set their bit (`$C1:AC6C`), while alive, revived, or replaced enemies clear it (`$C1:9ED5`).
+    #[must_use]
+    pub fn removed_slots_mask(&self) -> u8 {
+        let mut mask = 0u8;
+        for enemy in &self.enemies {
+            if let Some(slot) = enemy.field_slot.filter(|&s| s < 8) {
+                let bit = 1u8 << slot;
+                if enemy.is_alive() {
+                    mask &= !bit;
+                } else {
+                    mask |= bit;
+                }
+            }
+        }
+        mask
+    }
+
     /// Checks all participating enemies for eligible mid-battle phase transitions and applies the first match.
     pub(super) fn evaluate_boss_phase_transitions(
         &mut self,
@@ -253,6 +284,7 @@ impl BattleState {
                 rule_cooldowns: BTreeMap::new(),
                 counter_cooldowns: BTreeMap::new(),
                 ai_cycle_cursors: BTreeMap::new(),
+                field_slot: None,
             });
         }
         self.collapse_orphaned_multipart_parts_with_departed(departed_core_group.as_deref());

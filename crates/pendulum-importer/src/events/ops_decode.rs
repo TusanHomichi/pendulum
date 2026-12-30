@@ -12,6 +12,35 @@ use crate::events_ops::{
 };
 use crate::maps::{OVERWORLD_LOC_BASE, decode_exit_facing};
 
+/// Adds the location's cropped metatile origin `(x0, y0)` onto local variables populated by
+/// `get_player_pos` / `get_actor_pos` so imported Bank `$C0` `0x12`/`0x13` comparisons see
+/// absolute cartridge metatile coordinates even on sub-cropped indoor maps.
+pub(crate) fn push_cartridge_coord_offset(
+    out: &mut Vec<Stmt>,
+    vx_idx: u8,
+    vy_idx: u8,
+    bounds: crate::events_ops::LocInfo,
+) {
+    if bounds.x0 > 0 && vx_idx != vy_idx {
+        let vx = rom_local_var_name(vx_idx);
+        out.push(Stmt::Leaf(LeafStmt::sync_state(
+            format!("add_var(\"{vx}\", {})", bounds.x0),
+            vec![StateKey::RomLocal(vx_idx)],
+            vec![StateKey::RomLocal(vx_idx)],
+            None,
+        )));
+    }
+    if bounds.y0 > 0 {
+        let vy = rom_local_var_name(vy_idx);
+        out.push(Stmt::Leaf(LeafStmt::sync_state(
+            format!("add_var(\"{vy}\", {})", bounds.y0),
+            vec![StateKey::RomLocal(vy_idx)],
+            vec![StateKey::RomLocal(vy_idx)],
+            None,
+        )));
+    }
+}
+
 /// Decodes a 3-byte `0xF1` color-math fade opcode (`col`, `param`) into a timed visual statement.
 pub(crate) fn decode_color_fade_stmt(col: u8, param: u8) -> Stmt {
     let alpha_pct = ((u16::from(col & 0x1F) * 100) / 31).min(100) as u8;
@@ -45,8 +74,8 @@ pub(crate) fn emit_battle_op(
         .field_candidates
         .filter(|_| state.scrolled || single_screen)
     {
-        // $C1:845A calls $FD:AAB0 to rebuild the removal byte
-        // from eight per-slot marks. Only victory is verified.
+        // $C1:845A calls $FD:AAB0 on victory, flee, and defeat to rebuild the
+        // removal byte from the eight per-slot marks at $7E:AE85+k.
         let removed = crate::events_mem::rom_global_var_name(0xee, true);
         out.push(Stmt::Leaf(LeafStmt::barrier(
             format!(r#"start_field_battle("{encounter}", {args}, removed_slots="{removed}")"#),
@@ -407,6 +436,7 @@ pub(crate) fn emit_extended_event_op(
                     vec![StateKey::RomLocal(vx_idx), StateKey::RomLocal(vy_idx)],
                     None,
                 )));
+                push_cartridge_coord_offset(out, vx_idx, vy_idx, ctx.bounds);
             }
         }
         // $C0:65EB — read PC metatile coords into local vars (var_x, var_y).
@@ -421,6 +451,7 @@ pub(crate) fn emit_extended_event_op(
                 vec![StateKey::RomLocal(vx_idx), StateKey::RomLocal(vy_idx)],
                 None,
             )));
+            push_cartridge_coord_offset(out, vx_idx, vy_idx, ctx.bounds);
         }
         // $C0:65F8 — read object facing direction (0..3) into local var.
         0x23 if ln >= 3 && (ev[pos + 1] & 1) == 0 => {

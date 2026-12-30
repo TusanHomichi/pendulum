@@ -101,6 +101,7 @@ pub struct WorldSim {
     pub(super) active_shop: Option<ActiveShop>,
     pub(super) active_special_screen: Option<SpecialScreen>,
     pub(super) active_battle: Option<BattleState>,
+    pub(super) active_battle_removed_slots_var: Option<String>,
     pub(super) active_game_over: Option<GameOverState>,
     pub(super) battle_mode: BattleMode,
     pub(super) pending_ops: VecDeque<ScriptOp>,
@@ -653,6 +654,7 @@ impl WorldSim {
         self.active_shop = None;
         self.active_special_screen = None;
         self.active_battle = None;
+        self.active_battle_removed_slots_var = None;
         self.pre_battle_music = None;
         self.active_minigame = None;
         self.pre_minigame_music = None;
@@ -1459,17 +1461,29 @@ mod tests {
         sim.active_battle.as_mut().unwrap().phase = BattlePhase::Defeat;
         sim.tick(confirm);
         assert!(sim.is_game_over());
-        assert_eq!(sim.var("mask"), 7);
+        assert_eq!(sim.var("rom_7f01ec"), 1);
+        assert_eq!(
+            sim.var("mask"),
+            0,
+            "$FD:AAB0 replaces removed_slots with 0 when no enemies fell before defeat"
+        );
         assert_eq!(sim.var("returns"), 0);
 
         // Retrying after game over re-runs init. The new battle owns the new queue.
         sim.retry_after_game_over().expect("retry after game over");
         assert!(!sim.is_game_over());
-        sim.active_battle.as_mut().unwrap().phase = BattlePhase::Victory {
-            rewards: Default::default(),
-            ticks_elapsed: 0,
-        };
+        {
+            let battle = sim.active_battle.as_mut().unwrap();
+            for enemy in &mut battle.enemies {
+                enemy.hp = 0;
+            }
+            battle.phase = BattlePhase::Victory {
+                rewards: Default::default(),
+                ticks_elapsed: 0,
+            };
+        }
         sim.tick(confirm);
+        assert_eq!(sim.var("rom_7f01ec"), 0);
         assert_eq!(sim.var("mask"), 1 << 5);
         assert_eq!(sim.var("returns"), 1);
     }

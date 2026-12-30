@@ -2,6 +2,7 @@ use pendulum_core::{AppliedTileCopy, validate_tile_copy_op_for_map};
 use pendulum_schema::{BlendMode, MapKind, MapLayer, MapSpawn, SpawnAnchor};
 
 use super::*;
+use crate::maps::decode_raw_map;
 
 fn make_test_map(width: u16, height: u16, has_l3: bool) -> MapDef {
     let tile_count = usize::from(width) * usize::from(height);
@@ -239,6 +240,7 @@ fn build_tile_copy_config_handles_crop_origin_p0_banks_sparse_dims_and_off_map_s
         l2,
         l3,
         metatile_banks,
+        metatile_shapes: vec![0u8; 32 * 16],
         solid: solid.clone(),
     };
 
@@ -412,6 +414,7 @@ fn build_tile_copy_config_respects_core_combined_patch_budget() {
         l2,
         l3,
         metatile_banks: vec![0u8; 64 * 64],
+        metatile_shapes: vec![0u8; 64 * 64],
         solid: solid.clone(),
     };
     let l12_asm = TileAssembly {

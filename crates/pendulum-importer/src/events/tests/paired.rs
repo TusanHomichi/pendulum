@@ -114,6 +114,7 @@ fn obj00_slot1_paired_0x3b_0x3c_emits_l3_ops_builds_bg3_patch_and_round_trips_sa
         l2: raw_l2,
         l3: raw_l3,
         metatile_banks: vec![0u8; 64 * 64],
+        metatile_shapes: vec![0u8; 64 * 64],
         solid: solid.clone(),
     };
     let l12_asm = TileAssembly {

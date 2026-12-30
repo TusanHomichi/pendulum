@@ -210,6 +210,8 @@ pub struct BattleCombatant {
     pub rule_cooldowns: BTreeMap<usize, u16>,
     pub counter_cooldowns: BTreeMap<usize, u16>,
     pub ai_cycle_cursors: BTreeMap<usize, usize>,
+    /// Original field-encounter slot index (`0..=7`) from `start_field_battle`, if any.
+    pub field_slot: Option<u8>,
 }
 
 impl BattleCombatant {

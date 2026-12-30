@@ -7,6 +7,7 @@ use pendulum_core::{EquipmentLoadout, InputFrame, PartyVitals};
 use pendulum_schema::ItemKind;
 
 use crate::campaign_runner::{ChapterMode, ChapterResult, PadDriver};
+use crate::retail_chapters::{find_exit_center, walk_to_exit_fighting};
 
 /// Builds a level-appropriate party state for a mid-campaign chapter slice via `SaveData`,
 /// equipping each hero with the strongest valid weapon & armor up to `(max_w_pow, max_a_pow)`.
@@ -128,7 +129,7 @@ pub(crate) fn walk_and_win_boss_trigger(
         let _ = driver.walk_to_tile(tx, ty, false, 1_800)?;
         driver.drain_cutscene_with_defaults(1_800)?;
         if driver.sim().active_battle().is_some() {
-            if !driver.fight_expected_battle(14_000, required_enemies)? {
+            if !driver.fight_expected_battle(24_000, required_enemies)? {
                 return Ok(false);
             }
             won = true;
@@ -147,7 +148,7 @@ pub(crate) fn walk_and_win_boss_trigger(
             })?;
             driver.drain_cutscene_with_defaults(1_800)?;
             if driver.sim().active_battle().is_some() {
-                if !driver.fight_expected_battle(14_000, required_enemies)? {
+                if !driver.fight_expected_battle(24_000, required_enemies)? {
                     return Ok(false);
                 }
                 won = true;
@@ -157,6 +158,221 @@ pub(crate) fn walk_and_win_boss_trigger(
         }
     }
     Ok(won)
+}
+
+fn activate_actor_fighting(
+    driver: &mut PadDriver,
+    actor_id: &str,
+    max_attempts: usize,
+    battles_won: &mut usize,
+) -> Result<bool, String> {
+    for _ in 0..max_attempts {
+        if driver.sim().active_battle().is_some() {
+            if !driver.fight_active_battle(4_800)? {
+                return Ok(false);
+            }
+            *battles_won += 1;
+            driver.drain_cutscene_with_defaults(240)?;
+            continue;
+        }
+        if driver.activate_actor(actor_id, 3_600)? {
+            driver.drain_cutscene_with_defaults(480)?;
+            if driver.sim().active_battle().is_some() {
+                if !driver.fight_active_battle(4_800)? {
+                    return Ok(false);
+                }
+                *battles_won += 1;
+                driver.drain_cutscene_with_defaults(240)?;
+                continue;
+            }
+            return Ok(true);
+        }
+        driver.drain_cutscene_with_defaults(240)?;
+        if driver.sim().active_battle().is_some() {
+            if !driver.fight_active_battle(4_800)? {
+                return Ok(false);
+            }
+            *battles_won += 1;
+            driver.drain_cutscene_with_defaults(240)?;
+        }
+    }
+    Ok(false)
+}
+
+/// Chapter 5b: Continuous non-checkpoint-seeded Cathedral dungeon & Yakra rescue —
+/// continues directly from live `ch5` state (`ow_01`, `pc_0`/`pc_2`/`pc_4`, `story=21`)
+/// through `loc_129` organ (`copy_tiles`) -> `loc_130` skull switch (`copy_tiles`) ->
+/// `loc_131` spike/organ switches (`copy_tiles`) -> `loc_132` -> `loc_198` Yakra boss
+/// (`enemy_144`) -> Queen Leene rescue -> `loc_120` (`story=27`).
+pub(crate) fn run_chapter5b_cathedral_dungeon_and_yakra_rescue(
+    driver: &mut PadDriver,
+    ch5_ok: bool,
+    chapters: &mut Vec<ChapterResult>,
+    issues: &mut Vec<String>,
+) -> Result<(), String> {
+    let start_ticks = driver.recorded_inputs.len();
+    let start_maps = driver.visited_maps.len();
+    let mut battles_won = 0usize;
+
+    // 1. Re-enter Cathedral (`loc_129`), activate the organ (`obj_13` -> live `copy_tiles`
+    //    opening the secret stairs), and descend into `loc_130`.
+    let cathedral_exit = find_exit_center(driver, "loc_129").unwrap_or((25, 36));
+    let entered_cath = if ch5_ok {
+        let _ = driver.walk_to_tile(cathedral_exit.0, cathedral_exit.1, true, 1_800)?;
+        if driver.sim().current_map().id != "loc_129" {
+            // Re-entering an overworld exit the player is already standing on needs a Confirm tap.
+            driver.step(InputFrame {
+                confirm_pressed: true,
+                ..InputFrame::default()
+            })?;
+        }
+        driver.drain_cutscene_with_defaults(240)?;
+        driver.sim().current_map().id == "loc_129"
+    } else {
+        false
+    };
+    let opened_secret_stairs = entered_cath
+        && activate_actor_fighting(driver, "obj_13", 4, &mut battles_won)?
+        && driver.sim().flag("rom_7f00ff_b4");
+    let entered_loc130 = opened_secret_stairs
+        && walk_to_exit_fighting(driver, "loc_130", (24, 14), 4, &mut battles_won)?;
+
+    // 2. Inside `loc_130`, clear the main hall patrols so the continuous party gains natural
+    //    dungeon XP/TP (unlocking Frog's Slurp Cut / X-Strike), activate skull switch (`obj_35`
+    //    -> `copy_tiles` door/stairs), then continue north into `loc_131`.
+    if entered_loc130 {
+        for &(tx, ty) in &[(54u16, 86u16), (30, 86), (64, 66)] {
+            let _ = driver.walk_to_tile(tx, ty, false, 1_200)?;
+            driver.drain_cutscene_with_defaults(240)?;
+            if driver.sim().active_battle().is_some() {
+                if !driver.fight_active_battle(4_800)? {
+                    break;
+                }
+                battles_won += 1;
+                driver.drain_cutscene_with_defaults(240)?;
+            }
+        }
+    }
+    let opened_loc130_switch = entered_loc130
+        && activate_actor_fighting(driver, "obj_35", 8, &mut battles_won)?
+        && driver.sim().flag("rom_7f00ff_b0");
+    let entered_loc131 = opened_loc130_switch
+        && walk_to_exit_fighting(driver, "loc_131", (46, 8), 8, &mut battles_won)?;
+
+    // 3. Inside `loc_131`, disable spikes (`obj_24`), play the organ (`obj_36` -> `copy_tiles`
+    //    boss door), and enter `loc_132`.
+    let disabled_spikes = entered_loc131
+        && activate_actor_fighting(driver, "obj_24", 8, &mut battles_won)?
+        && driver.sim().flag("rom_7f00ff_b1");
+    let opened_boss_door = disabled_spikes
+        && activate_actor_fighting(driver, "obj_36", 8, &mut battles_won)?
+        && driver.sim().flag("rom_7f00ff_b2");
+    let entered_loc132 = opened_boss_door
+        && walk_to_exit_fighting(driver, "loc_132", (42, 10), 8, &mut battles_won)?;
+
+    // 4. Traverse `loc_132` north into Yakra's chamber (`loc_198`).
+    let entered_yakra_room =
+        entered_loc132 && walk_to_exit_fighting(driver, "loc_198", (14, 12), 8, &mut battles_won)?;
+
+    // 5. Defeat Yakra (`enemy_144`) with the natural continuous party and rescue Queen Leene
+    //    (`obj_12` -> warp to `loc_120`, `story=27`).
+    let won_yakra =
+        entered_yakra_room && walk_and_win_boss_trigger(driver, 14, 26, 6, &["enemy_144"])?;
+    if won_yakra {
+        battles_won += 1;
+    }
+    let rescued_queen = if won_yakra {
+        let _ = driver.activate_actor("obj_12", 1_200)?;
+        driver.drain_cutscene_with_defaults(2_400)?;
+        driver.sim().current_map().id == "loc_120" && driver.sim().var("rom_7f0000") >= 27
+    } else {
+        false
+    };
+    // Step out of the post-rescue castle throne room to a clean save-safe overworld boundary
+    // (mirroring `ch5`, so save round-trip compares steady-state map entry without mid-cutscene
+    // actor displacements).
+    if rescued_queen {
+        let _ = driver.walk_to_tile(62, 74, false, 2_400)?;
+        for _ in 0..16 {
+            driver.step(InputFrame {
+                move_y: 1,
+                ..InputFrame::default()
+            })?;
+        }
+        driver.drain_cutscene_with_defaults(240)?;
+        let _ = walk_to_exit_fighting(driver, "ow_01", (60, 106), 4, &mut battles_won)?;
+        driver.drain_cutscene_with_defaults(120)?;
+    }
+
+    let (save_rt, sha) = driver.verify_save_round_trip()?;
+    let party_levels: Vec<(String, u8)> = driver
+        .sim()
+        .party()
+        .iter()
+        .map(|id| {
+            (
+                id.clone(),
+                driver.sim().party_vitals(id).map_or(1, |v| v.level),
+            )
+        })
+        .collect();
+    let ok = entered_cath
+        && opened_secret_stairs
+        && entered_loc130
+        && opened_loc130_switch
+        && entered_loc131
+        && disabled_spikes
+        && opened_boss_door
+        && entered_loc132
+        && entered_yakra_room
+        && won_yakra
+        && rescued_queen;
+    if !ok {
+        let b_diag = driver
+            .sim()
+            .active_battle()
+            .map(|b| {
+                let p: Vec<String> = b
+                    .party
+                    .iter()
+                    .map(|c| format!("{}:{}/{}hp/{}mp", c.def_id, c.hp, c.max_hp, c.mp))
+                    .collect();
+                let e: Vec<String> = b
+                    .enemies
+                    .iter()
+                    .map(|c| format!("{}:{}/{}hp", c.def_id, c.hp, c.max_hp))
+                    .collect();
+                format!(
+                    "phase={:?},p=[{}],e=[{}]",
+                    b.phase,
+                    p.join(","),
+                    e.join(",")
+                )
+            })
+            .unwrap_or_else(|| "none".to_string());
+        issues.push(format!(
+            "retail chapter 5b continuous Cathedral dungeon/Yakra failed (map={}, pos={:?}, story={}, levels={party_levels:?}, game_over={}, battle={b_diag}, cath={entered_cath}, stairs={opened_secret_stairs}, l130={entered_loc130}/{opened_loc130_switch}, l131={entered_loc131}/{disabled_spikes}/{opened_boss_door}, l132={entered_loc132}, yakra_room={entered_yakra_room}, yakra={won_yakra}, queen={rescued_queen}, battles={battles_won})",
+            driver.sim().current_map().id,
+            driver.player_tile(),
+            driver.sim().var("rom_7f0000"),
+            driver.sim().is_game_over(),
+        ));
+    }
+    chapters.push(ChapterResult {
+        name: "ch5b_600ad_cathedral_dungeon_and_yakra_rescue".to_string(),
+        mode: ChapterMode::ContinuousInputOnly,
+        passed: ok,
+        ticks: driver.recorded_inputs.len() - start_ticks,
+        maps_visited: driver.visited_maps[start_maps.saturating_sub(1)..].to_vec(),
+        save_round_trip_ok: save_rt,
+        frame_sha256: sha,
+        details: format!(
+            "map={}, story={}, levels={party_levels:?}, battles_won={battles_won}",
+            driver.sim().current_map().id,
+            driver.sim().var("rom_7f0000"),
+        ),
+    });
+    Ok(())
 }
 
 pub(crate) fn run_mid_campaign_chapters(

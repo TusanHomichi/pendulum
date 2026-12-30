@@ -35,7 +35,10 @@ impl<'a> TileCopySink<'a> {
         end: usize,
         out: &mut Vec<Stmt>,
     ) -> usize {
-        match self.synced.project(&ctx.ev[pos..end], ctx.has_l3) {
+        match self
+            .synced
+            .project(&ctx.ev[pos..end], ctx.has_l3, ctx.shape_proof)
+        {
             Ok((copy, count)) => {
                 self.reqs.record(copy.src_rect(), copy.mask);
                 self.audit.record_emitted(copy);
