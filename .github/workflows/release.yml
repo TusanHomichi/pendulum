@@ -5,6 +5,9 @@ on:
   push:
     tags:
       - "v*"
+  pull_request:
+    paths:
+      - ".github/workflows/release.yml"
   workflow_dispatch:
     inputs:
       version:
@@ -16,8 +19,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref }}
-  cancel-in-progress: false
+  group: release-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build:
@@ -28,12 +31,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # Pin Linux releases to Ubuntu 22.04 (glibc 2.35 baseline) for SteamOS /
+          # Steam Deck and older Linux compatibility; renovate.json holds these runners.
           - target: x86_64-unknown-linux-gnu
-            os: ubuntu-24.04
+            os: ubuntu-22.04
             archive: tar.gz
             bin_ext: ""
           - target: aarch64-unknown-linux-gnu
-            os: ubuntu-24.04-arm
+            os: ubuntu-22.04-arm
             archive: tar.gz
             bin_ext: ""
           - target: aarch64-apple-darwin
@@ -85,7 +90,7 @@ jobs:
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            pkg-config libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev libvulkan-dev
+            binutils pkg-config libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev libvulkan-dev
 
       - name: Activate pinned Rust toolchain
         shell: bash
@@ -108,6 +113,41 @@ jobs:
             -p pendulum-client --bin pendulum \
             -p pendulum-importer --bin pendulum-import
 
+      - name: Verify Linux glibc baseline (<= GLIBC_2.35)
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          for bin in "target/${TARGET}/release/pendulum" "target/${TARGET}/release/pendulum-import"; do
+            glibc_vers=$(readelf --version-info --wide "$bin" | awk '
+              /Version needs section/ { in_needs=1; next }
+              /^Version / && !/Version needs section/ { in_needs=0 }
+              in_needs && /Name: GLIBC_/ {
+                for (i = 1; i <= NF; i++) {
+                  if ($i == "Name:") { print $(i + 1) }
+                }
+              }
+            ' | sort -u)
+            test -n "$glibc_vers"
+            echo "=== ${bin} required glibc symbol versions ==="
+            echo "$glibc_vers"
+            while IFS= read -r ver; do
+              num="${ver#GLIBC_}"
+              if [[ ! "$num" =~ ^[0-9]+(\.[0-9]+){1,2}$ ]]; then
+                echo "::error::${bin} requires unexpected glibc symbol version: ${ver}"
+                exit 1
+              fi
+              IFS='.' read -r maj min patch <<< "$num"
+              patch="${patch:-0}"
+              if (( maj > 2 || (maj == 2 && (min > 35 || (min == 35 && patch > 0))) )); then
+                echo "::error::${bin} requires ${ver}, exceeding Ubuntu 22.04 / SteamOS baseline GLIBC_2.35"
+                exit 1
+              fi
+            done <<< "$glibc_vers"
+          done
+
       - name: Stage portable release bundle
         shell: bash
         env:
@@ -116,7 +156,7 @@ jobs:
         run: |
           set -euo pipefail
           bundle="stage/${BUNDLE_NAME}"
-          rm -rf stage dist
+          rm -rf stage dist verify
           mkdir -p "${bundle}/packs" "${bundle}/docs"
           cp "target/${TARGET}/release/pendulum${BIN_EXT}" "${bundle}/pendulum${BIN_EXT}"
           cp "target/${TARGET}/release/pendulum-import${BIN_EXT}" "${bundle}/pendulum-import${BIN_EXT}"
@@ -128,26 +168,6 @@ jobs:
           cp -R schemas "${bundle}/schemas"
           cp docs/ARCHITECTURE.md docs/MODDING.md "${bundle}/docs/"
           cp README.md LICENSE "${bundle}/"
-
-      - name: Smoke-test and verify clean-room bundle
-        shell: bash
-        env:
-          BIN_EXT: ${{ matrix.bin_ext }}
-        run: |
-          set -euo pipefail
-          cd "stage/${BUNDLE_NAME}"
-          test ! -e "pendulum-oracle"
-          test ! -e "pendulum-oracle.exe"
-          test ! -e "pendulum-readback"
-          test ! -e "pendulum-readback.exe"
-          test ! -e "packs/base"
-          test ! -e "roms"
-          "./pendulum${BIN_EXT}" --help >/dev/null
-          "./pendulum${BIN_EXT}" validate packs/sandbox --strict
-          "./pendulum${BIN_EXT}" validate packs/template --strict
-          "./pendulum${BIN_EXT}" mods validate --pack packs/sandbox
-          "./pendulum${BIN_EXT}" mods validate --pack packs/template
-          "./pendulum-import${BIN_EXT}" --help >/dev/null
 
       - name: Package tar.gz release archive
         if: matrix.archive == 'tar.gz'
@@ -165,6 +185,70 @@ jobs:
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           Compress-Archive -Path "stage/$env:BUNDLE_NAME" -DestinationPath "dist/$env:BUNDLE_NAME.zip" -Force
 
+      - name: Extract tar.gz archive for portable smoke test
+        if: matrix.archive == 'tar.gz'
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf verify
+          mkdir -p verify/extract verify/cwd
+          tar -xzf "dist/${BUNDLE_NAME}.tar.gz" -C verify/extract
+
+      - name: Extract zip archive for portable smoke test
+        if: matrix.archive == 'zip'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (Test-Path verify) { Remove-Item -Recurse -Force verify }
+          New-Item -ItemType Directory -Force -Path verify/extract, verify/cwd | Out-Null
+          Expand-Archive -Path "dist/$env:BUNDLE_NAME.zip" -DestinationPath "verify/extract" -Force
+
+      - name: Smoke-test extracted portable release archive
+        shell: bash
+        env:
+          BIN_EXT: ${{ matrix.bin_ext }}
+        run: |
+          set -euo pipefail
+          bundle_rel="../extract/${BUNDLE_NAME}"
+          test -d "verify/extract/${BUNDLE_NAME}"
+          forbidden=$(find "verify/extract/${BUNDLE_NAME}" \
+            ! -path "verify/extract/${BUNDLE_NAME}/packs/template/.vscode/settings.json" \( \
+            -name 'pendulum-oracle' -o -name 'pendulum-oracle.exe' \
+            -o -name 'pendulum-readback' -o -name 'pendulum-readback.exe' \
+            -o -name 'oracle-local' -o -name '.git' \
+            -o -name 'settings.json' -o -name 'saves' \
+            -o -iname '*.sfc' -o -iname '*.smc' \
+          \) -print)
+          if [ -n "$forbidden" ]; then
+            echo "::error::Forbidden dev or private file in release archive:"
+            echo "$forbidden"
+            exit 1
+          fi
+          test ! -e "verify/extract/${BUNDLE_NAME}/packs/base"
+          test ! -e "verify/extract/${BUNDLE_NAME}/roms"
+          for req in \
+            "README.md" \
+            "LICENSE" \
+            "docs/ARCHITECTURE.md" \
+            "docs/MODDING.md" \
+            "schemas/settings.schema.json" \
+            "packs/sandbox/mod.json" \
+            "packs/template/mod.json"; do
+            test -f "verify/extract/${BUNDLE_NAME}/${req}"
+          done
+          cd verify/cwd
+          "${bundle_rel}/pendulum${BIN_EXT}" --help >/dev/null
+          "${bundle_rel}/pendulum${BIN_EXT}" validate "${bundle_rel}/packs/sandbox" --strict
+          "${bundle_rel}/pendulum${BIN_EXT}" validate "${bundle_rel}/packs/template" --strict
+          "${bundle_rel}/pendulum${BIN_EXT}" mods validate --pack "${bundle_rel}/packs/sandbox"
+          "${bundle_rel}/pendulum${BIN_EXT}" mods validate --pack "${bundle_rel}/packs/template"
+          "${bundle_rel}/pendulum${BIN_EXT}" mods inspect --pack "${bundle_rel}/packs/sandbox" --json >/dev/null
+          "${bundle_rel}/pendulum${BIN_EXT}" smoke "${bundle_rel}/packs/sandbox" --strict
+          "${bundle_rel}/pendulum${BIN_EXT}" smoke "${bundle_rel}/packs/template" --strict
+          "${bundle_rel}/pendulum-import${BIN_EXT}" --help >/dev/null
+          test ! -e "${bundle_rel}/settings.json"
+          test ! -e "${bundle_rel}/saves"
+
       - name: Upload target release archive
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -175,7 +259,8 @@ jobs:
 
   publish:
     needs: [build]
-    runs-on: ubuntu-24.04
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: write
