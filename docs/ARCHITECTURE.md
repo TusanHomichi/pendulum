@@ -17,7 +17,7 @@
    - The repo ships an original MIT **`packs/sandbox`** pack so contributors and modders can run, test, and clone a working project with no ROM at all.
 4. **Lifted 1995 Hardware Ceilings**
    - Internal engine data models use string IDs (`"hero"`, `"map.town_square"`, `"tech.whirlwind"`) rather than ROM offsets or byte indices.
-   - No 4 MB bank limits, no 64 KB VRAM caps, arbitrary map sizes, unlimited named story flags/party members/techs/endings, and support for both **indexed-palette** assets (for authentic SNES palette cycling/fades) and full **RGBA** assets (for custom mod art).
+   - No 4 MB bank limits or 64 KB VRAM caps; large maps (up to the Tiled importer's 4,194,304-cell cap), unlimited named story flags/roster characters/techs/endings (with the classic 3-member active battle party), and support for both **indexed-palette** assets (for authentic SNES palette cycling/fades) and full **RGBA** assets (for custom mod art).
 5. **First-Class Player Options from Day 1**
    - Graphics, scaling, aspect ratio, shaders, audio, fonts, input remapping, and mod load order are built into the rendering and config pipeline from Milestone 0.
 6. **Deterministic & Verifiable Core**
@@ -27,34 +27,39 @@
 
 ## 2. Cargo Workspace Layout
 
-Target stack: **Rust 1.100.0** (edition 2024, resolver 3) + **Bevy 0.20** (pinned in `renovate.json`; `mold` available in `nix develop`).
+Target stack: **Rust** (toolchain pinned in [`rust-toolchain.toml`](https://github.com/TusanHomichi/pendulum/blob/main/rust-toolchain.toml), edition 2024, resolver 3) + **Bevy 0.20** (major/minor pinned in [`renovate.json`](https://github.com/TusanHomichi/pendulum/blob/main/renovate.json)).
 
 ```text
 pendulum/
 ├── Cargo.toml                  # Workspace manifest & shared dependency pins
-├── flake.nix                   # Nix dev shell & CI gate (burrow.lib.project)
-├── rust-toolchain.toml         # Pinned Rust toolchain
+├── rust-toolchain.toml         # Pinned Rust toolchain (read by rustup locally and in CI)
+├── deny.toml                   # cargo-deny permissive-license & source policy
 ├── crates/
-│   ├── pendulum-schema/        # Shared serde + schemars types for packs, maps, tables, scripts, settings
-│   ├── pendulum-core/          # Pure Rust 60Hz deterministic sim (VFS, maps, script VM, ATB combat, saves)
-│   ├── pendulum-importer/      # Pure Rust ROM verifier, LZSS decompressor & base-pack extractor
-│   ├── pendulum-audio/         # Pure Rust SPC700/S-DSP interface + OGG/FLAC/WAV override mixer
-│   └── pendulum-client/        # Bevy 0.20 frontend (SNES PPU render pipeline, post-process, settings UI, input)
+│   ├── pendulum-schema/        # Shared serde + schemars types & reborn-kit pack/content specs
+│   ├── pendulum-core/          # Pure-Rust Bevy-free 60Hz sim, VFS, script VM, kit-expr/runtime/wasm/ui
+│   ├── pendulum-importer/      # Pure-Rust ROM verifier, LZSS decompressor & base-pack extractor
+│   ├── pendulum-audio/         # Pure-Rust s-apu SPC700/S-DSP + kit-audio OGG/FLAC/WAV mixer
+│   ├── pendulum-client/        # Bevy 0.20 frontend (PPU shaders, CRT post-process, UI, mods CLI)
+│   ├── pendulum-oracle/        # Dev-only 65C816 model checks, campaign runner & cartridge capture verifier
+│   └── pendulum-readback/      # Dev-only offscreen Bevy display capture driver (software Vulkan)
 ├── packs/
-│   └── sandbox/                # 100% original MIT demo/test pack (runs out of the box)
+│   ├── sandbox/                # 100% original MIT demo/test pack (runs out of the box)
+│   └── template/               # 100% original MIT Total Conversion starter pack
 ├── schemas/                    # Auto-generated *.schema.json (VS Code autocomplete for modders)
 └── docs/
-    └── ARCHITECTURE.md
+    ├── ARCHITECTURE.md
+    ├── MODDING.md
+    └── ORACLE.md
 ```
 
 ### Crate Dependency Rules
-* reborn-kit's `kit-diag`, `kit-pack` and `kit-settings` (pinned by commit in the workspace `Cargo.toml`) own the pack format, load order, save scoping and the settings file; they depend on no Pendulum crate.
-* `pendulum-schema` → `serde`, `serde_json`, `schemars` and the kit crates only. Zero engine or Bevy deps.
-* `pendulum-core` → uses `pendulum-schema`, `png`, `kit-diag`, `kit-pack`, `kit-tiled` and `kit-viewport`. It chooses SNES pixel aspect, crops the logical view to the room before fitting and centers the rounded rectangle. The kit handles fit and camera-axis arithmetic. The Tiled importer uses the kit to read properties and decode tile cells. The core owns the map schema, layer roles, bounds and integer conversion rules. **Never depends on Bevy.**
-* `pendulum-importer` → depends on `pendulum-schema` and `kit-pack` (plus `sha2`, `png`). Callable both from CLI and directly inside the client launcher.
-* `pendulum-audio` → wraps the clean-room `s-apu` SPC700/S-DSP crate for authentic synthesis alongside `kit-audio` for streaming stereo blocks, looping music from disk, and decoding reusable effect buffers. Pendulum selects the optional FLAC decoder alongside WAV and Ogg Vorbis.
-* `pendulum-client` → thin Bevy 0.20 presentation/input shell binding `pendulum-core`, `pendulum-importer`, `pendulum-audio`, and `kit-watch` for shared hot-reload path filtering. The client owns the `notify` watcher, event-kind rules and `--dev` activation. The desktop binary and the development-only [display capture tool](ORACLE.md#read-the-native-display) use the same camera, input, and UI systems. The tool drives them with `kit-bevy-host`, which feeds key edges, steps the fixed clock and reads back the display target. Adapter selection and capture policy stay with the client. Only the tool depends on the oracle.
-* The development-only `pendulum-oracle` crate checks recordings against native state. It uses `kit-oracle` from the same reborn-kit revision for RGB frame comparisons and receipts. Neither crate ships with the client.
+* `reborn-kit` crates (all pinned to one Git commit in [`Cargo.toml`](https://github.com/TusanHomichi/pendulum/blob/main/Cargo.toml)) provide shared modding, runtime, presentation, audio, viewport, Tiled, watcher, and oracle infrastructure; they depend on no Pendulum crate.
+* `pendulum-schema` → `serde`, `serde_json`, `schemars`, `kit-diag`, `kit-expr`, `kit-pack`, and `kit-settings` only. Owns Pendulum's serde/schema types and `PackSpec`/`ContentSpec` definitions. Zero engine or Bevy deps.
+* `pendulum-core` → `pendulum-schema`, `png`, `wasmparser`, `kit-diag`, `kit-io`, `kit-pack`, `kit-expr`, `kit-runtime`, `kit-script`, `kit-state`, `kit-ui`, `kit-wasm`, `kit-tiled`, and `kit-viewport`. Owns bounded pack reads (`BoundedPackSource`), `kit-expr` formula/rule compilation, 5-phase mod hooks & `kit-script` coroutines, `kit-wasm` provider staging/execution, `kit-ui` theme/audio-cue/shader-slot composition, paired save + `kit-state` sidecar transactions, Tiled map schema/bounds, SNES pixel-aspect viewport cropping, and 60Hz deterministic simulation. **Never depends on Bevy (enforced in CI across all targets and features).**
+* `pendulum-importer` → `pendulum-schema`, `kit-pack`, `sha2`, and `png`. Callable both from CLI (`pendulum-import`) and directly inside the client launcher.
+* `pendulum-audio` → wraps the clean-room `s-apu` SPC700/S-DSP crate for authentic synthesis alongside `kit-audio` for streaming stereo blocks, looping music from disk, and decoding reusable effect buffers (OGG Vorbis, FLAC, WAV).
+* `pendulum-client` → thin Bevy 0.20 presentation/input shell binding `pendulum-core`, `pendulum-importer`, `pendulum-audio`, `kit-bevy-shell` (`ThemePalette`, `ShaderOverrides`, audio assets), `kit-bevy-host` (shared offscreen readback), `kit-watch-notify` (debounced hot-reload path filtering), and `naga` (WGSL parse + semantic/binding validation). The desktop binary and dev-only [display capture tool](ORACLE.md#read-the-native-display) share the same camera, input, and UI systems; only `pendulum-readback` depends on `pendulum-oracle`.
+* Dev-only `pendulum-oracle` and `pendulum-readback` run synthetic 65C816 model checks, pad-driven chapter sweeps, and real-cartridge recording comparisons via `kit-oracle`. Neither crate links into shipped crates or enters release bundles (verified in tests and `.github/workflows/release.yml`).
 
 ---
 
@@ -68,30 +73,43 @@ Every campaign or mod—including an extracted `base` pack—is a pack in the sh
 ├── data/
 │   ├── characters.json         # Base stats, growth curves, sprite refs, tech lists
 │   ├── enemies.json            # Stats, resistances, drops, AI rule refs, multi-part links
+│   ├── enemy_ai.json           # Turn and counter rule scripts for enemies
 │   ├── techs.json              # Single/Dual/Triple techs, MP costs, AoE geometry, FX scripts
 │   ├── items.json              # Weapons, armor, accessories, consumables, key items
 │   ├── shops.json              # Shop inventories & price tables
+│   ├── eras.json               # Timeline eras, overworld maps, default spawns, unlock flags
+│   ├── minigames.json          # Mode 7 race and timed reflex minigames
+│   ├── endings.json            # Branching campaign endings, epilogues, credits, NG+ flags
 │   ├── flags.json              # Named story flag definitions & bit-flag mappings
 │   └── dialogue/
 │       └── *.json              # Keyed localized string tables (easy retranslations & new scripts)
 ├── maps/
 │   └── <map_id>.json           # 3 visual tile layers, tile priority/flip flags, collision, exits, spawns
+├── rules/
+│   └── *.json                  # Optional kit-expr formula slots, rule tables & wasm_providers
+├── themes/
+│   └── *.json                  # Optional presentation-only moddable UI themes (kit-ui)
+├── audio_cues/
+│   └── *.json                  # Optional presentation-only logical audio cue routing (kit-ui)
 ├── scripts/
 │   └── <scene_id>.script       # Human-readable event scripts (compiled to deterministic VM IR)
+├── shaders/                    # Optional Naga-validated WGSL overrides (post.crt, battle.effect)
+├── wasm/                       # Optional sandboxed .wasm modules for rules/*.json providers
 ├── tilesets/*.png              # Indexed PNG (palette cycling) or RGBA PNG (mods)
 ├── sprites/                    # Sprite sheets (*.png) + animation documents (*.json)
 ├── palettes/*.json             # Named 16-color/256-color palettes & cycling definitions
 ├── fonts/                      # Pixel bitmap font + optional TTF/OTF HD font
 └── audio/
-    ├── music/                  # Extracted .spc / N-SPC banks OR mod .ogg/.flac overrides
-    └── sfx/                    # Extracted BRR/SPC SFX OR mod .wav/.ogg overrides
+    ├── music/                  # Extracted .spc / N-SPC banks OR mod .ogg/.flac/.wav overrides
+    ├── ambient/                # Ambient audio loops
+    └── sfx/                    # Extracted BRR/SPC SFX OR mod .wav/.ogg/.flac overrides
 ```
 
 ### How Pack Layering Works
-The kit's resolver alone decides the load order: the root (base, sandbox, or an enabled total conversion replacing it), then enabled overlays in the player's order, moved only as far as their rules demand; a list breaking a rule, missing a requirement, or naming two packs with one ID is refused with the reason (see [MODDING.md](MODDING.md#3-load-order)). `pendulum-core` describes Pendulum's content to the kit (tables, dialogue, the open map/palette/sprite-animation families, record-key rules) and decodes what the kit composes:
-* **Overlays** change earlier packs through `patches/<path>` (sparse, field-level patches with `$add`/`$delete`; a new family member or dialogue file is added whole) and `assets/<path>` (file replacements). Edits to an unknown ID, `$add` of an existing one, `$delete` of a missing one, and two unordered overlays writing one field (or replacing one asset with different bytes) are refused, located to file, line and column.
-* **Saves** are kept per pack set: the kit's save plan keeps the base (with presentation-only overlays) in `saves/` and anything that changes content in `saves/mods/<ids>`.
-* **Modder DX**: `cargo run -p pendulum-schema --bin gen-schemas` regenerates `schemas/*.schema.json` directly from Rust structs so modders get instant autocomplete and validation in editors like VS Code.
+The kit's resolver alone decides the load order: the root (base, sandbox, or an enabled total conversion replacing it), then enabled overlays in the player's order, moved only as far as their rules demand; a list breaking a rule, missing a requirement, or naming two packs with one ID is refused with the reason (see [MODDING.md](MODDING.md#3-load-order)). `pendulum-schema` defines Pendulum's `PackSpec`/`ContentSpec` (tables, dialogue, and the open `maps`/`palettes`/`sprite_anims`/`rules`/`themes`/`audio_cues` families), and `pendulum-core` mounts, bounds (`BoundedPackSource`), validates, and decodes what the kit composes:
+* **Overlays** change earlier packs through `patches/<path>` (sparse, field-level patches with `$add`/`$delete`; a new family member or dialogue file is added whole) and `assets/<path>` (file replacements). Edits to an unknown ID, `$add` of an existing one, `$delete` of a missing one, and two unordered overlays writing one field, semantic slot, or asset with different bytes are refused, located to file, line and column.
+* **Saves** are kept per pack set: the kit's save plan keeps the base (with presentation-only overlays covering art, fonts, audio, `themes/*.json`, `audio_cues/*.json`, and `shaders/*.wgsl`) in `saves/` and anything that changes gameplay content (`data/`, `maps/`, `scripts/`, `rules/*.json`, `wasm/*.wasm`, or non-base roots) in `saves/mods/<ids>`, paired atomically with `kit-state` mod-state sidecars.
+* **Modder DX**: `cargo run -p pendulum-schema --bin gen-schemas` regenerates `schemas/*.schema.json` directly from Rust structs so modders get instant autocomplete and validation in editors like VS Code; `pendulum mods <inspect|validate|scaffold>` provides the unified `reborn-kit` mod catalog CLI.
 * **Map Authoring**: Keep `maps/<map_id>.json` layer arrays structurally aligned with Tiled's `.tmj` JSON format so a thin converter lets story creators author maps visually in Tiled.
 
 ---
@@ -119,7 +137,7 @@ All exposed live in the in-game Settings overlay (persisted to `settings.json`):
 ### Stage 3 — UI, Menus & Overlays
 * **In-Game JRPG UI** (dialog boxes, ATB battle HUD, character menus): Authentic tilemap window frames with a player toggle between **Classic Pixel Font** and **Crisp Modern HD Font**.
 * **System / Launcher UI** (first-run ROM picker, Graphics/Audio/Input Settings, Mod Load-Order Manager): Built natively in Bevy UI.
-* **Additional QoL Options**: Master/Music/SFX/Ambient volume sliders, **Authentic SPC700 vs. Mod/Orchestrated Audio** toggle, text speed / instant dialogue, turbo/fast-forward toggle, controller glyph selector (Xbox / PlayStation / Nintendo / Handheld / Keyboard), and full input remapping.
+* **Additional QoL Options**: Master/Music/SFX/Ambient volume sliders, **Authentic SPC700 vs. Mod / Orchestrated** audio toggle, text speed / instant dialogue, turbo/fast-forward toggle (`F4` / `R2`), controller glyph selector (Xbox / PlayStation / Nintendo / Handheld / Keyboard), Nintendo confirm/cancel swap for gamepads, and keyboard remapping for core actions (`Confirm`, `Cancel`, `Menu`, `Settings`).
 
 ---
 
@@ -134,41 +152,48 @@ All exposed live in the in-game Settings overlay (persisted to `settings.json`):
 3. **Seamless On-Map ATB Battle Engine**
    - Encounters begin directly on the active map with party/enemy repositioning.
    - Active & Wait ATB modes, live 2D positional AoE shapes (circle, line, caster-ring, full-screen), coordinated multi-actor combo techs, multi-part boss target linking, and data-driven enemy AI scripts.
-4. **Audio Bridge (`pendulum-audio`)**
-   - Pure-Rust SPC700 + S-DSP synthesis for authentic extracted music, ambient loops, and SFX channel sharing, with automatic per-track `.ogg`/`.flac`/`.wav` override lookup in the VFS.
+4. **Programmable Mod Runtime (`kit-expr`, `kit-runtime`, `kit-script`, `kit-state`, `kit-wasm`)**
+   - Deterministic `kit-expr` formula slots and ordered rule tables (`rules/*.json`), falling back to compiled Rust defaults with zero VM overhead when unoverridden.
+   - `PendulumModRuntime` with 5-phase ordered event hooks, capability-gated command buffers, cooperative `kit-script` coroutines, paired atomic `kit-state` sidecar saves, and sandboxed `kit-wasm` (`wasmi`) subsystem providers with per-call instantiation and fail-closed vanilla fallback.
+   - Pure-Rust `kit-ui` presentation composition (`themes/*.json`, `audio_cues/*.json`, validated `.wgsl` shader slot overrides) enforcing `UiTrustZone::Moddable` vs immutable `UiTrustZone::TrustedOverlay` isolation.
+5. **Audio Bridge (`pendulum-audio`)**
+   - Pure-Rust `s-apu` SPC700 + S-DSP synthesis sharing one live N-SPC APU between music and bank SFX, paired with `kit-audio` streaming and automatic per-track/cue `.ogg`/`.flac`/`.wav` override lookup in the VFS.
 
 ---
 
-## 6. Phased Milestone Roadmap
+## 6. Milestone Status & Roadmap
 
-### Milestone 0 — Engine Skeleton, Options Pipeline & Sandbox Pack *(No ROM needed)*
-- Cargo workspace (`pendulum-schema`, `pendulum-core`, `pendulum-importer`, `pendulum-audio`, `pendulum-client`) + Nix flake + CI workflows.
+Milestones 0–5 and the shared `reborn-kit` modding architecture (Phases 0–4) are implemented on `main`. Ongoing work focuses on deeper real-cartridge verification ([`docs/ORACLE.md`](https://github.com/TusanHomichi/pendulum/blob/main/docs/ORACLE.md)) and release polish.
+
+### Milestone 0 — Engine Skeleton, Options Pipeline & Sandbox Pack *(Complete)*
+- Cargo workspace (`pendulum-schema`, `pendulum-core`, `pendulum-importer`, `pendulum-audio`, `pendulum-client`, plus dev-only `pendulum-oracle` and `pendulum-readback`) and native GitHub Actions CI workflows.
 - `pendulum-schema` definitions + `gen-schemas` binary + staleness test for `schemas/*.schema.json`.
 - Layered VFS pack loader with file overrides and record-level JSON merging by ID.
 - Deterministic 60Hz simulation loop + `.script` parser/VM (flags, dialogue, actor movement, map transitions).
 - Bevy 0.20 client with live **Graphics/Audio/Input/Mod Options** state & toggleable Settings overlay, 3-layer tilemap renderer, camera clamping + aspect/scaling viewport math, and playable MIT **`packs/sandbox`** demo pack.
 
-### Milestone 1 — ROM Importer Foundation (`pendulum-importer`)
+### Milestone 1 — ROM Importer Foundation (`pendulum-importer`) *(Complete)*
 - US SNES v1.0 4 MB HiROM auto-detection (headered/unheadered) + SHA-256 verification.
 - Pure-Rust SNES LZSS decompressor.
-- Export palettes, tilesets, sprites (indexed PNG + anim JSON), map tile layers/collision, text tables, RPG data tables, and SPC audio banks into a valid `base` pack.
-- Wire into CLI (`pendulum import <rom>`) and the Bevy first-launch screen.
+- Export palettes, tilesets, sprites (indexed PNG + anim JSON), 48×48 portraits, 12×12 VWF font, map tile layers/collision, text tables, RPG data tables, supported enemy AI rules, decompiled Bank C0 `.script` events (with some opcodes approximated or metadata-only/unsupported), SPC audio banks, and clean-room retail minigame/ending descriptors into a valid `base` pack.
+- Wired into CLI (`pendulum-import import <rom>`) and the Bevy first-launch screen.
 
-### Milestone 2 — Vertical Slice 1 *(Opening Town → Fairground → First Portal & Seamless ATB Battle)*
-- Multi-layer SNES PPU rendering with tile depth priority, palette cycling, and color math.
-- Event script VM covering early-game opcodes (movement, camera pans, dialog, flags, transitions, party followers).
-- Portal distortion effect + SPC700 music/SFX playback.
-- First **seamless on-map ATB battle** (positioning, ATB gauges, basic attack/tech, damage popups, victory rewards).
+### Milestone 2 — Vertical Slice 1 *(Complete)*
+- Multi-layer SNES PPU rendering with tile depth priority, 5-bit color math, palette cycling, and HDMA scanlines.
+- Event script VM covering early- and late-game opcodes (movement, camera pans/scrolls, dialog, choices, flags, vars, tile copies, transitions, party followers).
+- Portal distortion effect + live `s-apu` SPC700 music/SFX playback.
+- Seamless on-map ATB battles (positioning, ATB gauges, attacks/techs/combos, flee/charm/switch, damage popups, victory rewards).
 
-### Milestone 3 — Oracle Verification Harness & Core RPG Systems
-- Dev-only `pendulum-oracle` (synthetic 65C816 model checks in CI plus local reference-emulator capture verification against real cartridge dumps; see [ORACLE.md](ORACLE.md)).
-- Complete JRPG menus (Items, Equip, Techs, Party Switch, Status, Save/Load).
-- Overworld map + Mode 7 flight, combo techs, shops, status effects, and full enemy AI coverage.
+### Milestone 3 — Oracle Verification Harness & Core RPG Systems *(Complete)*
+- Dev-only `pendulum-oracle` (synthetic 65C816 model checks in CI plus local reference-emulator capture verification against real cartridge dumps; see [ORACLE.md](ORACLE.md)) and `pendulum-readback` offscreen display capture driver.
+- Complete JRPG menus (Title/Naming/Continue/Game Over, Items, Equip, Techs, Party Switch, Status, Save/Load).
+- Overworld map + Mode 7 flight, combo techs, shops, status effects, and data-driven enemy AI rules.
 
-### Milestone 4 — Full Campaign Parity
-- Systematic era-by-era parity across all maps, scripts, bosses, minigames (including Mode 7 racing and wind-hazard climbs), multi-phase endgame encounters, New Game+, and branching endings.
+### Milestone 4 — Era-by-Era Campaign Support *(Playable; ongoing cartridge fidelity)*
+- Era-by-era extraction and pad-driven verification chapters (continuous early chapters plus checkpoint-seeded late chapters) spanning maps, scripts, bosses, clean-room minigames (Mode 7 racing and wind-hazard climbs), multi-phase endgame encounters, New Game+, and branching endings.
+- Ongoing refinement of unsupported/approximated retail event opcodes, skipped enemy AI behaviors, and real-cartridge frame/state parity edge cases tracked in [`docs/ORACLE.md`](https://github.com/TusanHomichi/pendulum/blob/main/docs/ORACLE.md).
 
-### Milestone 5 — Story Creator & Modding Release Polish
-- Tiled (`.tmj`) map round-trip converter.
-- `.script` compiler diagnostics, live dev hot-reload, and a starter Total Conversion template.
-- Packaged native builds for Linux (including handhelds), Windows, and macOS.
+### Milestone 5 — Story Creator, Shared `reborn-kit` Modding & Release Packaging *(Complete)*
+- Tiled (`.tmj`) map round-trip converter, multi-error JSON diagnostics, stack inspection, event-driven `--dev` hot-reload, and standalone Total Conversion template (`packs/template`).
+- Full `reborn-kit` modding stack (Phases 0–4): `PackCatalog` & stack fingerprints, `kit-expr` rules, `kit-runtime`/`kit-script`/`kit-state` hooks, coroutines & sidecar saves, sandboxed `kit-wasm` providers, `kit-ui` themes/audio-cues/Naga-validated shaders, and unified `pendulum mods <inspect|validate|scaffold>` CLI.
+- Automated native release bundles for Linux (`x86_64` / `aarch64`), Windows (`x86_64`), and macOS (`aarch64` / `x86_64`).
