@@ -27,7 +27,7 @@
 
 ## 2. Cargo Workspace Layout
 
-Target stack: **Rust** (toolchain pinned in [`rust-toolchain.toml`](../rust-toolchain.toml), edition 2024, resolver 3) + **Bevy 0.20** (major/minor pinned in [`renovate.json`](../renovate.json)).
+Target stack: **Rust** (toolchain pinned in [`rust-toolchain.toml`](https://github.com/TusanHomichi/pendulum/blob/main/rust-toolchain.toml), edition 2024, resolver 3) + **Bevy 0.20** (major/minor pinned in [`renovate.json`](https://github.com/TusanHomichi/pendulum/blob/main/renovate.json)).
 
 ```text
 pendulum/
@@ -53,7 +53,7 @@ pendulum/
 ```
 
 ### Crate Dependency Rules
-* `reborn-kit` crates (all pinned to one Git commit in [Cargo.toml](../Cargo.toml)) provide shared modding, runtime, presentation, audio, viewport, Tiled, watcher, and oracle infrastructure; they depend on no Pendulum crate.
+* `reborn-kit` crates (all pinned to one Git commit in [`Cargo.toml`](https://github.com/TusanHomichi/pendulum/blob/main/Cargo.toml)) provide shared modding, runtime, presentation, audio, viewport, Tiled, watcher, and oracle infrastructure; they depend on no Pendulum crate.
 * `pendulum-schema` → `serde`, `serde_json`, `schemars`, `kit-diag`, `kit-expr`, `kit-pack`, and `kit-settings` only. Owns Pendulum's serde/schema types and `PackSpec`/`ContentSpec` definitions. Zero engine or Bevy deps.
 * `pendulum-core` → `pendulum-schema`, `png`, `wasmparser`, `kit-diag`, `kit-io`, `kit-pack`, `kit-expr`, `kit-runtime`, `kit-script`, `kit-state`, `kit-ui`, `kit-wasm`, `kit-tiled`, and `kit-viewport`. Owns bounded pack reads (`BoundedPackSource`), `kit-expr` formula/rule compilation, 5-phase mod hooks & `kit-script` coroutines, `kit-wasm` provider staging/execution, `kit-ui` theme/audio-cue/shader-slot composition, paired save + `kit-state` sidecar transactions, Tiled map schema/bounds, SNES pixel-aspect viewport cropping, and 60Hz deterministic simulation. **Never depends on Bevy (enforced in CI across all targets and features).**
 * `pendulum-importer` → `pendulum-schema`, `kit-pack`, `sha2`, and `png`. Callable both from CLI (`pendulum-import`) and directly inside the client launcher.
@@ -137,7 +137,7 @@ All exposed live in the in-game Settings overlay (persisted to `settings.json`):
 ### Stage 3 — UI, Menus & Overlays
 * **In-Game JRPG UI** (dialog boxes, ATB battle HUD, character menus): Authentic tilemap window frames with a player toggle between **Classic Pixel Font** and **Crisp Modern HD Font**.
 * **System / Launcher UI** (first-run ROM picker, Graphics/Audio/Input Settings, Mod Load-Order Manager): Built natively in Bevy UI.
-* **Additional QoL Options**: Master/Music/SFX/Ambient volume sliders, **Authentic SPC700 vs. Mod / Orchestrated** audio toggle, text speed / instant dialogue, turbo/fast-forward toggle, controller glyph selector (Xbox / PlayStation / Nintendo / Handheld / Keyboard), Nintendo confirm/cancel swap for gamepads, and keyboard remapping for core actions (`Confirm`, `Cancel`, `Menu`, `Turbo`).
+* **Additional QoL Options**: Master/Music/SFX/Ambient volume sliders, **Authentic SPC700 vs. Mod / Orchestrated** audio toggle, text speed / instant dialogue, turbo/fast-forward toggle (`F4` / `R2`), controller glyph selector (Xbox / PlayStation / Nintendo / Handheld / Keyboard), Nintendo confirm/cancel swap for gamepads, and keyboard remapping for core actions (`Confirm`, `Cancel`, `Menu`, `Settings`).
 
 ---
 
@@ -163,7 +163,7 @@ All exposed live in the in-game Settings overlay (persisted to `settings.json`):
 
 ## 6. Milestone Status & Roadmap
 
-Milestones 0–5 and the shared `reborn-kit` modding architecture (Phases 0–4) are implemented on `main`. Ongoing work focuses on deeper real-cartridge verification ([ORACLE.md](ORACLE.md)) and release polish.
+Milestones 0–5 and the shared `reborn-kit` modding architecture (Phases 0–4) are implemented on `main`. Ongoing work focuses on deeper real-cartridge verification ([`docs/ORACLE.md`](https://github.com/TusanHomichi/pendulum/blob/main/docs/ORACLE.md)) and release polish.
 
 ### Milestone 0 — Engine Skeleton, Options Pipeline & Sandbox Pack *(Complete)*
 - Cargo workspace (`pendulum-schema`, `pendulum-core`, `pendulum-importer`, `pendulum-audio`, `pendulum-client`, plus dev-only `pendulum-oracle` and `pendulum-readback`) and native GitHub Actions CI workflows.
@@ -191,7 +191,7 @@ Milestones 0–5 and the shared `reborn-kit` modding architecture (Phases 0–4)
 
 ### Milestone 4 — Era-by-Era Campaign Support *(Playable; ongoing cartridge fidelity)*
 - Era-by-era extraction and pad-driven verification chapters (continuous early chapters plus checkpoint-seeded late chapters) spanning maps, scripts, bosses, clean-room minigames (Mode 7 racing and wind-hazard climbs), multi-phase endgame encounters, New Game+, and branching endings.
-- Ongoing refinement of unsupported/approximated retail event opcodes, skipped enemy AI behaviors, and real-cartridge frame/state parity edge cases tracked in [ORACLE.md](ORACLE.md).
+- Ongoing refinement of unsupported/approximated retail event opcodes, skipped enemy AI behaviors, and real-cartridge frame/state parity edge cases tracked in [`docs/ORACLE.md`](https://github.com/TusanHomichi/pendulum/blob/main/docs/ORACLE.md).
 
 ### Milestone 5 — Story Creator, Shared `reborn-kit` Modding & Release Packaging *(Complete)*
 - Tiled (`.tmj`) map round-trip converter, multi-error JSON diagnostics, stack inspection, event-driven `--dev` hot-reload, and standalone Total Conversion template (`packs/template`).

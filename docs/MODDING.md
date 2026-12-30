@@ -95,7 +95,7 @@ A root also names where a new game starts:
 - `load_after`/`load_before` order this pack against others when both are enabled; a root cannot declare `requires` or ordering (it always loads first).
 - `capabilities`: optional list of host capability strings requested by hooks, scripts, or WASM providers (see [section 13](#13-runtime-hooks-capabilities--sandboxed-wasm-providers)).
 - Unknown fields are refused, so a typo is an error rather than ignored.
-- Bounded pack mounting (`load_bounded_plan`) and all subsequent reads of mounted assets, scripts, fonts, audio, shaders, `.wasm` modules, and stack fingerprints run through `BoundedPackSource` with pre-allocation byte caps (`mod.json` ≤ 1 MiB, `.wasm` ≤ 2 MiB, `.wgsl` ≤ 64 KiB, general pack assets ≤ 16 MiB) and non-regular file / escaping-symlink rejection (initial catalog discovery reads manifests via `kit-pack`'s directory source before bounded mounting reopens them).
+- Bounded pack mounting (`load_bounded_plan`) and mounted pack reads (`AssetConflict`, `stack_fingerprint`, scripts, fonts, shaders, and `.wasm` modules) run through `BoundedPackSource` with pre-allocation byte caps (`mod.json` ≤ 1 MiB, `.wasm` ≤ 2 MiB, `.wgsl` ≤ 64 KiB, general pack assets ≤ 16 MiB) and non-regular file / escaping-symlink rejection; runtime audio playback reads resolved files through `ContentStack::read_bounded_regular_file` with the same 16 MiB cap and regular-file confinement (initial catalog discovery reads manifests via `kit-pack`'s directory source before bounded mounting reopens them).
 
 ### Roots (`base`, `sandbox`, `total_conversion`)
 
@@ -565,6 +565,6 @@ cargo run -p pendulum-client -- mods scaffold packs/my_tc \
   --id my_tc --name "My Story" --kind total-conversion --schemas-path ../../schemas
 ```
 
-Omitting `--schemas-path` writes `mod.json` (plus a starter `data/` directory for total conversions) without VS Code schema mappings.
+Omitting `--schemas-path` still creates `mod.json` (plus a starter `maps/opening_room.json` wired as `entry_map` for total conversions) without VS Code schema mappings.
 
 License: MIT — see [LICENSE](../LICENSE).
