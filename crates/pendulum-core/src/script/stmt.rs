@@ -521,23 +521,39 @@ pub(super) fn parse_statement(
                 mask,
             })
         }
-        "camera_pan" | "camera_scroll" => {
+        "camera_pan" => {
             expect_argc(ctx, line, name, &args, 3)?;
+            ScriptOp::CameraPan {
+                tile_x: parse_u16(ctx, line, "tile_x", args[0])?,
+                tile_y: parse_u16(ctx, line, "tile_y", args[1])?,
+                ticks: parse_u16(ctx, line, "ticks", args[2])?,
+            }
+        }
+        "camera_scroll" => {
+            if args.len() != 2 && args.len() != 3 {
+                ctx.push_error(
+                    "script.syntax",
+                    slice_span(line, line.code),
+                    line.raw,
+                    format!(
+                        "`camera_scroll` expects 2 or 3 argument(s), got {}",
+                        args.len()
+                    ),
+                    Some("signature: camera_scroll(tile_x, tile_y[, ticks])".to_string()),
+                );
+                return None;
+            }
             let tile_x = parse_u16(ctx, line, "tile_x", args[0])?;
             let tile_y = parse_u16(ctx, line, "tile_y", args[1])?;
-            let ticks = parse_u16(ctx, line, "ticks", args[2])?;
-            if name == "camera_scroll" {
-                ScriptOp::CameraScroll {
-                    tile_x,
-                    tile_y,
-                    ticks,
-                }
+            let ticks = if args.len() == 3 {
+                Some(parse_u16(ctx, line, "ticks", args[2])?)
             } else {
-                ScriptOp::CameraPan {
-                    tile_x,
-                    tile_y,
-                    ticks,
-                }
+                None
+            };
+            ScriptOp::CameraScroll {
+                tile_x,
+                tile_y,
+                ticks,
             }
         }
         "camera_reset" => {

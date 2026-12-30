@@ -13,6 +13,7 @@ use crate::events_mem::{
     decode_branch_opcode, decode_memory_mutation_stmt, is_local_memory_mutation_op, op_len,
     rom_local_var_name, split_then_else_branch,
 };
+use crate::tile_copy::StaticShapeProof;
 
 pub(crate) const OBJ_SLOT_TABLE_BYTES: usize = 32;
 pub(super) const MAX_INLINED_CALLS_PER_HANDLER: usize = 128;
@@ -89,6 +90,7 @@ pub(crate) struct WarpTargetInfo {
 pub(crate) struct DecompileCtx<'a> {
     pub(crate) map_id: &'a str,
     pub(crate) has_l3: bool,
+    pub(crate) shape_proof: Option<&'a StaticShapeProof>,
     pub(crate) ev: &'a [u8],
     pub(crate) bounds: LocInfo,
     pub(crate) n_objs: usize,
@@ -781,11 +783,11 @@ pub(super) fn decompile_slice_with_stop(
             0xE7 if ln >= 3 => {
                 state.scrolled = false;
                 // $C0:3E30 doubles the operands into eight-pixel scroll units.
-                // $C0:91AC waits for the top-left scroll to reach that origin.
+                // $C0:91AC steps X and Y independently at 1 px/tick until reaching that origin.
                 if let Some((tx, ty)) = ctx.bounds.metatile_to_tile(ev[pos + 1], ev[pos + 2]) {
                     state.scrolled = true;
                     out.push(Stmt::Leaf(LeafStmt::visual_timed(
-                        format!("camera_scroll({tx}, {ty}, 30)"),
+                        format!("camera_scroll({tx}, {ty})"),
                         30,
                     )));
                 }

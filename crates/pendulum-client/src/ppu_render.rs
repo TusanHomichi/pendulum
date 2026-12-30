@@ -555,8 +555,8 @@ fn sync_animated_sprites(
 
     for (marker, mut sprite, mut transform) in &mut actor_q {
         if let Some(actor) = sim_res.sim.actors().iter().find(|a| a.id == marker.id) {
-            transform.translation.z =
-                12.0 + pendulum_core::actor_priority_z_offset(actor.sprite_priority);
+            transform.translation.z = pendulum_core::ACTOR_BASE_Z
+                + pendulum_core::actor_priority_z_offset(actor.sprite_priority);
             if let Some(anim) = db.sprite_anims.get(&actor.sprite).cloned() {
                 let moving = actor.pos_px() != actor.pos_interpolated_px(0.0);
                 if let Some(handle) =

@@ -20,6 +20,40 @@ impl WorldSim {
         self.overlay_cam_delta_px
     }
 
+    /// Clamped logical camera center `(cx, cy)` for `focus_px` within the active map's
+    /// `256x224` SNES viewport bounds (matching normal follow clamping `$C0:99DE`).
+    pub(super) fn clamped_camera_focus_for(&self, focus_x: f32, focus_y: f32) -> (f32, f32) {
+        let map = self.current_map();
+        let tile_px = f32::from(map.tile_size);
+        let map_w_px = f32::from(map.width) * tile_px;
+        let map_h_px = f32::from(map.height) * tile_px;
+        if map_w_px <= 0.0 || map_h_px <= 0.0 {
+            return (focus_x, focus_y);
+        }
+        let view_w = (SNES_LOGICAL_WIDTH as f32).min(map_w_px);
+        let view_h = (SNES_LOGICAL_HEIGHT as f32).min(map_h_px);
+        clamp_camera(focus_x, focus_y, map_w_px, map_h_px, view_w, view_h)
+    }
+
+    /// Clamped logical camera focus `(cx, cy)` when following the player at map edges.
+    pub(super) fn player_camera_focus_px(&self) -> (f32, f32) {
+        let (px, py) = self.player_pos_px();
+        self.clamped_camera_focus_for(px, py)
+    }
+
+    /// Starting camera focus `(tl_x + 128, tl_y + 112)` in `CameraScroll` coordinate space
+    /// derived from the active `camera_override` or the clamped live scroll origin.
+    pub(super) fn scroll_camera_start_focus_px(&self) -> (f32, f32) {
+        if let Some(cam) = self.camera_override {
+            return (cam.x_px, cam.y_px);
+        }
+        let (tl_x, tl_y) = self.logical_camera_top_left_px();
+        (
+            tl_x as f32 + SNES_LOGICAL_WIDTH as f32 / 2.0,
+            tl_y as f32 + SNES_LOGICAL_HEIGHT as f32 / 2.0,
+        )
+    }
+
     /// Snapped integer logical top-left camera origin `(BGHOFS, BGVOFS)` for the current map
     /// under the standard `256x224` SNES viewport clamped to map bounds.
     #[must_use]
@@ -37,7 +71,7 @@ impl WorldSim {
             .camera_override
             .map(|c| (c.x_px, c.y_px))
             .unwrap_or_else(|| self.player_pos_px());
-        let (cam_cx, cam_cy) = clamp_camera(focus_x, focus_y, map_w_px, map_h_px, view_w, view_h);
+        let (cam_cx, cam_cy) = self.clamped_camera_focus_for(focus_x, focus_y);
         (
             (cam_cx - view_w * 0.5).round() as i32,
             (cam_cy - view_h * 0.5).round() as i32,

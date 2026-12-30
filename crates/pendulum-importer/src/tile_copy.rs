@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::collections::btree_map::Entry;
 
 use pendulum_schema::{
     MAX_TILE_COPY_PATCH_TILES, MAX_TILE_COPY_PATCHES, MapDef, TILE_COPY_MASK_BG1,
@@ -9,11 +8,11 @@ use pendulum_schema::{
 
 use crate::export::ImportError;
 use crate::maps::{
-    INDOOR_LOCATION_COUNT, LOCATION_STRIDE, LOCATION_TABLE_OFFSET, MAP_COUNT, MAP_PTRS_OFFSET,
-    RawMap, decode_raw_map, expand_collision, expand_layer, location_metatile_bounds,
+    INDOOR_LOCATION_COUNT, LOCATION_STRIDE, LOCATION_TABLE_OFFSET, RawMap, expand_collision,
+    expand_layer, load_raw_map_cached, location_metatile_bounds,
 };
 use crate::rom::RomImage;
-use crate::tilesets::{TileAssembly, decompress_snes_ptr};
+use crate::tilesets::TileAssembly;
 
 /// Retail SNES WRAM map grid dimension in 16x16 metatile cells (`64x64`, row stride `0x100`).
 pub(crate) const SNES_WRAM_MAP_DIM: u16 = 64;
@@ -255,7 +254,7 @@ impl DecodedTileCopy {
 }
 
 mod decode;
-pub(crate) use decode::TileCopySyncState;
+pub(crate) use decode::{StaticShapeProof, TileCopySyncState};
 #[cfg(test)]
 use decode::{decode_copy_tiles_op, decode_copy_tiles_op_with_prior};
 
@@ -298,20 +297,7 @@ pub fn attach_tile_copy_patches(
         let ts12 = rec[1];
         let ts3 = rec[2];
         let raw_map_id = usize::from(u16::from_le_bytes([rec[4], rec[5]]));
-        if raw_map_id >= MAP_COUNT {
-            continue;
-        }
-
-        let raw_entry = match raw_cache.entry(raw_map_id) {
-            Entry::Occupied(entry) => entry.into_mut(),
-            Entry::Vacant(entry) => {
-                let ptr24 = rom.read_u24(MAP_PTRS_OFFSET + raw_map_id * 3)?;
-                let decoded =
-                    decompress_snes_ptr(rom, ptr24)?.and_then(|bytes| decode_raw_map(&bytes));
-                entry.insert(decoded)
-            }
-        };
-        let Some(raw) = raw_entry.as_ref() else {
+        let Some(raw) = load_raw_map_cached(rom, &mut raw_cache, raw_map_id)? else {
             continue;
         };
         let Some((x0, y0, _x1, _y1)) = location_metatile_bounds(rec, raw.l1_w, raw.l1_h) else {

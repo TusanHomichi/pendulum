@@ -831,7 +831,7 @@ fn assemble_audits_blocked_slot1_hoists_and_preserves_original_order() {
 #[test]
 fn assemble_blocks_non_state_hoisting_across_fade_camera_and_other_actor_moves() {
     let camera_scroll = Stmt::Leaf(LeafStmt::visual_timed(
-        "camera_scroll(8, 8, 30)".to_string(),
+        "camera_scroll(8, 8)".to_string(),
         30,
     ));
     let face_player = Stmt::Leaf(LeafStmt::player_sync("face_player(\"down\")".to_string()));
@@ -879,7 +879,7 @@ fn assemble_blocks_non_state_hoisting_across_fade_camera_and_other_actor_moves()
             ScriptOp::CameraScroll {
                 tile_x: 8,
                 tile_y: 8,
-                ticks: 30,
+                ticks: None,
             },
             ScriptOp::FacePlayer {
                 facing: "down".to_string(),

@@ -1,6 +1,121 @@
 //! Project instructions only when each exported tile, including its bank
 //! bit, can be represented exactly by the generic map edit operation.
 use super::*;
+use crate::events_mem::op_len;
+
+/// Map-wide static proof of which 64x64 WRAM cells preserve their initial `p0 >> 2`
+/// elevation shape (`$C0:9AE3`) across every `0xE4`/`0xE5` copy in one location's script.
+///
+/// When every cell in a copy's `src` and `dst` rectangles is invariant and shares the
+/// exact same `p0 >> 2` shape, a `P2`-only (or `L1 + L1_BANK + P2`) copy preserves the
+/// destination's collision shape and projects cleanly onto single-plane collision.
+#[derive(Debug, Clone)]
+pub(crate) struct StaticShapeProof {
+    shapes: Vec<u8>,
+    dirty: Vec<bool>,
+}
+
+impl StaticShapeProof {
+    pub(crate) fn new(raw: &RawMap, ev: &[u8], fn_starts: &[usize]) -> Self {
+        let dim = usize::from(SNES_WRAM_MAP_DIM);
+        let grid_len = dim * dim;
+        let mut shapes = vec![0u8; grid_len];
+        let mut dirty = vec![true; grid_len];
+
+        let valid_w = raw.l1_w.min(dim);
+        let valid_h = raw.l1_h.min(dim);
+        for y in 0..valid_h {
+            for x in 0..valid_w {
+                if let Some(&shape) = raw.metatile_shapes.get(y * raw.l1_w + x) {
+                    let idx = y * dim + x;
+                    shapes[idx] = shape;
+                    dirty[idx] = false;
+                }
+            }
+        }
+
+        let mut p0_copies = Vec::new();
+        for (i, &start) in fn_starts.iter().enumerate() {
+            let end = fn_starts.get(i + 1).copied().unwrap_or(ev.len());
+            let mut pos = start;
+            while pos < end {
+                let op = ev[pos];
+                let ln = op_len(ev, pos, end).min(end - pos).max(1);
+                if matches!(op, 0xE4 | 0xE5) {
+                    if ln < 8 {
+                        dirty.fill(true);
+                        return Self { shapes, dirty };
+                    }
+                    let flags = ev[pos + 7];
+                    if (flags & FLAG_P0_FULL) != 0 {
+                        match parse_copy_tiles_geom(&ev[pos..pos + 8]) {
+                            Ok(geom) => p0_copies.push(geom),
+                            Err(_) => {
+                                dirty.fill(true);
+                                return Self { shapes, dirty };
+                            }
+                        }
+                    }
+                }
+                pos += ln;
+            }
+        }
+
+        // Fixed-point dirty propagation across all `FLAG_P0_FULL` copies in any order:
+        // any cell whose shape can ever differ from its initial map value becomes dirty.
+        loop {
+            let mut changed = false;
+            for &geom in &p0_copies {
+                if !geom.is_disjoint() {
+                    for dy in 0..usize::from(geom.height) {
+                        let dst_row = (usize::from(geom.dst_y) + dy) * dim;
+                        for dx in 0..usize::from(geom.width) {
+                            let d = dst_row + usize::from(geom.dst_x) + dx;
+                            if !dirty[d] {
+                                dirty[d] = true;
+                                changed = true;
+                            }
+                        }
+                    }
+                    continue;
+                }
+                for dy in 0..usize::from(geom.height) {
+                    let src_row = (usize::from(geom.src_y) + dy) * dim;
+                    let dst_row = (usize::from(geom.dst_y) + dy) * dim;
+                    for dx in 0..usize::from(geom.width) {
+                        let s = src_row + usize::from(geom.src_x) + dx;
+                        let d = dst_row + usize::from(geom.dst_x) + dx;
+                        if !dirty[d] && (dirty[s] || shapes[s] != shapes[d]) {
+                            dirty[d] = true;
+                            changed = true;
+                        }
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+
+        Self { shapes, dirty }
+    }
+
+    fn proves_matching_shapes(&self, geom: TileCopyGeom) -> bool {
+        let dim = usize::from(SNES_WRAM_MAP_DIM);
+        for dy in 0..usize::from(geom.height) {
+            let src_row = (usize::from(geom.src_y) + dy) * dim;
+            let dst_row = (usize::from(geom.dst_y) + dy) * dim;
+            for dx in 0..usize::from(geom.width) {
+                let s = src_row + usize::from(geom.src_x) + dx;
+                let d = dst_row + usize::from(geom.dst_x) + dx;
+                if self.dirty[s] || self.dirty[d] || self.shapes[s] != self.shapes[d] {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+}
 
 /// One valid, in-bounds 64x64 metatile `(src -> dst)` copy geometry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -136,6 +251,7 @@ impl TileCopySyncState {
         &mut self,
         bytes: &[u8],
         has_l3: bool,
+        shape_proof: Option<&StaticShapeProof>,
     ) -> Result<(DecodedTileCopy, usize), TileCopySkipReason> {
         let geom = match parse_copy_tiles_geom(bytes) {
             Ok(geom) => geom,
@@ -147,7 +263,8 @@ impl TileCopySyncState {
         let opcode = bytes[0];
         let flags = bytes[7];
         let prior = self.prior_flags(geom);
-        let decode = |mask| project_planes(geom, opcode, mask, has_l3, prior);
+        let static_shape_match = shape_proof.is_some_and(|p| p.proves_matching_shapes(geom));
+        let decode = |mask| project_planes(geom, opcode, mask, has_l3, prior, static_shape_match);
         match decode(flags) {
             Ok(decoded) => {
                 self.record_copy(geom, flags);
@@ -199,7 +316,7 @@ pub(super) fn decode_copy_tiles_op_with_prior(
     prior_flags: u8,
 ) -> Result<DecodedTileCopy, TileCopySkipReason> {
     let geom = parse_copy_tiles_geom(bytes)?;
-    project_planes(geom, bytes[0], bytes[7], has_l3, prior_flags)
+    project_planes(geom, bytes[0], bytes[7], has_l3, prior_flags, false)
 }
 
 fn project_planes(
@@ -208,6 +325,7 @@ fn project_planes(
     flags: u8,
     has_l3: bool,
     prior_flags: u8,
+    static_shape_match: bool,
 ) -> Result<DecodedTileCopy, TileCopySkipReason> {
     debug_assert!(matches!(opcode, 0xE4 | 0xE5));
 
@@ -248,12 +366,14 @@ fn project_planes(
     }
     // Both collision projections depend on p0 and p2. Copying terrain
     // alone must not replace the destination's shape with the source's
-    // unless `prior_flags` proves `p0` is already synced from `src`.
+    // unless `prior_flags` or map-wide `static_shape_match` proves `p0 >> 2`
+    // is already identical between `src` and `dst`.
     let shape_written = (flags & FLAG_P0_FULL) != 0;
     let terrain_written = (flags & FLAG_P2) != 0;
-    let shape_changed = shape_written && !prior_p0_full;
+    let shape_already_synced = prior_p0_full || static_shape_match;
+    let shape_changed = shape_written && !shape_already_synced;
     let terrain_changed = terrain_written && !prior_p2;
-    let shape_synced_after = shape_written || prior_p0_full;
+    let shape_synced_after = shape_written || shape_already_synced;
     let terrain_synced_after = terrain_written || prior_p2;
     if (shape_written && terrain_written)
         || ((shape_changed || terrain_changed) && shape_synced_after && terrain_synced_after)
@@ -301,4 +421,93 @@ fn source_clobber_invalidates_copy_evidence_at_a_branch_join() {
     let joined = state.intersect(&branch_a);
     assert_eq!(joined.prior_flags(g_ab), 0);
     assert_eq!(joined.prior_flags(g_cd), 0);
+}
+
+#[test]
+fn static_shape_proof_enables_collision_for_invariant_matching_p0_and_rejects_diff_or_mutation() {
+    let mut raw = RawMap {
+        l1_w: 32,
+        l1_h: 32,
+        l2_w: 32,
+        l2_h: 32,
+        l3_w: 0,
+        l3_h: 0,
+        has_l3: false,
+        bg3_blend: pendulum_schema::BlendMode::Normal,
+        l1: vec![0; 32 * 32],
+        l2: vec![0; 32 * 32],
+        l3: Vec::new(),
+        metatile_banks: vec![0; 32 * 32],
+        metatile_shapes: vec![0; 32 * 32],
+        solid: vec![false; 32 * 32],
+    };
+    // 1. All cells in src (16..=19, 2..=3) and dst (4..=7, 6..=7) have shape 0, no p0 writes.
+    let copy_71 = [0xE5, 16, 2, 19, 3, 4, 6, 0x71];
+    let proof_clean = StaticShapeProof::new(&raw, &copy_71, &[0]);
+    let mut sync = TileCopySyncState::default();
+    let (decoded, count) = sync
+        .project(&copy_71, false, Some(&proof_clean))
+        .expect("0x71 with matching invariant p0 shapes emits BG1 | COLLISION");
+    assert_eq!(count, 1);
+    assert_eq!(decoded.mask, TILE_COPY_MASK_BG1 | TILE_COPY_MASK_COLLISION);
+    assert!(!decoded.has_split_collision);
+
+    // P2-only (0x20) also projects cleanly onto COLLISION when shapes match statically.
+    let copy_20 = [0xE4, 16, 2, 19, 3, 8, 6, 0x20];
+    let mut sync_p2 = TileCopySyncState::default();
+    let (decoded_p2, _) = sync_p2
+        .project(&copy_20, false, Some(&proof_clean))
+        .expect("0x20 with matching invariant p0 shapes emits COLLISION");
+    assert_eq!(decoded_p2.mask, TILE_COPY_MASK_COLLISION);
+    assert!(!decoded_p2.has_split_collision);
+
+    // 2. Changing a single cell's shape in dst invalidates the static proof.
+    raw.metatile_shapes[7 * 32 + 7] = 1;
+    let proof_mismatch = StaticShapeProof::new(&raw, &copy_71, &[0]);
+    let mut sync_diff = TileCopySyncState::default();
+    let (decoded_diff, _) = sync_diff
+        .project(&copy_71, false, Some(&proof_mismatch))
+        .expect("0x71 still emits BG1 visually when shapes differ");
+    assert_eq!(decoded_diff.mask, TILE_COPY_MASK_BG1);
+    assert!(decoded_diff.has_split_collision);
+    assert_eq!(
+        TileCopySyncState::default().project(&copy_20, false, Some(&proof_mismatch)),
+        Ok((
+            DecodedTileCopy {
+                opcode: 0xE4,
+                src_x: 16,
+                src_y: 2,
+                width: 4,
+                height: 2,
+                dst_x: 8,
+                dst_y: 6,
+                mask: TILE_COPY_MASK_COLLISION,
+                has_unmodeled_p1: false,
+                has_split_collision: false,
+            },
+            1
+        )),
+        "unrelated mismatch at (7,7) must not block clean dst (8..=11,6..=7)"
+    );
+    let copy_20_mismatch = [0xE4, 16, 2, 19, 3, 4, 6, 0x20];
+    assert_eq!(
+        TileCopySyncState::default().project(&copy_20_mismatch, false, Some(&proof_mismatch)),
+        Err(TileCopySkipReason::SplitCollision),
+        "0x20 must reject SplitCollision when even one cell's shape differs"
+    );
+
+    // 3. A map-wide FLAG_P0_FULL write copying a shape-1 cell into (16,2) marks src dirty,
+    //    invalidating static proof for any later 0x71/0x20 reading from (16,2).
+    raw.metatile_shapes[7 * 32 + 7] = 0; // restore dst
+    raw.metatile_shapes[0] = 2; // shape-2 cell at (0,0)
+    let mut ev_mut = Vec::new();
+    ev_mut.extend_from_slice(&[0xE4, 0, 0, 0, 0, 16, 2, 0x2B]); // mutates shape at (16,2)
+    ev_mut.extend_from_slice(&copy_71);
+    let proof_mut = StaticShapeProof::new(&raw, &ev_mut, &[0]);
+    let mut sync_mut = TileCopySyncState::default();
+    let (decoded_mut, _) = sync_mut
+        .project(&copy_71, false, Some(&proof_mut))
+        .expect("0x71 still emits BG1 visually when src shape can be mutated");
+    assert_eq!(decoded_mut.mask, TILE_COPY_MASK_BG1);
+    assert!(decoded_mut.has_split_collision);
 }

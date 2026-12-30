@@ -64,9 +64,10 @@ pub use ppu::{
     resolve_sprite_frame, tile_animation_signature, u8_to_rgb5,
 };
 pub use ppu_actor::{
-    actor_palette_slot_tint, actor_priority_band, actor_priority_z_offset,
-    apply_actor_palette_override, directional_clip_name, effective_actor_tint,
-    resolve_actor_sprite_frame,
+    ACTOR_BASE_Z, DEFAULT_ACTOR_SPRITE_PRIORITY, FOLLOWER_Z, PLAYER_Z, actor_draws_above_high_bg,
+    actor_oam_priority, actor_oam_queue, actor_palette_slot_tint, actor_priority_band,
+    actor_priority_z_offset, apply_actor_palette_override, directional_clip_name,
+    effective_actor_tint, resolve_actor_sprite_frame,
 };
 pub use ppu_gpu::{rasterize_map_planes_for_gpu, rasterize_map_planes_for_gpu_with_clocks};
 pub use ppu_overlay::{

@@ -1,13 +1,12 @@
 use pendulum_schema::DialogueEntry;
 
-use crate::battle::BattleState;
-use crate::script::{FieldEnemy, ScriptCondition, ScriptHandlerKind, ScriptOp};
+use crate::script::{ScriptCondition, ScriptHandlerKind, ScriptOp};
 use crate::viewport::{SNES_LOGICAL_HEIGHT, SNES_LOGICAL_WIDTH};
 
 use super::rpg::{add_inventory, decrement_inventory};
 use super::types::{
-    ActiveChoice, ActiveDialogue, ActiveMove, CameraOverride, CameraPanState, Direction, FadeTween,
-    InputFrame, MoveTarget, step_point_toward, tile_center_subpx,
+    ActiveChoice, ActiveDialogue, ActiveMove, CameraOverride, CameraPanMode, CameraPanState,
+    Direction, FadeTween, InputFrame, MoveTarget, tile_center_subpx,
 };
 use super::{MAX_PARTY_SIZE, WorldSim};
 
@@ -25,135 +24,6 @@ enum ScriptDrainOutcome {
 }
 
 impl WorldSim {
-    pub(super) fn step_active_move(&mut self, mv: ActiveMove) -> bool {
-        match &mv.target {
-            MoveTarget::Player => {
-                let (nx, ny, arrived) = step_point_toward(
-                    self.player_x_subpx,
-                    self.player_y_subpx,
-                    mv.target_x_subpx,
-                    mv.target_y_subpx,
-                    mv.speed_subpx,
-                );
-                let dx = nx - self.player_x_subpx;
-                let dy = ny - self.player_y_subpx;
-                self.facing = Direction::from_delta(dx, dy, self.facing);
-                self.player_x_subpx = nx;
-                self.player_y_subpx = ny;
-                if dx != 0 || dy != 0 {
-                    self.record_player_trail();
-                }
-                if !arrived {
-                    self.active_move = Some(mv);
-                }
-                !arrived
-            }
-            MoveTarget::Actor(actor_id) => {
-                let Some(actor) = self.actors.iter_mut().find(|a| a.id == *actor_id) else {
-                    return false;
-                };
-                let (nx, ny, arrived) = step_point_toward(
-                    actor.x_subpx,
-                    actor.y_subpx,
-                    mv.target_x_subpx,
-                    mv.target_y_subpx,
-                    mv.speed_subpx,
-                );
-                actor.facing =
-                    Direction::from_delta(nx - actor.x_subpx, ny - actor.y_subpx, actor.facing);
-                actor.x_subpx = nx;
-                actor.y_subpx = ny;
-                if !arrived {
-                    self.active_move = Some(mv);
-                }
-                !arrived
-            }
-        }
-    }
-
-    pub(super) fn step_camera_pan(&mut self, mut pan: CameraPanState) -> bool {
-        pan.elapsed_ticks = pan.elapsed_ticks.saturating_add(1);
-        if pan.elapsed_ticks >= pan.total_ticks {
-            self.camera_override = if pan.clear_on_finish {
-                None
-            } else {
-                Some(CameraOverride {
-                    x_px: pan.target_x_px,
-                    y_px: pan.target_y_px,
-                })
-            };
-            return false;
-        }
-        let t = (f32::from(pan.elapsed_ticks) / f32::from(pan.total_ticks)).clamp(0.0, 1.0);
-        self.camera_override = Some(CameraOverride {
-            x_px: pan.start_x_px + (pan.target_x_px - pan.start_x_px) * t,
-            y_px: pan.start_y_px + (pan.target_y_px - pan.start_y_px) * t,
-        });
-        self.camera_pan = Some(pan);
-        true
-    }
-
-    pub(super) fn step_fade_tween(&mut self, mut fade: FadeTween) -> bool {
-        fade.elapsed_ticks = fade.elapsed_ticks.saturating_add(1);
-        if fade.elapsed_ticks >= fade.total_ticks {
-            self.screen_effect.fade_alpha = fade.target_alpha;
-            return false;
-        }
-        let t = (f32::from(fade.elapsed_ticks) / f32::from(fade.total_ticks)).clamp(0.0, 1.0);
-        self.screen_effect.fade_alpha =
-            (fade.start_alpha + (fade.target_alpha - fade.start_alpha) * t).clamp(0.0, 1.0);
-        self.fade_tween = Some(fade);
-        true
-    }
-
-    pub(super) fn step_screen_shake(&mut self) {
-        if self.screen_effect.shake_ticks_remaining == 0 {
-            self.screen_effect.shake_offset_x_px = 0.0;
-            self.screen_effect.shake_offset_y_px = 0.0;
-            return;
-        }
-        self.screen_effect.shake_ticks_remaining -= 1;
-        if self.screen_effect.shake_ticks_remaining == 0 {
-            self.screen_effect.shake_intensity_px = 0;
-            self.screen_effect.shake_total_ticks = 0;
-            self.screen_effect.shake_offset_x_px = 0.0;
-            self.screen_effect.shake_offset_y_px = 0.0;
-        } else {
-            self.apply_screen_shake_offset();
-        }
-    }
-
-    pub(super) fn trigger_screen_shake(&mut self, intensity_px: u8, ticks: u16) {
-        if intensity_px == 0 || ticks == 0 {
-            self.screen_effect.shake_intensity_px = 0;
-            self.screen_effect.shake_ticks_remaining = 0;
-            self.screen_effect.shake_total_ticks = 0;
-            self.screen_effect.shake_offset_x_px = 0.0;
-            self.screen_effect.shake_offset_y_px = 0.0;
-        } else {
-            self.screen_effect.shake_intensity_px = intensity_px;
-            self.screen_effect.shake_ticks_remaining = ticks;
-            self.screen_effect.shake_total_ticks = ticks;
-            self.apply_screen_shake_offset();
-        }
-    }
-
-    fn apply_screen_shake_offset(&mut self) {
-        let total = self.screen_effect.shake_total_ticks.max(1);
-        let rem = self.screen_effect.shake_ticks_remaining;
-        let elapsed = total.saturating_sub(rem);
-        let amp =
-            f32::from(self.screen_effect.shake_intensity_px) * (f32::from(rem) / f32::from(total));
-        let sx = if elapsed.is_multiple_of(2) { 1.0 } else { -1.0 };
-        let sy = if (elapsed / 2).is_multiple_of(2) {
-            1.0
-        } else {
-            -1.0
-        };
-        self.screen_effect.shake_offset_x_px = sx * amp;
-        self.screen_effect.shake_offset_y_px = sy * (amp * 0.5);
-    }
-
     pub(super) fn tick_active_choice(&mut self, input: InputFrame, prev_y: i8) -> bool {
         let Some(mut choice) = self.active_choice.take() else {
             return false;
@@ -294,56 +164,6 @@ impl WorldSim {
             ScriptCondition::InputHeld(btn) => self.is_script_input_held(btn),
             ScriptCondition::InputPressed(btn) => self.is_script_input_pressed(btn),
         }
-    }
-
-    // $C0:0617 tests whole metatiles, relative to the logical scroll origin.
-    // The client may show a different area when it fits the map to a window.
-    fn field_enemies(&self, candidates: &[FieldEnemy]) -> (Vec<String>, u8) {
-        let (left, top) = if let Some(cam) = self.camera_override {
-            (
-                ((cam.x_px - SNES_LOGICAL_WIDTH as f32 / 2.0) / 16.0).floor() as i32,
-                ((cam.y_px - SNES_LOGICAL_HEIGHT as f32 / 2.0) / 16.0).floor() as i32,
-            )
-        } else {
-            let (x, y) = self.player_pos_px();
-            let map = self.current_map();
-            let tile_px = i32::from(map.tile_size.max(1));
-            let max_left =
-                ((i32::from(map.width) * tile_px - SNES_LOGICAL_WIDTH as i32).max(0)) / 16;
-            let max_top =
-                ((i32::from(map.height) * tile_px - SNES_LOGICAL_HEIGHT as i32).max(0)) / 16;
-            (
-                (((x - SNES_LOGICAL_WIDTH as f32 / 2.0) / 16.0).floor() as i32).clamp(0, max_left),
-                (((y - SNES_LOGICAL_HEIGHT as f32 / 2.0) / 16.0).floor() as i32).clamp(0, max_top),
-            )
-        };
-        let eligible = candidates.iter().filter(|candidate| {
-            self.actors.iter().any(|actor| {
-                if actor.id != candidate.actor_id || !actor.visible {
-                    return false;
-                }
-                let (px, py) = actor.pos_px();
-                let dx = (px / 16.0).floor() as i32 - left;
-                let dy = (py / 16.0).floor() as i32 - top;
-                (1..=14).contains(&dx) && (1..=13).contains(&dy)
-            })
-        });
-
-        // $C0:04ED consumes six entries before resolving slot collisions.
-        // Later writes win. BattleState expects a dense list in slot order.
-        let mut slots = [None; 8];
-        for candidate in eligible.take(6) {
-            slots[usize::from(candidate.slot)] = Some(&candidate.enemy_id);
-        }
-        let mut mask = 0;
-        let mut enemies = Vec::new();
-        for (slot, enemy) in slots.into_iter().enumerate() {
-            if let Some(enemy) = enemy {
-                mask |= 1 << slot;
-                enemies.push(enemy.clone());
-            }
-        }
-        (enemies, mask)
     }
 
     /// Drains an entry map's optional `new_game` and `init` handlers in order.
@@ -685,31 +505,14 @@ impl WorldSim {
                     tile_x,
                     tile_y,
                     ticks,
-                }
-                | ScriptOp::CameraScroll {
-                    tile_x,
-                    tile_y,
-                    ticks,
                 } => {
                     let tile_px = f32::from(self.current_map().tile_size);
-                    // CameraOverride stores the focus. Scroll coordinates are
-                    // the visible origin before any client viewport adjustment.
-                    let (target_x_px, target_y_px) = if matches!(op, ScriptOp::CameraScroll { .. })
-                    {
-                        (
-                            f32::from(tile_x) * tile_px + SNES_LOGICAL_WIDTH as f32 / 2.0,
-                            f32::from(tile_y) * tile_px + SNES_LOGICAL_HEIGHT as f32 / 2.0,
-                        )
-                    } else {
-                        (
-                            (f32::from(tile_x) + 0.5) * tile_px,
-                            (f32::from(tile_y) + 0.5) * tile_px,
-                        )
-                    };
+                    let target_x_px = (f32::from(tile_x) + 0.5) * tile_px;
+                    let target_y_px = (f32::from(tile_y) + 0.5) * tile_px;
                     let (start_x_px, start_y_px) = self
                         .camera_override
                         .map(|c| (c.x_px, c.y_px))
-                        .unwrap_or_else(|| self.player_pos_px());
+                        .unwrap_or_else(|| self.player_camera_focus_px());
                     if ticks == 0 {
                         self.camera_override = Some(CameraOverride {
                             x_px: target_x_px,
@@ -722,15 +525,86 @@ impl WorldSim {
                             y_px: start_y_px,
                         });
                         self.camera_pan = Some(CameraPanState {
-                            start_x_px,
-                            start_y_px,
                             target_x_px,
                             target_y_px,
-                            elapsed_ticks: 0,
-                            total_ticks: ticks,
+                            mode: CameraPanMode::Duration {
+                                start_x_px,
+                                start_y_px,
+                                elapsed_ticks: 0,
+                                total_ticks: ticks,
+                            },
                             clear_on_finish: false,
                         });
                         return ScriptDrainOutcome::Yielded;
+                    }
+                }
+                ScriptOp::CameraScroll {
+                    tile_x,
+                    tile_y,
+                    ticks,
+                } => {
+                    let tile_px = f32::from(self.current_map().tile_size);
+                    // CameraOverride stores the focus. Scroll coordinates are
+                    // the visible origin before any client viewport adjustment.
+                    let target_x_px = f32::from(tile_x) * tile_px + SNES_LOGICAL_WIDTH as f32 / 2.0;
+                    let target_y_px =
+                        f32::from(tile_y) * tile_px + SNES_LOGICAL_HEIGHT as f32 / 2.0;
+                    let (start_x_px, start_y_px) = self.scroll_camera_start_focus_px();
+                    match ticks {
+                        Some(0) => {
+                            self.camera_override = Some(CameraOverride {
+                                x_px: target_x_px,
+                                y_px: target_y_px,
+                            });
+                            self.camera_pan = None;
+                        }
+                        Some(total_ticks) => {
+                            self.camera_override = Some(CameraOverride {
+                                x_px: start_x_px,
+                                y_px: start_y_px,
+                            });
+                            self.camera_pan = Some(CameraPanState {
+                                target_x_px,
+                                target_y_px,
+                                mode: CameraPanMode::Duration {
+                                    start_x_px,
+                                    start_y_px,
+                                    elapsed_ticks: 0,
+                                    total_ticks,
+                                },
+                                clear_on_finish: false,
+                            });
+                            return ScriptDrainOutcome::Yielded;
+                        }
+                        None => {
+                            // Retail `$C0:3E30` / `$C0:91AC`: step X and Y independently at
+                            // `1 px/tick` until reaching the requested scroll origin.
+                            if (start_x_px - target_x_px).abs() <= f32::EPSILON
+                                && (start_y_px - target_y_px).abs() <= f32::EPSILON
+                            {
+                                self.camera_override = Some(CameraOverride {
+                                    x_px: target_x_px,
+                                    y_px: target_y_px,
+                                });
+                                self.camera_pan = None;
+                            } else {
+                                self.camera_override = Some(CameraOverride {
+                                    x_px: start_x_px,
+                                    y_px: start_y_px,
+                                });
+                                self.camera_pan = Some(CameraPanState {
+                                    target_x_px,
+                                    target_y_px,
+                                    mode: CameraPanMode::StepPerTick {
+                                        current_x_px: start_x_px,
+                                        current_y_px: start_y_px,
+                                        speed_px: 1.0,
+                                    },
+                                    clear_on_finish: false,
+                                });
+                                return ScriptDrainOutcome::Yielded;
+                            }
+                        }
                     }
                 }
                 ScriptOp::CameraReset { ticks } => {
@@ -744,15 +618,17 @@ impl WorldSim {
                         let (start_x_px, start_y_px) = self
                             .camera_override
                             .map(|c| (c.x_px, c.y_px))
-                            .unwrap_or_else(|| self.player_pos_px());
-                        let (target_x_px, target_y_px) = self.player_pos_px();
+                            .unwrap_or_else(|| self.player_camera_focus_px());
+                        let (target_x_px, target_y_px) = self.player_camera_focus_px();
                         self.camera_pan = Some(CameraPanState {
-                            start_x_px,
-                            start_y_px,
                             target_x_px,
                             target_y_px,
-                            elapsed_ticks: 0,
-                            total_ticks: ticks,
+                            mode: CameraPanMode::Duration {
+                                start_x_px,
+                                start_y_px,
+                                elapsed_ticks: 0,
+                                total_ticks: ticks,
+                            },
                             clear_on_finish: true,
                         });
                         return ScriptDrainOutcome::Yielded;
@@ -874,65 +750,29 @@ impl WorldSim {
                     candidates,
                     removed_slots,
                 } => {
-                    let (enemies, mask) = self.field_enemies(&candidates);
-                    if !enemies.is_empty() {
-                        // Victory requires every enemy to be gone. Only victory
-                        // resumes the queue: defeat and a failed start clear it.
-                        // Put the assignment before the rest of the handler.
-                        if let Some(name) = removed_slots {
-                            self.pending_ops.push_front(ScriptOp::SetVar {
-                                name,
-                                value: u16::from(mask),
-                            });
+                    let slotted = self.field_enemies(&candidates);
+                    if !slotted.is_empty() {
+                        let slots: Vec<u8> = slotted.iter().map(|(s, _)| *s).collect();
+                        let enemies: Vec<String> = slotted.into_iter().map(|(_, id)| id).collect();
+                        if self.start_battle_with_slots(
+                            &encounter_id,
+                            &enemies,
+                            Some(&slots),
+                            removed_slots,
+                        ) {
+                            return ScriptDrainOutcome::Yielded;
                         }
-                        self.pending_ops.push_front(ScriptOp::StartBattle {
-                            encounter_id,
-                            enemies,
-                        });
+                        return ScriptDrainOutcome::Interrupted;
                     }
                 }
                 ScriptOp::StartBattle {
                     encounter_id,
                     enemies,
                 } => {
-                    if self.dispatch_battle_start_hook(&encounter_id) {
-                        self.pending_ops.clear();
-                        return ScriptDrainOutcome::Interrupted;
+                    if self.start_battle_with_slots(&encounter_id, &enemies, None, None) {
+                        return ScriptDrainOutcome::Yielded;
                     }
-                    for id in &self.party.clone() {
-                        self.ensure_party_vitals(id);
-                    }
-                    let mut party_starts = vec![(self.player_x_subpx, self.player_y_subpx)];
-                    for follower in &self.followers {
-                        party_starts.push((follower.x_subpx, follower.y_subpx));
-                    }
-                    match BattleState::start(
-                        &encounter_id,
-                        &enemies,
-                        self.battle_mode,
-                        &self.party,
-                        &self.party_vitals,
-                        &self.equipment,
-                        &party_starts,
-                        self.facing,
-                        self.current_map(),
-                        &self.db,
-                    ) {
-                        Ok(mut battle) => {
-                            for member in &mut battle.party {
-                                member.name = self.character_name(&member.def_id);
-                            }
-                            self.pre_battle_music = self.active_music.clone();
-                            self.active_music = Some("battle_theme".to_string());
-                            self.active_battle = Some(battle);
-                            return ScriptDrainOutcome::Yielded;
-                        }
-                        Err(_) => {
-                            self.queued_sfx.push("sfx.buzzer".to_string());
-                            self.pending_ops.clear();
-                            return ScriptDrainOutcome::Interrupted;
-                        }
-                    }
+                    return ScriptDrainOutcome::Interrupted;
                 }
                 ScriptOp::StartMinigame { minigame_id } => {
                     if self.start_minigame(&minigame_id) {

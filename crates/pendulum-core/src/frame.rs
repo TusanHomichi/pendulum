@@ -15,8 +15,8 @@ use crate::ppu::{
     tile_animation_signature,
 };
 use crate::ppu_actor::{
-    actor_priority_band, apply_actor_palette_override, effective_actor_tint,
-    resolve_actor_sprite_frame,
+    DEFAULT_ACTOR_SPRITE_PRIORITY, actor_draws_above_high_bg, actor_priority_band,
+    apply_actor_palette_override, effective_actor_tint, resolve_actor_sprite_frame,
 };
 use crate::ppu_gpu::rasterize_map_planes_for_gpu_with_clocks;
 use crate::ppu_overlay::{
@@ -401,13 +401,16 @@ impl SoftwareFrameCompositor {
             }
         }
 
-        // 4. Y-sorted OBJ sprites (actors + followers + leader, or active battle combatants).
+        // 4. Y-sorted OBJ sprites with SNES OAM priority 0..=2 (behind high-priority BG).
         let sprites = collect_scene_sprites(sim);
-        for sprite in &sprites {
+        for sprite in sprites
+            .iter()
+            .filter(|s| !actor_draws_above_high_bg(s.priority))
+        {
             self.blit_sprite(sim, sprite, origin_x, origin_y);
         }
 
-        // 5. High-priority map planes and 6. High-BG / above-OBJ overlays (BG3 hi).
+        // 5. High-priority map planes and HighBg overlays.
         if let Some(cached) = self.cached_planes.as_ref() {
             for plane in &cached.planes {
                 if plane.high_priority {
@@ -426,10 +429,34 @@ impl SoftwareFrameCompositor {
             }
 
             for overlay in &cached.overlays {
-                if matches!(
-                    overlay.lane,
-                    OverlayPriorityLane::HighBg | OverlayPriorityLane::AboveObjAndHighBg
-                ) {
+                if overlay.lane == OverlayPriorityLane::HighBg {
+                    let scroll = sim.overlay_scroll_px(&overlay.spec);
+                    composite_overlay_plane_rgba(
+                        &mut self.scratch_rgba,
+                        SNES_LOGICAL_WIDTH,
+                        SNES_LOGICAL_HEIGHT,
+                        overlay,
+                        cycled.as_deref(),
+                        scroll,
+                        1,
+                    );
+                }
+            }
+        }
+
+        // 5b. High-priority OBJ sprites (SNES OAM priority 3, e.g. 0x33/0x37/0x3B) draw above
+        // high-priority BG1/BG2 planes and HighBg overlays.
+        for sprite in sprites
+            .iter()
+            .filter(|s| actor_draws_above_high_bg(s.priority))
+        {
+            self.blit_sprite(sim, sprite, origin_x, origin_y);
+        }
+
+        // 6. Above-OBJ / above-high-BG overlays (SNES Mode 1 BG3 hi).
+        if let Some(cached) = self.cached_planes.as_ref() {
+            for overlay in &cached.overlays {
+                if overlay.lane == OverlayPriorityLane::AboveObjAndHighBg {
                     let scroll = sim.overlay_scroll_px(&overlay.spec);
                     composite_overlay_plane_rgba(
                         &mut self.scratch_rgba,
@@ -717,7 +744,7 @@ fn collect_scene_sprites(sim: &WorldSim) -> Vec<DrawSprite> {
                 anim_override: None,
                 anim_looping: true,
                 pose_override: None,
-                priority: 0,
+                priority: DEFAULT_ACTOR_SPRITE_PRIORITY,
                 palette_override: None,
             });
         }
@@ -736,7 +763,7 @@ fn collect_scene_sprites(sim: &WorldSim) -> Vec<DrawSprite> {
                 anim_override: None,
                 anim_looping: true,
                 pose_override: None,
-                priority: 0,
+                priority: DEFAULT_ACTOR_SPRITE_PRIORITY,
                 palette_override: None,
             });
         }
@@ -775,7 +802,7 @@ fn collect_scene_sprites(sim: &WorldSim) -> Vec<DrawSprite> {
                 anim_override: None,
                 anim_looping: true,
                 pose_override: None,
-                priority: 0,
+                priority: DEFAULT_ACTOR_SPRITE_PRIORITY,
                 palette_override: None,
             });
         }
@@ -797,7 +824,7 @@ fn collect_scene_sprites(sim: &WorldSim) -> Vec<DrawSprite> {
             anim_override: None,
             anim_looping: true,
             pose_override: None,
-            priority: 0,
+            priority: DEFAULT_ACTOR_SPRITE_PRIORITY,
             palette_override: None,
         });
     }
@@ -1170,11 +1197,11 @@ mod tests {
             crate::script::ScriptProgram::parse(
                 r#"handler init("clockwork_square") {
   face_player("up")
-  set_actor_priority("actor_a", 1)
+  set_actor_priority("actor_a", 34)
   set_actor_priority("actor_b", 51)
 }
 handler activate("actor_a") {
-  set_actor_priority("actor_a", 64)
+  set_actor_priority("actor_a", 59)
   set_actor_palette("actor_a", 2)
 }
 "#,
@@ -1198,6 +1225,102 @@ handler activate("actor_a") {
         assert_ne!(
             before, after,
             "set_actor_priority and set_actor_palette must visibly change rendered pixels"
+        );
+    }
+
+    #[test]
+    fn oam_priority_three_actor_draws_above_high_priority_bg_while_normal_draws_behind() {
+        let pack = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join("packs/sandbox");
+        let stack = Arc::new(ContentStack::mount([&pack]).expect("mount sandbox"));
+        let mut db = stack.load_database().expect("load sandbox");
+
+        // Place a bright red fallback actor directly under a high-priority (priority=true)
+        // foreground tile on the entry map so BG1-high occludes normal sprites (OAM prio 2)
+        // but OAM priority 3 (`0x33` = 51) draws cleanly in front of that tile.
+        let map = db.maps.get_mut("clockwork_square").expect("entry map");
+        let (ax, ay) = (6u16, 6u16);
+        let tile_idx = usize::from(ay) * usize::from(map.width) + usize::from(ax);
+        let base_tile = map
+            .layers
+            .first()
+            .and_then(|l| l.tiles.iter().find(|t| t.tile > 0).copied())
+            .expect("non-empty tile");
+        let high_tile = pendulum_schema::TileCell {
+            high_priority: true,
+            ..base_tile
+        };
+        let mut high_tiles = vec![
+            pendulum_schema::TileCell::default();
+            usize::from(map.width) * usize::from(map.height)
+        ];
+        high_tiles[tile_idx] = high_tile;
+        map.layers.push(pendulum_schema::MapLayer {
+            name: "test_high_canopy".to_string(),
+            z_order: 20,
+            parallax_x: 1.0,
+            parallax_y: 1.0,
+            blend: BlendMode::Normal,
+            opacity: 1.0,
+            tileset: map.layers[0].tileset.clone(),
+            tileset_bpp: map.layers[0].tileset_bpp,
+            tiles: high_tiles,
+            overlay: None,
+        });
+        map.actors.push(pendulum_schema::ActorSpawn {
+            id: "canopy_actor".to_string(),
+            name: "Canopy Actor".to_string(),
+            sprite: "missing_fallback_red".to_string(),
+            tile_x: ax,
+            tile_y: ay,
+            solid: false,
+            tint: [255, 0, 0, 255],
+        });
+        map.script = Some("prio3_bg_test".to_string());
+        db.scripts.insert(
+            "prio3_bg_test".to_string(),
+            crate::script::ScriptProgram::parse(
+                r#"handler init("clockwork_square") {
+  camera_scroll(0, 0, 0)
+  set_actor_priority("canopy_actor", 34)
+}
+handler activate("canopy_actor") {
+  set_actor_priority("canopy_actor", 51)
+}
+"#,
+            )
+            .expect("parse script"),
+        );
+
+        let mut sim = WorldSim::new(db).expect("boot sim");
+        sim.tick(InputFrame::default());
+        let mut comp = SoftwareFrameCompositor::with_shared_stack(stack);
+        let tile_px = usize::from(sim.current_map().tile_size);
+        let sample_x = usize::from(ax) * tile_px + tile_px / 2;
+        let sample_y = usize::from(ay) * tile_px + tile_px / 2;
+        let px_off = (sample_y * FRAME_WIDTH + sample_x) * 3;
+
+        let under_bg = comp.render_rgb24(&sim);
+        let rgb_under = [under_bg[px_off], under_bg[px_off + 1], under_bg[px_off + 2]];
+
+        // Raise actor to OAM priority 3 (`0x33` = 51): now draws above the high-priority tile.
+        sim.actors
+            .iter_mut()
+            .find(|a| a.id == "canopy_actor")
+            .unwrap()
+            .sprite_priority = 0x33;
+        let above_bg = comp.render_rgb24(&sim);
+        let rgb_above = [above_bg[px_off], above_bg[px_off + 1], above_bg[px_off + 2]];
+
+        assert_ne!(
+            rgb_under, rgb_above,
+            "OAM priority 3 (0x33) must render above high-priority BG tiles whereas OAM priority 2 (0x22) renders behind"
+        );
+        assert_eq!(
+            rgb_above,
+            [195, 0, 0],
+            "expected actor's red fallback silhouette on top of high-priority BG"
         );
     }
 }

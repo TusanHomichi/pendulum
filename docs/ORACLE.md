@@ -195,9 +195,17 @@ An expanded tile needs both its low byte and bank bit. Collision needs
 both shape and terrain. A disjoint copy can establish that a later
 instruction already has the missing property at the destination. That
 evidence expires when either region changes and must hold on every
-incoming branch. The importer skips combinations it cannot represent.
-Sprite priority flags and the original transfer schedule still need
-independent verification.
+incoming branch. When a location's raw map and event script statically
+prove that every cell in a copy's source and destination rectangles keeps
+its initial `p0 >> 2` elevation shape (`$C0:9AE3`) invariant across all
+`P0` writes, a terrain-only or visual-plus-terrain copy (`P2` without full
+`P0`) also projects cleanly onto single-plane collision. The importer skips
+remaining combinations it cannot represent. Explicit `0x8E` actor sprite
+priority flags (`$C0:4C74` / `$C0:B334`) now place OAM priority-3 actors
+above high-priority background tiles (`BG1`/`BG2` hi) and respect OAM
+queue order (`0x04` back, `0x00` normal, `0x08` front) within each band;
+automatic per-tile sprite priority (`0x80` bit 7 via `$7E:7000`) and the
+separate `0xE4`/`0xE5` VRAM transfer schedule remain unmodeled.
 
 ### World camera sampling
 
@@ -457,12 +465,15 @@ omit unchanged, unequipped future recruits so a pack can remove or edit
 them. Use full snapshots for comparisons, since a slot may omit them.
 
 Reimport to pick up the scroll origin for location opcode `$E7`. The
-handler at `$C0:3E30` doubles the operands into eight-pixel units. The pan
-at `$C0:91AC` finishes when the top-left scroll reaches that target.
-Compare the camera when `$C0:0617` collects the first encounter's actors.
-By the active battle sample the game has cleared the scroll words.
-The importer still uses a fixed 30-tick pan. Its speed and behaviour at
-map edges remain unverified.
+handler at `$C0:3E30` doubles the operands into eight-pixel units, and the
+importer emits two-argument `camera_scroll(tile_x, tile_y)`. Matching
+`$C0:91AC` (`$10` subpixels per tick per axis), the simulation begins pans
+from the edge-clamped follow camera (`$C0:99DE`), advances X and Y
+independently at 1 pixel per tick (`max(|dx|, |dy|)` ticks), preserves the
+requested override coordinates for `$C0:0617` field-enemy collection, and
+clamps the rendered viewport to map bounds. Compare the camera when
+`$C0:0617` collects the first encounter's actors. By the active battle
+sample the game has cleared the scroll words.
 
 ### Field encounters
 
@@ -489,12 +500,16 @@ during the delay. Other fights can still differ.
 
 On battle exit, `$C1:845A` calls `$FD:AAB0` to replace `$7F:01EE`
 with the eight removal marks at `$7E:AE85+k`, one bit per original
-battle slot. The recorded fight shows one removal during combat and
-both at the reward, with the byte updated only by the latter sample.
-Reimport to get the `removed_slots` argument on live encounters.
-The simulation retains the occupied slot mask until victory, when all
-enemies have been removed. Fixed lineups lack slot information. Defeat,
-escape and status-driven removals are unverified.
+battle slot, while `$7F:01EC` records `0` on victory (`$C1:817A`) and
+party flee (`$C1:81F9`) and `1` on party defeat (`$C1:813F`). The
+recorded fight shows one removal during combat and both at the reward,
+with the byte updated only by the latter sample. Reimport to get the
+`removed_slots` argument on live encounters. The simulation tracks
+per-slot removals live across enemy KO, multipart collapse, enemy AI flee,
+and revive/phase replacement, and commits both `$7F:01EE` and `$7F:01EC`
+on victory, party escape, and party defeat. Non-lethal statuses (`Poison`
+clamped at 1 HP, `Stop`, `Sleep`) leave slot bits clear. Fixed lineups
+still lack slot information, and `$D8` request flags remain unmodeled.
 
 The entry diagnostic misses menu inputs and the battle. Use
 `--states` with snapshots taken at corresponding events to compare

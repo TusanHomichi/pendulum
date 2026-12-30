@@ -379,6 +379,13 @@ fn decompile_actor_init_slice(
                     actor_id.to_string(),
                 )));
             }
+            // $C0:4C74 — initial actor sprite priority (`0x8E <prio>`).
+            0x8E if ln >= 2 => {
+                out.push(Stmt::Leaf(LeafStmt::actor_sync(
+                    format!("set_actor_priority(\"{actor_id}\", {})", ev[pos + 1]),
+                    actor_id.to_string(),
+                )));
+            }
             0x81 if ln >= 2 && branch_depth > 0 && target.conditional_sprite && ev[pos + 1] < 7 => {
                 let pc_id = usize::from(ev[pos + 1]);
                 out.push(Stmt::Leaf(LeafStmt::actor_sync(

@@ -166,28 +166,90 @@ pub const fn effective_actor_tint(base_tint: [u8; 4], palette_override: Option<u
     ]
 }
 
-/// Maps `ActorState::sprite_priority` (`0` = default normal layer, `1` = behind normal actors,
-/// `2..=0x3F` = above normal actors/player, `0x40..=0xFF` = topmost sprite layer) into a
-/// deterministic draw-order band (`0..=3`).
+/// Default actor sprite priority byte initialized by `$C0:5865` (`0x80` = auto tile priority,
+/// normal OAM priority 2, middle OAM queue).
+pub const DEFAULT_ACTOR_SPRITE_PRIORITY: u8 = 0x80;
+/// Base Bevy Z coordinate for normal-priority (`0x80`/`0x22`) world actors.
+pub const ACTOR_BASE_Z: f32 = 12.0;
+/// Bevy Z coordinate for party followers (above normal band-7 actors, below player and band-8 front-queue actors).
+pub const FOLLOWER_Z: f32 = 12.5;
+/// Bevy Z coordinate for the party leader / party combatants (above followers, below band-8 front-queue actors).
+pub const PLAYER_Z: f32 = 13.0;
+
+/// Decodes the SNES Mode 1 OAM priority level (`0..=3`) encoded in an `0x8E` priority byte
+/// (`$C0:4C74`).
+///
+/// - Bit 7 (`0x80`) selects automatic tile-driven priority (`$7E:7000` bit `$40`), which defaults
+///   to normal sprite priority `2` in Pendulum's layer stack.
+/// - Otherwise bits `4..=5` encode top-half priority and bits `0..=1` encode bottom-half priority;
+///   the higher of the two selects the actor's draw plane (`0..=3`).
 #[must_use]
-pub const fn actor_priority_band(priority: u8) -> u8 {
-    match priority {
-        1 => 0,
-        0 => 1,
-        2..=0x3F => 2,
-        _ => 3,
+pub const fn actor_oam_priority(priority: u8) -> u8 {
+    if (priority & 0x80) != 0 {
+        2
+    } else {
+        let top = (priority >> 4) & 0x03;
+        let bottom = priority & 0x03;
+        if top >= bottom { top } else { bottom }
     }
 }
 
-/// Returns the Bevy Z-layer offset corresponding to [`actor_priority_band`], staying within
-/// the actor/player Z band (`11.5..=13.6`) between background (`<= 10`) and foreground (`>= 15`).
+/// Decodes the OAM draw-order queue (`0` = back, `1` = normal, `2` = front) encoded in bits `2..=3`
+/// of an `0x8E` priority byte (`$C0:B334`: `0x04` -> back queue, `0x00` -> normal queue,
+/// `0x08` -> front queue).
+#[must_use]
+pub const fn actor_oam_queue(priority: u8) -> u8 {
+    match priority & 0x0C {
+        0x04 => 0,
+        0x00 => 1,
+        _ => 2,
+    }
+}
+
+/// Returns `true` when `priority` resolves to SNES Mode 1 OAM priority `3` (`0x33`/`0x37`/`0x3B`),
+/// which draws in front of high-priority `BG1`/`BG2` tiles and `HighBg` overlays (still behind
+/// `AboveObjAndHighBg` / `BG3(hi)` overlays and screen effects).
+#[must_use]
+pub const fn actor_draws_above_high_bg(priority: u8) -> bool {
+    actor_oam_priority(priority) == 3
+}
+
+/// Maps `ActorState::sprite_priority` (`0x8E` byte, `$C0:4C74` / `$C0:B334`) into a monotonic
+/// draw-order band (`0..=11`): `oam_priority * 3 + oam_queue`.
+///
+/// Default actors (`DEFAULT_ACTOR_SPRITE_PRIORITY = 0x80`) and explicit normal priority (`0x22`)
+/// both map to band `7` (`oam_priority = 2, queue = 1`).
+#[must_use]
+pub const fn actor_priority_band(priority: u8) -> u8 {
+    actor_oam_priority(priority) * 3 + actor_oam_queue(priority)
+}
+
+/// Returns the Bevy Z-layer offset (added to [`ACTOR_BASE_Z`] `12.0`) corresponding to
+/// [`actor_priority_band`]:
+///
+/// - `oam_priority <= 2` normal/back queues (bands `0..=7`) span `10.6..=12.0`, strictly above
+///   `LowBg` (`9.5`) and below [`FOLLOWER_Z`] (`12.5`) / [`PLAYER_Z`] (`13.0`).
+/// - `oam_priority == 2` front queue (band `8`, e.g. `0x2A`/`0x88`) lands at `13.5`, strictly
+///   above [`FOLLOWER_Z`] (`12.5`) and [`PLAYER_Z`] (`13.0`) (matching `SoftwareFrameCompositor`'s
+///   band ordering) and strictly below high-priority BG planes (`15.0+`).
+/// - `oam_priority == 3` (bands `9..=11`, e.g. `0x33`/`0x37`/`0x3B`) spans `20.5..=21.5`,
+///   strictly above high-priority BG planes (`15.0..=19.5`) and strictly below `PORTAL_Z` (`30.0`)
+///   and `AboveObjAndHighBg` (`BG3(hi)`) overlays.
 #[must_use]
 pub const fn actor_priority_z_offset(priority: u8) -> f32 {
     match actor_priority_band(priority) {
-        0 => -0.5,
-        1 => 0.0,
-        2 => 1.2,
-        _ => 1.6,
+        0 => -1.4,
+        1 => -1.2,
+        2 => -1.0,
+        3 => -0.8,
+        4 => -0.6,
+        5 => -0.4,
+        6 => -0.2,
+        7 => 0.0,
+        8 => 1.5,
+        9 => 8.5,
+        10 => 9.0,
+        _ => 9.5,
     }
 }
 
@@ -301,8 +363,38 @@ mod tests {
         };
         let shifted = apply_actor_palette_override(Some(&pal), Some(2), 0).expect("shifted pal");
         assert_ne!(shifted.colors[1], pal.colors[1]);
-        assert!(actor_priority_band(1) < actor_priority_band(0));
-        assert!(actor_priority_band(0) < actor_priority_band(51));
-        assert!(actor_priority_band(51) < actor_priority_band(64));
+        assert!(actor_priority_band(0x04) < actor_priority_band(0x00));
+        assert!(actor_priority_band(0x00) < actor_priority_band(0x08));
+        assert!(actor_priority_band(0x08) < actor_priority_band(0x11));
+        assert!(actor_priority_band(0x11) < actor_priority_band(0x26));
+        assert_eq!(actor_priority_band(0x26), actor_priority_band(0x84));
+        assert!(actor_priority_band(0x26) < actor_priority_band(0x22));
+        assert_eq!(
+            actor_priority_band(0x22),
+            actor_priority_band(DEFAULT_ACTOR_SPRITE_PRIORITY)
+        );
+        assert!(actor_priority_band(0x80) < actor_priority_band(0x2A));
+        assert_eq!(actor_priority_band(0x2A), actor_priority_band(0x88));
+        assert!(actor_priority_band(0x88) < actor_priority_band(0x37));
+        assert!(actor_priority_band(0x37) < actor_priority_band(0x33));
+        assert!(actor_priority_band(0x33) < actor_priority_band(0x3B));
+
+        assert!(!actor_draws_above_high_bg(DEFAULT_ACTOR_SPRITE_PRIORITY));
+        assert!(!actor_draws_above_high_bg(0x22));
+        assert!(!actor_draws_above_high_bg(0x88));
+        assert!(actor_draws_above_high_bg(0x37));
+        assert!(actor_draws_above_high_bg(0x33));
+        assert!(actor_draws_above_high_bg(0x3B));
+
+        let default_z = ACTOR_BASE_Z + actor_priority_z_offset(DEFAULT_ACTOR_SPRITE_PRIORITY);
+        let front_2a_z = ACTOR_BASE_Z + actor_priority_z_offset(0x2A);
+        let front_88_z = ACTOR_BASE_Z + actor_priority_z_offset(0x88);
+        assert!((default_z - ACTOR_BASE_Z).abs() < 1e-6);
+        assert!(ACTOR_BASE_Z + actor_priority_z_offset(0x04) > 9.5);
+        assert!(default_z < FOLLOWER_Z && FOLLOWER_Z < PLAYER_Z);
+        assert!(front_2a_z > PLAYER_Z && front_88_z > PLAYER_Z);
+        assert!(front_88_z < 15.0);
+        assert!(ACTOR_BASE_Z + actor_priority_z_offset(0x37) > 19.5);
+        assert!(ACTOR_BASE_Z + actor_priority_z_offset(0x3B) < 30.0);
     }
 }

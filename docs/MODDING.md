@@ -377,7 +377,7 @@ events with a saved flag.
 | **Movement & Facing** | `move_actor("actor_id", x, y[, speed_subpx])`, `move_player(x, y[, speed_subpx])`, `move_actor_vector("actor_id", angle, steps[, speed_subpx])`, `move_player_vector(angle, steps[, speed_subpx])`, `move_actor_to_actor("actor_id", "target_actor_id"[, speed_subpx])`, `move_actor_to_player("actor_id"[, speed_subpx])`, `move_actor_vars("actor_id", "x_var", "y_var"[, speed_subpx])`, `face_actor("actor_id", "up\|down\|left\|right")`, `face_player("up\|down\|left\|right")`, `face_actor_player("actor_id")`, `face_actor_actor("actor_id", "target_actor_id")` |
 | **Actor Presentation** | `set_actor_visible("actor_id", true\|false)`, `set_actor_sprite("actor_id", "sprite_id")`, `set_actor_solid("actor_id", true\|false)`, `play_actor_anim("actor_id", anim_id, looping)`, `set_actor_pose("actor_id", pose_id)`, `reset_actor_anim("actor_id")`, `set_actor_priority("actor_id", priority)`, `set_actor_palette("actor_id", palette_slot)`, `set_actor_speed_var("actor_id", "var_name")` |
 | **Map Edits** | `copy_tiles(src_x, src_y, width, height, dst_x, dst_y, mask)` |
-| **Camera & FX** | `camera_pan(x, y, ticks)`, `camera_scroll(x, y, ticks)`, `camera_reset(ticks)`, `fade_screen(alpha_pct, ticks[, r, g, b])`, `screen_shake(intensity_px, ticks)`, `portal_effect(ticks)`, `wait(ticks)` |
+| **Camera & FX** | `camera_pan(x, y, ticks)`, `camera_scroll(x, y[, ticks])`, `camera_reset(ticks)`, `fade_screen(alpha_pct, ticks[, r, g, b])`, `screen_shake(intensity_px, ticks)`, `portal_effect(ticks)`, `wait(ticks)` |
 | **Audio** | `play_music("track_id")`, `stop_music()`, `set_music_volume(volume_pct[, ticks])`, `play_sfx("sfx_id")` |
 | **Maps, Encounters, Screens & Endings** | `warp("map_id", "spawn_id")`, `set_era("era_id")`, `travel_era("era_id"[, "spawn_id"])`, `start_battle("encounter_id", "enemy_1"[, ...])`, `start_field_battle("encounter_id", "actor", "enemy", slot[, ...])`, `start_minigame("minigame_id")`, `open_shop("shop_id")`, `open_party_switch()`, `open_save_menu()`, `rename_character("character_id")`, `rename_vehicle()`, `board_vehicle()`, `trigger_ending(["ending_id"])` |
 
@@ -415,8 +415,12 @@ already set its own flag.
 
 Both camera commands take map-local tile coordinates. `camera_pan` centres
 the view on the middle of that tile. `camera_scroll` aligns the top-left
-corner of the logical 256×224 frame with the top-left corner of the tile.
-The client still fits the displayed view to the map and window.
+corner of the logical 256×224 frame with the top-left corner of the tile;
+omitting `ticks` pans each axis independently at `1 px/tick` (matching
+`$C0:91AC`), while `0` snaps immediately and a positive count interpolates
+over that many ticks. Pans starting from player follow mode begin at the
+map-edge-clamped camera position, and the client still fits the displayed
+view to the map and window.
 
 Use `start_battle` for a fixed lineup. For a live group, pass one or more
 actor, enemy and slot triples to `start_field_battle`. Name each actor
@@ -431,11 +435,13 @@ order and can include several actors of the same enemy type. With no
 qualifying actors the script continues immediately.
 
 An optional final argument such as `removed_slots="result"` names a
-variable to replace on victory, before the next statement runs. Bit
-`k` records the removal of the enemy in slot `k`, even when earlier
-slots were empty. A victory currently requires removing every enemy.
-An empty group or defeat leaves the variable alone. Omit the argument
-to keep the fight independent of event variables. See the
+variable replaced on every battle exit (victory, flee, or defeat) with the
+8-bit mask of field slots whose enemy was removed before exit (KO, multipart
+collapse, or enemy flee; cleared again if revived or replaced, and unaffected
+by non-lethal statuses), matching `$C1:845A` / `$FD:AAB0`. Victory resumes the
+handler after writing the mask; flee and defeat clear remaining queued ops
+after writing it, and an empty group leaves the variable alone. Omit the
+argument to keep the fight independent of event variables. See the
 [import limits](ORACLE.md#field-encounters) for cartridge events.
 
 ---

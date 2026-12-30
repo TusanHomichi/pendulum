@@ -422,7 +422,7 @@ fn spawn_map_entities(commands: &mut Commands, sim_res: &mut SimResource) {
             MapEntity,
             PartyFollowerSprite { index },
             Sprite::from_color(tint, Vec2::new(tile_px * 0.78, tile_px * 0.92)),
-            Transform::from_xyz(fx, map_h_px - fy, 12.5),
+            Transform::from_xyz(fx, map_h_px - fy, pendulum_core::FOLLOWER_Z),
             vis,
         ));
     }
@@ -434,7 +434,7 @@ fn spawn_map_entities(commands: &mut Commands, sim_res: &mut SimResource) {
             Color::srgb(0.95, 0.38, 0.30),
             Vec2::new(tile_px * 0.8, tile_px * 0.95),
         ),
-        Transform::from_xyz(px, map_h_px - py, 13.0),
+        Transform::from_xyz(px, map_h_px - py, pendulum_core::PLAYER_Z),
     ));
 
     sim_res.rendered_map_id = map.id;
@@ -572,7 +572,7 @@ fn spawn_battle_combatant(
     let (cx, cy) = combatant.pos_px();
     let [r, g, b, a] = combatant.tint;
     let z = match side {
-        CombatantSide::Party => 13.0,
+        CombatantSide::Party => pendulum_core::PLAYER_Z,
         CombatantSide::Enemy => 12.8,
     };
     let size = match side {

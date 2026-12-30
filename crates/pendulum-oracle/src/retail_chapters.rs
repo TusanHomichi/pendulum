@@ -6,7 +6,7 @@ use pendulum_schema::MapKind;
 
 use crate::campaign_runner::{ChapterMode, ChapterResult, PadDriver};
 
-fn find_exit_center(driver: &PadDriver, target_map: &str) -> Option<(u16, u16)> {
+pub(crate) fn find_exit_center(driver: &PadDriver, target_map: &str) -> Option<(u16, u16)> {
     driver
         .sim()
         .current_map()
@@ -16,7 +16,7 @@ fn find_exit_center(driver: &PadDriver, target_map: &str) -> Option<(u16, u16)> 
         .map(|e| (e.tile_x + e.width / 2, e.tile_y + e.height / 2))
 }
 
-fn walk_to_exit_fighting(
+pub(crate) fn walk_to_exit_fighting(
     driver: &mut PadDriver,
     target_map: &str,
     fallback_exit: (u16, u16),
@@ -347,7 +347,14 @@ pub(crate) fn run_retail_chapters(
         ),
     });
 
-    run_chapter5_600ad_castle_and_cathedral(driver, ch4_ok, &mut chapters, &mut issues)?;
+    let ch5_ok =
+        run_chapter5_600ad_castle_and_cathedral(driver, ch4_ok, &mut chapters, &mut issues)?;
+    crate::retail_chapters_mid::run_chapter5b_cathedral_dungeon_and_yakra_rescue(
+        driver,
+        ch5_ok,
+        &mut chapters,
+        &mut issues,
+    )?;
     crate::retail_chapters_mid::run_mid_campaign_chapters(driver, &mut chapters, &mut issues)?;
     crate::retail_chapters_late::run_late_campaign_chapters(driver, &mut chapters, &mut issues)?;
     crate::retail_chapters_endgame::run_endgame_sidequest_chapters(
@@ -422,7 +429,7 @@ fn run_chapter5_600ad_castle_and_cathedral(
     ch4_ok: bool,
     chapters: &mut Vec<ChapterResult>,
     issues: &mut Vec<String>,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     let ch5_start = driver.recorded_inputs.len();
     let ch5_maps_start = driver.visited_maps.len();
     let mut battles_won = 0usize;
@@ -611,7 +618,7 @@ fn run_chapter5_600ad_castle_and_cathedral(
             battles_won
         ),
     });
-    Ok(())
+    Ok(ch5_ok)
 }
 
 /// Chapter 6: End of Time (`loc_464`) pad-driven Time Gate Pillar traversal across

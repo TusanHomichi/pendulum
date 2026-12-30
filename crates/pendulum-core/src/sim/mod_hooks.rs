@@ -63,6 +63,7 @@ impl Clone for WorldSim {
             active_shop: self.active_shop.clone(),
             active_special_screen: self.active_special_screen.clone(),
             active_battle: self.active_battle.clone(),
+            active_battle_removed_slots_var: self.active_battle_removed_slots_var.clone(),
             active_game_over: self.active_game_over.clone(),
             battle_mode: self.battle_mode,
             pending_ops: self.pending_ops.clone(),
