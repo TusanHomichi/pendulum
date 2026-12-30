@@ -1,26 +1,36 @@
 # Pendulum
 
-An unofficial, MIT-licensed, 100% Rust + Bevy clean-room engine reimplementation for *Chrono Trigger* (US SNES v1.0, user-supplied ROM required)—built to run natively on modern hardware and be **modded top to bottom** so creators can remix vanilla or tell brand-new stories.
+An unofficial, MIT-licensed, 100% Rust + Bevy clean-room engine reimplementation targeting *Chrono Trigger* (US SNES v1.0, user-supplied ROM required)—built to play natively on modern hardware and be **modded top to bottom** so creators can remix vanilla or build brand-new stories.
 
-> **Disclaimer & asset policy:** Pendulum is an independent clean-room project and is **not affiliated with or endorsed by Square Enix**. **No game assets or ROM data are distributed in this repository or in releases.** Pendulum ships an original MIT `sandbox` demo pack so you can run and mod the engine immediately. Playing *Chrono Trigger* requires supplying your own legally obtained US SNES v1.0 cartridge dump locally; Pendulum verifies and extracts it into the same open content-pack format used by mods.
+> **Disclaimer & asset policy:** Pendulum is an independent clean-room project and is **not affiliated with or endorsed by Square Enix**. **No game assets or ROM data are distributed in this repository or in releases.** Pendulum ships original MIT `packs/sandbox` and `packs/template` packs so you can run, test, and mod the engine immediately. Playing *Chrono Trigger* requires supplying your own legally obtained US SNES v1.0 cartridge dump locally; Pendulum verifies and extracts it into the same open content-pack format used by mods.
 
-## Features
+| I want to… | Start here |
+| --- | --- |
+| **Play now** | [Quick Start](#quick-start) below |
+| **Install or build mods / total conversions** | [Modding Guide](docs/MODDING.md) (`pendulum mods`, patches, `.script`, rules, WASM, themes, shaders) |
+| **Build from source** | [Build from Source](#build-from-source) below |
+| **Contribute code or docs** | [Contributing Guide](CONTRIBUTING.md) (works for humans & AI assistants) |
+| **Understand the architecture** | [Architecture & Roadmap](docs/ARCHITECTURE.md) |
+| **Verify against local cartridge captures** | [Oracle Verification Guide](docs/ORACLE.md) |
+| **Work on it with a coding agent** | [AGENTS.md](AGENTS.md) |
 
-- **Play *Chrono Trigger* natively (user ROM required)**: Pure-Rust US SNES v1.0 ROM verifier and importer (`pendulum-import`) extracts characters, enemies, items, shops, techs, maps, tilesets, palettes, sprites, dialogue, decompiled `.script` events, and SPC700 music/SFX into an editable `base` pack, validated by `pendulum validate --strict` (with core simulation behavior cross-checked in CI via synthetic ROM fixtures against a dev-only 65c816 oracle).
-- **100% Rust + Bevy 0.20**: Native builds across Linux (`x86_64` / `aarch64`), macOS (Apple Silicon / Intel), and Windows—no Python extraction pipeline, no engine FFI boundary.
-- **Vanilla as "Mod #0"**: Open, layered Content Packs (`JSON` tables with auto-generated JSON Schemas, `PNG` sprites/tilesets, readable `.script` event files, Tiled `.tmj` round-tripping, and `.spc`/`.ogg`/`.flac`/`.wav` audio) supporting both *Chrono Trigger* addon mods and standalone Total Conversions (`packs/template`).
-- **Lifted 1995 SNES limits**: String IDs everywhere, arbitrary map sizes, named story flags, unlimited party/techs/endings, and both indexed-palette and full RGBA artwork.
-- **Modern display, audio, and controller support**: 4:3 square pixels, authentic 8:7 SNES CRT aspect, or true widescreen with smart room pillarboxing; integer or sharp-bilinear scaling; WGSL CRT post-process shaders (`Crisp Raw` / `CRT Subtle` / `CRT Classic`); 60Hz pixel-snapped or smooth high-refresh interpolation; pixel vs. HD font; SPC700 synthesis or orchestrated audio overrides; Turbo toggle; keyboard + gamepad/handheld controller remapping with automatic button glyphs; and an in-game Mod & Load-Order Manager.
+## Features & Current State
 
-## Architecture & Roadmap
-
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the crate layout, pack schema, rendering pipeline, and milestone roadmap, and [docs/MODDING.md](docs/MODDING.md) for creating *Chrono Trigger* addon mods, standalone Total Conversions (`packs/template`), `.script` authoring, and validation.
+- **Play *Chrono Trigger* natively (user ROM required)**: Pure-Rust US SNES v1.0 HiROM verifier and importer (`pendulum-import`) extracts characters, enemies, enemy AI, items, shops, techs, eras, minigames, endings, maps, tilesets, palettes, sprites, 48×48 portraits, 12×12 VWF font, dialogue, decompiled Bank C0 `.script` events, and SPC700 music/SFX into an editable `base` pack. Full front-door flow (title, naming, continue, New Game+, branching endings), seamless on-map ATB combat, Mode 7 overworld/flight/racing, and pad-driven campaign verification chapters are implemented.
+- **100% Rust + Bevy 0.20**: Native builds across Linux (`x86_64` / `aarch64`, including handhelds/Steam Deck), macOS (Apple Silicon / Intel), and Windows—no Python pipeline and no engine FFI boundary.
+- **Shared `reborn-kit` modding stack (Phases 0–4)**:
+  - Open layered Content Packs (`mod.json` + JSON tables with 35 auto-generated JSON Schemas, PNG sprites/tilesets, `.script` event DSL, Tiled `.tmj` round-tripping, and `.spc`/`.ogg`/`.flac`/`.wav` audio) supporting both addon overlays and standalone Total Conversions (`packs/template`).
+  - Deterministic `kit-expr` formula & rule-table overrides (`rules/*.json`), `kit-runtime` 5-phase hooks & `kit-script` coroutines, atomic `kit-state` sidecar saves, and sandboxed `kit-wasm` (`wasmi`) subsystem providers.
+  - Presentation-only `themes/*.json` (with immutable `UiTrustZone::TrustedOverlay` isolation for recovery/launcher/mod-manager screens), `audio_cues/*.json`, and Naga-validated `shaders/*.wgsl` (`post.crt`, `battle.effect`) that preserve vanilla save slots.
+  - Unified `pendulum mods <inspect|validate|scaffold>` CLI alongside multi-error `validate --strict --json`, `inspect --json`, and event-driven `--dev` hot-reload.
+- **Authentic audio & modern display/controls**: Pure-Rust `s-apu` SPC700/S-DSP synthesis sharing one live N-SPC APU between music and bank SFX, plus `kit-audio` `.ogg`/`.flac`/`.wav` overrides; 4:3 square, 8:7 SNES CRT, or widescreen aspect with smart room pillarboxing; integer or sharp-bilinear scaling; WGSL CRT post-process shaders (`Crisp Raw` / `CRT Subtle` / `CRT Classic`); 60Hz snapped or smooth high-refresh pacing; pixel vs. HD font; Turbo toggle; keyboard + gamepad remapping with automatic button glyphs; and an in-game Mod Load-Order Manager (`F3`).
+- **Verifiable Bevy-free core**: All simulation and mod execution live in pure-Rust `pendulum-core` (enforced Bevy-free in CI), checked in CI with synthetic 65C816 model checks and software Vulkan (Mesa Lavapipe) display tests, and locally cross-checkable against out-of-tree `jgenesis` SNES captures ([docs/ORACLE.md](docs/ORACLE.md)).
 
 ## Quick Start
 
 ### Play Chrono Trigger (Pre-built Release)
 
-1. Download the release archive for your platform from GitHub Releases and extract it.
+1. Download the release archive for your platform from [GitHub Releases](https://github.com/TusanHomichi/pendulum/releases) and extract it.
 2. Verify and extract your own legally obtained US SNES v1.0 ROM (`*.sfc` / `*.smc`) into `packs/base` alongside the binaries (use `pendulum-import.exe` / `pendulum.exe` on Windows):
 
 ```sh
@@ -32,33 +42,39 @@ Launching `./pendulum` without an existing `packs/base` opens the first-launch R
 
 ### Build from Source
 
+You need [rustup](https://rustup.rs/) (automatically activates the pinned Rust toolchain in [rust-toolchain.toml](rust-toolchain.toml)) and a system C linker. On Linux, install the audio, input, Wayland, and Vulkan development libraries listed in [.github/workflows/ci.yml](.github/workflows/ci.yml) (`pkg-config`, `libasound2-dev`, `libxkbcommon-dev`, `libudev-dev`, `libvulkan-dev`, `libwayland-dev`, plus `mesa-vulkan-drivers` for software Vulkan tests).
+
 ```sh
-cargo test --workspace
+cargo test --workspace --locked
 cargo run -p pendulum-client
 ```
 
-To verify and extract a locally supplied US SNES v1.0 ROM into a gitignored `base` pack from source:
+To verify, audit, or extract a locally supplied US SNES v1.0 ROM into a gitignored `packs/base` from source:
 
 ```sh
 cargo run -p pendulum-importer --bin pendulum-import -- verify <path/to/rom.sfc>
 cargo run -p pendulum-importer --bin pendulum-import -- import <path/to/rom.sfc> --out packs/base
 ```
 
-To scaffold, validate, live-reload, or manage a *Chrono Trigger* addon mod or standalone Total Conversion pack:
+### Modding, Inspection & Hot-Reload
 
 ```sh
+# Unified reborn-kit mod catalog CLI
+cargo run -p pendulum-client -- mods scaffold packs/my_addon --id my_addon --name "My Addon" --kind overlay --base-id sandbox
+cargo run -p pendulum-client -- mods validate --pack packs/sandbox --pack packs/my_addon
+cargo run -p pendulum-client -- mods inspect --pack packs/sandbox --pack packs/my_addon --json
+
+# Full starter pack scaffold (includes sample maps, scripts, and data)
 cargo run -p pendulum-client -- new-pack packs/my_story --id my_story --name "My Story" --total-conversion
 cargo run -p pendulum-client -- validate packs/my_story --strict
 cargo run -p pendulum-client -- --dev --pack packs/my_story
 ```
 
-Inside the running client, press `Esc` / `F1` to tune display (`Crisp Raw` / `CRT Subtle` / `CRT Classic` WGSL post-process shader, scaling, aspect ratio, pixel vs. HD font, fullscreen, VSync), audio, Wait/Active ATB, text speed, and keybindings; press `F4` to toggle Turbo speed; press `F3` to open the in-game Mod & Load-Order Manager (`--packs-dir` defaults to `packs/`); or launch with `--dev` (`F5` force reload, `F6` toggle auto-reload) for event-driven hot-reload while editing JSON, scripts, maps, or audio. Gamepad/handheld controllers work out of the box (D-pad/left stick, face-button confirm/cancel with Nintendo swap and automatic controller glyph detection, shoulder tab switching, `Start` for Settings, `Select` for Launcher, and `R2` for Turbo).
+Inside the running client, press `Esc` / `F1` to open Settings (display shader, scaling, aspect ratio, pixel vs. HD font, fullscreen, VSync, audio source/volumes, Wait/Active ATB, text speed, keybindings); `F2` for the Launcher; `F3` for the Mod & Load-Order Manager (`--packs-dir` defaults to `packs/`); `F4` for Turbo; and in `--dev` mode, `F5` to force reload or `F6` to toggle auto-reload. Gamepads and handheld controllers work out of the box (D-pad/left stick, face-button confirm/cancel with Nintendo swap and automatic glyphs, shoulder tab switching, `Start` for Settings, `Select` for Launcher, `R2` for Turbo).
 
-Pass `--hide-status-banner` to omit the top-left status banner for this run.
-The in-game menus and dialogue stay visible, and the option leaves your
-saved settings unchanged.
+Pass `--hide-status-banner` to omit the top-left status banner for a single run without modifying `settings.json`.
 
-With `--dev`, the watcher filters paths **inside** each mounted pack. A pack under `target/` still reloads. A `target/` directory inside that pack is ignored, along with editor files, caches, OS metadata and temporary downloads. Backup and temporary suffixes such as `.bak` and `.tmp` match regardless of ASCII case. A rename to a real pack file triggers a reload.
+With `--dev`, the debounced watcher filters paths **inside** each mounted pack (ignoring `target/`, editor backup/temp suffixes such as `.bak`/`.tmp` case-insensitively, caches, and OS metadata while reloading on renames into pack files).
 
 To author or edit pack maps visually in Tiled (`.tmj`):
 
@@ -67,19 +83,22 @@ cargo run -p pendulum-client -- tmj export packs/sandbox/maps --out target/tmj
 cargo run -p pendulum-client -- tmj import target/tmj --out packs/my_mod/maps
 ```
 
-Or run the full CI checks locally (see `.github/workflows/ci.yml`):
+### Local Verification
+
+Run the native CI checks locally (see [.github/workflows/ci.yml](.github/workflows/ci.yml) and [CONTRIBUTING.md](CONTRIBUTING.md)):
 
 ```sh
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
+cargo deny --locked check licenses sources
 ```
 
 ### Release Packaging & Native Builds
 
-Tagging `v*` (or triggering [`.github/workflows/release.yml`](.github/workflows/release.yml) manually via `workflow_dispatch`) builds native release binaries across Linux (`x86_64-unknown-linux-gnu` desktop/handhelds and `aarch64-unknown-linux-gnu`), macOS (`aarch64-apple-darwin` and `x86_64-apple-darwin`), and Windows (`x86_64-pc-windows-msvc`), alongside `SHA256SUMS.txt`.
+Tagging `v*` (or dispatching [`.github/workflows/release.yml`](.github/workflows/release.yml)) builds native portable bundles across Linux (`x86_64-unknown-linux-gnu` and `aarch64-unknown-linux-gnu`), macOS (`aarch64-apple-darwin` and `x86_64-apple-darwin`), and Windows (`x86_64-pc-windows-msvc`), alongside `SHA256SUMS.txt`.
 
-Each portable bundle ships `pendulum`, `pendulum-import`, `packs/sandbox`, `packs/template`, `schemas/`, `docs/`, `README.md`, and `LICENSE`—strictly excluding the dev-only `pendulum-oracle` crate and any user-supplied ROM or extracted `base` pack data. When launched from outside a source tree (such as double-clicking a release bundle), `pendulum` automatically falls back to resolving `packs/`, `roms/`, `saves/`, and `settings.json` relative to the executable directory unless overridden on the CLI.
+Each bundle ships `pendulum`, `pendulum-import`, `packs/sandbox`, `packs/template`, `schemas/`, `docs/ARCHITECTURE.md`, `docs/MODDING.md`, `README.md`, and `LICENSE`—strictly excluding dev-only `pendulum-oracle` and `pendulum-readback` binaries and any ROM or `packs/base` assets. When launched from outside a source checkout, `pendulum` resolves `packs/`, `roms/`, `saves/`, and `settings.json` relative to the executable directory unless overridden on the CLI.
 
 ## License
 

@@ -253,35 +253,44 @@ zero fixed updates. Two reads of each sample must agree. Audio, physical
 devices, launcher ROM discovery and live reload are disabled. The host mounts the
 specified packs in order and isolates settings and saves in the output.
 
-The Linux `rust-test` check uses Mesa's software Vulkan driver for the
-client and readback display tests. These run on synthetic packs in the
-Nix sandbox. Comparing a cartridge recording still requires local inputs.
+The Linux CI job (`.github/workflows/ci.yml`) uses Mesa's software Vulkan
+driver (Lavapipe) for the client and readback display tests on synthetic packs.
+Comparing a cartridge recording still requires local inputs.
 
-On x86_64 Linux run the following in the repository's Nix development
-shell. Use the same Nix pin for the Vulkan loader and Mesa as for the
-client. Set `work` to the private directory printed by the recorder,
-`SNES_TAPE` to its input and `PENDULUM_PACK` to the installed pack.
-Repeat `--pack` for overlays. Use a fresh directory for each run. Both
-the recording and its session must be outside every mounted input. The
-readback tool resolves the output parent and checks the location against
-the base pack, overlays and links used to mount them before creating it.
-The capture and session directories are private on Unix. The native
-writer uses the [same publication rules](#repeat-a-local-run) for
-samples, manifests and seals. A stopped run can leave complete samples
+On Linux, install the pinned Rust toolchain via `rustup` and the system audio,
+input, Vulkan loader, and Mesa Lavapipe packages (`mesa-vulkan-drivers`; see
+`.github/workflows/ci.yml` for the exact Ubuntu package list). Set `work` to
+the private directory printed by the recorder, `SNES_TAPE` to its input and
+`PENDULUM_PACK` to the installed pack. Repeat `--pack` for overlays. Use a
+fresh directory for each run. Both the recording and its session must be
+outside every mounted input. The readback tool resolves the output parent and
+checks the location against the base pack, overlays and links used to mount
+them before creating it. The capture and session directories are private on
+Unix. The native writer uses the [same publication rules](#repeat-a-local-run)
+for samples, manifests and seals. A stopped run can leave complete samples
 without a seal.
 
 ```sh
 (
   set -eu
   umask 077
-  p='let p = (builtins.getFlake (toString ./.)).inputs.burrow.inputs.nixpkgs.legacyPackages.x86_64-linux; in p'
-  mesa=$(nix build --no-link --print-out-paths --impure --expr "$p.mesa")
-  loader=$(nix build --no-link --print-out-paths --impure --expr "$p.vulkan-loader")
-  export VK_DRIVER_FILES="$mesa/share/vulkan/icd.d/lvp_icd.x86_64.json"
-  export LD_LIBRARY_PATH="$loader/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+  lvp=""
+  for dir in /usr/share/vulkan/icd.d /etc/vulkan/icd.d /run/opengl-driver/share/vulkan/icd.d; do
+    [ -d "$dir" ] || continue
+    for candidate in "$dir"/lvp_icd*.json; do
+      if [ -r "$candidate" ]; then
+        lvp="$candidate"
+        break 2
+      fi
+    done
+  done
+  test -n "$lvp"
+  export VK_DRIVER_FILES="$lvp"
+  export VK_ICD_FILENAMES="$lvp"
   XDG_RUNTIME_DIR=$(mktemp -d "$(realpath "$work")/runtime.XXXXXXXX")
   export XDG_RUNTIME_DIR
-  unset DISPLAY WAYLAND_DISPLAY WGPU_ADAPTER_NAME
+  export XDG_CACHE_HOME="$XDG_RUNTIME_DIR/cache"
+  unset DISPLAY WAYLAND_DISPLAY WGPU_ADAPTER_NAME WGPU_ADAPTER_NAME_SECONDARY
   cargo test --locked -p pendulum-readback --test display -- --ignored
   cargo test --locked -p pendulum-client --test ppu_scanline --test bottom_blank_rows -- --ignored --test-threads=1
   cargo build --locked -p pendulum-readback -p pendulum-oracle
