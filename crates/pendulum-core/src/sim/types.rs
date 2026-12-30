@@ -242,6 +242,14 @@ pub(crate) struct FadeTween {
     pub(crate) total_ticks: u16,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct MusicVolumeTween {
+    pub(crate) start_scale: f32,
+    pub(crate) target_scale: f32,
+    pub(crate) elapsed_ticks: u16,
+    pub(crate) total_ticks: u16,
+}
+
 /// Equipment slot on a party character.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

@@ -412,6 +412,7 @@ impl BattleState {
                     );
                 if connected {
                     target.times_hit = target.times_hit.saturating_add(1);
+                    target.last_attacker_party_idx = Some(party_idx);
                     if is_crit {
                         for popup in &mut self.popups[popup_start..] {
                             if popup.kind == PopupKind::Damage {
@@ -575,6 +576,7 @@ impl BattleState {
                     };
                     if connected {
                         target.times_hit = target.times_hit.saturating_add(1);
+                        target.last_attacker_party_idx = Some(party_idx);
                     }
                     hits.push((idx, connected, was_alive));
                 }

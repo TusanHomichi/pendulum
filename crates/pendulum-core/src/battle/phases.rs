@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use pendulum_schema::{EnemyPhaseTransition, EnemyPhaseTrigger, MultipartRole};
+use pendulum_schema::{EnemyDef, EnemyPhaseTransition, EnemyPhaseTrigger, MultipartRole};
 
 use crate::vfs::GameDatabase;
 
@@ -11,6 +11,60 @@ use super::types::{
 };
 use super::{BattleState, ENEMY_SPREAD_PX};
 use crate::sim::SUBPIXELS_PER_PIXEL;
+
+/// Replaces an in-battle enemy combatant's definition, stats, multipart flags, and AI state.
+pub(super) fn replace_enemy_with_def(
+    enemy: &mut BattleCombatant,
+    next_enemy_id: &str,
+    next_def: &EnemyDef,
+    heal_to_full: bool,
+    clear_statuses: bool,
+) {
+    let old_hp = enemy.hp;
+    let new_max_hp = next_def.stats.hp.max(1);
+    enemy.def_id = next_enemy_id.to_string();
+    enemy.name = next_def.name.clone();
+    enemy.sprite = next_def.sprite.clone();
+    enemy.level = next_def.level.max(1);
+    enemy.max_hp = new_max_hp;
+    enemy.hp = if heal_to_full {
+        new_max_hp
+    } else {
+        old_hp.clamp(1, new_max_hp)
+    };
+    enemy.max_mp = next_def.stats.mp;
+    enemy.mp = next_def.stats.mp;
+    enemy.power = next_def.stats.power;
+    enemy.speed = next_def.stats.speed;
+    enemy.magic = next_def.stats.magic;
+    enemy.defense = next_def.stats.defense;
+    enemy.magic_defense = next_def.stats.magic_defense;
+    enemy.stamina = next_def.stamina;
+    enemy.hit = next_def.hit;
+    enemy.evade = next_def.evade;
+    enemy.elemental_affinities = next_def.elemental_affinities.clone();
+    enemy.status_immunities = next_def.status_immunities.clone();
+    enemy.ai_script = next_def.ai_script.clone();
+    enemy.multipart_group = next_def.multipart_group.clone();
+    enemy.multipart_role = next_def.multipart_role;
+    enemy.protected_while_parts_alive = next_def.protected_while_parts_alive;
+    enemy.exp_reward = next_def.exp;
+    enemy.gold_reward = next_def.gold;
+    enemy.tp_reward = next_def.tech_points;
+    enemy.drop_item = next_def.drop_item.clone();
+    enemy.charm_item = next_def.charm_item.clone();
+    enemy.atb = 0;
+    enemy.ai_turns_taken = 0;
+    enemy.times_hit = 0;
+    enemy.ai_counter = 0;
+    enemy.last_attacker_party_idx = None;
+    enemy.rule_cooldowns.clear();
+    enemy.counter_cooldowns.clear();
+    enemy.ai_cycle_cursors.clear();
+    if clear_statuses {
+        clear_all_statuses(enemy);
+    }
+}
 
 impl BattleState {
     /// Checks all participating enemies for eligible mid-battle phase transitions and applies the first match.
@@ -84,9 +138,12 @@ impl BattleState {
             return false;
         };
 
-        let (boss_x, boss_y, new_phase_index, boss_name) = {
+        let (boss_x, boss_y, new_phase_index, boss_name, departed_core_group) = {
             let enemy = &mut self.enemies[enemy_idx];
             let was_alive = enemy.is_alive();
+            let departed_core_group = (enemy.multipart_role == MultipartRole::Core)
+                .then(|| enemy.multipart_group.clone())
+                .flatten();
             if matches!(transition.trigger, EnemyPhaseTrigger::OnDefeat) {
                 self.banked_exp = self.banked_exp.saturating_add(enemy.exp_reward);
                 self.banked_gold = self.banked_gold.saturating_add(enemy.gold_reward);
@@ -96,54 +153,21 @@ impl BattleState {
                 }
             }
 
-            let old_hp = enemy.hp;
-            let new_max_hp = next_def.stats.hp.max(1);
-            enemy.def_id = transition.next_enemy_id.clone();
-            enemy.name = next_def.name.clone();
-            enemy.sprite = next_def.sprite.clone();
-            enemy.level = next_def.level.max(1);
-            enemy.max_hp = new_max_hp;
-            enemy.hp = if transition.heal_to_full || !was_alive {
-                new_max_hp
-            } else {
-                old_hp.clamp(1, new_max_hp)
-            };
-            enemy.max_mp = next_def.stats.mp;
-            enemy.mp = next_def.stats.mp;
-            enemy.power = next_def.stats.power;
-            enemy.speed = next_def.stats.speed;
-            enemy.magic = next_def.stats.magic;
-            enemy.defense = next_def.stats.defense;
-            enemy.magic_defense = next_def.stats.magic_defense;
-            enemy.hit = next_def.hit;
-            enemy.evade = next_def.evade;
-            enemy.elemental_affinities = next_def.elemental_affinities.clone();
-            enemy.status_immunities = next_def.status_immunities.clone();
-            enemy.ai_script = next_def.ai_script.clone();
-            enemy.multipart_group = next_def.multipart_group.clone();
-            enemy.multipart_role = next_def.multipart_role;
-            enemy.protected_while_parts_alive = next_def.protected_while_parts_alive;
-            enemy.exp_reward = next_def.exp;
-            enemy.gold_reward = next_def.gold;
-            enemy.tp_reward = next_def.tech_points;
-            enemy.drop_item = next_def.drop_item.clone();
-            enemy.charm_item = next_def.charm_item.clone();
+            replace_enemy_with_def(
+                enemy,
+                &transition.next_enemy_id,
+                next_def,
+                transition.heal_to_full || !was_alive,
+                transition.clear_statuses || !was_alive,
+            );
             enemy.tint = [255, 208, 76, 255];
             enemy.phase_index = enemy.phase_index.saturating_add(1);
-            enemy.atb = 0;
-            enemy.ai_turns_taken = 0;
-            enemy.times_hit = 0;
-            enemy.rule_cooldowns.clear();
-            enemy.counter_cooldowns.clear();
-            enemy.ai_cycle_cursors.clear();
-            if transition.clear_statuses || !was_alive {
-                clear_all_statuses(enemy);
-            }
             (
                 enemy.home_x_subpx,
                 enemy.home_y_subpx,
                 enemy.phase_index,
                 enemy.name.clone(),
+                departed_core_group,
             )
         };
 
@@ -193,6 +217,7 @@ impl BattleState {
                 magic: stats.magic,
                 defense: stats.defense,
                 magic_defense: stats.magic_defense,
+                stamina: add_def.stamina,
                 hit: add_def.hit,
                 evade: add_def.evade,
                 crit_rate: 0,
@@ -223,11 +248,14 @@ impl BattleState {
                 phase_index: 0,
                 ai_turns_taken: 0,
                 times_hit: 0,
+                ai_counter: 0,
+                last_attacker_party_idx: None,
                 rule_cooldowns: BTreeMap::new(),
                 counter_cooldowns: BTreeMap::new(),
                 ai_cycle_cursors: BTreeMap::new(),
             });
         }
+        self.collapse_orphaned_multipart_parts_with_departed(departed_core_group.as_deref());
 
         if let Some(track) = &transition.music {
             self.phase_music_override = Some(track.clone());
@@ -299,6 +327,7 @@ mod tests {
                 defense: 4,
                 magic_defense: 4,
             },
+            stamina: 0,
             hit: 0,
             evade: 0,
             exp,
@@ -736,5 +765,52 @@ mod tests {
             "exact 50,000,000 / 100,000,000 HP (50%) must trigger transition"
         );
         assert_eq!(battle.enemies[0].def_id, "enemy.shifted");
+    }
+
+    #[test]
+    fn phase_transition_replacing_core_while_spawning_new_core_keeps_surviving_parts_alive() {
+        let mut db = sandbox_db();
+        let mut core_a = base_enemy("CoreA", 100, 10, 10, 1);
+        core_a.multipart_group = Some("grp".to_string());
+        core_a.multipart_role = MultipartRole::Core;
+        core_a.phase_transitions.push(EnemyPhaseTransition {
+            trigger: EnemyPhaseTrigger::HpAtOrBelowPct { pct: 50 },
+            next_enemy_id: "enemy.shell_std".to_string(),
+            banner: "Core Split!".to_string(),
+            spawn_enemies: vec!["enemy.core_b".to_string()],
+            music: None,
+            hdma_effect: None,
+            heal_to_full: false,
+            clear_statuses: true,
+            shake_intensity_px: 0,
+        });
+        let shell_std = base_enemy("ShellStd", 100, 10, 10, 1);
+        let mut core_b = base_enemy("CoreB", 100, 10, 10, 1);
+        core_b.multipart_group = Some("grp".to_string());
+        core_b.multipart_role = MultipartRole::Core;
+        let mut part = base_enemy("Part", 100, 10, 10, 1);
+        part.multipart_group = Some("grp".to_string());
+        part.multipart_role = MultipartRole::Part;
+
+        db.enemies.insert("enemy.core_a".to_string(), core_a);
+        db.enemies.insert("enemy.shell_std".to_string(), shell_std);
+        db.enemies.insert("enemy.core_b".to_string(), core_b);
+        db.enemies.insert("enemy.part".to_string(), part);
+
+        let mut battle = start_custom_battle(&db, &["enemy.core_a", "enemy.part"]);
+        battle.enemies[0].hp = 40;
+        let mut sfx = Vec::new();
+        assert!(battle.evaluate_boss_phase_transitions(&db, &mut sfx));
+        assert_eq!(battle.enemies[0].def_id, "enemy.shell_std");
+        assert!(
+            battle.enemies[1].is_alive(),
+            "surviving Part must stay alive when the phase transition spawns a replacement Core in the same group"
+        );
+        assert!(
+            battle
+                .enemies
+                .iter()
+                .any(|e| e.def_id == "enemy.core_b" && e.is_alive())
+        );
     }
 }

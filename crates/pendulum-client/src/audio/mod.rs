@@ -264,7 +264,9 @@ fn sync_music_playback(
     );
     state.flush_live_outbox();
 
-    let gains = AudioRouter::gains(&settings.settings.audio);
+    let base_gains = AudioRouter::gains(&settings.settings.audio);
+    let mut gains = base_gains;
+    gains.music *= sim_res.sim.music_volume_scale();
     let desired_cue = sim_res.sim.active_music().and_then(|id| {
         resolve_music_with_cues(
             &sim_res.stack,
@@ -283,6 +285,7 @@ fn sync_music_playback(
         ),
         None => (None, AudioBus::Music, 1.0, 1.0, true),
     };
+    let settings_music_gain = effective_cue_gain(base_gains, cue_bus, cue_scale);
     let effective_music_gain = effective_cue_gain(gains, cue_bus, cue_scale);
     let cue_meta = desired.as_ref().map(|_| ActiveCueKey {
         bus: cue_bus,
@@ -300,7 +303,7 @@ fn sync_music_playback(
             });
 
         if let (Some(ResolvedTrack::Spc(path)), Some(driver)) = (&desired, shared_driver)
-            && effective_music_gain > 0.0
+            && settings_music_gain > 0.0
             && looping
             && (pitch_speed - 1.0).abs() < 1e-4
             && let Ok(song_bytes) = read_bounded_audio_bytes(Some(&sim_res.stack), path)
@@ -356,7 +359,7 @@ fn sync_music_playback(
     if (effective_music_gain - state.last_music_gain).abs() > 1e-4 {
         state.last_music_gain = effective_music_gain;
         if state.live_nspc_playing_music {
-            if effective_music_gain <= 0.0 {
+            if settings_music_gain <= 0.0 {
                 state.set_live_music(PendingLiveMusic::Stop);
                 state.live_nspc_playing_music = false;
                 state.active_resolved = None;
@@ -752,11 +755,13 @@ fn drain_and_play_sfx(
 /// (music, ambient, and SFX, including cross-bus cues) whenever ANY channel
 /// gain changes.
 fn sync_cross_bus_sink_gains(
+    sim_res: Res<SimResource>,
     settings: Res<SettingsState>,
     mut state: ResMut<AudioPlaybackState>,
     mut all_cue_sinks: Query<(&mut AudioSink, &CuePlaybackGain)>,
 ) {
-    let gains = AudioRouter::gains(&settings.settings.audio);
+    let mut gains = AudioRouter::gains(&settings.settings.audio);
+    gains.music *= sim_res.sim.music_volume_scale();
     let changed = state.last_synced_channel_gains.is_none_or(|prev| {
         (prev.music - gains.music).abs() > 1e-4
             || (prev.sfx - gains.sfx).abs() > 1e-4

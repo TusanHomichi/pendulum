@@ -174,6 +174,8 @@ pub struct EnemyDef {
     pub level: u8,
     pub stats: CharacterStats,
     #[serde(default)]
+    pub stamina: u16,
+    #[serde(default)]
     pub hit: u16,
     #[serde(default)]
     pub evade: u16,
@@ -336,10 +338,28 @@ pub enum EnemyStatOp {
     Sub,
 }
 
+/// Enemy battle stat addressed by AI stat-comparison conditions (`0x09`, `0x0B`, `0x18`, `0x23..=0x27`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EnemyStatKind {
+    Stamina,
+    Speed,
+    Magic,
+    Hit,
+    Evade,
+    MagicDefense,
+    Power,
+    Defense,
+}
+
 /// Runtime enemy battle stat or elemental affinity change applied by an enemy AI action.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "stat", rename_all = "snake_case")]
 pub enum EnemyStatChange {
+    Stamina {
+        op: EnemyStatOp,
+        value: u16,
+    },
     Power {
         op: EnemyStatOp,
         value: u16,
@@ -349,6 +369,14 @@ pub enum EnemyStatChange {
         value: u16,
     },
     Magic {
+        op: EnemyStatOp,
+        value: u16,
+    },
+    Hit {
+        op: EnemyStatOp,
+        value: u16,
+    },
+    Evade {
         op: EnemyStatOp,
         value: u16,
     },
@@ -371,24 +399,92 @@ pub enum EnemyStatChange {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum EnemyAiCondition {
     Always,
-    HpBelow { hp: u32 },
-    HpBelowPct { pct: u8 },
-    HpAtOrAbovePct { pct: u8 },
-    TurnModulo { every: u16, offset: u16 },
-    ChancePct { pct: u8 },
-    AllOf { conditions: Vec<EnemyAiCondition> },
-    AliveAlliesLessThan { count: usize },
-    EnemyPresent { enemy_id: String },
-    EnemyAbsent { enemy_id: String },
-    TimesHitAtLeast { count: u16 },
-    MultipartPartsAlive { min: usize },
+    HpBelow {
+        hp: u32,
+    },
+    HpBelowPct {
+        pct: u8,
+    },
+    HpAtOrAbovePct {
+        pct: u8,
+    },
+    TurnModulo {
+        every: u16,
+        offset: u16,
+    },
+    ChancePct {
+        pct: u8,
+    },
+    AllOf {
+        conditions: Vec<EnemyAiCondition>,
+    },
+    AliveAlliesLessThan {
+        count: usize,
+    },
+    AlivePartyLessThan {
+        count: usize,
+    },
+    EnemyPresent {
+        enemy_id: String,
+    },
+    EnemyAbsent {
+        enemy_id: String,
+    },
+    AllEnemiesOfKind {
+        enemy_id: String,
+    },
+    AnyEnemyNotOfKind {
+        enemy_id: String,
+        #[serde(default)]
+        exclude_self: bool,
+    },
+    AllyTargetIs {
+        target: EnemyTargetPolicy,
+        enemy_id: String,
+    },
+    TimesHitAtLeast {
+        count: u16,
+    },
+    AiCounterAtLeast {
+        count: u16,
+    },
+    AiCounterAtMost {
+        count: u16,
+    },
+    StatEquals {
+        target: EnemyTargetPolicy,
+        stat: EnemyStatKind,
+        value: u16,
+    },
+    StatBelow {
+        target: EnemyTargetPolicy,
+        stat: EnemyStatKind,
+        value: u16,
+    },
+    StatAbove {
+        target: EnemyTargetPolicy,
+        stat: EnemyStatKind,
+        value: u16,
+    },
+    StatusActive {
+        #[serde(default)]
+        on_enemies: bool,
+        status: StatusEffect,
+    },
+    MultipartPartsAlive {
+        min: usize,
+    },
     MultipartPartsDead,
     OnDamaged,
     OnDefeated,
     OnPhysicalHit,
     OnMagicHit,
-    OnTechHit { tech_id: String },
-    OnElementHit { element: Element },
+    OnTechHit {
+        tech_id: String,
+    },
+    OnElementHit {
+        element: Element,
+    },
 }
 
 /// Target selection strategy for an enemy AI action.
@@ -397,11 +493,18 @@ pub enum EnemyAiCondition {
 pub enum EnemyTargetPolicy {
     #[default]
     Rotating,
+    RandomParty,
+    NearestParty,
+    FarthestParty,
+    LastAttacker,
     LowestHp,
     HighestHp,
     SelfTarget,
     AllParty,
     AllEnemies,
+    OtherAllies,
+    NearestAlly,
+    FarthestAlly,
     DeadMultipartPart,
 }
 
@@ -450,6 +553,20 @@ pub enum EnemyAiAction {
         changes: Vec<EnemyStatChange>,
         #[serde(default)]
         target: EnemyTargetPolicy,
+    },
+    AdjustAiCounter {
+        #[serde(default = "default_wait_label")]
+        label: String,
+        #[serde(default)]
+        delta: i16,
+        #[serde(default)]
+        reset: bool,
+    },
+    Transform {
+        label: String,
+        enemy_id: String,
+        #[serde(default)]
+        reset_hp: bool,
     },
     ReviveAlly {
         label: String,

@@ -74,6 +74,8 @@ impl WorldSim {
             vehicle_name_override: None,
             active_music: None,
             pre_battle_music: None,
+            music_volume_scale: 1.0,
+            music_volume_tween: None,
             active_dialogue: None,
             active_choice: None,
             active_choice_branches: Vec::new(),
