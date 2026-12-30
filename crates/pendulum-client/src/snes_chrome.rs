@@ -26,10 +26,6 @@ pub const HINT_SILVER: Color = Color::srgb(0.76, 0.82, 0.91);
 pub const ACTIVE_ROW_BG: Color = Color::srgba(0.16, 0.28, 0.58, 0.92);
 /// Party row subtle slate fill when waiting for ATB.
 pub const IDLE_ROW_BG: Color = Color::srgba(0.05, 0.09, 0.22, 0.78);
-/// Active party row accent border.
-pub const ACTIVE_ROW_BORDER: Color = Color::srgb(0.98, 0.86, 0.46);
-/// Idle party row subtle border.
-pub const IDLE_ROW_BORDER: Color = Color::srgba(0.32, 0.46, 0.72, 0.75);
 
 /// Recessed ATB gauge trough background.
 pub const ATB_TRACK_BG: Color = Color::srgba(0.02, 0.04, 0.11, 0.95);
@@ -53,14 +49,21 @@ pub const HP_KO: Color = Color::srgb(0.94, 0.38, 0.36);
 /// MP readout accent color.
 pub const MP_CYAN: Color = Color::srgb(0.62, 0.88, 1.0);
 
-/// Returns SNES-faithful HP text color based on remaining fraction (`0` = KO red, `<35%` = amber, else white).
-pub fn hp_status_color(hp: u32, max_hp: u32) -> Color {
+/// Default inner panel padding in logical pixels (`panel.padding`).
+pub const DEFAULT_PANEL_PADDING_PX: f32 = 8.0;
+/// Default SNES frame border thickness in logical pixels (`panel.frame`).
+pub const DEFAULT_PANEL_FRAME_PX: f32 = 2.0;
+/// Default recessed outer bevel gap between the outer and inner borders.
+pub const DEFAULT_OUTER_BEVEL_GAP_PX: f32 = 3.0;
+
+/// Returns HP text color from caller-supplied `(ok, low, ko)` theme colors.
+pub fn hp_status_color_with(hp: u32, max_hp: u32, ok: Color, low: Color, ko: Color) -> Color {
     if hp == 0 {
-        HP_KO
+        ko
     } else if max_hp > 0 && hp.saturating_mul(100) < max_hp.saturating_mul(35) {
-        HP_LOW
+        low
     } else {
-        HP_OK
+        ok
     }
 }
 
@@ -80,18 +83,43 @@ pub fn atb_bar_color(ready: bool, wait_paused: bool, tick: u64) -> Color {
 }
 
 /// Marker for outer SNES chrome frames styled from
-/// [`kit_ui::UiTrustZone::Moddable`] theme tokens (`panel.outer_bg` /
-/// `panel.outer_border`).
+/// [`kit_ui::UiTrustZone::Moddable`] theme tokens (`panel.outer_bg`,
+/// `panel.outer_border`, and `panel.frame`).
 #[derive(Component, Debug, Default, Clone, Copy)]
 pub struct ModdableChromeOuter;
 
 /// Marker for inner SNES chrome frames styled from
-/// [`kit_ui::UiTrustZone::Moddable`] theme tokens (`panel.inner_bg` /
-/// `panel.battle_inner_bg` / `panel.inner_border`).
+/// [`kit_ui::UiTrustZone::Moddable`] theme tokens (`panel.inner_bg`,
+/// `panel.battle_inner_bg`, `panel.inner_border`, `panel.padding`, and
+/// `panel.frame`).
 #[derive(Component, Debug, Default, Clone, Copy)]
 pub struct ModdableChromeInner {
     pub is_battle: bool,
 }
+
+/// Semantic text color role for static [`kit_ui::UiTrustZone::Moddable`]
+/// gameplay UI text nodes.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModdableTextRole {
+    /// Header, speaker nameplate, or active panel title (`text.header`).
+    Header,
+    /// Primary body text (`text.body`).
+    Body,
+    /// Secondary hint or footer text (`text.hint`).
+    Hint,
+    /// MP numeric readout (`mp.accent`).
+    MpAccent,
+}
+
+/// Marker for accent borders (e.g. dialogue portrait frame) styled from
+/// [`kit_ui::UiTrustZone::Moddable`] `text.header`.
+#[derive(Component, Debug, Default, Clone, Copy)]
+pub struct ModdableAccentBorder;
+
+/// Marker for internal pane dividers styled from
+/// [`kit_ui::UiTrustZone::Moddable`] `panel.inner_border` (at subtle alpha).
+#[derive(Component, Debug, Default, Clone, Copy)]
+pub struct ModdablePaneDivider;
 
 /// Spawns a hidden classic double-framed SNES window with outer marker `marker`, positioning
 /// `outer_node`, and inner layout `inner_node`, invoking `build_inner` on the inner beveled panel.
@@ -105,12 +133,13 @@ pub fn spawn_snes_window<M: Component>(
     build_inner: impl FnOnce(&mut ChildSpawnerCommands),
 ) {
     let mut outer = outer_node;
-    outer.padding = UiRect::all(Val::Px(3.0));
-    outer.border = UiRect::all(Val::Px(2.0));
+    outer.padding = UiRect::all(Val::Px(DEFAULT_OUTER_BEVEL_GAP_PX));
+    outer.border = UiRect::all(Val::Px(DEFAULT_PANEL_FRAME_PX));
 
     let mut inner = inner_node;
     inner.width = Val::Percent(100.0);
-    inner.border = UiRect::all(Val::Px(2.0));
+    inner.padding = UiRect::all(Val::Px(DEFAULT_PANEL_PADDING_PX));
+    inner.border = UiRect::all(Val::Px(DEFAULT_PANEL_FRAME_PX));
 
     commands
         .spawn((
@@ -142,10 +171,10 @@ mod tests {
 
     #[test]
     fn hp_and_atb_chrome_colors_reflect_ko_low_ready_and_wait_states() {
-        assert_eq!(hp_status_color(0, 100), HP_KO);
-        assert_eq!(hp_status_color(30, 100), HP_LOW);
-        assert_eq!(hp_status_color(35, 100), HP_OK);
-        assert_eq!(hp_status_color(100, 100), HP_OK);
+        assert_eq!(hp_status_color_with(0, 100, HP_OK, HP_LOW, HP_KO), HP_KO);
+        assert_eq!(hp_status_color_with(30, 100, HP_OK, HP_LOW, HP_KO), HP_LOW);
+        assert_eq!(hp_status_color_with(35, 100, HP_OK, HP_LOW, HP_KO), HP_OK);
+        assert_eq!(hp_status_color_with(100, 100, HP_OK, HP_LOW, HP_KO), HP_OK);
 
         assert_eq!(atb_bar_color(false, false, 0), ATB_FILL_CHARGING);
         assert_eq!(atb_bar_color(false, true, 0), ATB_FILL_PAUSED);

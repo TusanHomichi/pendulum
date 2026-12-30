@@ -6,6 +6,7 @@ use crate::input_map::GamepadInputState;
 use crate::launcher::LauncherInputSet;
 use crate::menu_state::FieldMenuState;
 use crate::mod_manager::ModManagerState;
+use crate::presentation::{TrustedOverlaySurface, resolve_trusted_overlay_style};
 use crate::settings_store::SettingsState;
 use crate::ui::SettingsInputSet;
 use crate::world::SimResource;
@@ -42,34 +43,11 @@ fn setup_mod_manager_ui(
     mut commands: Commands,
     palette: Option<Res<kit_bevy_shell::presentation::ThemePalette>>,
 ) {
-    let trusted_fallback = kit_bevy_shell::presentation::ThemePalette::new(
-        crate::presentation::trusted_overlay_theme(),
-        pendulum_core::pendulum_default_moddable_theme(),
-    );
-    let palette = palette.as_deref().unwrap_or(&trusted_fallback);
-    let bg = palette.color(
-        kit_ui::UiTrustZone::TrustedOverlay,
-        "overlay.panel_bg",
-        Color::srgba(0.04, 0.06, 0.12, 0.97),
-    );
-    let border = palette.color(
-        kit_ui::UiTrustZone::TrustedOverlay,
-        "overlay.border",
-        Color::srgb(0.45, 0.78, 0.92),
-    );
-    let header = palette.color(
-        kit_ui::UiTrustZone::TrustedOverlay,
-        "overlay.header",
-        Color::srgb(0.55, 0.88, 0.98),
-    );
-    let body = palette.color(
-        kit_ui::UiTrustZone::TrustedOverlay,
-        "overlay.text",
-        Color::WHITE,
-    );
+    let trusted = resolve_trusted_overlay_style(palette.as_deref());
     commands
         .spawn((
             ModManagerOverlay,
+            TrustedOverlaySurface,
             Node {
                 position_type: PositionType::Absolute,
                 left: Val::Percent(10.0),
@@ -77,12 +55,12 @@ fn setup_mod_manager_ui(
                 top: Val::Percent(10.0),
                 flex_direction: FlexDirection::Column,
                 row_gap: Val::Px(10.0),
-                padding: UiRect::all(Val::Px(18.0)),
-                border: UiRect::all(Val::Px(2.0)),
+                padding: UiRect::all(Val::Px(trusted.padding_px)),
+                border: UiRect::all(Val::Px(trusted.frame_px)),
                 ..default()
             },
-            BackgroundColor(bg),
-            BorderColor::all(border),
+            BackgroundColor(trusted.panel_bg),
+            BorderColor::all(trusted.border),
             Visibility::Hidden,
             GlobalZIndex(45),
         ))
@@ -91,7 +69,7 @@ fn setup_mod_manager_ui(
                 TrustedOverlayText,
                 Text::new("PENDULUM — MOD & LOAD-ORDER MANAGER"),
                 TextFont::from_font_size(18.0),
-                TextColor(header),
+                TextColor(trusted.header),
             ));
             panel.spawn((
                 TrustedOverlayText,
@@ -106,7 +84,7 @@ fn setup_mod_manager_ui(
                 TrustedOverlayText,
                 Text::new(""),
                 TextFont::from_font_size(14.0),
-                TextColor(body),
+                TextColor(trusted.text),
             ));
             panel.spawn((
                 ModManagerStatusText,

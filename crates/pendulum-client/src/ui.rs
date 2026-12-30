@@ -6,6 +6,7 @@ use pendulum_core::{ActiveChoice, ActiveDialogue, TileSheetData, WorldSim, decod
 use pendulum_schema::{FontStyle, InputBindings};
 
 use crate::ClientDisplayOptions;
+use crate::fonts::TrustedOverlayText;
 use crate::hot_reload::DevHotReloadState;
 use crate::input_map::{
     GamepadInputState, RebindAction, action_primary_label, cancel_hint_label, confirm_hint_label,
@@ -15,8 +16,9 @@ use crate::launcher::{LauncherInputSet, LauncherState};
 use crate::menu_state::FieldMenuState;
 use crate::mod_manager::ModManagerState;
 use crate::ppu_render::rgba_to_bevy_image;
+use crate::presentation::{TrustedOverlaySurface, resolve_trusted_overlay_style};
 use crate::settings_store::SettingsState;
-use crate::snes_chrome;
+use crate::snes_chrome::{self, ModdableAccentBorder, ModdableTextRole};
 use crate::world::{SimResource, TurboState};
 
 /// Incremental typewriter reveal tracker driven by `GameplaySettings.text_speed`.
@@ -157,7 +159,11 @@ pub fn plugin(app: &mut App) {
         );
 }
 
-fn setup_ui(mut commands: Commands, display: Res<ClientDisplayOptions>) {
+fn setup_ui(
+    mut commands: Commands,
+    display: Res<ClientDisplayOptions>,
+    palette: Option<Res<kit_bevy_shell::presentation::ThemePalette>>,
+) {
     if display.show_status_banner {
         commands
             .spawn((
@@ -193,7 +199,6 @@ fn setup_ui(mut commands: Commands, display: Res<ClientDisplayOptions>) {
         Node {
             flex_direction: FlexDirection::Column,
             row_gap: Val::Px(8.0),
-            padding: UiRect::all(Val::Px(14.0)),
             ..default()
         },
         snes_chrome::INNER_BG,
@@ -214,6 +219,7 @@ fn setup_ui(mut commands: Commands, display: Res<ClientDisplayOptions>) {
                     header
                         .spawn((
                             DialoguePortraitBadge,
+                            ModdableAccentBorder,
                             Node {
                                 width: Val::Px(28.0),
                                 height: Val::Px(28.0),
@@ -238,6 +244,7 @@ fn setup_ui(mut commands: Commands, display: Res<ClientDisplayOptions>) {
                             ));
                             badge.spawn((
                                 DialoguePortraitGlyph,
+                                ModdableTextRole::Body,
                                 Text::new(""),
                                 TextFont::from_font_size(14.0),
                                 TextColor(snes_chrome::BODY_WHITE),
@@ -245,6 +252,7 @@ fn setup_ui(mut commands: Commands, display: Res<ClientDisplayOptions>) {
                         });
                     header.spawn((
                         DialogueSpeakerText,
+                        ModdableTextRole::Header,
                         Text::new(""),
                         TextFont::from_font_size(18.0),
                         TextColor(snes_chrome::HEADER_GOLD),
@@ -252,6 +260,7 @@ fn setup_ui(mut commands: Commands, display: Res<ClientDisplayOptions>) {
                 });
             box_node.spawn((
                 DialogueBodyText,
+                ModdableTextRole::Body,
                 Text::new(""),
                 TextFont::from_font_size(17.0),
                 TextColor(snes_chrome::BODY_WHITE),
@@ -259,10 +268,12 @@ fn setup_ui(mut commands: Commands, display: Res<ClientDisplayOptions>) {
         },
     );
 
-    // Centered live Settings & QoL overlay.
+    // Centered live Settings & QoL overlay (protected TrustedOverlay surface).
+    let trusted = resolve_trusted_overlay_style(palette.as_deref());
     commands
         .spawn((
             SettingsOverlay,
+            TrustedOverlaySurface,
             Node {
                 position_type: PositionType::Absolute,
                 left: Val::Percent(18.0),
@@ -270,29 +281,32 @@ fn setup_ui(mut commands: Commands, display: Res<ClientDisplayOptions>) {
                 top: Val::Percent(5.0),
                 flex_direction: FlexDirection::Column,
                 row_gap: Val::Px(8.0),
-                padding: UiRect::all(Val::Px(14.0)),
-                border: UiRect::all(Val::Px(2.0)),
+                padding: UiRect::all(Val::Px(trusted.padding_px)),
+                border: UiRect::all(Val::Px(trusted.frame_px)),
                 ..default()
             },
-            BackgroundColor(Color::srgba(0.06, 0.08, 0.14, 0.96)),
-            BorderColor::all(Color::srgb(0.76, 0.66, 0.42)),
+            BackgroundColor(trusted.panel_bg),
+            BorderColor::all(trusted.border),
             Visibility::Hidden,
             GlobalZIndex(30),
         ))
         .with_children(|panel| {
             panel.spawn((
+                TrustedOverlayText,
                 Text::new("PENDULUM — GRAPHICS, AUDIO & GAMEPLAY OPTIONS"),
                 TextFont::from_font_size(18.0),
-                TextColor(Color::srgb(0.96, 0.82, 0.45)),
+                TextColor(trusted.header),
             ));
             panel.spawn((
                 SettingsListText,
+                TrustedOverlayText,
                 Text::new(""),
                 TextFont::from_font_size(14.0),
-                TextColor(Color::srgb(0.93, 0.94, 0.97)),
+                TextColor(trusted.text),
             ));
             panel.spawn((
                 SettingsFooterText,
+                TrustedOverlayText,
                 Text::new(""),
                 TextFont::from_font_size(12.0),
                 TextColor(Color::srgb(0.72, 0.76, 0.84)),

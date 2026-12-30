@@ -11,7 +11,7 @@ use crate::menu_state::FieldMenuState;
 use crate::menu_ui::MenuInputSet;
 use crate::mod_manager::ModManagerState;
 use crate::settings_store::SettingsState;
-use crate::snes_chrome;
+use crate::snes_chrome::{self, ModdableTextRole};
 use crate::ui::SettingsInputSet;
 use crate::world::SimResource;
 
@@ -70,7 +70,6 @@ fn setup_ending_ui(mut commands: Commands) {
             flex_direction: FlexDirection::Column,
             justify_content: JustifyContent::SpaceBetween,
             row_gap: Val::Px(14.0),
-            padding: UiRect::all(Val::Px(22.0)),
             ..default()
         },
         snes_chrome::INNER_BG,
@@ -78,18 +77,21 @@ fn setup_ending_ui(mut commands: Commands) {
         |panel| {
             panel.spawn((
                 EndingHeaderText,
+                ModdableTextRole::Header,
                 Text::new(""),
                 TextFont::from_font_size(20.0),
                 TextColor(snes_chrome::HEADER_GOLD),
             ));
             panel.spawn((
                 EndingBodyText,
+                ModdableTextRole::Body,
                 Text::new(""),
                 TextFont::from_font_size(16.0),
                 TextColor(snes_chrome::BODY_WHITE),
             ));
             panel.spawn((
                 EndingFooterText,
+                ModdableTextRole::Hint,
                 Text::new(""),
                 TextFont::from_font_size(13.0),
                 TextColor(snes_chrome::HINT_SILVER),

@@ -5,6 +5,7 @@ use pendulum_schema::{FontStyle, InputBindings};
 use crate::input_map::{cancel_hint_label, confirm_full_hint_label, confirm_hint_label};
 use crate::launcher::LauncherState;
 use crate::settings_store::SettingsState;
+use crate::snes_chrome::{self, ModdableChromeInner, ModdableTextRole};
 use crate::world::SimResource;
 
 #[derive(Component)]
@@ -167,59 +168,62 @@ fn setup_minigame_and_hazard_ui(mut commands: Commands) {
     commands
         .spawn((
             WindHazardPanel,
+            ModdableChromeInner::default(),
             Node {
                 position_type: PositionType::Absolute,
                 right: Val::Px(12.0),
                 top: Val::Px(12.0),
-                padding: UiRect::axes(Val::Px(10.0), Val::Px(6.0)),
-                border: UiRect::all(Val::Px(2.0)),
+                padding: UiRect::all(Val::Px(snes_chrome::DEFAULT_PANEL_PADDING_PX)),
+                border: UiRect::all(Val::Px(snes_chrome::DEFAULT_PANEL_FRAME_PX)),
                 ..default()
             },
-            BackgroundColor(Color::srgba(0.06, 0.12, 0.24, 0.86)),
-            BorderColor::all(Color::srgb(0.62, 0.82, 0.96)),
+            BackgroundColor(snes_chrome::INNER_BG),
+            BorderColor::all(snes_chrome::INNER_BORDER),
             Visibility::Hidden,
             GlobalZIndex(11),
         ))
         .with_child((
             WindHazardText,
+            ModdableTextRole::Body,
             Text::new(""),
             TextFont::from_font_size(14.0),
-            TextColor(Color::srgb(0.92, 0.96, 1.0)),
+            TextColor(snes_chrome::BODY_WHITE),
         ));
 
-    commands
-        .spawn((
-            ReflexMinigamePanel,
-            Node {
-                position_type: PositionType::Absolute,
-                left: Val::Percent(14.0),
-                right: Val::Percent(14.0),
-                top: Val::Percent(22.0),
-                flex_direction: FlexDirection::Column,
-                row_gap: Val::Px(10.0),
-                padding: UiRect::all(Val::Px(18.0)),
-                border: UiRect::all(Val::Px(3.0)),
-                ..default()
-            },
-            BackgroundColor(Color::srgba(0.08, 0.12, 0.28, 0.96)),
-            BorderColor::all(Color::srgb(0.92, 0.84, 0.56)),
-            Visibility::Hidden,
-            GlobalZIndex(22),
-        ))
-        .with_children(|panel| {
+    snes_chrome::spawn_snes_window(
+        &mut commands,
+        ReflexMinigamePanel,
+        Node {
+            position_type: PositionType::Absolute,
+            left: Val::Percent(14.0),
+            right: Val::Percent(14.0),
+            top: Val::Percent(22.0),
+            ..default()
+        },
+        Node {
+            flex_direction: FlexDirection::Column,
+            row_gap: Val::Px(10.0),
+            ..default()
+        },
+        snes_chrome::INNER_BG,
+        22,
+        |panel| {
             panel.spawn((
                 ReflexMinigameTitleText,
+                ModdableTextRole::Header,
                 Text::new(""),
                 TextFont::from_font_size(19.0),
-                TextColor(Color::srgb(0.98, 0.86, 0.45)),
+                TextColor(snes_chrome::HEADER_GOLD),
             ));
             panel.spawn((
                 ReflexMinigameBodyText,
+                ModdableTextRole::Body,
                 Text::new(""),
                 TextFont::from_font_size(16.0),
-                TextColor(Color::srgb(0.95, 0.96, 0.99)),
+                TextColor(snes_chrome::BODY_WHITE),
             ));
-        });
+        },
+    );
 }
 
 type ReflexTitleQuery<'w, 's> = Query<

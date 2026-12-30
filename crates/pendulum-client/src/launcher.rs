@@ -10,6 +10,7 @@ use crate::fonts::TrustedOverlayText;
 use crate::input_map::GamepadInputState;
 use crate::menu_state::FieldMenuState;
 use crate::mod_manager::ModManagerState;
+use crate::presentation::{TrustedOverlaySurface, resolve_trusted_overlay_style};
 use crate::session_ui::SessionState;
 use crate::settings_store::SettingsState;
 use crate::world::{SimResource, mount_sim};
@@ -377,34 +378,11 @@ fn setup_launcher_ui(
     mut commands: Commands,
     palette: Option<Res<kit_bevy_shell::presentation::ThemePalette>>,
 ) {
-    let trusted_fallback = kit_bevy_shell::presentation::ThemePalette::new(
-        crate::presentation::trusted_overlay_theme(),
-        pendulum_core::pendulum_default_moddable_theme(),
-    );
-    let palette = palette.as_deref().unwrap_or(&trusted_fallback);
-    let bg = palette.color(
-        kit_ui::UiTrustZone::TrustedOverlay,
-        "overlay.backdrop",
-        Color::srgba(0.05, 0.07, 0.13, 0.97),
-    );
-    let border = palette.color(
-        kit_ui::UiTrustZone::TrustedOverlay,
-        "overlay.border",
-        Color::srgb(0.84, 0.72, 0.42),
-    );
-    let header = palette.color(
-        kit_ui::UiTrustZone::TrustedOverlay,
-        "overlay.header",
-        Color::srgb(0.96, 0.82, 0.45),
-    );
-    let body = palette.color(
-        kit_ui::UiTrustZone::TrustedOverlay,
-        "overlay.text",
-        Color::srgb(0.93, 0.94, 0.97),
-    );
+    let trusted = resolve_trusted_overlay_style(palette.as_deref());
     commands
         .spawn((
             LauncherOverlay,
+            TrustedOverlaySurface,
             Node {
                 position_type: PositionType::Absolute,
                 left: Val::Percent(14.0),
@@ -412,12 +390,12 @@ fn setup_launcher_ui(
                 top: Val::Percent(12.0),
                 flex_direction: FlexDirection::Column,
                 row_gap: Val::Px(12.0),
-                padding: UiRect::all(Val::Px(20.0)),
-                border: UiRect::all(Val::Px(2.0)),
+                padding: UiRect::all(Val::Px(trusted.padding_px)),
+                border: UiRect::all(Val::Px(trusted.frame_px)),
                 ..default()
             },
-            BackgroundColor(bg),
-            BorderColor::all(border),
+            BackgroundColor(trusted.backdrop),
+            BorderColor::all(trusted.border),
             Visibility::Hidden,
             GlobalZIndex(40),
         ))
@@ -426,14 +404,14 @@ fn setup_launcher_ui(
                 TrustedOverlayText,
                 Text::new("PENDULUM — CAMPAIGN LAUNCHER & ROM IMPORTER"),
                 TextFont::from_font_size(19.0),
-                TextColor(header),
+                TextColor(trusted.header),
             ));
             panel.spawn((
                 LauncherListText,
                 TrustedOverlayText,
                 Text::new(""),
                 TextFont::from_font_size(16.0),
-                TextColor(body),
+                TextColor(trusted.text),
             ));
             panel.spawn((
                 LauncherStatusText,

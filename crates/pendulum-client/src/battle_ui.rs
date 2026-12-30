@@ -1,5 +1,6 @@
 use bevy::camera::visibility::RenderLayers;
 use bevy::prelude::*;
+use kit_bevy_shell::presentation::ThemePalette;
 use pendulum_core::sim::types::SUBPIXELS_PER_PIXEL;
 use pendulum_core::{
     ACTION_ANIM_TICKS, BattleMenuFocus, BattleMode, BattlePhase, BattleState, GameDatabase,
@@ -11,8 +12,9 @@ use pendulum_schema::{
 
 use crate::crt_overlay::WORLD_RENDER_LAYER;
 use crate::input_map::{RebindAction, action_primary_label, cancel_hint_label, confirm_hint_label};
+use crate::presentation::{PresentationSyncSet, moddable_color};
 use crate::settings_store::SettingsState;
-use crate::snes_chrome;
+use crate::snes_chrome::{self, ModdablePaneDivider, ModdableTextRole};
 use crate::ui::DialoguePortraitCache;
 use crate::world::SimResource;
 
@@ -37,7 +39,7 @@ struct BattlePartyPortrait(usize);
 struct BattlePartyNameText(usize);
 
 #[derive(Component)]
-struct BattlePartyHpText(usize);
+pub(crate) struct BattlePartyHpText(pub(crate) usize);
 
 #[derive(Component)]
 struct BattlePartyMpText(usize);
@@ -57,7 +59,11 @@ struct BattleFxEntity;
 pub fn plugin(app: &mut App) {
     app.add_systems(Startup, setup_battle_hud).add_systems(
         Update,
-        (sync_battle_hud, sync_battle_popups, sync_battle_fx),
+        (
+            sync_battle_hud.after(PresentationSyncSet),
+            sync_battle_popups,
+            sync_battle_fx,
+        ),
     );
 }
 
@@ -75,13 +81,13 @@ fn setup_battle_hud(mut commands: Commands) {
         Node {
             flex_direction: FlexDirection::Row,
             column_gap: Val::Px(16.0),
-            padding: UiRect::all(Val::Px(12.0)),
             ..default()
         },
         snes_chrome::BATTLE_INNER_BG,
         22,
         |row| {
             row.spawn((
+                ModdablePaneDivider,
                 Node {
                     min_width: Val::Percent(36.0),
                     max_width: Val::Percent(44.0),
@@ -93,6 +99,7 @@ fn setup_battle_hud(mut commands: Commands) {
             ))
             .with_child((
                 BattleCommandText,
+                ModdableTextRole::Header,
                 Text::new(""),
                 TextFont::from_font_size(15.0),
                 TextColor(snes_chrome::HEADER_GOLD),
@@ -120,7 +127,7 @@ fn setup_battle_hud(mut commands: Commands) {
                                 ..default()
                             },
                             BackgroundColor(snes_chrome::IDLE_ROW_BG),
-                            BorderColor::all(snes_chrome::IDLE_ROW_BORDER),
+                            BorderColor::all(snes_chrome::INNER_BORDER.with_alpha(0.75)),
                         ))
                         .with_children(|member_row| {
                             member_row.spawn((
@@ -155,6 +162,7 @@ fn setup_battle_hud(mut commands: Commands) {
                             ));
                             member_row.spawn((
                                 BattlePartyMpText(slot),
+                                ModdableTextRole::MpAccent,
                                 Node {
                                     min_width: Val::Px(72.0),
                                     ..default()
@@ -199,6 +207,7 @@ fn setup_battle_hud(mut commands: Commands) {
 
                 status_col
                     .spawn((
+                        ModdablePaneDivider,
                         Node {
                             width: Val::Percent(100.0),
                             padding: UiRect::top(Val::Px(4.0)),
@@ -209,6 +218,7 @@ fn setup_battle_hud(mut commands: Commands) {
                     ))
                     .with_child((
                         BattleEnemyText,
+                        ModdableTextRole::Hint,
                         Text::new(""),
                         TextFont::from_font_size(14.0),
                         TextColor(snes_chrome::HINT_SILVER),
@@ -351,6 +361,7 @@ type BattlePartyTagQuery<'w, 's> = Query<
 fn sync_battle_hud(
     sim_res: Res<SimResource>,
     settings: Res<SettingsState>,
+    palette: Option<Res<ThemePalette>>,
     portrait_cache: Option<Res<DialoguePortraitCache>>,
     mut panel_q: Query<&mut Visibility, With<BattleHudPanel>>,
     mut cmd_q: BattleCommandQuery,
@@ -371,6 +382,15 @@ fn sync_battle_hud(
         return;
     };
     *vis = Visibility::Visible;
+
+    let pal = palette.as_deref();
+    let inner_border = moddable_color(pal, "panel.inner_border", snes_chrome::INNER_BORDER);
+    let text_header = moddable_color(pal, "text.header", snes_chrome::HEADER_GOLD);
+    let text_body = moddable_color(pal, "text.body", snes_chrome::BODY_WHITE);
+    let text_hint = moddable_color(pal, "text.hint", snes_chrome::HINT_SILVER);
+    let hp_ok = moddable_color(pal, "hp.ok", snes_chrome::HP_OK);
+    let hp_low = moddable_color(pal, "hp.low", snes_chrome::HP_LOW);
+    let hp_ko = moddable_color(pal, "hp.ko", snes_chrome::HP_KO);
 
     let (cmd_size, status_size, tag_size) = match settings.settings.graphics.font_style {
         FontStyle::ClassicPixel => (14.0, 13.5, 12.0),
@@ -403,11 +423,11 @@ fn sync_battle_hud(
                 snes_chrome::IDLE_ROW_BG
             };
             *border = BorderColor::all(if is_active {
-                snes_chrome::ACTIVE_ROW_BORDER
+                text_header
             } else if !member.is_alive() {
-                snes_chrome::HP_KO
+                hp_ko
             } else {
-                snes_chrome::IDLE_ROW_BORDER
+                inner_border.with_alpha(inner_border.alpha() * 0.75)
             });
         } else {
             node.display = Display::None;
@@ -446,11 +466,11 @@ fn sync_battle_hud(
             text.0 = format!("{mark}{}", member.name);
             font.font_size = FontSize::Px(status_size);
             color.0 = if !member.is_alive() {
-                snes_chrome::HP_KO
+                hp_ko
             } else if battle.active_turn_party_idx == Some(slot.0) {
-                snes_chrome::HEADER_GOLD
+                text_header
             } else {
-                snes_chrome::BODY_WHITE
+                text_body
             };
         }
     }
@@ -459,7 +479,8 @@ fn sync_battle_hud(
         if let Some(member) = battle.party.get(slot.0) {
             text.0 = format!("HP {:>3}/{:<3}", member.hp, member.max_hp);
             font.font_size = FontSize::Px(status_size);
-            color.0 = snes_chrome::hp_status_color(member.hp, member.max_hp);
+            color.0 =
+                snes_chrome::hp_status_color_with(member.hp, member.max_hp, hp_ok, hp_low, hp_ko);
         }
     }
 
@@ -485,11 +506,11 @@ fn sync_battle_hud(
             text.0 = format!("{state_tag}{status_str}").trim().to_string();
             font.font_size = FontSize::Px(tag_size);
             color.0 = if !member.is_alive() {
-                snes_chrome::HP_KO
+                hp_ko
             } else if member.is_ready() {
-                snes_chrome::HEADER_GOLD
+                text_header
             } else {
-                snes_chrome::HINT_SILVER
+                text_hint
             };
         }
     }
@@ -1121,5 +1142,249 @@ mod tests {
         let volt_color = battle_action_fx_color("Volt Cyclone", &db);
         let heal_color = battle_action_fx_color("Tonic", &db);
         assert_ne!(volt_color, heal_color);
+    }
+
+    #[test]
+    fn battle_hud_applies_moddable_hp_mp_and_text_theme_tokens_live() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        use kit_bevy_shell::presentation::rgba8_to_color;
+        use kit_ui::Rgba8;
+        use pendulum_core::WorldSim;
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock after epoch")
+            .as_nanos();
+        let temp_root = std::env::temp_dir().join(format!(
+            "pendulum-battle-theme-{}-{nanos}",
+            std::process::id()
+        ));
+        let overlay_dir = temp_root.join("overlay");
+        std::fs::create_dir_all(overlay_dir.join("patches/themes")).expect("create theme dir");
+        std::fs::create_dir_all(overlay_dir.join("assets/scripts")).expect("create scripts dir");
+        std::fs::write(
+            overlay_dir.join("mod.json"),
+            r#"{"schema_version":1,"id":"battle_theme_test","name":"Battle Theme Test","version":"0.1.0","kind":"overlay","requires":{"sandbox":"*"}}"#,
+        )
+        .expect("write mod.json");
+        std::fs::write(
+            overlay_dir.join("patches/themes/battle.json"),
+            r##"{
+                "colors": {
+                    "text.header": "#ff8811",
+                    "text.body": "#eeddcc",
+                    "text.hint": "#778899",
+                    "hp.ok": "#22ee66",
+                    "hp.low": "#ffcc00",
+                    "hp.ko": "#cc1144",
+                    "mp.accent": "#4499ff",
+                    "panel.inner_border": "#55aadd80"
+                }
+            }"##,
+        )
+        .expect("write battle theme");
+        std::fs::write(
+            overlay_dir.join("assets/scripts/fairground_plaza.script"),
+            "handler init(\"fairground_plaza\") {\n  start_battle(\"theme_check\", \"enemy.clockwork_beetle\")\n}\n",
+        )
+        .expect("write plaza battle script");
+
+        let pack = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join("packs/sandbox");
+        let stack = ContentStack::mount([&pack, &overlay_dir]).expect("mount sandbox + overlay");
+        let db = stack.load_database().expect("load sandbox db");
+        let mut sim = WorldSim::new(db).expect("boot sim");
+        let mut save = sim.to_save_data();
+        save.roster = vec![
+            "hero.traveler".to_string(),
+            "hero.tinkerer".to_string(),
+            "hero.warden".to_string(),
+        ];
+        save.party = save.roster.clone();
+        for id in &save.party {
+            let def = &sim.db().characters[id];
+            save.party_vitals.entry(id.clone()).or_insert(PartyVitals {
+                level: def.level.max(1),
+                hp: def.base_stats.hp,
+                max_hp: def.base_stats.hp,
+                mp: def.base_stats.mp,
+                max_mp: def.base_stats.mp,
+                exp: 0,
+                tech_points: 0,
+            });
+        }
+        // Slot 0: healthy (>35%), slot 1: critical low (<35%, survives one hit), slot 2: 1 HP (KOs on enemy turn).
+        let slot0_max = save.party_vitals["hero.traveler"].max_hp;
+        save.party_vitals.get_mut("hero.traveler").unwrap().hp = slot0_max;
+        let slot1_max = save.party_vitals["hero.tinkerer"].max_hp;
+        save.party_vitals.get_mut("hero.tinkerer").unwrap().hp = (slot1_max * 34 / 100).max(1);
+        save.party_vitals.get_mut("hero.warden").unwrap().hp = 1;
+        sim.restore_save(&save).expect("restore 3-hero save");
+        sim.set_battle_mode(BattleMode::Active);
+        sim.enter_map("fairground_plaza", Some("default"))
+            .expect("enter fairground_plaza");
+        // Advance in Active mode until the enemy knocks out 1-HP slot 2 while a living hero holds a turn.
+        for _ in 0..1200 {
+            sim.tick(InputFrame::default());
+            if let Some(battle) = sim.active_battle()
+                && battle.phase == BattlePhase::Active
+                && battle.active_turn_party_idx.is_some()
+                && !battle.party[2].is_alive()
+            {
+                break;
+            }
+        }
+        let active_battle = sim
+            .active_battle()
+            .expect("active battle on fairground_plaza");
+        assert!(
+            active_battle.party[0].hp * 100 >= active_battle.party[0].max_hp * 35,
+            "slot 0 must remain healthy: {}/{}",
+            active_battle.party[0].hp,
+            active_battle.party[0].max_hp
+        );
+        assert!(
+            active_battle.party[1].is_alive()
+                && active_battle.party[1].hp * 100 < active_battle.party[1].max_hp * 35,
+            "slot 1 must remain alive at critical low HP: {}/{}",
+            active_battle.party[1].hp,
+            active_battle.party[1].max_hp
+        );
+        assert!(
+            !active_battle.party[2].is_alive(),
+            "slot 2 must be KO'd to exercise hp.ko styling"
+        );
+        let active_idx = active_battle
+            .active_turn_party_idx
+            .expect("active turn party index");
+        assert!(active_idx < 2, "only living slots 0 or 1 may own a turn");
+        let idle_living_idx = 1 - active_idx;
+
+        let palette = crate::presentation::build_theme_palette(&sim);
+        let shaders = crate::presentation::build_shader_overrides(&stack);
+        let mut app = App::new();
+        app.insert_resource(palette)
+            .insert_resource(shaders)
+            .insert_resource(SettingsState::open(
+                temp_root.join("settings.json"),
+                &kit_settings::MigrationContext::default(),
+            ))
+            .insert_resource(SimResource {
+                sim,
+                stack,
+                pack_generation: 0,
+                rendered_map_id: String::new(),
+                queued_confirm: false,
+                queued_cancel: false,
+            })
+            .add_plugins(crate::presentation::plugin)
+            .add_systems(Startup, setup_battle_hud)
+            .add_systems(Update, sync_battle_hud);
+        app.update();
+
+        let world = app.world_mut();
+        let expected_header = rgba8_to_color(Rgba8::new(0xff, 0x88, 0x11, 255));
+        let expected_body = rgba8_to_color(Rgba8::new(0xee, 0xdd, 0xcc, 255));
+        let expected_hint = rgba8_to_color(Rgba8::new(0x77, 0x88, 0x99, 255));
+        let expected_hp_ok = rgba8_to_color(Rgba8::new(0x22, 0xee, 0x66, 255));
+        let expected_hp_low = rgba8_to_color(Rgba8::new(0xff, 0xcc, 0x00, 255));
+        let expected_hp_ko = rgba8_to_color(Rgba8::new(0xcc, 0x11, 0x44, 255));
+        let expected_mp = rgba8_to_color(Rgba8::new(0x44, 0x99, 0xff, 255));
+        let expected_inner_border = rgba8_to_color(Rgba8::new(0x55, 0xaa, 0xdd, 0x80));
+        let expected_idle_border =
+            expected_inner_border.with_alpha(expected_inner_border.alpha() * 0.75);
+        let expected_divider =
+            expected_inner_border.with_alpha(expected_inner_border.alpha() * 0.55);
+
+        assert_eq!(
+            world
+                .query_filtered::<&TextColor, With<BattleCommandText>>()
+                .single(world)
+                .unwrap()
+                .0,
+            expected_header
+        );
+        assert_eq!(
+            world
+                .query_filtered::<&TextColor, With<BattleEnemyText>>()
+                .single(world)
+                .unwrap()
+                .0,
+            expected_hint
+        );
+
+        let battle = world
+            .resource::<SimResource>()
+            .sim
+            .active_battle()
+            .unwrap()
+            .clone();
+        assert_eq!(battle.party.len(), 3);
+
+        for (slot, color) in world
+            .query::<(&BattlePartyHpText, &TextColor)>()
+            .iter(world)
+        {
+            match slot.0 {
+                0 => assert_eq!(color.0, expected_hp_ok, "slot 0 healthy HP"),
+                1 => assert_eq!(color.0, expected_hp_low, "slot 1 low HP"),
+                2 => assert_eq!(color.0, expected_hp_ko, "slot 2 KO HP"),
+                _ => {}
+            }
+        }
+        for (slot, color) in world
+            .query::<(&BattlePartyNameText, &TextColor)>()
+            .iter(world)
+        {
+            if slot.0 == active_idx {
+                assert_eq!(color.0, expected_header, "active party slot name");
+            } else if slot.0 == idle_living_idx {
+                assert_eq!(color.0, expected_body, "idle party slot name");
+            } else if slot.0 == 2 {
+                assert_eq!(color.0, expected_hp_ko, "KO party slot name");
+            }
+        }
+        for (slot, color) in world
+            .query::<(&BattlePartyMpText, &TextColor)>()
+            .iter(world)
+        {
+            if slot.0 < 3 {
+                assert_eq!(color.0, expected_mp, "MP accent color");
+            }
+        }
+        for (slot, color) in world
+            .query::<(&BattlePartyTagText, &TextColor)>()
+            .iter(world)
+        {
+            if slot.0 == 2 {
+                assert_eq!(color.0, expected_hp_ko, "KO tag color");
+            } else if battle.party[slot.0].is_ready() {
+                assert_eq!(color.0, expected_header, "ready tag color");
+            } else {
+                assert_eq!(color.0, expected_hint, "idle tag color");
+            }
+        }
+        for (row, border) in world.query::<(&BattlePartyRow, &BorderColor)>().iter(world) {
+            if row.0 == active_idx {
+                assert_eq!(*border, BorderColor::all(expected_header));
+            } else if row.0 == idle_living_idx {
+                assert_eq!(*border, BorderColor::all(expected_idle_border));
+            } else if row.0 == 2 {
+                assert_eq!(*border, BorderColor::all(expected_hp_ko));
+            }
+        }
+        let dividers: Vec<_> = world
+            .query_filtered::<&BorderColor, With<ModdablePaneDivider>>()
+            .iter(world)
+            .copied()
+            .collect();
+        assert_eq!(dividers.len(), 2);
+        for border in dividers {
+            assert_eq!(border, BorderColor::all(expected_divider));
+        }
+
+        let _ = std::fs::remove_dir_all(&temp_root);
     }
 }
