@@ -14,6 +14,13 @@
       "matchDatasources": ["git-refs"],
       "matchPackageNames": ["https://github.com/TusanHomichi/reborn-kit", "https://github.com/TusanHomichi/reborn-kit.git"],
       "groupName": "reborn-kit"
+    },
+    {
+      "description": "Keep Linux release builds on Ubuntu 22.04 runners (glibc 2.35 baseline for SteamOS / Steam Deck and older Linux hosts); move by hand when GitHub retires ubuntu-22.04.",
+      "matchDatasources": ["github-runners"],
+      "matchPackageNames": ["ubuntu", "/^ubuntu-/"],
+      "matchFileNames": [".github/workflows/release.yml"],
+      "enabled": false
     }
   ]
 }
