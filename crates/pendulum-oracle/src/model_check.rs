@@ -18,16 +18,16 @@ pub const NTSC_FRAME_MASTER_CLOCKS: u64 = 262 * 1_364;
 /// SNES master clocks spent inside the 37-scanline NTSC vertical blank window.
 const NTSC_VBLANK_MASTER_CLOCKS: u64 = 37 * 1_364;
 
-/// Acceptable numeric tolerance when comparing oracle RAM against `pendulum-core`.
+/// Acceptable numeric tolerance when comparing synthetic 65C816 model RAM against `pendulum-core`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct ParityTolerance {
+pub struct ModelCheckTolerance {
     pub position_px: i32,
     pub damage_hp: u32,
 }
 
-/// Recorded divergence between the SNES 65C816 oracle and `pendulum-core`.
+/// Recorded divergence between the synthetic 65C816 model and `pendulum-core`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ParityMismatch {
+pub enum ModelCheckMismatch {
     StoryFlag {
         frame: usize,
         core_flag: String,
@@ -53,15 +53,15 @@ pub enum ParityMismatch {
     },
 }
 
-/// Summary of a headless parity run across field frames or combat math cases.
+/// Summary of a headless synthetic 65C816 model check across field frames or combat math cases.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ParityReport {
+pub struct ModelCheckReport {
     pub frames_checked: usize,
     pub checks_passed: usize,
-    pub mismatches: Vec<ParityMismatch>,
+    pub mismatches: Vec<ModelCheckMismatch>,
 }
 
-impl ParityReport {
+impl ModelCheckReport {
     pub fn is_clean(&self) -> bool {
         self.mismatches.is_empty()
     }
@@ -84,7 +84,7 @@ impl ParityReport {
     }
 }
 
-/// Headless SNES HiROM + WDC 65C816 execution oracle.
+/// Headless clean-room SNES HiROM + WDC 65C816 execution model.
 #[derive(Debug, Clone)]
 pub struct SnesOracle {
     cpu: Cpu65816,
@@ -170,16 +170,16 @@ impl SnesOracle {
     }
 }
 
-/// Steps `oracle` and `sim` in 60Hz lockstep and checks player position and bound story flags.
-pub fn run_world_parity(
+/// Steps the synthetic 65C816 model `oracle` and `sim` in 60Hz lockstep and checks player position and bound story flags.
+pub fn run_world_model_check(
     oracle: &mut SnesOracle,
     sim: &mut WorldSim,
     mem_map: &OracleMemoryMap,
     inputs: &[InputFrame],
-    tolerance: ParityTolerance,
+    tolerance: ModelCheckTolerance,
     max_instructions_per_frame: usize,
-) -> Result<ParityReport, CpuError> {
-    let mut report = ParityReport {
+) -> Result<ModelCheckReport, CpuError> {
+    let mut report = ModelCheckReport {
         frames_checked: 0,
         checks_passed: 0,
         mismatches: Vec::new(),
@@ -205,7 +205,7 @@ pub fn run_world_parity(
         {
             report.checks_passed += 1;
         } else {
-            report.mismatches.push(ParityMismatch::PlayerPosition {
+            report.mismatches.push(ModelCheckMismatch::PlayerPosition {
                 frame,
                 oracle_px,
                 core_px,
@@ -218,7 +218,7 @@ pub fn run_world_parity(
             if o_val == c_val {
                 report.checks_passed += 1;
             } else {
-                report.mismatches.push(ParityMismatch::StoryFlag {
+                report.mismatches.push(ModelCheckMismatch::StoryFlag {
                     frame,
                     core_flag: flag.core_flag.clone(),
                     snes_addr: flag.snes_addr,
@@ -235,7 +235,7 @@ pub fn run_world_parity(
     Ok(report)
 }
 
-/// Deterministic combat-math scenario evaluated against both 65C816 oracle and `pendulum-core`.
+/// Deterministic combat-math scenario evaluated against both the synthetic 65C816 model and `pendulum-core`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BattleMathCase {
     pub label: String,
@@ -248,15 +248,15 @@ pub struct BattleMathCase {
     pub core_protected: bool,
 }
 
-/// Evaluates `cases` through both `oracle`'s 65C816 combat routine and `pendulum-core` formulas.
-pub fn run_battle_math_parity(
+/// Evaluates `cases` through both `oracle`'s synthetic 65C816 combat routine and `pendulum-core` formulas.
+pub fn run_battle_math_model_check(
     oracle: &mut SnesOracle,
     cases: &[BattleMathCase],
     layout: &BattleMathMemoryMap,
-    tolerance: ParityTolerance,
+    tolerance: ModelCheckTolerance,
     max_instructions_per_frame: usize,
-) -> Result<ParityReport, CpuError> {
-    let mut report = ParityReport {
+) -> Result<ModelCheckReport, CpuError> {
+    let mut report = ModelCheckReport {
         frames_checked: 0,
         checks_passed: 0,
         mismatches: Vec::new(),
@@ -295,7 +295,7 @@ pub fn run_battle_math_parity(
 
         let (core_kind, core_amount) = evaluate_core_battle_math(case);
         if oracle_kind != core_kind {
-            report.mismatches.push(ParityMismatch::BattleOutcome {
+            report.mismatches.push(ModelCheckMismatch::BattleOutcome {
                 case_label: case.label.clone(),
                 oracle_kind,
                 core_kind,
@@ -303,7 +303,7 @@ pub fn run_battle_math_parity(
         } else if oracle_amount.abs_diff(core_amount) <= tolerance.damage_hp {
             report.checks_passed += 1;
         } else {
-            report.mismatches.push(ParityMismatch::BattleDamage {
+            report.mismatches.push(ModelCheckMismatch::BattleDamage {
                 case_label: case.label.clone(),
                 oracle_amount,
                 core_amount,

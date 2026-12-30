@@ -10,9 +10,9 @@ use pendulum_schema::{
 
 use crate::cpu::CpuError;
 use crate::memory_map::{BattleMathMemoryMap, FlagBinding, OracleMemoryMap};
-use crate::parity::{
-    BattleMathCase, DEFAULT_BOOT_MAX_STEPS, DEFAULT_FRAME_MAX_STEPS, ParityReport, ParityTolerance,
-    SnesOracle, run_battle_math_parity, run_world_parity,
+use crate::model_check::{
+    BattleMathCase, DEFAULT_BOOT_MAX_STEPS, DEFAULT_FRAME_MAX_STEPS, ModelCheckReport,
+    ModelCheckTolerance, SnesOracle, run_battle_math_model_check, run_world_model_check,
 };
 
 const HIROM_HEADER_OFFSET: usize = 0xFFC0;
@@ -166,8 +166,8 @@ pub(crate) fn build_hirom_4mb(
     payload
 }
 
-/// Builds a 100% original MIT checksum-valid 4 MiB HiROM matching `build_parity_world_db()`.
-pub fn build_world_parity_test_rom() -> Vec<u8> {
+/// Builds a 100% original MIT checksum-valid 4 MiB synthetic HiROM matching [`build_synthetic_world_sim`].
+pub fn build_world_model_test_rom() -> Vec<u8> {
     // World room: 8x6 tiles of 16px, player starts at (2, 2) => x=640, y=640 (subpx).
     // Half hitbox = 85 -> walkable x in [85, 1962], y in [85, 1450].
     // Solid beacon actor at (4, 2) => x=1152, y=640, actor_radius=192 => stops when |x-1152|<192 && |y-640|<192.
@@ -381,7 +381,7 @@ pub fn build_world_parity_test_rom() -> Vec<u8> {
     let nmi_bytes = nmi.finish();
 
     build_hirom_4mb(
-        "PENDULUM PARITY WLD",
+        "PENDULUM MODEL WLD",
         &[(WORLD_CODE_ORG, &boot_bytes), (WORLD_NMI_ORG, &nmi_bytes)],
         WORLD_CODE_ORG,
         WORLD_NMI_ORG,
@@ -637,15 +637,15 @@ pub fn build_battle_math_test_rom() -> Vec<u8> {
     let nmi_bytes = nmi.finish();
 
     build_hirom_4mb(
-        "PENDULUM PARITY BTL",
+        "PENDULUM MODEL BTL",
         &[(BATTLE_CODE_ORG, &boot_bytes), (BATTLE_NMI_ORG, &nmi_bytes)],
         BATTLE_CODE_ORG,
         BATTLE_NMI_ORG,
     )
 }
 
-/// Builds the matching clean-room `GameDatabase` for [`build_world_parity_test_rom`].
-pub fn build_parity_world_sim() -> (WorldSim, OracleMemoryMap) {
+/// Builds the matching clean-room `GameDatabase` for [`build_world_model_test_rom`].
+pub fn build_synthetic_world_sim() -> (WorldSim, OracleMemoryMap) {
     let pack = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
         .join("packs/sandbox");
@@ -685,7 +685,7 @@ pub fn build_parity_world_sim() -> (WorldSim, OracleMemoryMap) {
     flags.insert(
         "beacon_triggered".to_string(),
         FlagDef {
-            description: "Parity beacon triggered.".to_string(),
+            description: "Synthetic model beacon triggered.".to_string(),
             default_value: false,
             legacy_address: None,
         },
@@ -693,10 +693,10 @@ pub fn build_parity_world_sim() -> (WorldSim, OracleMemoryMap) {
 
     let mut maps = BTreeMap::new();
     maps.insert(
-        "parity_room".to_string(),
+        "model_room".to_string(),
         MapDef {
-            id: "parity_room".to_string(),
-            name: "Parity Room".to_string(),
+            id: "model_room".to_string(),
+            name: "Model Room".to_string(),
             width: 8,
             height: 6,
             tile_size: 16,
@@ -709,7 +709,7 @@ pub fn build_parity_world_sim() -> (WorldSim, OracleMemoryMap) {
             tileset: None,
             palette: None,
             music: None,
-            script: Some("parity_room".to_string()),
+            script: Some("model_room".to_string()),
             tile_animations: Vec::new(),
             tile_copy: None,
             layers: Vec::new(),
@@ -736,7 +736,7 @@ pub fn build_parity_world_sim() -> (WorldSim, OracleMemoryMap) {
 
     let mut scripts = BTreeMap::new();
     scripts.insert(
-        "parity_room".to_string(),
+        "model_room".to_string(),
         pendulum_core::ScriptProgram::parse(
             r#"
             handler activate("beacon") {
@@ -744,17 +744,17 @@ pub fn build_parity_world_sim() -> (WorldSim, OracleMemoryMap) {
             }
             "#,
         )
-        .expect("parse parity script"),
+        .expect("parse model script"),
     );
 
-    db.entry_map = "parity_room".to_string();
+    db.entry_map = "model_room".to_string();
     db.entry_spawn = Some("default".to_string());
     db.characters = characters;
     db.flags = flags;
     db.maps = maps;
     db.scripts = scripts;
 
-    let sim = WorldSim::new(db).expect("boot parity world sim");
+    let sim = WorldSim::new(db).expect("boot synthetic world sim");
     let mem_map = OracleMemoryMap {
         player_x_addr: WORLD_X_ADDR,
         player_y_addr: WORLD_Y_ADDR,
@@ -767,7 +767,7 @@ pub fn build_parity_world_sim() -> (WorldSim, OracleMemoryMap) {
     (sim, mem_map)
 }
 
-pub fn default_world_parity_inputs() -> Vec<InputFrame> {
+pub fn default_world_model_inputs() -> Vec<InputFrame> {
     let mut frames = Vec::new();
     // Walk UP to north wall boundary, then back SOUTH to y=2 (tile center 40px), then WEST into wall,
     // then EAST into the solid Beacon actor at (4, 2), and press Confirm to trigger rom_7f0010_b0.
@@ -901,20 +901,20 @@ pub const fn battle_math_memory_map() -> BattleMathMemoryMap {
     BATTLE_LAYOUT
 }
 
-/// Runs both built-in clean-room synthetic ROM parity suites (world traversal/flags + battle math).
-pub fn run_builtin_self_test() -> Result<(ParityReport, ParityReport), CpuError> {
-    let world_rom = pendulum_importer::RomImage::from_bytes(build_world_parity_test_rom())
+/// Runs both built-in clean-room synthetic 65C816 model-check suites (world traversal/flags + battle math).
+pub fn run_builtin_self_test() -> Result<(ModelCheckReport, ModelCheckReport), CpuError> {
+    let world_rom = pendulum_importer::RomImage::from_bytes(build_world_model_test_rom())
         .expect("synthetic world test ROM valid");
     assert!(world_rom.info().checksum_valid);
     let mut world_oracle = SnesOracle::from_rom(&world_rom);
     world_oracle.boot(DEFAULT_BOOT_MAX_STEPS)?;
-    let (mut world_sim, mem_map) = build_parity_world_sim();
-    let world_report = run_world_parity(
+    let (mut world_sim, mem_map) = build_synthetic_world_sim();
+    let world_report = run_world_model_check(
         &mut world_oracle,
         &mut world_sim,
         &mem_map,
-        &default_world_parity_inputs(),
-        ParityTolerance::default(),
+        &default_world_model_inputs(),
+        ModelCheckTolerance::default(),
         DEFAULT_FRAME_MAX_STEPS,
     )?;
 
@@ -923,11 +923,11 @@ pub fn run_builtin_self_test() -> Result<(ParityReport, ParityReport), CpuError>
     assert!(battle_rom.info().checksum_valid);
     let mut battle_oracle = SnesOracle::from_rom(&battle_rom);
     battle_oracle.boot(DEFAULT_BOOT_MAX_STEPS)?;
-    let battle_report = run_battle_math_parity(
+    let battle_report = run_battle_math_model_check(
         &mut battle_oracle,
         &default_battle_math_cases(),
         &battle_math_memory_map(),
-        ParityTolerance::default(),
+        ModelCheckTolerance::default(),
         DEFAULT_FRAME_MAX_STEPS,
     )?;
 

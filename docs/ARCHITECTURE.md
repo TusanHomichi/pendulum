@@ -160,8 +160,8 @@ All exposed live in the in-game Settings overlay (persisted to `settings.json`):
 - Portal distortion effect + SPC700 music/SFX playback.
 - First **seamless on-map ATB battle** (positioning, ATB gauges, basic attack/tech, damage popups, victory rewards).
 
-### Milestone 3 — Oracle Parity Harness & Core RPG Systems
-- Dev-only `pendulum-oracle` (headless SNES emulator verification harness comparing flags, positions, and battle math in automated tests).
+### Milestone 3 — Oracle Verification Harness & Core RPG Systems
+- Dev-only `pendulum-oracle` (synthetic 65C816 model checks in CI plus local reference-emulator capture verification against real cartridge dumps; see [ORACLE.md](ORACLE.md)).
 - Complete JRPG menus (Items, Equip, Techs, Party Switch, Status, Save/Load).
 - Overworld map + Mode 7 flight, combo techs, shops, status effects, and full enemy AI coverage.
 

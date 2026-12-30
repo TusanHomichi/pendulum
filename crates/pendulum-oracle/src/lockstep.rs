@@ -12,7 +12,9 @@ use pendulum_core::{
 
 use crate::cpu::CpuError;
 use crate::memory_map::{OracleMemoryMap, input_frame_to_snes_joypad};
-use crate::parity::{DEFAULT_FRAME_MAX_STEPS, ParityMismatch, ParityTolerance, SnesOracle};
+use crate::model_check::{
+    DEFAULT_FRAME_MAX_STEPS, ModelCheckMismatch, ModelCheckTolerance, SnesOracle,
+};
 
 /// Backend error surfaced by [`WorldSimBackend`] or [`SnesOracleBackend`].
 #[derive(Debug)]
@@ -205,7 +207,7 @@ impl WorkRam for SnesOracleBackend {
 /// Observation mismatch returned from [`run_world_lockstep`] or [`run_self_determinism_lockstep`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LockstepObservationError {
-    Parity(ParityMismatch),
+    ModelMismatch(ModelCheckMismatch),
     Video(String),
     WorkRamRead(String),
 }
@@ -213,7 +215,7 @@ pub enum LockstepObservationError {
 impl fmt::Display for LockstepObservationError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Parity(m) => write!(f, "{m:?}"),
+            Self::ModelMismatch(m) => write!(f, "{m:?}"),
             Self::Video(msg) => f.write_str(msg),
             Self::WorkRamRead(msg) => f.write_str(msg),
         }
@@ -222,9 +224,9 @@ impl fmt::Display for LockstepObservationError {
 
 impl std::error::Error for LockstepObservationError {}
 
-/// Summary of a [`kit_oracle::lockstep::run`] comparison between [`SnesOracleBackend`] and [`WorldSimBackend`].
+/// Summary of a [`kit_oracle::lockstep::run`] synthetic model check between [`SnesOracleBackend`] and [`WorldSimBackend`].
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LockstepParityReport {
+pub struct LockstepModelReport {
     pub last_position: Position,
     pub checks_passed: usize,
     pub final_frame_sha256: String,
@@ -259,16 +261,16 @@ fn read_wram_flag(wram: &[u8], addr24: u32, bit: u8) -> Option<bool> {
     Some(((byte >> (bit & 7)) & 1) != 0)
 }
 
-/// Runs [`SnesOracleBackend`] and [`WorldSimBackend`] in lockstep via [`kit_oracle::lockstep::run`],
+/// Runs the synthetic 65C816 [`SnesOracleBackend`] and [`WorldSimBackend`] in lockstep via [`kit_oracle::lockstep::run`],
 /// verifying WRAM coordinates/flags and valid 256×224 RGB24 software rendering on every frame.
 pub fn run_world_lockstep(
     oracle: &mut SnesOracleBackend,
     sim: &mut WorldSimBackend,
     mem_map: &OracleMemoryMap,
     inputs: &[InputFrame],
-    tolerance: ParityTolerance,
+    tolerance: ModelCheckTolerance,
 ) -> Result<
-    LockstepParityReport,
+    LockstepModelReport,
     RunError<LockstepBackendError, LockstepBackendError, LockstepObservationError>,
 > {
     let scale = mem_map.coord_subpx_scale.max(1) as f32;
@@ -310,8 +312,8 @@ pub fn run_world_lockstep(
             if (oracle_px.0 - core_px.0).abs() > tolerance.position_px
                 || (oracle_px.1 - core_px.1).abs() > tolerance.position_px
             {
-                return Err(LockstepObservationError::Parity(
-                    ParityMismatch::PlayerPosition {
+                return Err(LockstepObservationError::ModelMismatch(
+                    ModelCheckMismatch::PlayerPosition {
                         frame: (pos.input - 1) as usize,
                         oracle_px,
                         core_px,
@@ -330,8 +332,8 @@ pub fn run_world_lockstep(
                     })?;
                 let core_flag = cand_host.sim().flag(&binding.core_flag);
                 if oracle_flag != core_flag {
-                    return Err(LockstepObservationError::Parity(
-                        ParityMismatch::StoryFlag {
+                    return Err(LockstepObservationError::ModelMismatch(
+                        ModelCheckMismatch::StoryFlag {
                             frame: (pos.input - 1) as usize,
                             core_flag: binding.core_flag.clone(),
                             snes_addr: binding.snes_addr,
@@ -353,7 +355,7 @@ pub fn run_world_lockstep(
         },
     )?;
 
-    Ok(LockstepParityReport {
+    Ok(LockstepModelReport {
         last_position,
         checks_passed,
         final_frame_sha256,
@@ -414,32 +416,32 @@ mod tests {
 
     use pendulum_core::ContentStack;
 
-    use crate::parity::DEFAULT_BOOT_MAX_STEPS;
+    use crate::model_check::DEFAULT_BOOT_MAX_STEPS;
     use crate::synth::{
-        build_parity_world_sim, build_world_parity_test_rom, default_world_parity_inputs,
+        build_synthetic_world_sim, build_world_model_test_rom, default_world_model_inputs,
     };
 
     use super::*;
 
     #[test]
     fn kit_oracle_lockstep_verifies_synthetic_world_and_renders_rgb24() {
-        let mut raw_oracle = SnesOracle::from_hirom_bytes(build_world_parity_test_rom());
+        let mut raw_oracle = SnesOracle::from_hirom_bytes(build_world_model_test_rom());
         raw_oracle.boot(DEFAULT_BOOT_MAX_STEPS).expect("boot");
         let mut oracle = SnesOracleBackend::new(raw_oracle);
 
-        let (raw_sim, mem_map) = build_parity_world_sim();
+        let (raw_sim, mem_map) = build_synthetic_world_sim();
         let mut sim = WorldSimBackend::new(
             raw_sim,
             SoftwareFrameCompositor::from_tilesets(BTreeMap::new()),
         );
 
-        let inputs = default_world_parity_inputs();
+        let inputs = default_world_model_inputs();
         let report = run_world_lockstep(
             &mut oracle,
             &mut sim,
             &mem_map,
             &inputs,
-            ParityTolerance::default(),
+            ModelCheckTolerance::default(),
         )
         .expect("lockstep passes");
 
@@ -450,12 +452,12 @@ mod tests {
 
     #[test]
     fn kit_oracle_lockstep_detects_forced_wram_divergence() {
-        let mut raw_oracle = SnesOracle::from_hirom_bytes(build_world_parity_test_rom());
+        let mut raw_oracle = SnesOracle::from_hirom_bytes(build_world_model_test_rom());
         raw_oracle.boot(DEFAULT_BOOT_MAX_STEPS).expect("boot");
         raw_oracle.bus_mut().write_u16(0x7E_0200, 999);
         let mut oracle = SnesOracleBackend::new(raw_oracle);
 
-        let (raw_sim, mem_map) = build_parity_world_sim();
+        let (raw_sim, mem_map) = build_synthetic_world_sim();
         let mut sim = WorldSimBackend::new(
             raw_sim,
             SoftwareFrameCompositor::from_tilesets(BTreeMap::new()),
@@ -466,14 +468,14 @@ mod tests {
             &mut sim,
             &mem_map,
             &[InputFrame::default()],
-            ParityTolerance::default(),
+            ModelCheckTolerance::default(),
         )
         .expect_err("corrupted WRAM must fail lockstep");
         assert!(matches!(
             err,
             RunError::Observation(
                 _,
-                LockstepObservationError::Parity(ParityMismatch::PlayerPosition { .. })
+                LockstepObservationError::ModelMismatch(ModelCheckMismatch::PlayerPosition { .. })
             )
         ));
     }

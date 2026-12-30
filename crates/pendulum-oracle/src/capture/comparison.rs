@@ -382,7 +382,7 @@ mod tests {
 
     #[test]
     fn snapshot_requires_explicit_fields_and_valid_database_ids() {
-        let (sim, _) = crate::build_parity_world_sim();
+        let (sim, _) = crate::build_synthetic_world_sim();
         let save = sim.to_save_data();
         let original = serde_json::to_value(&save).unwrap();
         let accepts = |json: &serde_json::Value| {

@@ -1,15 +1,15 @@
 mod battle_driver;
 pub mod bus;
-pub mod campaign_parity;
+pub mod campaign_model_check;
 pub mod campaign_runner;
-pub mod campaign_systems_parity;
+pub mod campaign_systems_model_check;
 pub mod capture;
 pub mod checkpoint;
 pub mod cpu;
 pub mod lockstep;
 pub mod memory_map;
-pub mod overworld_hazard_parity;
-pub mod parity;
+pub mod model_check;
+pub mod overworld_hazard_model_check;
 pub mod playthrough;
 mod playthrough_tiles;
 mod retail_chapters;
@@ -22,19 +22,19 @@ pub use bus::{
     JOY_A, JOY_B, JOY_DOWN, JOY_L, JOY_LEFT, JOY_R, JOY_RIGHT, JOY_SELECT, JOY_START, JOY_UP,
     JOY_X, JOY_Y, SRAM_SIZE, STORY_FLAGS_BASE, SnesBus, WRAM_SIZE,
 };
-pub use campaign_parity::{
-    BossPhaseCase, CampaignParitySummary, build_boss_phase_parity_test_rom,
-    default_boss_phase_cases, extended_battle_math_cases, run_boss_phase_parity,
-    run_campaign_parity_self_test,
+pub use campaign_model_check::{
+    BossPhaseCase, CampaignModelCheckSummary, build_boss_phase_model_test_rom,
+    default_boss_phase_cases, extended_battle_math_cases, run_boss_phase_model_check,
+    run_campaign_model_self_test,
 };
 pub use campaign_runner::{
     CampaignChaptersReport, ChapterMode, ChapterResult, run_campaign_chapters,
     run_campaign_chapters_with_mounted,
 };
-pub use campaign_systems_parity::{
-    EndingResolutionCase, EnemyAiParityCase, build_ending_parity_test_rom,
-    build_enemy_ai_parity_test_rom, default_ending_resolution_cases, default_enemy_ai_parity_cases,
-    run_ending_resolution_parity, run_enemy_ai_parity,
+pub use campaign_systems_model_check::{
+    EndingResolutionCase, EnemyAiModelCase, build_ending_model_test_rom,
+    build_enemy_ai_model_test_rom, default_ending_resolution_cases, default_enemy_ai_model_cases,
+    run_ending_resolution_model_check, run_enemy_ai_model_check,
 };
 pub use checkpoint::{
     CheckpointCharacter, CheckpointDivergence, CheckpointError, CheckpointReport,
@@ -44,29 +44,28 @@ pub use checkpoint::{
 };
 pub use cpu::{Cpu65816, CpuError};
 pub use lockstep::{
-    DeterminismLockstepReport, LockstepBackendError, LockstepObservationError,
-    LockstepParityReport, SnesOracleBackend, WorldSimBackend, run_self_determinism_lockstep,
-    run_world_lockstep,
+    DeterminismLockstepReport, LockstepBackendError, LockstepModelReport, LockstepObservationError,
+    SnesOracleBackend, WorldSimBackend, run_self_determinism_lockstep, run_world_lockstep,
 };
 pub use memory_map::{
     BattleMathMemoryMap, FlagBinding, OracleMemoryMap, input_frame_to_snes_joypad,
 };
-pub use overworld_hazard_parity::{
-    OverworldHazardCase, build_overworld_hazard_parity_test_rom, default_overworld_hazard_cases,
-    run_overworld_hazard_parity,
+pub use model_check::{
+    BattleMathCase, DEFAULT_BOOT_MAX_STEPS, DEFAULT_FRAME_MAX_STEPS, ModelCheckMismatch,
+    ModelCheckReport, ModelCheckTolerance, NTSC_FRAME_MASTER_CLOCKS, SnesOracle,
+    run_battle_math_model_check, run_world_model_check,
 };
-pub use parity::{
-    BattleMathCase, DEFAULT_BOOT_MAX_STEPS, DEFAULT_FRAME_MAX_STEPS, NTSC_FRAME_MASTER_CLOCKS,
-    ParityMismatch, ParityReport, ParityTolerance, SnesOracle, run_battle_math_parity,
-    run_world_parity,
+pub use overworld_hazard_model_check::{
+    OverworldHazardCase, build_overworld_hazard_model_test_rom, default_overworld_hazard_cases,
+    run_overworld_hazard_model_check,
 };
 pub use playthrough::{
     CampaignPlaythroughReport, EraVerificationSummary, verify_campaign_playthrough,
     verify_campaign_playthrough_with_mounted,
 };
 pub use synth::{
-    battle_math_memory_map, build_battle_math_test_rom, build_parity_world_sim,
-    build_world_parity_test_rom, default_battle_math_cases, default_world_parity_inputs,
+    battle_math_memory_map, build_battle_math_test_rom, build_synthetic_world_sim,
+    build_world_model_test_rom, default_battle_math_cases, default_world_model_inputs,
     run_builtin_self_test,
 };
 
@@ -80,7 +79,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn world_parity_passes_lockstep_against_pendulum_core() {
+    fn synthetic_world_model_check_passes_lockstep_against_pendulum_core() {
         let (world_report, _) = run_builtin_self_test().expect("self-test");
         assert!(world_report.is_clean(), "{}", world_report.format_summary());
         assert_eq!(world_report.frames_checked, 120);
@@ -88,7 +87,7 @@ mod tests {
     }
 
     #[test]
-    fn battle_math_parity_passes_all_elements_affinities_and_mitigations() {
+    fn synthetic_battle_math_model_check_passes_all_elements_affinities_and_mitigations() {
         let (_, battle_report) = run_builtin_self_test().expect("self-test");
         assert!(
             battle_report.is_clean(),
@@ -106,20 +105,20 @@ mod tests {
     }
 
     #[test]
-    fn parity_harness_detects_flag_position_and_damage_divergences() {
-        let mut world_oracle = SnesOracle::from_hirom_bytes(build_world_parity_test_rom());
+    fn synthetic_model_check_harness_detects_flag_position_and_damage_divergences() {
+        let mut world_oracle = SnesOracle::from_hirom_bytes(build_world_model_test_rom());
         world_oracle.boot(DEFAULT_FRAME_MAX_STEPS).expect("boot");
-        let (mut world_sim, mem_map) = build_parity_world_sim();
+        let (mut world_sim, mem_map) = build_synthetic_world_sim();
 
         // Corrupt oracle player_x WRAM and flip flag mismatch before comparing one idle frame.
         world_oracle.bus_mut().write_u16(0x7E_0200, 999);
         world_oracle.bus_mut().write_u8(0x7F_0010, 0x01);
-        let div_world = run_world_parity(
+        let div_world = run_world_model_check(
             &mut world_oracle,
             &mut world_sim,
             &mem_map,
             &[InputFrame::default()],
-            ParityTolerance::default(),
+            ModelCheckTolerance::default(),
             DEFAULT_FRAME_MAX_STEPS,
         )
         .expect("run");
@@ -128,27 +127,27 @@ mod tests {
             div_world
                 .mismatches
                 .iter()
-                .any(|m| matches!(m, ParityMismatch::PlayerPosition { .. }))
+                .any(|m| matches!(m, ModelCheckMismatch::PlayerPosition { .. }))
         );
         assert!(
             div_world
                 .mismatches
                 .iter()
-                .any(|m| matches!(m, ParityMismatch::StoryFlag { .. }))
+                .any(|m| matches!(m, ModelCheckMismatch::StoryFlag { .. }))
         );
 
-        // Corrupt battle math case against an oracle whose defense disagrees.
+        // Corrupt battle math case against a model whose defense disagrees.
         let mut battle_oracle = SnesOracle::from_hirom_bytes(build_battle_math_test_rom());
         battle_oracle.boot(DEFAULT_FRAME_MAX_STEPS).expect("boot");
         // Write a battle ROM where no NMI computes (force 0 outcome/amount) so BattleDamage/Outcome mismatch fires.
-        let mut broken = SnesOracle::from_hirom_bytes(build_world_parity_test_rom());
+        let mut broken = SnesOracle::from_hirom_bytes(build_world_model_test_rom());
         broken.boot(DEFAULT_FRAME_MAX_STEPS).expect("boot");
         let bad_cases = vec![default_battle_math_cases()[5].clone()]; // fire_immune => core wants kind 1 (Immune), broken outputs 0
-        let div_outcome = run_battle_math_parity(
+        let div_outcome = run_battle_math_model_check(
             &mut broken,
             &bad_cases,
             &battle_math_memory_map(),
-            ParityTolerance::default(),
+            ModelCheckTolerance::default(),
             DEFAULT_FRAME_MAX_STEPS,
         )
         .expect("run");
@@ -156,15 +155,15 @@ mod tests {
             div_outcome
                 .mismatches
                 .iter()
-                .any(|m| matches!(m, ParityMismatch::BattleOutcome { .. }))
+                .any(|m| matches!(m, ModelCheckMismatch::BattleOutcome { .. }))
         );
 
         let wrong_dmg_cases = vec![default_battle_math_cases()[0].clone()]; // physical_normal => kind 0, amount 42; broken outputs 0
-        let div_damage = run_battle_math_parity(
+        let div_damage = run_battle_math_model_check(
             &mut broken,
             &wrong_dmg_cases,
             &battle_math_memory_map(),
-            ParityTolerance::default(),
+            ModelCheckTolerance::default(),
             DEFAULT_FRAME_MAX_STEPS,
         )
         .expect("run");
@@ -172,12 +171,12 @@ mod tests {
             div_damage
                 .mismatches
                 .iter()
-                .any(|m| matches!(m, ParityMismatch::BattleDamage { .. }))
+                .any(|m| matches!(m, ModelCheckMismatch::BattleDamage { .. }))
         );
     }
 
     #[test]
-    fn battle_math_parity_preserves_full_width_u32_damage_above_16bit() {
+    fn synthetic_battle_math_model_check_preserves_full_width_u32_damage_above_16bit() {
         let mut battle_oracle = SnesOracle::from_hirom_bytes(build_battle_math_test_rom());
         battle_oracle.boot(DEFAULT_BOOT_MAX_STEPS).expect("boot");
 
@@ -224,11 +223,11 @@ mod tests {
             },
         ];
 
-        let report = run_battle_math_parity(
+        let report = run_battle_math_model_check(
             &mut battle_oracle,
             &high_power_cases,
             &battle_math_memory_map(),
-            ParityTolerance::default(),
+            ModelCheckTolerance::default(),
             DEFAULT_FRAME_MAX_STEPS,
         )
         .expect("run high power battle math");
@@ -279,18 +278,18 @@ mod tests {
     }
 
     fn assert_world_activation_case(label: &str, inputs: &[InputFrame], expected_flag: bool) {
-        let mut oracle = SnesOracle::from_hirom_bytes(build_world_parity_test_rom());
+        let mut oracle = SnesOracle::from_hirom_bytes(build_world_model_test_rom());
         oracle.boot(DEFAULT_BOOT_MAX_STEPS).expect("boot");
-        let (mut sim, mem_map) = build_parity_world_sim();
-        let report = run_world_parity(
+        let (mut sim, mem_map) = build_synthetic_world_sim();
+        let report = run_world_model_check(
             &mut oracle,
             &mut sim,
             &mem_map,
             inputs,
-            ParityTolerance::default(),
+            ModelCheckTolerance::default(),
             DEFAULT_FRAME_MAX_STEPS,
         )
-        .expect("run world parity");
+        .expect("run world model check");
         assert!(report.is_clean(), "{label}: {}", report.format_summary());
         assert_eq!(
             sim.flag("beacon_triggered"),
@@ -305,7 +304,7 @@ mod tests {
     }
 
     #[test]
-    fn world_parity_beacon_activation_matches_core_probe_on_both_axes() {
+    fn synthetic_world_model_check_beacon_activation_matches_core_probe_on_both_axes() {
         let right = InputFrame {
             move_x: 1,
             ..InputFrame::default()
@@ -381,7 +380,7 @@ mod tests {
         let mut zero_cap = SnesOracle::from_hirom_bytes(rom);
         assert_eq!(zero_cap.boot(0).expect("zero boot cap"), 0);
 
-        let mut world_small_cap = SnesOracle::from_hirom_bytes(build_world_parity_test_rom());
+        let mut world_small_cap = SnesOracle::from_hirom_bytes(build_world_model_test_rom());
         let stepped = world_small_cap.boot(3).expect("small world boot");
         assert_eq!(stepped, 3);
         assert!(!world_small_cap.cpu().waiting_for_irq);
@@ -499,7 +498,7 @@ mod tests {
 
     #[test]
     fn step_frame_advances_wai_idle_remainder_to_ntsc_frame_boundary() {
-        let mut oracle = SnesOracle::from_hirom_bytes(build_world_parity_test_rom());
+        let mut oracle = SnesOracle::from_hirom_bytes(build_world_model_test_rom());
         oracle.boot(DEFAULT_BOOT_MAX_STEPS).expect("boot");
         assert!(oracle.cpu().waiting_for_irq);
 
@@ -524,7 +523,7 @@ mod tests {
     }
 
     #[test]
-    fn world_parity_reads_unsigned_16bit_coordinates_at_and_above_0x8000() {
+    fn synthetic_world_model_check_reads_unsigned_16bit_coordinates_at_and_above_0x8000() {
         let pack = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../..")
             .join("packs/sandbox");
@@ -595,22 +594,22 @@ mod tests {
             flags: Vec::new(),
         };
 
-        let report = run_world_parity(
+        let report = run_world_model_check(
             &mut oracle,
             &mut sim,
             &mem_map,
             &[InputFrame::default()],
-            ParityTolerance::default(),
+            ModelCheckTolerance::default(),
             DEFAULT_FRAME_MAX_STEPS,
         )
-        .expect("run wide parity");
+        .expect("run wide model check");
         assert!(report.is_clean(), "{}", report.format_summary());
         assert_eq!(report.checks_passed, 1);
     }
 
     #[test]
-    fn campaign_parity_self_test_passes_cleanly() {
-        let summary = run_campaign_parity_self_test().expect("campaign parity self-test");
+    fn synthetic_campaign_model_self_test_passes_cleanly() {
+        let summary = run_campaign_model_self_test().expect("campaign model self-test");
         assert!(
             summary.extended_battle_report.is_clean(),
             "{}",
@@ -649,17 +648,17 @@ mod tests {
     }
 
     #[test]
-    fn boss_phase_parity_detects_forced_divergence() {
+    fn synthetic_boss_phase_model_check_detects_forced_divergence() {
         // World ROM does not write BOSS_LAYOUT.out_should_transition_addr (stays 0),
         // so an OnDefeat zero-HP case (core=true vs oracle=false) must surface as a mismatch.
-        let mut broken = SnesOracle::from_hirom_bytes(build_world_parity_test_rom());
+        let mut broken = SnesOracle::from_hirom_bytes(build_world_model_test_rom());
         broken.boot(DEFAULT_BOOT_MAX_STEPS).expect("boot");
         let cases = vec![default_boss_phase_cases()[0].clone()];
-        let report = run_boss_phase_parity(&mut broken, &cases).expect("run parity");
+        let report = run_boss_phase_model_check(&mut broken, &cases).expect("run model check");
         assert!(!report.is_clean());
         assert!(matches!(
             report.mismatches.as_slice(),
-            [ParityMismatch::BattleOutcome {
+            [ModelCheckMismatch::BattleOutcome {
                 case_label,
                 oracle_kind: 0,
                 core_kind: 1
@@ -668,15 +667,16 @@ mod tests {
     }
 
     #[test]
-    fn ending_resolution_parity_detects_forced_divergence() {
-        let mut broken = SnesOracle::from_hirom_bytes(build_world_parity_test_rom());
+    fn synthetic_ending_resolution_model_check_detects_forced_divergence() {
+        let mut broken = SnesOracle::from_hirom_bytes(build_world_model_test_rom());
         broken.boot(DEFAULT_BOOT_MAX_STEPS).expect("boot");
         let cases = vec![default_ending_resolution_cases()[0].clone()];
-        let report = run_ending_resolution_parity(&mut broken, &cases).expect("run ending parity");
+        let report =
+            run_ending_resolution_model_check(&mut broken, &cases).expect("run ending model check");
         assert!(!report.is_clean());
         assert!(matches!(
             report.mismatches.as_slice(),
-            [ParityMismatch::BattleOutcome {
+            [ModelCheckMismatch::BattleOutcome {
                 case_label,
                 oracle_kind: 0,
                 core_kind: 4
@@ -685,15 +685,15 @@ mod tests {
     }
 
     #[test]
-    fn enemy_ai_parity_detects_forced_divergence() {
-        let mut broken = SnesOracle::from_hirom_bytes(build_world_parity_test_rom());
+    fn synthetic_enemy_ai_model_check_detects_forced_divergence() {
+        let mut broken = SnesOracle::from_hirom_bytes(build_world_model_test_rom());
         broken.boot(DEFAULT_BOOT_MAX_STEPS).expect("boot");
-        let cases = vec![default_enemy_ai_parity_cases()[2].clone()];
-        let report = run_enemy_ai_parity(&mut broken, &cases).expect("run ai parity");
+        let cases = vec![default_enemy_ai_model_cases()[2].clone()];
+        let report = run_enemy_ai_model_check(&mut broken, &cases).expect("run ai model check");
         assert!(!report.is_clean());
         assert!(matches!(
             report.mismatches.as_slice(),
-            [ParityMismatch::BattleOutcome {
+            [ModelCheckMismatch::BattleOutcome {
                 case_label,
                 oracle_kind: 0,
                 core_kind: 1
@@ -702,16 +702,16 @@ mod tests {
     }
 
     #[test]
-    fn overworld_hazard_parity_detects_forced_divergence() {
-        let mut broken = SnesOracle::from_hirom_bytes(build_world_parity_test_rom());
+    fn synthetic_overworld_hazard_model_check_detects_forced_divergence() {
+        let mut broken = SnesOracle::from_hirom_bytes(build_world_model_test_rom());
         broken.boot(DEFAULT_BOOT_MAX_STEPS).expect("boot");
         let cases = vec![default_overworld_hazard_cases()[0].clone()];
-        let report =
-            run_overworld_hazard_parity(&mut broken, &cases).expect("run overworld parity");
+        let report = run_overworld_hazard_model_check(&mut broken, &cases)
+            .expect("run overworld model check");
         assert!(!report.is_clean());
         assert!(matches!(
             report.mismatches.as_slice(),
-            [ParityMismatch::PlayerPosition { .. }]
+            [ModelCheckMismatch::PlayerPosition { .. }]
         ));
     }
 }
