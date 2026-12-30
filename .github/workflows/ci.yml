@@ -44,7 +44,7 @@ jobs:
                 ;;
             esac
             case "$f" in
-              *.md|docs/*|.github/workflows/house.yml|.github/ISSUE_TEMPLATE/*|.github/pull_request_template.md|LICENSE*)
+              *.md|docs/*|.github/workflows/house.yml|.github/ISSUE_TEMPLATE/*|LICENSE*)
                 ;;
               *)
                 rust=true
@@ -110,15 +110,15 @@ jobs:
           cargo test --workspace --locked --tests -- --ignored --skip local_recording_matches_native_snapshots --test-threads=1
       - name: Verify pendulum-core stays Bevy-free
         run: |
-          tree=$(cargo tree --locked -p pendulum-core)
-          if printf '%s\n' "$tree" | grep -qiE '(^|[[:space:]])bevy([_-]|[[:space:]]|$)'; then
+          tree=$(cargo tree --locked -p pendulum-core --target all --all-features --prefix none)
+          if printf '%s\n' "$tree" | grep -qiE '^bevy([_-]|[[:space:]]|$)'; then
             echo "::error::pendulum-core must not depend on bevy"
-            printf '%s\n' "$tree" | grep -iE '(^|[[:space:]])bevy([_-]|[[:space:]]|$)'
+            printf '%s\n' "$tree" | grep -iE '^bevy([_-]|[[:space:]]|$)'
             exit 1
           fi
       - name: Validate bundled MIT packs
         run: |
-          cargo build --locked -p pendulum-client --bin pendulum
+          test -x ./target/debug/pendulum
           ./target/debug/pendulum validate packs/sandbox --strict
           ./target/debug/pendulum validate packs/template --strict
           ./target/debug/pendulum mods validate --pack packs/sandbox
