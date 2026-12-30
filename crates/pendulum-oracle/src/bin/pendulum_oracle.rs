@@ -120,7 +120,7 @@ enum Command {
         #[arg(long)]
         allow_unverified: bool,
     },
-    /// Verify an entire pack stack headlessly across all eras, maps, story milestones, battles, and SPC700 audio.
+    /// Run a headless pack/simulation self-check across all eras, maps, story milestones, battles, and SPC700 audio.
     VerifyCampaign {
         /// Treat pack validation warnings as failures.
         #[arg(long)]

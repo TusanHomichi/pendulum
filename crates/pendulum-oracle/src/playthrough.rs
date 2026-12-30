@@ -76,7 +76,7 @@ impl CampaignPlaythroughReport {
     pub fn format_summary(&self) -> String {
         let status = if self.is_clean() { "PASS" } else { "FAIL" };
         let mut out = format!(
-            "campaign playthrough verification: {status} ({} pack(s), {} issue(s))\n\
+            "campaign playthrough self-check: {status} ({} pack(s), {} issue(s))\n\
              \x20 validation: errors={}, warnings={}\n\
              \x20 eras:       {} verified\n\
              \x20 maps:       entered={}/{}, ppu_rendered={}, reachable_entry={}, reachable_any_era={}\n\
