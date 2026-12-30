@@ -1,0 +1,73 @@
+{
+  "conary": "note v1",
+  "change": "1tk0z61r9qcqnjmfcqvj5qj49h",
+  "repo": {
+    "owner": "TusanHomichi",
+    "name": "pendulum"
+  },
+  "pr": 146,
+  "url": "https://github.com/TusanHomichi/pendulum/pull/146",
+  "summary": "docs: refresh public guides for native ci, modding stack, and contributing",
+  "task": null,
+  "author": {
+    "kind": "agent",
+    "login": "TusanHomichi",
+    "id": 41281403,
+    "session": null
+  },
+  "landing": {
+    "revision": "a6479978fc5c1b982599d3607dc6104a593e925a5d99f6be99173cfcae514f6b",
+    "before": "2d3c9603f8686c7514ab411438758f53d0a9fbd3",
+    "after": "489a418f9b459e1874d88d334570e7f52b2d7eed",
+    "by": {
+      "kind": "merge",
+      "login": "TusanHomichi",
+      "id": 41281403
+    },
+    "at": 1798641900000
+  },
+  "evidence": [
+    {
+      "kind": "ci",
+      "check": "changes",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/52772545600/job/163340741770"
+    },
+    {
+      "kind": "ci",
+      "check": "links",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/52772545600/job/163340741332"
+    },
+    {
+      "kind": "ci",
+      "check": "house",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/52772545094/job/163340739382"
+    },
+    {
+      "kind": "ci",
+      "check": "house/title (#146)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/52772545094"
+    },
+    {
+      "kind": "ci",
+      "check": "house/file-size (#146)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/52772545094"
+    },
+    {
+      "kind": "ci",
+      "check": "house/branch (#146)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/52772545094"
+    },
+    {
+      "kind": "ci",
+      "check": "house/mention (#146)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/52772545094"
+    }
+  ]
+}
