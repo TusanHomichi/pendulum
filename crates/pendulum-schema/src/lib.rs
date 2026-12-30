@@ -33,7 +33,8 @@ pub use presentation::{AudioCueBusDef, AudioCueDef, AudioCuesFileDef, ThemeFileD
 pub use rules::{RuleEntryDef, RulesFileDef, WasmProviderDef};
 pub use settings::{
     AspectMode, AudioSettings, AudioSource, ControllerGlyphs, FontStyle, FramePacing,
-    GameplaySettings, GraphicsSettings, InputBindings, PlayerSettings, ScalingFilter, ShaderPreset,
+    GamepadBindings, GameplaySettings, GraphicsSettings, InputBindings, PlayerSettings,
+    ScalingFilter, ShaderPreset,
 };
 pub use sprite::{SpriteAnimDef, SpriteClip, SpriteFrame, SpriteHitbox};
 

@@ -4,7 +4,9 @@ use pendulum_schema::{FontStyle, InputBindings};
 
 use crate::input_map::{
     GamepadInputState, cancel_just_pressed, cancel_or_escape_hint_label, confirm_full_hint_label,
-    confirm_hint_label, confirm_just_pressed, escape_dismiss_just_pressed, settings_just_pressed,
+    confirm_hint_label, confirm_just_pressed, escape_dismiss_just_pressed, move_down_just_pressed,
+    move_left_just_pressed, move_right_just_pressed, move_up_just_pressed,
+    move_vertical_hint_label, settings_just_pressed,
 };
 use crate::launcher::{LauncherInputSet, LauncherState};
 use crate::menu_state::FieldMenuState;
@@ -161,8 +163,9 @@ pub(crate) fn format_ending_overlay(
                 "> Return to World".to_string()
             };
             let body = format!("{collection}\n\nFIN\n\n{choices}");
+            let nav_hint = move_vertical_hint_label(bindings);
             let footer =
-                format!("[Up/Down] Choose  [{confirm_hint}] Confirm  [{cancel_or_esc}] Return");
+                format!("[{nav_hint}] Choose  [{confirm_hint}] Confirm  [{cancel_or_esc}] Return");
             (header, body, footer)
         }
     }
@@ -240,18 +243,14 @@ fn handle_ending_input(
             {
                 return;
             }
-            if keys.just_pressed(KeyCode::ArrowUp)
-                || keys.just_pressed(KeyCode::KeyW)
-                || keys.just_pressed(KeyCode::ArrowLeft)
-                || keys.just_pressed(KeyCode::KeyA)
+            if move_up_just_pressed(&keys, &settings.settings.input)
+                || move_left_just_pressed(&keys, &settings.settings.input)
                 || gp.is_some_and(|g| g.nav_up || g.nav_left)
             {
                 ending_ui.selected_action =
                     (ending_ui.selected_action + action_count - 1) % action_count;
-            } else if keys.just_pressed(KeyCode::ArrowDown)
-                || keys.just_pressed(KeyCode::KeyS)
-                || keys.just_pressed(KeyCode::ArrowRight)
-                || keys.just_pressed(KeyCode::KeyD)
+            } else if move_down_just_pressed(&keys, &settings.settings.input)
+                || move_right_just_pressed(&keys, &settings.settings.input)
                 || gp.is_some_and(|g| g.nav_down || g.nav_right)
             {
                 ending_ui.selected_action = (ending_ui.selected_action + 1) % action_count;

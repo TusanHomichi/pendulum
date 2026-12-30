@@ -101,6 +101,51 @@ fn saved_and_default_files_are_valid() {
         load_file(&minimal).expect("the loader reads a minimal file"),
         Settings::default()
     );
+
+    // An existing v2 file written before directional/turbo/gamepad bindings were added
+    // remains valid and fills in the new defaults without discarding saved keys.
+    let legacy_input = json!({
+        "format_version": 2,
+        "game": {
+            "input": {
+                "glyphs": "xbox",
+                "confirm": "KeyJ",
+                "cancel": "KeyQ",
+                "menu": "KeyK",
+                "settings": "KeyO"
+            }
+        }
+    });
+    assert!(schema.is_valid(&legacy_input), "{legacy_input}");
+    let loaded_legacy = load_file(&legacy_input).expect("load existing v2 input block");
+    assert_eq!(loaded_legacy.game.input.confirm, "KeyJ");
+    assert_eq!(loaded_legacy.game.input.move_up, "ArrowUp");
+    assert_eq!(loaded_legacy.game.input.turbo, "F4");
+    assert_eq!(loaded_legacy.game.input.gamepad.confirm, "Auto");
+    assert_eq!(loaded_legacy.game.input.gamepad.turbo, "RightTrigger2");
+
+    // Legacy file with Confirm already bound to ArrowUp keeps Confirm=ArrowUp and picks an
+    // unclaimed directional default for move_up instead of creating a duplicate primary.
+    let legacy_arrow_confirm = json!({
+        "format_version": 2,
+        "game": {
+            "input": {
+                "confirm": " ArrowUp ",
+                "cancel": "KeyX",
+                "menu": "KeyC",
+                "settings": " F4 "
+            }
+        }
+    });
+    assert!(
+        schema.is_valid(&legacy_arrow_confirm),
+        "{legacy_arrow_confirm}"
+    );
+    let loaded_arrow = load_file(&legacy_arrow_confirm).expect("load legacy arrow confirm");
+    assert_eq!(loaded_arrow.game.input.confirm, " ArrowUp ");
+    assert_eq!(loaded_arrow.game.input.move_up, "KeyW");
+    assert_eq!(loaded_arrow.game.input.settings, " F4 ");
+    assert_eq!(loaded_arrow.game.input.turbo, "KeyT");
 }
 
 #[test]
@@ -142,6 +187,10 @@ fn invalid_wrappers_are_refused_by_schema_and_loader() {
         ("/game/unknown", json!(true)),
         ("/game/graphics/aspect_mode", json!("stretched")),
         ("/game/audio/music_volume", json!(256)),
+        ("/game/input/gamepad", json!([])),
+        ("/game/input/turbo", json!(42)),
+        ("/game/input/move_up", json!(null)),
+        ("/game/input/turbo", json!(null)),
     ];
     for (pointer, value) in edits {
         let bad = with(&saved, pointer, value);

@@ -6,11 +6,51 @@ use kit_settings::{
     LockReason, MigrationContext, MigrationInput, MigrationScan, ModSettings, Notice, SaveOutcome,
     Store,
 };
-use pendulum_schema::PlayerSettings;
+use pendulum_schema::{ControllerGlyphs, PlayerSettings};
 
-use crate::input_map::{RebindAction, assign_binding, key_display_label, reset_default_bindings};
+use crate::input_map::{
+    GamepadRebindAction, RebindAction, assign_binding, assign_gamepad_binding,
+    cycle_gamepad_binding, gamepad_binding_display_label, key_display_label,
+    reset_default_bindings, reset_default_gamepad_bindings,
+};
 
-pub const SETTINGS_ROW_COUNT: usize = 20;
+pub const GENERAL_SETTINGS_ROW_COUNT: usize = 16;
+
+/// Category tabs inside the Settings overlay so all rows fit cleanly on 720p and handheld screens.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SettingsTab {
+    #[default]
+    General,
+    Keyboard,
+    Gamepad,
+}
+
+impl SettingsTab {
+    pub const ALL: [Self; 3] = [Self::General, Self::Keyboard, Self::Gamepad];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::General => "General",
+            Self::Keyboard => "Keyboard",
+            Self::Gamepad => "Gamepad",
+        }
+    }
+
+    pub const fn row_count(self) -> usize {
+        match self {
+            Self::General => GENERAL_SETTINGS_ROW_COUNT,
+            Self::Keyboard => RebindAction::ALL.len(),
+            Self::Gamepad => GamepadRebindAction::ALL.len(),
+        }
+    }
+}
+
+/// Active live-capture target while waiting for a keyboard key or gamepad button press.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RebindTarget {
+    Keyboard(RebindAction),
+    Gamepad(GamepadRebindAction),
+}
 
 /// Why a save did not reach the disk, for a status line.
 pub fn save_problem(outcome: &SaveOutcome) -> Option<String> {
@@ -30,10 +70,11 @@ pub struct SettingsState {
     pub mods: ModSettings,
     store: Store<PlayerSettings>,
     pub menu_open: bool,
+    pub active_tab: SettingsTab,
     pub selected_row: usize,
     /// Changes not yet handed to the store.
     pub dirty: bool,
-    pub awaiting_rebind: Option<RebindAction>,
+    pub awaiting_rebind: Option<RebindTarget>,
     pub status_note: Option<String>,
 }
 
@@ -65,6 +106,7 @@ impl SettingsState {
             mods: store.settings().mods.clone(),
             store,
             menu_open: false,
+            active_tab: SettingsTab::General,
             selected_row: 0,
             dirty: false,
             awaiting_rebind: None,
@@ -178,37 +220,59 @@ impl SettingsState {
         outcome
     }
 
+    pub fn switch_tab(&mut self, delta: isize) {
+        let idx = SettingsTab::ALL
+            .iter()
+            .position(|&tab| tab == self.active_tab)
+            .unwrap_or(0);
+        let len = SettingsTab::ALL.len() as isize;
+        let next = (idx as isize + delta).rem_euclid(len) as usize;
+        self.active_tab = SettingsTab::ALL[next];
+        self.selected_row = 0;
+        self.awaiting_rebind = None;
+        self.status_note = None;
+    }
+
     pub fn move_selection(&mut self, delta: isize) {
-        let len = SETTINGS_ROW_COUNT as isize;
+        let len = self.active_tab.row_count() as isize;
         let next = (self.selected_row as isize + delta).rem_euclid(len);
         self.selected_row = next as usize;
         self.status_note = None;
     }
 
-    pub fn selected_rebind_action(&self) -> Option<RebindAction> {
-        match self.selected_row {
-            16 => Some(RebindAction::Confirm),
-            17 => Some(RebindAction::Cancel),
-            18 => Some(RebindAction::Menu),
-            19 => Some(RebindAction::Settings),
-            _ => None,
+    pub fn selected_rebind_target(&self) -> Option<RebindTarget> {
+        match self.active_tab {
+            SettingsTab::General => None,
+            SettingsTab::Keyboard => RebindAction::ALL
+                .get(self.selected_row)
+                .copied()
+                .map(RebindTarget::Keyboard),
+            SettingsTab::Gamepad => GamepadRebindAction::ALL
+                .get(self.selected_row)
+                .copied()
+                .map(RebindTarget::Gamepad),
         }
     }
 
     pub fn begin_rebind(&mut self) -> bool {
-        let Some(action) = self.selected_rebind_action() else {
+        let Some(target) = self.selected_rebind_target() else {
             return false;
         };
-        self.awaiting_rebind = Some(action);
-        self.status_note = Some(format!(
-            "Press a key for {} (F1 cancels)...",
-            action.label()
-        ));
+        self.awaiting_rebind = Some(target);
+        self.status_note = Some(match target {
+            RebindTarget::Keyboard(action) => {
+                format!("Press a key for {} (F1 cancels)...", action.label())
+            }
+            RebindTarget::Gamepad(action) => format!(
+                "Press a gamepad button for {} (Esc/F1 cancels)...",
+                action.label()
+            ),
+        });
         true
     }
 
     pub fn apply_rebind_key(&mut self, key: KeyCode) -> bool {
-        let Some(action) = self.awaiting_rebind else {
+        let Some(RebindTarget::Keyboard(action)) = self.awaiting_rebind else {
             return false;
         };
         match assign_binding(&mut self.settings.input, action, key) {
@@ -225,15 +289,79 @@ impl SettingsState {
         }
     }
 
-    pub fn reset_keybinds(&mut self) {
-        reset_default_bindings(&mut self.settings.input);
-        self.awaiting_rebind = None;
-        self.dirty = true;
-        self.status_note = Some("Restored default keybindings.".to_string());
+    pub fn apply_rebind_gamepad(
+        &mut self,
+        button: GamepadButton,
+        effective_glyphs: ControllerGlyphs,
+    ) -> bool {
+        let Some(RebindTarget::Gamepad(action)) = self.awaiting_rebind else {
+            return false;
+        };
+        match assign_gamepad_binding(
+            &mut self.settings.input.gamepad,
+            action,
+            button,
+            effective_glyphs,
+        ) {
+            Ok(msg) => {
+                self.awaiting_rebind = None;
+                self.dirty = true;
+                self.status_note = Some(msg);
+                true
+            }
+            Err(err) => {
+                self.status_note = Some(err);
+                false
+            }
+        }
     }
 
-    /// Applies an increment (`+1`) or decrement (`-1`) to the selected option row.
+    pub fn cycle_selected_gamepad_binding(
+        &mut self,
+        delta: i8,
+        effective_glyphs: ControllerGlyphs,
+    ) -> bool {
+        let Some(RebindTarget::Gamepad(action)) = self.selected_rebind_target() else {
+            return false;
+        };
+        let msg = cycle_gamepad_binding(
+            &mut self.settings.input.gamepad,
+            action,
+            delta,
+            effective_glyphs,
+        );
+        self.awaiting_rebind = None;
+        self.dirty = true;
+        self.status_note = Some(msg);
+        true
+    }
+
+    pub fn reset_keybinds(&mut self) {
+        match self.active_tab {
+            SettingsTab::Keyboard => {
+                reset_default_bindings(&mut self.settings.input);
+                self.status_note = Some("Restored default keyboard bindings.".to_string());
+            }
+            SettingsTab::Gamepad => {
+                reset_default_gamepad_bindings(&mut self.settings.input);
+                self.status_note = Some("Restored default gamepad bindings.".to_string());
+            }
+            SettingsTab::General => {
+                reset_default_bindings(&mut self.settings.input);
+                reset_default_gamepad_bindings(&mut self.settings.input);
+                self.status_note =
+                    Some("Restored default keyboard & gamepad bindings.".to_string());
+            }
+        }
+        self.awaiting_rebind = None;
+        self.dirty = true;
+    }
+
+    /// Applies an increment (`+1`) or decrement (`-1`) to the selected General option row.
     pub fn adjust_selected(&mut self, delta: i8) {
+        if self.active_tab != SettingsTab::General {
+            return;
+        }
         let g = &mut self.settings.graphics;
         let a = &mut self.settings.audio;
         let gp = &mut self.settings.gameplay;
@@ -262,67 +390,102 @@ impl SettingsState {
         self.dirty = true;
     }
 
-    pub fn rows(&self) -> Vec<(&'static str, String)> {
+    pub fn rows_for_glyphs(
+        &self,
+        effective_glyphs: ControllerGlyphs,
+    ) -> Vec<(&'static str, String)> {
         let g = &self.settings.graphics;
         let a = &self.settings.audio;
         let gp = &self.settings.gameplay;
         let i = &self.settings.input;
-        let bind_value = |action: RebindAction, key_name: &str| {
-            if self.awaiting_rebind == Some(action) {
-                "[Press key... F1 cancels]".to_string()
-            } else {
-                key_display_label(key_name)
+        match self.active_tab {
+            SettingsTab::General => {
+                let speed_label = match gp.text_speed {
+                    0 => "Instant",
+                    1 => "Slow (1)",
+                    2 => "Normal (2)",
+                    3 => "Fast (3)",
+                    _ => "Very Fast (4)",
+                };
+                vec![
+                    ("Aspect Ratio", g.aspect_mode.label().to_string()),
+                    ("Scaling Filter", g.scaling.label().to_string()),
+                    ("Display Shader", g.shader.label().to_string()),
+                    ("Frame Pacing", g.frame_pacing.label().to_string()),
+                    ("UI Font Style", g.font_style.label().to_string()),
+                    ("Audio Source", a.source.label().to_string()),
+                    ("Master Volume", format!("{}%", a.master_volume)),
+                    ("Music Volume", format!("{}%", a.music_volume)),
+                    ("SFX Volume", format!("{}%", a.sfx_volume)),
+                    ("Prompt Glyphs", i.glyphs.label().to_string()),
+                    (
+                        "Fullscreen",
+                        if g.fullscreen {
+                            "Borderless"
+                        } else {
+                            "Windowed"
+                        }
+                        .to_string(),
+                    ),
+                    ("VSync", if g.vsync { "On" } else { "Off" }.to_string()),
+                    ("Ambient Volume", format!("{}%", a.ambient_volume)),
+                    ("Text Speed", speed_label.to_string()),
+                    (
+                        "Battle ATB Mode",
+                        if gp.wait_mode_atb { "Wait" } else { "Active" }.to_string(),
+                    ),
+                    (
+                        "Turbo Speed",
+                        format!("{}x", gp.turbo_multiplier.clamp(2, 4)),
+                    ),
+                ]
             }
-        };
-        let speed_label = match gp.text_speed {
-            0 => "Instant",
-            1 => "Slow (1)",
-            2 => "Normal (2)",
-            3 => "Fast (3)",
-            _ => "Very Fast (4)",
-        };
-        vec![
-            ("Aspect Ratio", g.aspect_mode.label().to_string()),
-            ("Scaling Filter", g.scaling.label().to_string()),
-            ("Display Shader", g.shader.label().to_string()),
-            ("Frame Pacing", g.frame_pacing.label().to_string()),
-            ("UI Font Style", g.font_style.label().to_string()),
-            ("Audio Source", a.source.label().to_string()),
-            ("Master Volume", format!("{}%", a.master_volume)),
-            ("Music Volume", format!("{}%", a.music_volume)),
-            ("SFX Volume", format!("{}%", a.sfx_volume)),
-            ("Prompt Glyphs", i.glyphs.label().to_string()),
-            (
-                "Fullscreen",
-                if g.fullscreen {
-                    "Borderless"
-                } else {
-                    "Windowed"
-                }
-                .to_string(),
-            ),
-            ("VSync", if g.vsync { "On" } else { "Off" }.to_string()),
-            ("Ambient Volume", format!("{}%", a.ambient_volume)),
-            ("Text Speed", speed_label.to_string()),
-            (
-                "Battle ATB Mode",
-                if gp.wait_mode_atb { "Wait" } else { "Active" }.to_string(),
-            ),
-            (
-                "Turbo Speed",
-                format!("{}x", gp.turbo_multiplier.clamp(2, 4)),
-            ),
-            (
-                "Bind Confirm",
-                bind_value(RebindAction::Confirm, &i.confirm),
-            ),
-            ("Bind Cancel", bind_value(RebindAction::Cancel, &i.cancel)),
-            ("Bind Menu", bind_value(RebindAction::Menu, &i.menu)),
-            (
-                "Bind Settings",
-                bind_value(RebindAction::Settings, &i.settings),
-            ),
-        ]
+            SettingsTab::Keyboard => {
+                let bind_value = |action: RebindAction, key_name: &str| {
+                    if self.awaiting_rebind == Some(RebindTarget::Keyboard(action)) {
+                        "[Press key... F1 cancels]".to_string()
+                    } else {
+                        key_display_label(key_name)
+                    }
+                };
+                vec![
+                    ("Confirm", bind_value(RebindAction::Confirm, &i.confirm)),
+                    ("Cancel", bind_value(RebindAction::Cancel, &i.cancel)),
+                    ("Menu", bind_value(RebindAction::Menu, &i.menu)),
+                    ("Settings", bind_value(RebindAction::Settings, &i.settings)),
+                    ("Move Up", bind_value(RebindAction::MoveUp, &i.move_up)),
+                    (
+                        "Move Down",
+                        bind_value(RebindAction::MoveDown, &i.move_down),
+                    ),
+                    (
+                        "Move Left",
+                        bind_value(RebindAction::MoveLeft, &i.move_left),
+                    ),
+                    (
+                        "Move Right",
+                        bind_value(RebindAction::MoveRight, &i.move_right),
+                    ),
+                    ("Turbo", bind_value(RebindAction::Turbo, &i.turbo)),
+                ]
+            }
+            SettingsTab::Gamepad => GamepadRebindAction::ALL
+                .iter()
+                .map(|&action| {
+                    let val = if self.awaiting_rebind == Some(RebindTarget::Gamepad(action)) {
+                        "[Press button... Esc/F1 cancels]".to_string()
+                    } else {
+                        gamepad_binding_display_label(&i.gamepad, action, effective_glyphs)
+                    };
+                    (action.label(), val)
+                })
+                .collect(),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn rows(&self) -> Vec<(&'static str, String)> {
+        self.rows_for_glyphs(self.settings.input.glyphs)
     }
 }
 
@@ -569,7 +732,9 @@ mod tests {
         std::fs::write(&path, r#"{"format_version": 99}"#).unwrap();
 
         let mut state = SettingsState::open(&path, &packs());
-        state.selected_row = 16;
+        state.switch_tab(1);
+        assert_eq!(state.active_tab, SettingsTab::Keyboard);
+        state.selected_row = 0;
         assert!(state.begin_rebind());
         assert!(state.apply_rebind_key(KeyCode::Space));
         let rebind_note = state.status_note.clone().expect("rebind confirmation");
@@ -586,6 +751,8 @@ mod tests {
             SettingsState::in_memory(PlayerSettings::default(), "nonexistent-test-settings.json");
         state.menu_open = true;
 
+        assert_eq!(state.active_tab, SettingsTab::General);
+        assert_eq!(state.rows().len(), GENERAL_SETTINGS_ROW_COUNT);
         assert_eq!(state.settings.graphics.aspect_mode, AspectMode::Widescreen);
         state.adjust_selected(1);
         assert_eq!(
@@ -629,15 +796,50 @@ mod tests {
         state.adjust_selected(1);
         assert_eq!(state.settings.gameplay.turbo_multiplier, 3);
 
-        state.selected_row = 16;
+        // Switch to Keyboard tab: verify core + directional + Turbo rebind & reset.
+        state.switch_tab(1);
+        assert_eq!(state.active_tab, SettingsTab::Keyboard);
+        assert_eq!(state.rows().len(), RebindAction::ALL.len());
+        state.selected_row = 0;
         assert!(state.begin_rebind());
-        assert_eq!(state.awaiting_rebind, Some(RebindAction::Confirm));
+        assert_eq!(
+            state.awaiting_rebind,
+            Some(RebindTarget::Keyboard(RebindAction::Confirm))
+        );
         assert!(state.apply_rebind_key(KeyCode::Space));
         assert_eq!(state.settings.input.confirm, "Space");
         assert!(state.awaiting_rebind.is_none());
 
+        state.selected_row = 8; // Turbo
+        assert!(state.begin_rebind());
+        assert!(state.apply_rebind_key(KeyCode::KeyT));
+        assert_eq!(state.settings.input.turbo, "KeyT");
+
+        // Switch to Gamepad tab: verify live capture + Left/Right cycling + per-tab reset.
+        state.switch_tab(1);
+        assert_eq!(state.active_tab, SettingsTab::Gamepad);
+        assert_eq!(state.rows().len(), GamepadRebindAction::ALL.len());
+        state.selected_row = 4; // Turbo
+        assert!(state.begin_rebind());
+        assert_eq!(
+            state.awaiting_rebind,
+            Some(RebindTarget::Gamepad(GamepadRebindAction::Turbo))
+        );
+        assert!(state.apply_rebind_gamepad(GamepadButton::LeftTrigger2, ControllerGlyphs::Xbox));
+        assert_eq!(state.settings.input.gamepad.turbo, "LeftTrigger2");
+        assert!(state.cycle_selected_gamepad_binding(1, ControllerGlyphs::Xbox));
+        assert_ne!(state.settings.input.gamepad.turbo, "LeftTrigger2");
+
+        // Resetting on Gamepad tab restores gamepad defaults without clobbering keyboard binds.
+        state.reset_keybinds();
+        assert_eq!(state.settings.input.gamepad.turbo, "RightTrigger2");
+        assert_eq!(state.settings.input.confirm, "Space");
+
+        // Resetting on Keyboard tab restores keyboard defaults.
+        state.switch_tab(-1);
+        assert_eq!(state.active_tab, SettingsTab::Keyboard);
         state.reset_keybinds();
         assert_eq!(state.settings.input.confirm, "KeyZ");
-        assert_eq!(state.rows().len(), SETTINGS_ROW_COUNT);
+        assert_eq!(state.settings.input.turbo, "F4");
     }
 }

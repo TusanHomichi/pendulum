@@ -12,7 +12,10 @@ use pendulum_core::{
 use pendulum_schema::FramePacing;
 
 use crate::crt_overlay::{ActiveViewportMetrics, SceneRenderTarget, WORLD_RENDER_LAYER};
-use crate::input_map::{GamepadInputState, cancel_just_pressed, confirm_just_pressed};
+use crate::input_map::{
+    GamepadInputState, cancel_just_pressed, cancel_pressed, confirm_just_pressed, confirm_pressed,
+    is_unclaimed_key, move_axes, turbo_just_pressed,
+};
 use crate::launcher::{LauncherInputSet, LauncherState};
 use crate::menu_state::FieldMenuState;
 use crate::mod_manager::ModManagerState;
@@ -252,7 +255,7 @@ pub(crate) fn capture_discrete_input(
     }
 
     let gp = gamepad.as_deref();
-    if (keys.just_pressed(KeyCode::F4) || gp.is_some_and(|g| g.turbo))
+    if (turbo_just_pressed(&keys, &settings.settings.input) || gp.is_some_and(|g| g.turbo))
         && let Some(turbo_state) = turbo.as_deref_mut()
     {
         turbo_state.active = !turbo_state.active;
@@ -313,20 +316,7 @@ fn step_simulation(
     let (move_x, move_y) = if sim_res.sim.active_ending().is_some() {
         (0, 0)
     } else {
-        let mut mx = 0i8;
-        let mut my = 0i8;
-        if keys.pressed(KeyCode::ArrowLeft) || keys.pressed(KeyCode::KeyA) {
-            mx -= 1;
-        }
-        if keys.pressed(KeyCode::ArrowRight) || keys.pressed(KeyCode::KeyD) {
-            mx += 1;
-        }
-        if keys.pressed(KeyCode::ArrowUp) || keys.pressed(KeyCode::KeyW) {
-            my -= 1;
-        }
-        if keys.pressed(KeyCode::ArrowDown) || keys.pressed(KeyCode::KeyS) {
-            my += 1;
-        }
+        let (mut mx, mut my) = move_axes(&keys, &settings.settings.input);
         if let Some(gp) = gamepad.as_deref() {
             mx = (mx + gp.move_x).clamp(-1, 1);
             my = (my + gp.move_y).clamp(-1, 1);
@@ -334,16 +324,21 @@ fn step_simulation(
         (mx, my)
     };
 
-    let confirm_pressed = sim_res.queued_confirm;
-    let cancel_pressed = sim_res.queued_cancel;
+    let confirm_edge = sim_res.queued_confirm;
+    let cancel_edge = sim_res.queued_cancel;
     sim_res.queued_confirm = false;
     sim_res.queued_cancel = false;
+    let gp = gamepad.as_deref();
     let confirm_held =
-        keys.pressed(KeyCode::Enter) || keys.pressed(KeyCode::Space) || keys.pressed(KeyCode::KeyZ);
-    let cancel_held = keys.pressed(KeyCode::KeyX) || keys.pressed(KeyCode::Backspace);
-    let dash_held = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
-    let dash_pressed =
-        keys.just_pressed(KeyCode::ShiftLeft) || keys.just_pressed(KeyCode::ShiftRight);
+        confirm_pressed(&keys, &settings.settings.input) || gp.is_some_and(|g| g.confirm_held);
+    let cancel_held =
+        cancel_pressed(&keys, &settings.settings.input) || gp.is_some_and(|g| g.cancel_held);
+    let dash_left_free = is_unclaimed_key(KeyCode::ShiftLeft, &settings.settings.input);
+    let dash_right_free = is_unclaimed_key(KeyCode::ShiftRight, &settings.settings.input);
+    let dash_held = (dash_left_free && keys.pressed(KeyCode::ShiftLeft))
+        || (dash_right_free && keys.pressed(KeyCode::ShiftRight));
+    let dash_pressed = (dash_left_free && keys.just_pressed(KeyCode::ShiftLeft))
+        || (dash_right_free && keys.just_pressed(KeyCode::ShiftRight));
 
     let steps = if turbo.as_ref().is_some_and(|t| t.active)
         && sim_res.sim.active_dialogue().is_none()
@@ -358,8 +353,8 @@ fn step_simulation(
         sim_res.sim.tick(InputFrame {
             move_x,
             move_y,
-            confirm_pressed: step_idx == 0 && confirm_pressed,
-            cancel_pressed: step_idx == 0 && cancel_pressed,
+            confirm_pressed: step_idx == 0 && confirm_edge,
+            cancel_pressed: step_idx == 0 && cancel_edge,
             confirm_held,
             cancel_held,
             dash_held,
@@ -1053,5 +1048,190 @@ mod tests {
             let cam_tf = app.world().get::<Transform>(cam_entity).expect("cam tf");
             assert_eq!(cam_tf.translation.y, (map_h_px - expected_y_td).round());
         }
+    }
+
+    #[test]
+    fn world_simulation_honors_rebound_directions_turbo_and_held_confirm_cancel() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        use crate::input_map::{RebindAction, assign_binding};
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock after epoch")
+            .as_nanos();
+        let temp_root = std::env::temp_dir().join(format!(
+            "pendulum-world-rebind-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&temp_root).expect("create temp dir");
+
+        let overlay_dir = temp_root.join("overlay");
+        std::fs::create_dir_all(overlay_dir.join("assets/scripts")).expect("create scripts dir");
+        std::fs::write(
+            overlay_dir.join("mod.json"),
+            r#"{"schema_version":1,"id":"world_rebind_test","name":"World Rebind Test","version":"0.1.0","kind":"overlay","requires":{"sandbox":"*"}}"#,
+        )
+        .expect("write mod.json");
+        std::fs::write(
+            overlay_dir.join("assets/scripts/clockwork_square.script"),
+            concat!(
+                "handler init(\"clockwork_square\") {\n",
+                "  wait(1)\n",
+                "  if input_held(\"confirm\") {\n",
+                "    set_flag(\"held_confirm_seen\", true)\n",
+                "  }\n",
+                "  if input_held(\"cancel\") {\n",
+                "    set_flag(\"held_cancel_seen\", true)\n",
+                "  }\n",
+                "}\n",
+            ),
+        )
+        .expect("write square script");
+
+        let sandbox = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packs/sandbox");
+        let (stack, sim) =
+            mount_sim(&[sandbox.clone(), overlay_dir]).expect("mount sandbox + overlay");
+        let mut settings = SettingsState::open(
+            temp_root.join("settings.json"),
+            &kit_settings::MigrationContext::default(),
+        );
+        assign_binding(
+            &mut settings.settings.input,
+            RebindAction::MoveRight,
+            KeyCode::KeyL,
+        )
+        .unwrap();
+        assign_binding(
+            &mut settings.settings.input,
+            RebindAction::Turbo,
+            KeyCode::KeyT,
+        )
+        .unwrap();
+        assign_binding(
+            &mut settings.settings.input,
+            RebindAction::Confirm,
+            KeyCode::KeyJ,
+        )
+        .unwrap();
+        assign_binding(
+            &mut settings.settings.input,
+            RebindAction::Cancel,
+            KeyCode::KeyQ,
+        )
+        .unwrap();
+
+        let mut app = App::new();
+        app.insert_resource(ButtonInput::<KeyCode>::default())
+            .insert_resource(GamepadInputState::default())
+            .insert_resource(settings)
+            .insert_resource(LauncherState::unscanned(
+                temp_root.join("base"),
+                sandbox,
+                temp_root.join("roms"),
+            ))
+            .insert_resource(FieldMenuState::new(temp_root.join("saves")))
+            .insert_resource(TurboState::default())
+            .insert_resource(SimResource {
+                sim,
+                stack,
+                pack_generation: 0,
+                rendered_map_id: String::new(),
+                queued_confirm: false,
+                queued_cancel: false,
+            })
+            .add_systems(Update, (capture_discrete_input, step_simulation).chain());
+
+        // 1. Old Confirm (KeyZ) and old Cancel (KeyX) held during init wait(1) must NOT fire held input.
+        {
+            let mut keys = ButtonInput::<KeyCode>::default();
+            keys.press(KeyCode::KeyZ);
+            keys.press(KeyCode::KeyX);
+            keys.clear_just_pressed(KeyCode::KeyZ);
+            keys.clear_just_pressed(KeyCode::KeyX);
+            app.insert_resource(keys);
+        }
+        app.update();
+        app.update();
+        {
+            let sim = &app.world().resource::<SimResource>().sim;
+            assert!(
+                !sim.flag("held_confirm_seen"),
+                "old KeyZ must not trigger held confirm"
+            );
+            assert!(
+                !sim.flag("held_cancel_seen"),
+                "old KeyX must not trigger held cancel"
+            );
+        }
+
+        // 2. Rebound Confirm (KeyJ) and Cancel (KeyQ) held (with just_pressed cleared) reach WorldSim.
+        app.world_mut()
+            .resource_mut::<SimResource>()
+            .sim
+            .enter_map("clockwork_square", Some("default"))
+            .expect("re-enter square");
+        {
+            let mut keys = ButtonInput::<KeyCode>::default();
+            keys.press(KeyCode::KeyJ);
+            keys.press(KeyCode::KeyQ);
+            keys.clear_just_pressed(KeyCode::KeyJ);
+            keys.clear_just_pressed(KeyCode::KeyQ);
+            app.insert_resource(keys);
+        }
+        app.update();
+        app.update();
+        {
+            let sim = &app.world().resource::<SimResource>().sim;
+            assert!(
+                sim.flag("held_confirm_seen"),
+                "rebound held KeyJ must reach WorldSim"
+            );
+            assert!(
+                sim.flag("held_cancel_seen"),
+                "rebound held KeyQ must reach WorldSim"
+            );
+        }
+
+        // 3. Rebound Turbo key (KeyT) toggles Turbo; old F4 does not.
+        {
+            let mut keys = ButtonInput::<KeyCode>::default();
+            keys.press(KeyCode::F4);
+            app.insert_resource(keys);
+        }
+        app.update();
+        assert!(!app.world().resource::<TurboState>().active);
+
+        {
+            let mut keys = ButtonInput::<KeyCode>::default();
+            keys.press(KeyCode::KeyT);
+            app.insert_resource(keys);
+        }
+        app.update();
+        assert!(app.world().resource::<TurboState>().active);
+
+        // Toggle Turbo back off and test rebound directional movement (KeyL -> +X).
+        {
+            let mut keys = ButtonInput::<KeyCode>::default();
+            keys.press(KeyCode::KeyT);
+            app.insert_resource(keys);
+        }
+        app.update();
+        assert!(!app.world().resource::<TurboState>().active);
+
+        let start_x = app.world().resource::<SimResource>().sim.player_pos_px().0;
+        {
+            let mut keys = ButtonInput::<KeyCode>::default();
+            keys.press(KeyCode::KeyL);
+            app.insert_resource(keys);
+        }
+        app.update();
+        let moved_x = app.world().resource::<SimResource>().sim.player_pos_px().0;
+        assert!(
+            moved_x > start_x,
+            "rebound MoveRight (KeyL) must move player right: {start_x} -> {moved_x}"
+        );
+
+        let _ = std::fs::remove_dir_all(&temp_root);
     }
 }

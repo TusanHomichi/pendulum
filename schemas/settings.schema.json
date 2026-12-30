@@ -204,11 +204,26 @@
           "default": {
             "cancel": "KeyX",
             "confirm": "KeyZ",
+            "gamepad": {
+              "cancel": "Auto",
+              "confirm": "Auto",
+              "launcher": "Select",
+              "menu": "North",
+              "settings": "Start",
+              "tab_next": "RightTrigger",
+              "tab_prev": "LeftTrigger",
+              "turbo": "RightTrigger2"
+            },
             "glyphs": "auto",
             "menu": "KeyC",
-            "settings": "Escape"
+            "move_down": "ArrowDown",
+            "move_left": "ArrowLeft",
+            "move_right": "ArrowRight",
+            "move_up": "ArrowUp",
+            "settings": "Escape",
+            "turbo": "F4"
           },
-          "description": "Logical keybindings and prompt glyph style.",
+          "description": "Logical keyboard/gamepad bindings and prompt glyph style.",
           "properties": {
             "cancel": {
               "default": "KeyX",
@@ -217,6 +232,54 @@
             "confirm": {
               "default": "KeyZ",
               "type": "string"
+            },
+            "gamepad": {
+              "default": {
+                "cancel": "Auto",
+                "confirm": "Auto",
+                "launcher": "Select",
+                "menu": "North",
+                "settings": "Start",
+                "tab_next": "RightTrigger",
+                "tab_prev": "LeftTrigger",
+                "turbo": "RightTrigger2"
+              },
+              "description": "Customizable gamepad button bindings.\n\n`\"Auto\"` on `confirm` and `cancel` preserves layout-aware defaults\n(East/South on Nintendo pads; South/East on Xbox, PlayStation, and handheld\npads). Any canonical button name (`\"South\"`, `\"East\"`, `\"West\"`, `\"North\"`,\n`\"LeftTrigger\"`, `\"RightTrigger\"`, `\"LeftTrigger2\"`, `\"RightTrigger2\"`,\n`\"Select\"`, `\"Start\"`, `\"LeftThumb\"`, `\"RightThumb\"`) overrides the default.",
+              "properties": {
+                "cancel": {
+                  "default": "Auto",
+                  "type": "string"
+                },
+                "confirm": {
+                  "default": "Auto",
+                  "type": "string"
+                },
+                "launcher": {
+                  "default": "Select",
+                  "type": "string"
+                },
+                "menu": {
+                  "default": "North",
+                  "type": "string"
+                },
+                "settings": {
+                  "default": "Start",
+                  "type": "string"
+                },
+                "tab_next": {
+                  "default": "RightTrigger",
+                  "type": "string"
+                },
+                "tab_prev": {
+                  "default": "LeftTrigger",
+                  "type": "string"
+                },
+                "turbo": {
+                  "default": "RightTrigger2",
+                  "type": "string"
+                }
+              },
+              "type": "object"
             },
             "glyphs": {
               "default": "auto",
@@ -235,8 +298,28 @@
               "default": "KeyC",
               "type": "string"
             },
+            "move_down": {
+              "default": "ArrowDown",
+              "type": "string"
+            },
+            "move_left": {
+              "default": "ArrowLeft",
+              "type": "string"
+            },
+            "move_right": {
+              "default": "ArrowRight",
+              "type": "string"
+            },
+            "move_up": {
+              "default": "ArrowUp",
+              "type": "string"
+            },
             "settings": {
               "default": "Escape",
+              "type": "string"
+            },
+            "turbo": {
+              "default": "F4",
               "type": "string"
             }
           },
