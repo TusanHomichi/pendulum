@@ -11,7 +11,8 @@ use pendulum_schema::{FontStyle, InputBindings};
 use crate::ending_ui::EndingInputSet;
 use crate::input_map::{
     GamepadInputState, cancel_just_pressed, cancel_or_escape_hint_label, confirm_hint_label,
-    confirm_just_pressed, escape_dismiss_just_pressed,
+    confirm_just_pressed, escape_dismiss_just_pressed, move_down_just_pressed,
+    move_up_just_pressed,
 };
 use crate::launcher::{LauncherInputSet, LauncherState};
 use crate::menu_state::FieldMenuState;
@@ -345,17 +346,11 @@ fn handle_session_input(
         return;
     }
 
-    if keys.just_pressed(KeyCode::ArrowUp)
-        || keys.just_pressed(KeyCode::KeyW)
-        || gp.is_some_and(|g| g.nav_up)
-    {
+    if move_up_just_pressed(&keys, &settings.settings.input) || gp.is_some_and(|g| g.nav_up) {
         session.front_door.move_selection(-1, &slots);
         return;
     }
-    if keys.just_pressed(KeyCode::ArrowDown)
-        || keys.just_pressed(KeyCode::KeyS)
-        || gp.is_some_and(|g| g.nav_down)
-    {
+    if move_down_just_pressed(&keys, &settings.settings.input) || gp.is_some_and(|g| g.nav_down) {
         session.front_door.move_selection(1, &slots);
         return;
     }

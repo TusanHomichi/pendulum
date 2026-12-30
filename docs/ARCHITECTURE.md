@@ -137,7 +137,7 @@ All exposed live in the in-game Settings overlay (persisted to `settings.json`):
 ### Stage 3 — UI, Menus & Overlays
 * **In-Game JRPG UI** (dialog boxes, ATB battle HUD, character menus): Authentic tilemap window frames with a player toggle between **Classic Pixel Font** and **Crisp Modern HD Font**.
 * **System / Launcher UI** (first-run ROM picker, Graphics/Audio/Input Settings, Mod Load-Order Manager): Built natively in Bevy UI.
-* **Additional QoL Options**: Master/Music/SFX/Ambient volume sliders, **Authentic SPC700 vs. Mod / Orchestrated** audio toggle, text speed / instant dialogue, turbo/fast-forward toggle (`F4` / `R2`), controller glyph selector (Xbox / PlayStation / Nintendo / Handheld / Keyboard), Nintendo confirm/cancel swap for gamepads, and keyboard remapping for core actions (`Confirm`, `Cancel`, `Menu`, `Settings`).
+* **Additional QoL Options**: Master/Music/SFX/Ambient volume sliders, **Authentic SPC700 vs. Mod / Orchestrated** audio toggle, text speed / instant dialogue, remappable turbo/fast-forward toggle (`F4` / `R2`), controller glyph selector (Xbox / PlayStation / Nintendo / Handheld / Keyboard), Nintendo confirm/cancel auto-swap for gamepads, and tabbed keyboard (`Confirm`, `Cancel`, `Menu`, `Settings`, directions, `Turbo`) and gamepad (`Confirm`, `Cancel`, `Menu`, `Settings`, `Turbo`, `Prev Tab`, `Next Tab`, `Launcher`) remapping persisted in `settings.json`.
 
 ---
 

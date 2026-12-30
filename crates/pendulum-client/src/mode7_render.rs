@@ -11,7 +11,10 @@ use pendulum_core::{
 };
 use pendulum_schema::{FontStyle, FramePacing, InputBindings, MapDef, Mode7Config};
 
-use crate::input_map::{RebindAction, action_primary_label, cancel_hint_label, confirm_hint_label};
+use crate::input_map::{
+    RebindAction, action_primary_label, cancel_hint_label, confirm_hint_label,
+    move_horizontal_hint_label, move_vertical_hint_label,
+};
 use crate::ppu_render::{PpuRenderState, PpuSyncSet, rgba_to_bevy_image};
 use crate::settings_store::SettingsState;
 use crate::snes_chrome::{self, ModdableChromeInner, ModdableTextRole};
@@ -142,13 +145,15 @@ pub(crate) fn format_flight_hud(sim: &WorldSim, bindings: &InputBindings) -> Opt
     let compass = flight.compass_label();
     let confirm_key = action_primary_label(bindings, RebindAction::Confirm);
     let cancel_key = cancel_hint_label(bindings);
+    let vert_hint = move_vertical_hint_label(bindings);
+    let horiz_hint = move_horizontal_hint_label(bindings);
     let landing_status = if sim.can_land_overworld_vehicle() {
         "Clear"
     } else {
         "Blocked"
     };
     Some(format!(
-        "FLIGHT [Mode 7] | {craft_name} | Heading: {compass} | Alt: {alt}px | Pos: ({tx}, {ty}) | [Up/Down] Fly  [Left/Right] Steer  [{confirm_key}/{cancel_key}] Land ({landing_status})"
+        "FLIGHT [Mode 7] | {craft_name} | Heading: {compass} | Alt: {alt}px | Pos: ({tx}, {ty}) | [{vert_hint}] Fly  [{horiz_hint}] Steer  [{confirm_key}/{cancel_key}] Land ({landing_status})"
     ))
 }
 
@@ -156,11 +161,12 @@ pub(crate) fn format_race_hud(sim: &WorldSim, bindings: &InputBindings) -> Optio
     let race = sim.active_mode7_race()?;
     let confirm_hint = confirm_hint_label(bindings);
     let cancel_key = cancel_hint_label(bindings);
+    let horiz_hint = move_horizontal_hint_label(bindings);
     match &race.phase {
         RacePhase::Countdown { ticks_remaining } => {
             let secs = (f32::from(*ticks_remaining) / 60.0).ceil() as u16;
             Some(format!(
-                "RACE [Mode 7]: {} | {} vs {} | READY IN {secs}s | [Left/Right] Lane  [{cancel_key}] Forfeit",
+                "RACE [Mode 7]: {} | {} vs {} | READY IN {secs}s | [{horiz_hint}] Lane  [{cancel_key}] Forfeit",
                 race.name, race.racer_name, race.rival_name
             ))
         }
@@ -181,7 +187,7 @@ pub(crate) fn format_race_hud(sim: &WorldSim, bindings: &InputBindings) -> Optio
                 "Ready"
             };
             Some(format!(
-                "RACE [Mode 7]: {} | {pos_label} ({gap_str}) | Dist: {pct}% | Turbo: {}/{} ({boost_note}) | Time: {rem_secs:.1}s | [Left/Right] Steer  [{confirm_hint}] Turbo  [{cancel_key}] Forfeit",
+                "RACE [Mode 7]: {} | {pos_label} ({gap_str}) | Dist: {pct}% | Turbo: {}/{} ({boost_note}) | Time: {rem_secs:.1}s | [{horiz_hint}] Steer  [{confirm_hint}] Turbo  [{cancel_key}] Forfeit",
                 race.racer_name, race.boost_charges_remaining, race.boost_charges_max
             ))
         }

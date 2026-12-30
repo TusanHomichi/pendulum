@@ -9,15 +9,17 @@ use crate::ClientDisplayOptions;
 use crate::fonts::TrustedOverlayText;
 use crate::hot_reload::DevHotReloadState;
 use crate::input_map::{
-    GamepadInputState, RebindAction, action_primary_label, cancel_hint_label, confirm_hint_label,
-    menu_hint_label, resolve_effective_glyphs, settings_close_hint_label, settings_just_pressed,
+    GamepadInputState, GamepadRebindAction, RebindAction, action_primary_label, cancel_hint_label,
+    confirm_hint_label, gamepad_button_glyph_label, menu_hint_label, move_hint_label,
+    move_horizontal_hint_label, resolve_effective_glyphs, resolve_gamepad_button,
+    settings_close_hint_label, settings_just_pressed, turbo_hint_label,
 };
 use crate::launcher::{LauncherInputSet, LauncherState};
 use crate::menu_state::FieldMenuState;
 use crate::mod_manager::ModManagerState;
 use crate::ppu_render::rgba_to_bevy_image;
 use crate::presentation::{TrustedOverlaySurface, resolve_trusted_overlay_style};
-use crate::settings_store::SettingsState;
+use crate::settings_store::{RebindTarget, SettingsState, SettingsTab};
 use crate::snes_chrome::{self, ModdableAccentBorder, ModdableTextRole};
 use crate::world::{SimResource, TurboState};
 
@@ -330,17 +332,40 @@ pub(crate) fn handle_settings_input(
     }
     let gp = gamepad.as_deref();
 
-    if settings.menu_open && settings.awaiting_rebind.is_some() {
-        if keys.just_pressed(KeyCode::F1) || gp.is_some_and(|g| g.cancel || g.settings) {
-            settings.awaiting_rebind = None;
-            settings.status_note = Some("Rebind cancelled.".to_string());
-            menu.mark_world_input_locked();
-            return;
+    if settings.menu_open
+        && let Some(target) = settings.awaiting_rebind
+    {
+        match target {
+            RebindTarget::Keyboard(_) => {
+                if keys.just_pressed(KeyCode::F1) || gp.is_some_and(|g| g.cancel || g.settings) {
+                    settings.awaiting_rebind = None;
+                    settings.status_note = Some("Rebind cancelled.".to_string());
+                    menu.mark_world_input_locked();
+                    return;
+                }
+                if let Some(pressed) = keys.get_just_pressed().copied().next() {
+                    settings.apply_rebind_key(pressed);
+                    settings.save_if_dirty();
+                }
+            }
+            RebindTarget::Gamepad(_) => {
+                if keys.just_pressed(KeyCode::F1) || keys.just_pressed(KeyCode::Escape) {
+                    settings.awaiting_rebind = None;
+                    settings.status_note = Some("Gamepad rebind cancelled.".to_string());
+                    menu.mark_world_input_locked();
+                    return;
+                }
+                if let Some(button) = gp.and_then(|g| g.just_pressed_buttons.first().copied()) {
+                    let glyphs = resolve_effective_glyphs(
+                        settings.settings.input.glyphs,
+                        gp.and_then(|g| g.detected_glyphs),
+                    );
+                    settings.apply_rebind_gamepad(button, glyphs);
+                    settings.save_if_dirty();
+                }
+            }
         }
-        if let Some(pressed) = keys.get_just_pressed().copied().next() {
-            settings.apply_rebind_key(pressed);
-            settings.save_if_dirty();
-        }
+        menu.mark_world_input_locked();
         return;
     }
 
@@ -362,7 +387,24 @@ pub(crate) fn handle_settings_input(
     }
     menu.mark_world_input_locked();
 
-    if keys.just_pressed(KeyCode::ArrowUp)
+    let shift = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
+    let effective_glyphs = resolve_effective_glyphs(
+        settings.settings.input.glyphs,
+        gp.and_then(|g| g.detected_glyphs),
+    );
+    let gp_reset = gp.is_some_and(|g| g.rescan);
+
+    if (shift && keys.just_pressed(KeyCode::Tab))
+        || keys.just_pressed(KeyCode::BracketLeft)
+        || gp.is_some_and(|g| g.tab_prev)
+    {
+        settings.switch_tab(-1);
+    } else if keys.just_pressed(KeyCode::Tab)
+        || keys.just_pressed(KeyCode::BracketRight)
+        || gp.is_some_and(|g| g.tab_next)
+    {
+        settings.switch_tab(1);
+    } else if keys.just_pressed(KeyCode::ArrowUp)
         || keys.just_pressed(KeyCode::KeyW)
         || gp.is_some_and(|g| g.nav_up)
     {
@@ -372,15 +414,29 @@ pub(crate) fn handle_settings_input(
         || gp.is_some_and(|g| g.nav_down)
     {
         settings.move_selection(1);
-    } else if keys.just_pressed(KeyCode::KeyR) || gp.is_some_and(|g| g.rescan) {
+    } else if keys.just_pressed(KeyCode::KeyR) || gp_reset {
         settings.reset_keybinds();
         settings.save_if_dirty();
-    } else if settings.selected_rebind_action().is_some()
+    } else if settings.selected_rebind_target().is_some()
         && (keys.just_pressed(KeyCode::Enter)
             || keys.just_pressed(KeyCode::Space)
             || gp.is_some_and(|g| g.confirm))
     {
         settings.begin_rebind();
+    } else if settings.active_tab == SettingsTab::Gamepad
+        && (keys.just_pressed(KeyCode::ArrowLeft)
+            || keys.just_pressed(KeyCode::KeyA)
+            || gp.is_some_and(|g| g.nav_left))
+    {
+        settings.cycle_selected_gamepad_binding(-1, effective_glyphs);
+        settings.save_if_dirty();
+    } else if settings.active_tab == SettingsTab::Gamepad
+        && (keys.just_pressed(KeyCode::ArrowRight)
+            || keys.just_pressed(KeyCode::KeyD)
+            || gp.is_some_and(|g| g.nav_right))
+    {
+        settings.cycle_selected_gamepad_binding(1, effective_glyphs);
+        settings.save_if_dirty();
     } else if keys.just_pressed(KeyCode::ArrowLeft)
         || keys.just_pressed(KeyCode::KeyA)
         || gp.is_some_and(|g| g.nav_left)
@@ -440,6 +496,9 @@ fn format_status_banner(
     let cancel_key = cancel_hint_label(bindings);
     let menu_hint = menu_hint_label(bindings);
     let settings_key = action_primary_label(bindings, RebindAction::Settings);
+    let move_hint = move_hint_label(bindings);
+    let horiz_hint = move_horizontal_hint_label(bindings);
+    let turbo_key = turbo_hint_label(bindings);
     let era_segment = sim
         .current_era_def()
         .map(|era| {
@@ -451,12 +510,12 @@ fn format_status_banner(
         })
         .unwrap_or_default();
     let action_hint = if sim.active_mode7_race().is_some() {
-        format!("[Left/Right] Steer  [{confirm_hint}] Turbo Boost  [{cancel_key}] Forfeit")
+        format!("[{horiz_hint}] Steer  [{confirm_hint}] Turbo Boost  [{cancel_key}] Forfeit")
     } else if sim.active_timed_reflex().is_some() {
         format!("[{confirm_hint}] Strike on Center  [{cancel_key}] Forfeit")
     } else if sim.is_mode7_flight_active() {
         format!(
-            "[Arrows] Steer/Fly  [{confirm_key}/{cancel_key}] Land  [{settings_key}] Options  [F2] Launcher  [F3] Mods"
+            "[{move_hint}] Steer/Fly  [{confirm_key}/{cancel_key}] Land  [{settings_key}] Options  [F2] Launcher  [F3] Mods"
         )
     } else if sim.can_board_overworld_vehicle() {
         let craft = map
@@ -465,15 +524,15 @@ fn format_status_banner(
             .and_then(|cfg| cfg.vehicle_name.as_deref())
             .unwrap_or("Craft");
         format!(
-            "[WASD/Arrows] Move  [{confirm_key}] Board {craft}  [{menu_hint}] Menu  [{settings_key}] Options  [F2] Launcher  [F3] Mods  [F4] Turbo"
+            "[{move_hint}] Move  [{confirm_key}] Board {craft}  [{menu_hint}] Menu  [{settings_key}] Options  [F2] Launcher  [F3] Mods  [{turbo_key}] Turbo"
         )
     } else if sim.wind_hazard().is_some_and(|w| !w.suppressed_by_flag) {
         format!(
-            "[WASD/Arrows] Brace in Shelter During Gusts  [{confirm_key}] Act  [{menu_hint}] Menu"
+            "[{move_hint}] Brace in Shelter During Gusts  [{confirm_key}] Act  [{menu_hint}] Menu"
         )
     } else {
         format!(
-            "[WASD/Arrows] Move  [{confirm_hint}] Act  [{menu_hint}] Menu  [{settings_key}] Options  [F2] Launcher  [F3] Mods  [F4] Turbo"
+            "[{move_hint}] Move  [{confirm_hint}] Act  [{menu_hint}] Menu  [{settings_key}] Options  [F2] Launcher  [F3] Mods  [{turbo_key}] Turbo"
         )
     };
     let ng_segment = if sim.clear_count() > 0 {
@@ -796,6 +855,7 @@ fn sync_dialogue_panel(
 
 fn sync_settings_overlay(
     settings: Res<SettingsState>,
+    gamepad: Option<Res<GamepadInputState>>,
     sim_res: Res<SimResource>,
     mut overlay_q: Query<&mut Visibility, With<SettingsOverlay>>,
     mut list_q: Query<&mut Text, (With<SettingsListText>, Without<SettingsFooterText>)>,
@@ -810,9 +870,28 @@ fn sync_settings_overlay(
     }
     *vis = Visibility::Visible;
 
+    let effective_glyphs = resolve_effective_glyphs(
+        settings.settings.input.glyphs,
+        gamepad.as_deref().and_then(|g| g.detected_glyphs),
+    );
+
     if let Ok(mut list) = list_q.single_mut() {
-        let mut lines = Vec::new();
-        for (idx, (label, value)) in settings.rows().into_iter().enumerate() {
+        let tabs: Vec<String> = SettingsTab::ALL
+            .iter()
+            .map(|&tab| {
+                if tab == settings.active_tab {
+                    format!("[ {} ]", tab.label())
+                } else {
+                    format!("  {}  ", tab.label())
+                }
+            })
+            .collect();
+        let mut lines = vec![tabs.join("   "), String::new()];
+        for (idx, (label, value)) in settings
+            .rows_for_glyphs(effective_glyphs)
+            .into_iter()
+            .enumerate()
+        {
             let marker = if idx == settings.selected_row {
                 ">"
             } else {
@@ -844,8 +923,32 @@ fn sync_settings_overlay(
             format!("{}\n", notes.join("\n"))
         };
         let settings_close = settings_close_hint_label(&settings.settings.input);
+        let gp_binds = &settings.settings.input.gamepad;
+        let gp_confirm = gamepad_button_glyph_label(
+            resolve_gamepad_button(gp_binds, GamepadRebindAction::Confirm, effective_glyphs),
+            effective_glyphs,
+        );
+        let gp_tab_prev = gamepad_button_glyph_label(
+            resolve_gamepad_button(gp_binds, GamepadRebindAction::TabPrev, effective_glyphs),
+            effective_glyphs,
+        );
+        let gp_tab_next = gamepad_button_glyph_label(
+            resolve_gamepad_button(gp_binds, GamepadRebindAction::TabNext, effective_glyphs),
+            effective_glyphs,
+        );
+        let tab_hint = match settings.active_tab {
+            SettingsTab::General => {
+                "[Left/Right/Enter] Edit (auto-saved)   [R] Reset Inputs".to_string()
+            }
+            SettingsTab::Keyboard => "[Enter/Space] Capture Key   [R] Reset Keyboard".to_string(),
+            SettingsTab::Gamepad => {
+                format!(
+                    "[Enter/{gp_confirm}] Capture Button   [Left/Right] Cycle   [R] Reset Gamepad"
+                )
+            }
+        };
         footer.0 = format!(
-            "{note_line}Active Pack Stack: {packs}\nMusic Track: {resolved_track}\nEffective Audio Gains: music={:.0}%  sfx={:.0}%  ambient={:.0}%\n[Up/Down] Select   [Left/Right/Enter] Edit/Rebind (auto-saved)   [R] Reset Keys   [{settings_close}] Close",
+            "{note_line}Active Pack Stack: {packs}\nMusic Track: {resolved_track}\nEffective Audio Gains: music={:.0}%  sfx={:.0}%  ambient={:.0}%\n[Tab / [ / ] / {gp_tab_prev}-{gp_tab_next}] Tabs   [Up/Down] Select   {tab_hint}   [{settings_close}] Close",
             gains.music * 100.0,
             gains.sfx * 100.0,
             gains.ambient * 100.0
@@ -1192,6 +1295,179 @@ mod tests {
             assert_eq!(*settings_q.single(world).unwrap(), Visibility::Visible);
         }
         assert!(!root.join("settings.json").exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn settings_overlay_tabs_capture_keyboard_and_gamepad_rebinds() {
+        use std::fs;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock after epoch")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "pendulum-settings-tabs-{}-{nanos}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&root).expect("create temp dir");
+
+        let pack = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packs/sandbox");
+        let stack = ContentStack::mount([&pack]).expect("mount sandbox");
+        let db = stack.load_database().expect("load sandbox");
+        let sim = WorldSim::new(db).expect("boot sandbox sim");
+
+        let mut app = App::new();
+        app.insert_resource(ButtonInput::<KeyCode>::default())
+            .insert_resource(GamepadInputState::default())
+            .insert_resource(LauncherState::unscanned(
+                root.join("base"),
+                pack,
+                root.join("roms"),
+            ))
+            .insert_resource(SettingsState::open(
+                root.join("settings.json"),
+                &kit_settings::MigrationContext::default(),
+            ))
+            .insert_resource(FieldMenuState::new(root.join("saves")))
+            .insert_resource(SimResource {
+                sim,
+                stack,
+                pack_generation: 0,
+                rendered_map_id: String::new(),
+                queued_confirm: false,
+                queued_cancel: false,
+            })
+            .add_plugins(plugin);
+
+        let press_key = |app: &mut App, key: KeyCode| {
+            app.insert_resource(GamepadInputState::default());
+            let mut keys = ButtonInput::<KeyCode>::default();
+            keys.press(key);
+            app.insert_resource(keys);
+            app.update();
+        };
+
+        // Open Settings -> General tab, switch to Keyboard tab via Tab.
+        press_key(&mut app, KeyCode::F1);
+        assert!(app.world().resource::<SettingsState>().menu_open);
+        assert_eq!(
+            app.world().resource::<SettingsState>().active_tab,
+            SettingsTab::General
+        );
+
+        press_key(&mut app, KeyCode::Tab);
+        assert_eq!(
+            app.world().resource::<SettingsState>().active_tab,
+            SettingsTab::Keyboard
+        );
+
+        // Select Turbo (row 8), start capture with Enter, bind to KeyT.
+        app.world_mut().resource_mut::<SettingsState>().selected_row = 8;
+        press_key(&mut app, KeyCode::Enter);
+        assert_eq!(
+            app.world().resource::<SettingsState>().awaiting_rebind,
+            Some(RebindTarget::Keyboard(RebindAction::Turbo))
+        );
+        press_key(&mut app, KeyCode::KeyT);
+        assert_eq!(
+            app.world().resource::<SettingsState>().settings.input.turbo,
+            "KeyT"
+        );
+        assert!(
+            app.world()
+                .resource::<SettingsState>()
+                .awaiting_rebind
+                .is_none()
+        );
+
+        // Switch to Gamepad tab via BracketRight, capture Turbo = LeftTrigger2 via GamepadInputState.
+        press_key(&mut app, KeyCode::BracketRight);
+        assert_eq!(
+            app.world().resource::<SettingsState>().active_tab,
+            SettingsTab::Gamepad
+        );
+        app.world_mut().resource_mut::<SettingsState>().selected_row = 4; // Turbo
+        press_key(&mut app, KeyCode::Enter);
+        assert_eq!(
+            app.world().resource::<SettingsState>().awaiting_rebind,
+            Some(RebindTarget::Gamepad(
+                crate::input_map::GamepadRebindAction::Turbo
+            ))
+        );
+
+        // Deliver a fresh gamepad button press on the next Update frame.
+        app.insert_resource(ButtonInput::<KeyCode>::default());
+        let mut gp = GamepadInputState::default();
+        gp.connected = true;
+        gp.detected_glyphs = Some(pendulum_schema::ControllerGlyphs::Xbox);
+        gp.just_pressed_buttons.push(GamepadButton::LeftTrigger2);
+        app.insert_resource(gp);
+        app.update();
+
+        assert_eq!(
+            app.world()
+                .resource::<SettingsState>()
+                .settings
+                .input
+                .gamepad
+                .turbo,
+            "LeftTrigger2"
+        );
+
+        // Tab header renders in SettingsListText and footer reflects rebound gamepad prompts.
+        let list_text = app
+            .world_mut()
+            .query_filtered::<&Text, With<SettingsListText>>()
+            .single(app.world())
+            .expect("settings list text")
+            .0
+            .clone();
+        assert!(list_text.contains("[ Gamepad ]"), "{list_text}");
+        assert!(list_text.contains("LT"), "{list_text}");
+
+        // Swap Confirm -> East (B on Xbox) and TabPrev -> LeftThumb (L3), verify footer updates.
+        {
+            let mut st = app.world_mut().resource_mut::<SettingsState>();
+            crate::input_map::assign_gamepad_binding(
+                &mut st.settings.input.gamepad,
+                GamepadRebindAction::Confirm,
+                GamepadButton::East,
+                pendulum_schema::ControllerGlyphs::Xbox,
+            )
+            .unwrap();
+            crate::input_map::assign_gamepad_binding(
+                &mut st.settings.input.gamepad,
+                GamepadRebindAction::TabPrev,
+                GamepadButton::LeftThumb,
+                pendulum_schema::ControllerGlyphs::Xbox,
+            )
+            .unwrap();
+        }
+        app.insert_resource(ButtonInput::<KeyCode>::default());
+        let mut gp_idle = GamepadInputState::default();
+        gp_idle.connected = true;
+        gp_idle.detected_glyphs = Some(pendulum_schema::ControllerGlyphs::Xbox);
+        app.insert_resource(gp_idle);
+        app.update();
+
+        let footer_text = app
+            .world_mut()
+            .query_filtered::<&Text, With<SettingsFooterText>>()
+            .single(app.world())
+            .expect("settings footer text")
+            .0
+            .clone();
+        assert!(
+            footer_text.contains("[Enter/B] Capture Button"),
+            "footer must reflect swapped Confirm=B: {footer_text}"
+        );
+        assert!(
+            footer_text.contains("L3-RB] Tabs"),
+            "footer must reflect rebound TabPrev=L3: {footer_text}"
+        );
+
         let _ = fs::remove_dir_all(&root);
     }
 }

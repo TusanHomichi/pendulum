@@ -287,8 +287,50 @@ impl Default for GameplaySettings {
     }
 }
 
-/// Logical keybindings and prompt glyph style.
+/// Customizable gamepad button bindings.
+///
+/// `"Auto"` on `confirm` and `cancel` preserves layout-aware defaults
+/// (East/South on Nintendo pads; South/East on Xbox, PlayStation, and handheld
+/// pads). Any canonical button name (`"South"`, `"East"`, `"West"`, `"North"`,
+/// `"LeftTrigger"`, `"RightTrigger"`, `"LeftTrigger2"`, `"RightTrigger2"`,
+/// `"Select"`, `"Start"`, `"LeftThumb"`, `"RightThumb"`) overrides the default.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct GamepadBindings {
+    #[serde(default = "default_gamepad_auto")]
+    pub confirm: String,
+    #[serde(default = "default_gamepad_auto")]
+    pub cancel: String,
+    #[serde(default = "default_gamepad_menu")]
+    pub menu: String,
+    #[serde(default = "default_gamepad_settings")]
+    pub settings: String,
+    #[serde(default = "default_gamepad_turbo")]
+    pub turbo: String,
+    #[serde(default = "default_gamepad_tab_prev")]
+    pub tab_prev: String,
+    #[serde(default = "default_gamepad_tab_next")]
+    pub tab_next: String,
+    #[serde(default = "default_gamepad_launcher")]
+    pub launcher: String,
+}
+
+impl Default for GamepadBindings {
+    fn default() -> Self {
+        Self {
+            confirm: default_gamepad_auto(),
+            cancel: default_gamepad_auto(),
+            menu: default_gamepad_menu(),
+            settings: default_gamepad_settings(),
+            turbo: default_gamepad_turbo(),
+            tab_prev: default_gamepad_tab_prev(),
+            tab_next: default_gamepad_tab_next(),
+            launcher: default_gamepad_launcher(),
+        }
+    }
+}
+
+/// Logical keyboard/gamepad bindings and prompt glyph style.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct InputBindings {
     #[serde(default)]
     pub glyphs: ControllerGlyphs,
@@ -300,6 +342,140 @@ pub struct InputBindings {
     pub menu: String,
     #[serde(default = "default_settings")]
     pub settings: String,
+    #[serde(default = "default_move_up")]
+    pub move_up: String,
+    #[serde(default = "default_move_down")]
+    pub move_down: String,
+    #[serde(default = "default_move_left")]
+    pub move_left: String,
+    #[serde(default = "default_move_right")]
+    pub move_right: String,
+    #[serde(default = "default_turbo_key")]
+    pub turbo: String,
+    #[serde(default)]
+    pub gamepad: GamepadBindings,
+}
+
+fn deserialize_present_string<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    String::deserialize(deserializer).map(Some)
+}
+
+#[derive(Deserialize)]
+struct RawInputBindings {
+    #[serde(default)]
+    glyphs: ControllerGlyphs,
+    #[serde(default = "default_confirm")]
+    confirm: String,
+    #[serde(default = "default_cancel")]
+    cancel: String,
+    #[serde(default = "default_menu")]
+    menu: String,
+    #[serde(default = "default_settings")]
+    settings: String,
+    #[serde(default, deserialize_with = "deserialize_present_string")]
+    move_up: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_present_string")]
+    move_down: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_present_string")]
+    move_left: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_present_string")]
+    move_right: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_present_string")]
+    turbo: Option<String>,
+    #[serde(default)]
+    gamepad: GamepadBindings,
+}
+
+fn pick_unclaimed_key(claimed: &mut Vec<String>, candidates: &[&str]) -> String {
+    for &candidate in candidates {
+        if !claimed
+            .iter()
+            .any(|k| k.trim().eq_ignore_ascii_case(candidate.trim()))
+        {
+            claimed.push(candidate.to_string());
+            return candidate.to_string();
+        }
+    }
+    let fallback = candidates[0].to_string();
+    claimed.push(fallback.clone());
+    fallback
+}
+
+impl<'de> Deserialize<'de> for InputBindings {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let raw = RawInputBindings::deserialize(deserializer)?;
+        let mut claimed = vec![
+            raw.confirm.clone(),
+            raw.cancel.clone(),
+            raw.menu.clone(),
+            raw.settings.clone(),
+        ];
+        for explicit in [
+            raw.move_up.as_ref(),
+            raw.move_down.as_ref(),
+            raw.move_left.as_ref(),
+            raw.move_right.as_ref(),
+            raw.turbo.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            claimed.push(explicit.clone());
+        }
+
+        let move_up = raw.move_up.unwrap_or_else(|| {
+            pick_unclaimed_key(
+                &mut claimed,
+                &["ArrowUp", "KeyW", "KeyI", "Digit8", "KeyU", "KeyO"],
+            )
+        });
+        let move_down = raw.move_down.unwrap_or_else(|| {
+            pick_unclaimed_key(
+                &mut claimed,
+                &["ArrowDown", "KeyS", "KeyK", "Digit2", "KeyN", "KeyH"],
+            )
+        });
+        let move_left = raw.move_left.unwrap_or_else(|| {
+            pick_unclaimed_key(
+                &mut claimed,
+                &["ArrowLeft", "KeyA", "KeyJ", "Digit4", "KeyB", "KeyG"],
+            )
+        });
+        let move_right = raw.move_right.unwrap_or_else(|| {
+            pick_unclaimed_key(
+                &mut claimed,
+                &["ArrowRight", "KeyD", "KeyL", "Digit6", "KeyV", "KeyP"],
+            )
+        });
+        let turbo = raw.turbo.unwrap_or_else(|| {
+            pick_unclaimed_key(
+                &mut claimed,
+                &[
+                    "F4", "KeyT", "F7", "F8", "F9", "F10", "F11", "F12", "Digit0",
+                ],
+            )
+        });
+
+        Ok(Self {
+            glyphs: raw.glyphs,
+            confirm: raw.confirm,
+            cancel: raw.cancel,
+            menu: raw.menu,
+            settings: raw.settings,
+            move_up,
+            move_down,
+            move_left,
+            move_right,
+            turbo,
+            gamepad: raw.gamepad,
+        })
+    }
 }
 
 impl Default for InputBindings {
@@ -310,6 +486,12 @@ impl Default for InputBindings {
             cancel: default_cancel(),
             menu: default_menu(),
             settings: default_settings(),
+            move_up: default_move_up(),
+            move_down: default_move_down(),
+            move_left: default_move_left(),
+            move_right: default_move_right(),
+            turbo: default_turbo_key(),
+            gamepad: GamepadBindings::default(),
         }
     }
 }
@@ -365,4 +547,52 @@ fn default_menu() -> String {
 
 fn default_settings() -> String {
     "Escape".to_string()
+}
+
+fn default_move_up() -> String {
+    "ArrowUp".to_string()
+}
+
+fn default_move_down() -> String {
+    "ArrowDown".to_string()
+}
+
+fn default_move_left() -> String {
+    "ArrowLeft".to_string()
+}
+
+fn default_move_right() -> String {
+    "ArrowRight".to_string()
+}
+
+fn default_turbo_key() -> String {
+    "F4".to_string()
+}
+
+fn default_gamepad_auto() -> String {
+    "Auto".to_string()
+}
+
+fn default_gamepad_menu() -> String {
+    "North".to_string()
+}
+
+fn default_gamepad_settings() -> String {
+    "Start".to_string()
+}
+
+fn default_gamepad_turbo() -> String {
+    "RightTrigger2".to_string()
+}
+
+fn default_gamepad_tab_prev() -> String {
+    "LeftTrigger".to_string()
+}
+
+fn default_gamepad_tab_next() -> String {
+    "RightTrigger".to_string()
+}
+
+fn default_gamepad_launcher() -> String {
+    "Select".to_string()
 }

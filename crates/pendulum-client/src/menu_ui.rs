@@ -4,7 +4,8 @@ use pendulum_schema::{FontStyle, InputBindings};
 
 use crate::input_map::{
     GamepadInputState, cancel_just_pressed, confirm_just_pressed, escape_dismiss_just_pressed,
-    menu_just_pressed, settings_just_pressed,
+    is_unclaimed_key, menu_just_pressed, move_down_just_pressed, move_left_just_pressed,
+    move_right_just_pressed, move_up_just_pressed, settings_just_pressed,
 };
 use crate::launcher::{LauncherInputSet, LauncherState};
 use crate::menu_render::{render_field_menu, render_shop_overlay};
@@ -270,35 +271,27 @@ fn handle_menu_and_shop_input(
     if settings_just_pressed(&keys, &settings.settings.input) || gp.is_some_and(|g| g.settings) {
         return;
     }
-    if keys.just_pressed(KeyCode::KeyQ)
-        || keys.just_pressed(KeyCode::BracketLeft)
-        || gp.is_some_and(|g| g.tab_prev)
-    {
+    let bindings = &settings.settings.input;
+    let tab_prev_key = (is_unclaimed_key(KeyCode::KeyQ, bindings)
+        && keys.just_pressed(KeyCode::KeyQ))
+        || (is_unclaimed_key(KeyCode::BracketLeft, bindings)
+            && keys.just_pressed(KeyCode::BracketLeft));
+    let tab_next_key = (is_unclaimed_key(KeyCode::KeyE, bindings)
+        && keys.just_pressed(KeyCode::KeyE))
+        || (is_unclaimed_key(KeyCode::BracketRight, bindings)
+            && keys.just_pressed(KeyCode::BracketRight));
+
+    if tab_prev_key || gp.is_some_and(|g| g.tab_prev) {
         menu.switch_tab(-1);
-    } else if keys.just_pressed(KeyCode::KeyE)
-        || keys.just_pressed(KeyCode::BracketRight)
-        || gp.is_some_and(|g| g.tab_next)
-    {
+    } else if tab_next_key || gp.is_some_and(|g| g.tab_next) {
         menu.switch_tab(1);
-    } else if keys.just_pressed(KeyCode::ArrowUp)
-        || keys.just_pressed(KeyCode::KeyW)
-        || gp.is_some_and(|g| g.nav_up)
-    {
+    } else if move_up_just_pressed(&keys, bindings) || gp.is_some_and(|g| g.nav_up) {
         menu.move_vertical(-1, &sim_res.sim);
-    } else if keys.just_pressed(KeyCode::ArrowDown)
-        || keys.just_pressed(KeyCode::KeyS)
-        || gp.is_some_and(|g| g.nav_down)
-    {
+    } else if move_down_just_pressed(&keys, bindings) || gp.is_some_and(|g| g.nav_down) {
         menu.move_vertical(1, &sim_res.sim);
-    } else if keys.just_pressed(KeyCode::ArrowLeft)
-        || keys.just_pressed(KeyCode::KeyA)
-        || gp.is_some_and(|g| g.nav_left)
-    {
+    } else if move_left_just_pressed(&keys, bindings) || gp.is_some_and(|g| g.nav_left) {
         menu.move_horizontal(-1, &sim_res.sim);
-    } else if keys.just_pressed(KeyCode::ArrowRight)
-        || keys.just_pressed(KeyCode::KeyD)
-        || gp.is_some_and(|g| g.nav_right)
-    {
+    } else if move_right_just_pressed(&keys, bindings) || gp.is_some_and(|g| g.nav_right) {
         menu.move_horizontal(1, &sim_res.sim);
     }
 }
@@ -328,25 +321,15 @@ fn handle_shop_keys(
     if settings_just_pressed(keys, bindings) || gp.is_some_and(|g| g.settings) {
         return;
     }
-    if keys.just_pressed(KeyCode::ArrowLeft)
-        || keys.just_pressed(KeyCode::KeyA)
-        || gp.is_some_and(|g| g.nav_left || g.tab_prev)
-    {
+    if move_left_just_pressed(keys, bindings) || gp.is_some_and(|g| g.nav_left || g.tab_prev) {
         shop_ui.switch_tab(ShopTab::Buy);
-    } else if keys.just_pressed(KeyCode::ArrowRight)
-        || keys.just_pressed(KeyCode::KeyD)
+    } else if move_right_just_pressed(keys, bindings)
         || gp.is_some_and(|g| g.nav_right || g.tab_next)
     {
         shop_ui.switch_tab(ShopTab::Sell);
-    } else if keys.just_pressed(KeyCode::ArrowUp)
-        || keys.just_pressed(KeyCode::KeyW)
-        || gp.is_some_and(|g| g.nav_up)
-    {
+    } else if move_up_just_pressed(keys, bindings) || gp.is_some_and(|g| g.nav_up) {
         shop_ui.move_selection(-1, &sim_res.sim);
-    } else if keys.just_pressed(KeyCode::ArrowDown)
-        || keys.just_pressed(KeyCode::KeyS)
-        || gp.is_some_and(|g| g.nav_down)
-    {
+    } else if move_down_just_pressed(keys, bindings) || gp.is_some_and(|g| g.nav_down) {
         shop_ui.move_selection(1, &sim_res.sim);
     }
 }
