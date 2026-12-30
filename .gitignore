@@ -1,7 +1,5 @@
-# Nix build results.
-result
-result-*
-.direnv/
+# Local direnv cache, if present.
+/.direnv
 
 # Machine-local agent notes, model choices included. The house style keeps
 # model names out of tracked files; CLAUDE.md imports AGENTS.md only.
@@ -15,14 +13,15 @@ CLAUDE.local.md
 *.smc
 *.spc
 !/packs/sandbox/audio/music/*.spc
-/packs/base/
-/roms/
+# Anchored without trailing slashes so both directories and worktree symlinks stay ignored.
+/packs/base
+/roms
 # Private reference tapes, recordings and manifests.
-/oracle-local/
+/oracle-local
 
 # Local user settings and saves.
 settings.json
-/saves/
+/saves
 
 # Editor files.
 .idea/

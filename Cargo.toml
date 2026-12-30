@@ -17,16 +17,13 @@ license = "MIT"
 repository = "https://github.com/TusanHomichi/pendulum"
 publish = false
 
-[workspace.metadata.crane]
-name = "pendulum"
-
 [workspace.dependencies]
 pendulum-schema = { path = "crates/pendulum-schema" }
 pendulum-core = { path = "crates/pendulum-core" }
 pendulum-importer = { path = "crates/pendulum-importer" }
 pendulum-audio = { path = "crates/pendulum-audio" }
 # reborn-kit is pinned by commit: Renovate moves `rev` (and Cargo.lock) for all
-# crates together, and crane vendors it offline from the lockfile.
+# crates together.
 kit-audio = { git = "https://github.com/TusanHomichi/reborn-kit.git", rev = "9cab2d66aa093009ba1ad849e207bdab0025e52a", features = ["flac"] }
 kit-bevy-host = { git = "https://github.com/TusanHomichi/reborn-kit.git", rev = "9cab2d66aa093009ba1ad849e207bdab0025e52a" }
 kit-bevy-shell = { git = "https://github.com/TusanHomichi/reborn-kit.git", rev = "9cab2d66aa093009ba1ad849e207bdab0025e52a", features = ["audio"] }
