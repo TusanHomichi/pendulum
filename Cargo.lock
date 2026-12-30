@@ -4828,7 +4828,7 @@ dependencies = [
 
 [[package]]
 name = "pendulum-audio"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "kit-audio",
  "pendulum-core",
@@ -4841,7 +4841,7 @@ dependencies = [
 
 [[package]]
 name = "pendulum-client"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "bevy",
  "clap",
@@ -4866,7 +4866,7 @@ dependencies = [
 
 [[package]]
 name = "pendulum-core"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "kit-diag",
  "kit-expr",
@@ -4889,7 +4889,7 @@ dependencies = [
 
 [[package]]
 name = "pendulum-importer"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "clap",
  "kit-pack",
@@ -4904,7 +4904,7 @@ dependencies = [
 
 [[package]]
 name = "pendulum-oracle"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "clap",
  "jsonschema",
@@ -4925,7 +4925,7 @@ dependencies = [
 
 [[package]]
 name = "pendulum-readback"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "bevy",
  "clap",
@@ -4937,7 +4937,7 @@ dependencies = [
 
 [[package]]
 name = "pendulum-schema"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "jsonschema",
  "kit-diag",
