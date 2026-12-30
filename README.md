@@ -9,22 +9,22 @@ An unofficial, MIT-licensed, 100% Rust + Bevy clean-room engine reimplementation
 | **Play now** | [Quick Start](#quick-start) below |
 | **Install or build mods / total conversions** | [Modding Guide](docs/MODDING.md) (`pendulum mods`, patches, `.script`, rules, WASM, themes, shaders) |
 | **Build from source** | [Build from Source](#build-from-source) below |
-| **Contribute code or docs** | [Contributing Guide](CONTRIBUTING.md) (works for humans & AI assistants) |
+| **Contribute code or docs** | [Contributing Guide](https://github.com/TusanHomichi/pendulum/blob/main/CONTRIBUTING.md) (works for humans & AI assistants) |
 | **Understand the architecture** | [Architecture & Roadmap](docs/ARCHITECTURE.md) |
-| **Verify against local cartridge captures** | [Oracle Verification Guide](docs/ORACLE.md) |
-| **Work on it with a coding agent** | [AGENTS.md](AGENTS.md) |
+| **Verify against local cartridge captures** | [Oracle Verification Guide](https://github.com/TusanHomichi/pendulum/blob/main/docs/ORACLE.md) |
+| **Work on it with a coding agent** | [AGENTS.md](https://github.com/TusanHomichi/pendulum/blob/main/AGENTS.md) |
 
 ## Features & Current State
 
-- **Play *Chrono Trigger* natively (user ROM required)**: Pure-Rust US SNES v1.0 HiROM verifier and importer (`pendulum-import`) extracts characters, enemies, enemy AI, items, shops, techs, eras, minigames, endings, maps, tilesets, palettes, sprites, 48×48 portraits, 12×12 VWF font, dialogue, decompiled Bank C0 `.script` events, and SPC700 music/SFX into an editable `base` pack. Full front-door flow (title, naming, continue, New Game+, branching endings), seamless on-map ATB combat, Mode 7 overworld/flight/racing, and pad-driven campaign verification chapters are implemented.
+- **Play *Chrono Trigger* natively (user ROM required)**: Pure-Rust US SNES v1.0 HiROM verifier and importer (`pendulum-import`) extracts characters, enemies, supported enemy AI rules, items, shops, techs, eras, maps, tilesets, palettes, sprites, 48×48 portraits, 12×12 VWF font, dialogue, decompiled Bank C0 `.script` events (with some opcodes approximated or metadata-only/unsupported), and SPC700 music/SFX alongside clean-room retail minigame and ending descriptors into an editable `base` pack. Full front-door flow (title, naming, continue, New Game+, branching endings), seamless on-map ATB combat, Mode 7 overworld/flight/racing, and pad-driven campaign verification chapters (continuous early chapters plus checkpoint-seeded late chapters) are implemented.
 - **100% Rust + Bevy 0.20**: Native builds across Linux (`x86_64` / `aarch64`, including handhelds/Steam Deck), macOS (Apple Silicon / Intel), and Windows—no Python pipeline and no engine FFI boundary.
 - **Shared `reborn-kit` modding stack (Phases 0–4)**:
   - Open layered Content Packs (`mod.json` + JSON tables with 35 auto-generated JSON Schemas, PNG sprites/tilesets, `.script` event DSL, Tiled `.tmj` round-tripping, and `.spc`/`.ogg`/`.flac`/`.wav` audio) supporting both addon overlays and standalone Total Conversions (`packs/template`).
   - Deterministic `kit-expr` formula & rule-table overrides (`rules/*.json`), `kit-runtime` 5-phase hooks & `kit-script` coroutines, atomic `kit-state` sidecar saves, and sandboxed `kit-wasm` (`wasmi`) subsystem providers.
   - Presentation-only `themes/*.json` (with immutable `UiTrustZone::TrustedOverlay` isolation for recovery/launcher/mod-manager screens), `audio_cues/*.json`, and Naga-validated `shaders/*.wgsl` (`post.crt`, `battle.effect`) that preserve vanilla save slots.
   - Unified `pendulum mods <inspect|validate|scaffold>` CLI alongside multi-error `validate --strict --json`, `inspect --json`, and event-driven `--dev` hot-reload.
-- **Authentic audio & modern display/controls**: Pure-Rust `s-apu` SPC700/S-DSP synthesis sharing one live N-SPC APU between music and bank SFX, plus `kit-audio` `.ogg`/`.flac`/`.wav` overrides; 4:3 square, 8:7 SNES CRT, or widescreen aspect with smart room pillarboxing; integer or sharp-bilinear scaling; WGSL CRT post-process shaders (`Crisp Raw` / `CRT Subtle` / `CRT Classic`); 60Hz snapped or smooth high-refresh pacing; pixel vs. HD font; Turbo toggle; keyboard + gamepad remapping with automatic button glyphs; and an in-game Mod Load-Order Manager (`F3`).
-- **Verifiable Bevy-free core**: All simulation and mod execution live in pure-Rust `pendulum-core` (enforced Bevy-free in CI), checked in CI with synthetic 65C816 model checks and software Vulkan (Mesa Lavapipe) display tests, and locally cross-checkable against out-of-tree `jgenesis` SNES captures ([docs/ORACLE.md](docs/ORACLE.md)).
+- **Authentic audio & modern display/controls**: Pure-Rust `s-apu` SPC700/S-DSP synthesis sharing one live N-SPC APU between music and bank SFX, plus `kit-audio` `.ogg`/`.flac`/`.wav` overrides; 4:3 square, 8:7 SNES CRT, or widescreen aspect with smart room pillarboxing; integer or sharp-bilinear scaling; WGSL CRT post-process shaders (`Crisp Raw` / `CRT Subtle` / `CRT Classic`); 60Hz snapped or smooth high-refresh pacing; pixel vs. HD font; Turbo toggle; remappable keyboard actions (`Confirm`, `Cancel`, `Menu`, `Turbo`), gamepad support with Nintendo confirm/cancel swap and configurable button glyphs; and an in-game Mod Load-Order Manager (`F3`).
+- **Verifiable Bevy-free core**: All simulation and mod execution live in pure-Rust `pendulum-core` (enforced Bevy-free in CI), checked in CI with synthetic 65C816 model checks and software Vulkan (Mesa Lavapipe) display tests, and locally cross-checkable against out-of-tree `jgenesis` SNES captures ([docs/ORACLE.md](https://github.com/TusanHomichi/pendulum/blob/main/docs/ORACLE.md)).
 
 ## Quick Start
 
@@ -42,7 +42,7 @@ Launching `./pendulum` without an existing `packs/base` opens the first-launch R
 
 ### Build from Source
 
-You need [rustup](https://rustup.rs/) (automatically activates the pinned Rust toolchain in [rust-toolchain.toml](rust-toolchain.toml)) and a system C linker. On Linux, install the audio, input, Wayland, and Vulkan development libraries listed in [.github/workflows/ci.yml](.github/workflows/ci.yml) (`pkg-config`, `libasound2-dev`, `libxkbcommon-dev`, `libudev-dev`, `libvulkan-dev`, `libwayland-dev`, plus `mesa-vulkan-drivers` for software Vulkan tests).
+You need [rustup](https://rustup.rs/) (automatically activates the pinned Rust toolchain in [`rust-toolchain.toml`](https://github.com/TusanHomichi/pendulum/blob/main/rust-toolchain.toml)) and a system C linker. On Linux, install the audio, input, Wayland, and Vulkan development libraries listed in [`.github/workflows/ci.yml`](https://github.com/TusanHomichi/pendulum/blob/main/.github/workflows/ci.yml) (`pkg-config`, `libasound2-dev`, `libxkbcommon-dev`, `libudev-dev`, `libvulkan-dev`, `libwayland-dev`, plus `mesa-vulkan-drivers` for software Vulkan tests).
 
 ```sh
 cargo test --workspace --locked
@@ -60,7 +60,7 @@ cargo run -p pendulum-importer --bin pendulum-import -- import <path/to/rom.sfc>
 
 ```sh
 # Unified reborn-kit mod catalog CLI
-cargo run -p pendulum-client -- mods scaffold packs/my_addon --id my_addon --name "My Addon" --kind overlay --base-id sandbox
+cargo run -p pendulum-client -- mods scaffold packs/my_addon --id my_addon --name "My Addon" --kind overlay --base-id sandbox --schemas-path ../../schemas
 cargo run -p pendulum-client -- mods validate --pack packs/sandbox --pack packs/my_addon
 cargo run -p pendulum-client -- mods inspect --pack packs/sandbox --pack packs/my_addon --json
 
@@ -85,7 +85,7 @@ cargo run -p pendulum-client -- tmj import target/tmj --out packs/my_mod/maps
 
 ### Local Verification
 
-Run the native CI checks locally (see [.github/workflows/ci.yml](.github/workflows/ci.yml) and [CONTRIBUTING.md](CONTRIBUTING.md)):
+Run the native CI checks locally (see [`.github/workflows/ci.yml`](https://github.com/TusanHomichi/pendulum/blob/main/.github/workflows/ci.yml) and [CONTRIBUTING.md](https://github.com/TusanHomichi/pendulum/blob/main/CONTRIBUTING.md)):
 
 ```sh
 cargo fmt --all -- --check
@@ -96,9 +96,9 @@ cargo deny --locked check licenses sources
 
 ### Release Packaging & Native Builds
 
-Tagging `v*` (or dispatching [`.github/workflows/release.yml`](.github/workflows/release.yml)) builds native portable bundles across Linux (`x86_64-unknown-linux-gnu` and `aarch64-unknown-linux-gnu`), macOS (`aarch64-apple-darwin` and `x86_64-apple-darwin`), and Windows (`x86_64-pc-windows-msvc`), alongside `SHA256SUMS.txt`.
+Tagging `v*` (or dispatching [`.github/workflows/release.yml`](https://github.com/TusanHomichi/pendulum/blob/main/.github/workflows/release.yml)) builds native portable bundles across Linux (`x86_64-unknown-linux-gnu` and `aarch64-unknown-linux-gnu`), macOS (`aarch64-apple-darwin` and `x86_64-apple-darwin`), and Windows (`x86_64-pc-windows-msvc`), alongside `SHA256SUMS.txt`.
 
-Each bundle ships `pendulum`, `pendulum-import`, `packs/sandbox`, `packs/template`, `schemas/`, `docs/ARCHITECTURE.md`, `docs/MODDING.md`, `README.md`, and `LICENSE`—strictly excluding dev-only `pendulum-oracle` and `pendulum-readback` binaries and any ROM or `packs/base` assets. When launched from outside a source checkout, `pendulum` resolves `packs/`, `roms/`, `saves/`, and `settings.json` relative to the executable directory unless overridden on the CLI.
+Each bundle ships `pendulum`, `pendulum-import`, `packs/sandbox`, `packs/template`, `schemas/`, `docs/ARCHITECTURE.md`, `docs/MODDING.md`, `README.md`, and `LICENSE`—strictly excluding dev-only `pendulum-oracle` and `pendulum-readback` binaries and any ROM or `packs/base` assets. When neither `packs/sandbox` nor `packs/base` exists in the current working directory, `pendulum` automatically falls back to resolving `packs/`, `roms/`, `saves/`, and `settings.json` relative to the executable directory (when `packs/sandbox` or `packs/base` is present there) unless overridden on the CLI.
 
 ## License
 

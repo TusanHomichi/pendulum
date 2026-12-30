@@ -12,7 +12,8 @@ Use the unified `pendulum mods` CLI (shared across `reborn-kit` games) to scaffo
 
 ```sh
 cargo run -p pendulum-client -- mods scaffold packs/my_addon \
-  --id my_addon --name "My Addon" --kind overlay --base-id sandbox
+  --id my_addon --name "My Addon" --kind overlay --base-id sandbox \
+  --schemas-path ../../schemas
 cargo run -p pendulum-client -- mods validate --pack packs/sandbox --pack packs/my_addon
 cargo run -p pendulum-client -- mods inspect --pack packs/sandbox --pack packs/my_addon --json
 ```
@@ -94,7 +95,7 @@ A root also names where a new game starts:
 - `load_after`/`load_before` order this pack against others when both are enabled; a root cannot declare `requires` or ordering (it always loads first).
 - `capabilities`: optional list of host capability strings requested by hooks, scripts, or WASM providers (see [section 13](#13-runtime-hooks-capabilities--sandboxed-wasm-providers)).
 - Unknown fields are refused, so a typo is an error rather than ignored.
-- All reads run through `BoundedPackSource` with pre-allocation byte caps: `mod.json` ≤ 1 MiB, `.wasm` ≤ 2 MiB, `.wgsl` ≤ 64 KiB, and general pack assets ≤ 16 MiB (non-regular files such as FIFOs and escaping symlinks are rejected).
+- Bounded pack mounting (`load_bounded_plan`) and all subsequent reads of mounted assets, scripts, fonts, audio, shaders, `.wasm` modules, and stack fingerprints run through `BoundedPackSource` with pre-allocation byte caps (`mod.json` ≤ 1 MiB, `.wasm` ≤ 2 MiB, `.wgsl` ≤ 64 KiB, general pack assets ≤ 16 MiB) and non-regular file / escaping-symlink rejection (initial catalog discovery reads manifests via `kit-pack`'s directory source before bounded mounting reopens them).
 
 ### Roots (`base`, `sandbox`, `total_conversion`)
 
@@ -502,7 +503,7 @@ Packs can override combat and progression formulas without writing code by placi
 | `battle.elemental_modifier_pct` | `(affinity: str, has_protect: bool, has_barrier: bool, is_physical: bool, core_protected: bool) -> int` (`0` = immune, negative = absorb `-pct`, positive = percentage where `100` = `1.0x`) |
 | `battle.ai_policy` | `(hp_pct: int, turn: int, times_hit: int, alive_allies: int, alive_party: int, has_status: bool) -> str` (`"attack"`, `"wait"`, `"tech:<id>"`, or `""` to defer to `data/enemy_ai.json`) |
 
-Both `formulas` and `rule_tables` are per-slot patchable maps: two unordered overlays claiming the same slot or table are refused as a semantic conflict until ordered with `load_after`/`load_before`.
+Both `formulas` and `rule_tables` are per-slot patchable maps: two unordered overlays claiming the same slot or table with differing payloads are refused as a semantic conflict until ordered with `load_after`/`load_before` (identical writes are informational under `kit-pack`'s default conflict policy).
 
 ---
 
@@ -511,7 +512,7 @@ Both `formulas` and `rule_tables` are per-slot patchable maps: two unordered ove
 Pendulum embeds `kit-runtime`, `kit-script`, `kit-state`, and `kit-wasm` in `pendulum-core` (pure Rust, Bevy-free, deterministic):
 
 - **Host capabilities (`mod.json` `capabilities`):** `mod_state.read`, `mod_state.write`, `sim.dialogue`, `sim.audio`, `sim.economy`, `sim.battle`, `sim.field`, `sim.progression`, `wasm_battle`, and `wasm_progression`. Cross-pack state capabilities (`mod_state.read_any`, `mod_state.cross_pack`) are disabled by default so packs stay confined to their own `<pack_id>:` namespace.
-- **5-phase hooks (`Register`, `Before`, `Replace`, `After`, `Observe`):** `field.tick`, `field.map_enter`, `battle.start`, `battle.turn`, `battle.damage`, and `battle.victory`, with sealed hook contexts, command buffers (`SetFlag`, `SetVar`, `QueueSfx`, `EmitNotice`, `GrantGold`, `GrantItem`), and transactional rollback on dispatch error.
+- **Rust-installed hooks & `kit-script` coroutines (`PendulumModRuntime`):** Distinct from pack-authored `.script` event handlers ([section 9](#9-script-dsl-reference)), `PendulumModRuntime` exposes a Rust API for 5-phase hooks (`Register` runs as a separate registration pass; gameplay events dispatch in `Observe → Before → Replace/default → After` order across `field.tick`, `field.map_enter`, `battle.start`, `battle.turn`, `battle.damage`, and `battle.victory`), capability-gated command buffers (`SetFlag`, `SetVar`, `QueueSfx`, `EmitNotice`, `GrantGold`, `GrantItem`) with transactional rollback, and cooperative `kit-script` coroutines. When mounting content packs from disk, the pack loader automatically stages and installs declared `wasm_providers` from `rules/*.json`.
 - **Sandboxed WebAssembly providers (`rules/*.json` `wasm_providers`):**
 
 ```json
@@ -526,9 +527,9 @@ Pendulum embeds `kit-runtime`, `kit-script`, `kit-state`, and `kit-wasm` in `pen
 }
 ```
 
-  - **Slots & required capabilities:** `battle.damage_model` (`wasm_battle`) and `progression.curve` (`wasm_progression`).
+  - **Slots & required capabilities:** `battle.damage_model` (`wasm_battle`) and `progression.curve` (`wasm_progression`). `call_fuel` is optional (default `100,000`, clamped to `1..=100,000`).
   - **ABI & host imports:** Exported functions must have exact signature `(i32, i32) -> i32` (checked at mount/validate time via `wasmparser`). Only the `"pendulum"` import namespace is allowlisted, exposing `read_context_field`, `read_flag` (requires `mod_state.read`), and `read_var` (requires `mod_state.read`).
-  - **Determinism & isolation:** Powered by `wasmi` with no WASI, no floats, and no `start` function. Each call instantiates a fresh `WasmInstance` from the immutable staged module so mutable guest state never leaks across calls, UI queries, clones, or save restores. Every field (`module`, `export`, `call_fuel`) and the `.wasm` asset itself must belong to the same non-`base` pack layer (preserving `SaveScope::Profile`). On trap or fuel exhaustion, the provider poisons for that runtime instance and falls back directly to compiled Rust vanilla defaults without running competing formulas.
+  - **Determinism & isolation:** Powered by `wasmi` with no WASI, no floats, and no `start` function. Each call instantiates a fresh `WasmInstance` from the immutable staged module so mutable guest state never leaks across calls, UI queries, clones, or save restores. Every field (`module`, `export`, `call_fuel`) and the `.wasm` asset itself must belong to the same non-`base` pack layer (preserving `SaveScope::Profile`). On trap or fuel exhaustion during live gameplay, the provider poisons for that runtime instance and falls back directly to compiled Rust vanilla defaults without running competing formulas (observational read-only progression queries for UI or oracle checkpoints never poison the live gameplay provider).
 
 ---
 
@@ -536,11 +537,11 @@ Pendulum embeds `kit-runtime`, `kit-script`, `kit-state`, and `kit-wasm` in `pen
 
 All three presentation seams preserve `SaveScope::Vanilla` (`saves/`):
 
-- **UI themes (`themes/*.json` / `patches/themes/*.json`):** Per-token patchable `colors` (`#RRGGBB` or `#RRGGBBAA`), `spacing` (`0..=1024`), `borders` (`0..=1024`), and `fonts` stems (schemas: [themes.schema.json](../schemas/themes.schema.json), [themes.patch.schema.json](../schemas/themes.patch.schema.json)). Default moddable chrome tokens include `panel.outer_bg`, `panel.outer_border`, `panel.inner_bg`, `panel.inner_border`, `panel.battle_inner_bg`, `text.header`, `text.body`, `text.hint`, `hp.ok`, `hp.low`, `hp.ko`, `mp.accent`, `panel.padding`, and `panel.frame`. Overrides apply **only** to `UiTrustZone::Moddable` gameplay UI; protected launcher, Mod Manager, recovery, and fatal-error surfaces stay permanently locked to immutable `UiTrustZone::TrustedOverlay` palettes and built-in fonts.
-- **Logical audio cues (`audio_cues/*.json` / `patches/audio_cues/*.json`):** Maps logical cue IDs (such as `"bgm.title"` or `"sfx.confirm"`) to `bus` (`music`, `sfx`, `voice`, `ambient`, `ui`), `asset_stem`, `volume_pct` (`0..=200`, default `100`), `pitch_cents` (`-1200..=1200`), `looping`, and optional `fallback_stem` (schemas: [audio_cues.schema.json](../schemas/audio_cues.schema.json), [audio_cues.patch.schema.json](../schemas/audio_cues.patch.schema.json)). Assets resolve layer-first across `ogg`, `wav`, `flac`, and `spc` and respect the player's audio source preference (`Authentic SPC700` vs `Mod / External`).
+- **UI themes (`themes/*.json` / `patches/themes/*.json`):** Per-token patchable `colors` (`#RRGGBB` or `#RRGGBBAA`), `spacing` (`0..=1024`), `borders` (`0..=1024`), and `fonts` stems (schemas: [themes.schema.json](../schemas/themes.schema.json), [themes.patch.schema.json](../schemas/themes.patch.schema.json)). Default tokens include `panel.outer_bg`, `panel.outer_border`, `panel.inner_bg`, `panel.inner_border`, `panel.battle_inner_bg`, `text.header`, `text.body`, `text.hint`, `hp.ok`, `hp.low`, `hp.ko`, `mp.accent`, `panel.padding`, and `panel.frame`. In the current Bevy client, the five `panel.*` color tokens actively restyle live double-framed SNES gameplay windows and `fonts` stems (`"pixel"`, `"hd"`, or `"body"` fallback) select moddable gameplay fonts; text/HP/MP colors, `spacing`, and `borders` are validated and stored in `ThemePalette` for future or programmatic consumers. Overrides apply **only** to `UiTrustZone::Moddable` gameplay UI; protected launcher, Mod Manager, recovery, and fatal-error surfaces stay permanently locked to immutable `UiTrustZone::TrustedOverlay` palettes and built-in fonts.
+- **Logical audio cues (`audio_cues/*.json` / `patches/audio_cues/*.json`):** Maps logical cue IDs (such as `"bgm.title"` or `"sfx.confirm"`) to `bus` (`music`, `sfx`, `voice`, `ambient`, `ui`), `asset_stem`, `volume_pct` (`0..=200`, default `100`), `pitch_cents` (`-1200..=1200`), `looping`, and optional `fallback_stem` (schemas: [audio_cues.schema.json](../schemas/audio_cues.schema.json), [audio_cues.patch.schema.json](../schemas/audio_cues.patch.schema.json)). Assets resolve layer-first across `ogg`, `wav`, `flac`, and `spc` and respect the player's audio source preference (`Authentic SPC700` vs `Mod / Orchestrated`).
 - **WGSL shaders (`shaders/<slot_id>.wgsl` in roots, `assets/shaders/<slot_id>.wgsl` in overlays):**
   - `post.crt`: fragment post-process slot (`@fragment fn fragment(...) -> @location(0) vec4<f32>`, allowed bindings `@group <= 1` or `@group(2) @binding(0..=2)`).
-  - `battle.effect`: battle sprite/effect fragment slot (`@fragment fn fs_main(...) -> @location(0) vec4<f32>`, allowed bindings `@group <= 1`).
+  - `battle.effect`: fullscreen battle-effect overlay fragment slot (`@fragment fn fs_main(...) -> @location(0) vec4<f32>`, allowed bindings `@group <= 1`).
   - Shaders are read within the 64 KiB cap, validated via `kit-ui` + `naga` (syntax, semantics, fragment output type, and pipeline binding interface) with `ValidateShader::Enabled`, and fail closed to the built-in shader on any error.
 
 ---
@@ -557,11 +558,13 @@ cargo run -p pendulum-client -- mods inspect --pack packs/sandbox --pack packs/m
 # Run full reborn-kit + Pendulum domain validation (including shader/WASM/rules checks)
 cargo run -p pendulum-client -- mods validate --pack packs/sandbox --pack packs/my_addon --json
 
-# Scaffold a minimal overlay or total conversion pack with mod.json and .vscode/settings.json
+# Scaffold a minimal overlay or total conversion pack (pass --schemas-path to populate .vscode/settings.json)
 cargo run -p pendulum-client -- mods scaffold packs/my_addon \
-  --id my_addon --name "My Addon" --kind overlay --base-id sandbox
+  --id my_addon --name "My Addon" --kind overlay --base-id sandbox --schemas-path ../../schemas
 cargo run -p pendulum-client -- mods scaffold packs/my_tc \
-  --id my_tc --name "My Story" --kind total-conversion
+  --id my_tc --name "My Story" --kind total-conversion --schemas-path ../../schemas
 ```
+
+Omitting `--schemas-path` writes `mod.json` (plus a starter `data/` directory for total conversions) without VS Code schema mappings.
 
 License: MIT — see [LICENSE](../LICENSE).

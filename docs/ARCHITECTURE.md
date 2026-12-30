@@ -17,7 +17,7 @@
    - The repo ships an original MIT **`packs/sandbox`** pack so contributors and modders can run, test, and clone a working project with no ROM at all.
 4. **Lifted 1995 Hardware Ceilings**
    - Internal engine data models use string IDs (`"hero"`, `"map.town_square"`, `"tech.whirlwind"`) rather than ROM offsets or byte indices.
-   - No 4 MB bank limits, no 64 KB VRAM caps, arbitrary map sizes, unlimited named story flags/party members/techs/endings, and support for both **indexed-palette** assets (for authentic SNES palette cycling/fades) and full **RGBA** assets (for custom mod art).
+   - No 4 MB bank limits or 64 KB VRAM caps; large maps (up to the Tiled importer's 4,194,304-cell cap), unlimited named story flags/roster characters/techs/endings (with the classic 3-member active battle party), and support for both **indexed-palette** assets (for authentic SNES palette cycling/fades) and full **RGBA** assets (for custom mod art).
 5. **First-Class Player Options from Day 1**
    - Graphics, scaling, aspect ratio, shaders, audio, fonts, input remapping, and mod load order are built into the rendering and config pipeline from Milestone 0.
 6. **Deterministic & Verifiable Core**
@@ -54,7 +54,7 @@ pendulum/
 
 ### Crate Dependency Rules
 * `reborn-kit` crates (all pinned to one Git commit in [Cargo.toml](../Cargo.toml)) provide shared modding, runtime, presentation, audio, viewport, Tiled, watcher, and oracle infrastructure; they depend on no Pendulum crate.
-* `pendulum-schema` → `serde`, `serde_json`, `schemars`, `kit-pack`, and `kit-settings` only. Zero engine or Bevy deps.
+* `pendulum-schema` → `serde`, `serde_json`, `schemars`, `kit-diag`, `kit-expr`, `kit-pack`, and `kit-settings` only. Owns Pendulum's serde/schema types and `PackSpec`/`ContentSpec` definitions. Zero engine or Bevy deps.
 * `pendulum-core` → `pendulum-schema`, `png`, `wasmparser`, `kit-diag`, `kit-io`, `kit-pack`, `kit-expr`, `kit-runtime`, `kit-script`, `kit-state`, `kit-ui`, `kit-wasm`, `kit-tiled`, and `kit-viewport`. Owns bounded pack reads (`BoundedPackSource`), `kit-expr` formula/rule compilation, 5-phase mod hooks & `kit-script` coroutines, `kit-wasm` provider staging/execution, `kit-ui` theme/audio-cue/shader-slot composition, paired save + `kit-state` sidecar transactions, Tiled map schema/bounds, SNES pixel-aspect viewport cropping, and 60Hz deterministic simulation. **Never depends on Bevy (enforced in CI across all targets and features).**
 * `pendulum-importer` → `pendulum-schema`, `kit-pack`, `sha2`, and `png`. Callable both from CLI (`pendulum-import`) and directly inside the client launcher.
 * `pendulum-audio` → wraps the clean-room `s-apu` SPC700/S-DSP crate for authentic synthesis alongside `kit-audio` for streaming stereo blocks, looping music from disk, and decoding reusable effect buffers (OGG Vorbis, FLAC, WAV).
@@ -106,7 +106,7 @@ Every campaign or mod—including an extracted `base` pack—is a pack in the sh
 ```
 
 ### How Pack Layering Works
-The kit's resolver alone decides the load order: the root (base, sandbox, or an enabled total conversion replacing it), then enabled overlays in the player's order, moved only as far as their rules demand; a list breaking a rule, missing a requirement, or naming two packs with one ID is refused with the reason (see [MODDING.md](MODDING.md#3-load-order)). `pendulum-core` describes Pendulum's content to the kit (tables, dialogue, the open `maps`/`palettes`/`sprite_anims`/`rules`/`themes`/`audio_cues` families, record-key rules, and `BoundedPackSource` byte caps) and decodes what the kit composes:
+The kit's resolver alone decides the load order: the root (base, sandbox, or an enabled total conversion replacing it), then enabled overlays in the player's order, moved only as far as their rules demand; a list breaking a rule, missing a requirement, or naming two packs with one ID is refused with the reason (see [MODDING.md](MODDING.md#3-load-order)). `pendulum-schema` defines Pendulum's `PackSpec`/`ContentSpec` (tables, dialogue, and the open `maps`/`palettes`/`sprite_anims`/`rules`/`themes`/`audio_cues` families), and `pendulum-core` mounts, bounds (`BoundedPackSource`), validates, and decodes what the kit composes:
 * **Overlays** change earlier packs through `patches/<path>` (sparse, field-level patches with `$add`/`$delete`; a new family member or dialogue file is added whole) and `assets/<path>` (file replacements). Edits to an unknown ID, `$add` of an existing one, `$delete` of a missing one, and two unordered overlays writing one field, semantic slot, or asset with different bytes are refused, located to file, line and column.
 * **Saves** are kept per pack set: the kit's save plan keeps the base (with presentation-only overlays covering art, fonts, audio, `themes/*.json`, `audio_cues/*.json`, and `shaders/*.wgsl`) in `saves/` and anything that changes gameplay content (`data/`, `maps/`, `scripts/`, `rules/*.json`, `wasm/*.wasm`, or non-base roots) in `saves/mods/<ids>`, paired atomically with `kit-state` mod-state sidecars.
 * **Modder DX**: `cargo run -p pendulum-schema --bin gen-schemas` regenerates `schemas/*.schema.json` directly from Rust structs so modders get instant autocomplete and validation in editors like VS Code; `pendulum mods <inspect|validate|scaffold>` provides the unified `reborn-kit` mod catalog CLI.
@@ -137,7 +137,7 @@ All exposed live in the in-game Settings overlay (persisted to `settings.json`):
 ### Stage 3 — UI, Menus & Overlays
 * **In-Game JRPG UI** (dialog boxes, ATB battle HUD, character menus): Authentic tilemap window frames with a player toggle between **Classic Pixel Font** and **Crisp Modern HD Font**.
 * **System / Launcher UI** (first-run ROM picker, Graphics/Audio/Input Settings, Mod Load-Order Manager): Built natively in Bevy UI.
-* **Additional QoL Options**: Master/Music/SFX/Ambient volume sliders, **Authentic SPC700 vs. Mod/Orchestrated Audio** toggle, text speed / instant dialogue, turbo/fast-forward toggle, controller glyph selector (Xbox / PlayStation / Nintendo / Handheld / Keyboard), and full input remapping.
+* **Additional QoL Options**: Master/Music/SFX/Ambient volume sliders, **Authentic SPC700 vs. Mod / Orchestrated** audio toggle, text speed / instant dialogue, turbo/fast-forward toggle, controller glyph selector (Xbox / PlayStation / Nintendo / Handheld / Keyboard), Nintendo confirm/cancel swap for gamepads, and keyboard remapping for core actions (`Confirm`, `Cancel`, `Menu`, `Turbo`).
 
 ---
 
@@ -175,7 +175,7 @@ Milestones 0–5 and the shared `reborn-kit` modding architecture (Phases 0–4)
 ### Milestone 1 — ROM Importer Foundation (`pendulum-importer`) *(Complete)*
 - US SNES v1.0 4 MB HiROM auto-detection (headered/unheadered) + SHA-256 verification.
 - Pure-Rust SNES LZSS decompressor.
-- Export palettes, tilesets, sprites (indexed PNG + anim JSON), 48×48 portraits, 12×12 VWF font, map tile layers/collision, text tables, RPG data tables, decompiled Bank C0 `.script` events, and SPC audio banks into a valid `base` pack.
+- Export palettes, tilesets, sprites (indexed PNG + anim JSON), 48×48 portraits, 12×12 VWF font, map tile layers/collision, text tables, RPG data tables, supported enemy AI rules, decompiled Bank C0 `.script` events (with some opcodes approximated or metadata-only/unsupported), SPC audio banks, and clean-room retail minigame/ending descriptors into a valid `base` pack.
 - Wired into CLI (`pendulum-import import <rom>`) and the Bevy first-launch screen.
 
 ### Milestone 2 — Vertical Slice 1 *(Complete)*
@@ -187,11 +187,11 @@ Milestones 0–5 and the shared `reborn-kit` modding architecture (Phases 0–4)
 ### Milestone 3 — Oracle Verification Harness & Core RPG Systems *(Complete)*
 - Dev-only `pendulum-oracle` (synthetic 65C816 model checks in CI plus local reference-emulator capture verification against real cartridge dumps; see [ORACLE.md](ORACLE.md)) and `pendulum-readback` offscreen display capture driver.
 - Complete JRPG menus (Title/Naming/Continue/Game Over, Items, Equip, Techs, Party Switch, Status, Save/Load).
-- Overworld map + Mode 7 flight, combo techs, shops, status effects, and full enemy AI coverage.
+- Overworld map + Mode 7 flight, combo techs, shops, status effects, and data-driven enemy AI rules.
 
-### Milestone 4 — Full Campaign Coverage *(Complete; ongoing cartridge refinement)*
-- Era-by-era campaign extraction and pad-driven verification chapters across maps, scripts, bosses, minigames (Mode 7 racing and wind-hazard climbs), multi-phase endgame encounters, New Game+, and branching endings.
-- Ongoing refinement of real-cartridge frame/state parity edge cases tracked in [ORACLE.md](ORACLE.md).
+### Milestone 4 — Era-by-Era Campaign Support *(Playable; ongoing cartridge fidelity)*
+- Era-by-era extraction and pad-driven verification chapters (continuous early chapters plus checkpoint-seeded late chapters) spanning maps, scripts, bosses, clean-room minigames (Mode 7 racing and wind-hazard climbs), multi-phase endgame encounters, New Game+, and branching endings.
+- Ongoing refinement of unsupported/approximated retail event opcodes, skipped enemy AI behaviors, and real-cartridge frame/state parity edge cases tracked in [ORACLE.md](ORACLE.md).
 
 ### Milestone 5 — Story Creator, Shared `reborn-kit` Modding & Release Packaging *(Complete)*
 - Tiled (`.tmj`) map round-trip converter, multi-error JSON diagnostics, stack inspection, event-driven `--dev` hot-reload, and standalone Total Conversion template (`packs/template`).

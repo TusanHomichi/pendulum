@@ -1,5 +1,7 @@
 # Contributing to Pendulum
 
+> **Disclaimer & asset policy:** Pendulum is an independent clean-room project and is **not affiliated with or endorsed by Square Enix**. No copyrighted ROM data, extracted assets, scripts, audio, or artwork are distributed in this repository.
+
 Thanks for helping build Pendulum. Pendulum is an MIT-licensed, 100% Rust + Bevy clean-room engine reimplementation targeting *Chrono Trigger* (US SNES v1.0, user-supplied ROM required) with first-class layered modding powered by `reborn-kit`.
 
 For architectural boundaries, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). For modding specs, see [docs/MODDING.md](docs/MODDING.md). For coding-agent rules, see [AGENTS.md](AGENTS.md).
@@ -74,6 +76,10 @@ To run the ignored software Vulkan (Mesa Lavapipe) display and GPU soak tests on
     done
   done
   test -n "$lvp"
+  XDG_RUNTIME_DIR=$(mktemp -d)
+  trap 'rm -rf "$XDG_RUNTIME_DIR"' EXIT
+  export XDG_RUNTIME_DIR
+  export XDG_CACHE_HOME="$XDG_RUNTIME_DIR/cache"
   unset DISPLAY WAYLAND_DISPLAY WGPU_ADAPTER_NAME WGPU_ADAPTER_NAME_SECONDARY
   VK_DRIVER_FILES="$lvp" VK_ICD_FILENAMES="$lvp" \
     cargo test --workspace --locked --tests -- --ignored --skip local_recording_matches_native_snapshots --test-threads=1
