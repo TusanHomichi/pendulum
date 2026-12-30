@@ -338,56 +338,6 @@ impl WorldSim {
         self.music_volume_scale
     }
 
-    pub(super) fn reset_music_volume(&mut self) {
-        self.music_volume_scale = 1.0;
-        self.music_volume_tween = None;
-    }
-
-    pub(super) fn set_music_volume(&mut self, volume_pct: u8, ticks: u16) {
-        let target_scale = (f32::from(volume_pct.min(100)) / 100.0).clamp(0.0, 1.0);
-        if ticks == 0 {
-            self.music_volume_scale = target_scale;
-            self.music_volume_tween = None;
-        } else {
-            self.music_volume_tween = Some(MusicVolumeTween {
-                start_scale: self.music_volume_scale,
-                target_scale,
-                elapsed_ticks: 0,
-                total_ticks: ticks,
-            });
-        }
-    }
-
-    pub(super) fn step_music_volume_tween(&mut self) {
-        let Some(mut tween) = self.music_volume_tween.take() else {
-            return;
-        };
-        tween.elapsed_ticks = tween.elapsed_ticks.saturating_add(1);
-        if tween.elapsed_ticks >= tween.total_ticks {
-            self.music_volume_scale = tween.target_scale;
-            return;
-        }
-        let t = (f32::from(tween.elapsed_ticks) / f32::from(tween.total_ticks)).clamp(0.0, 1.0);
-        self.music_volume_scale =
-            (tween.start_scale + (tween.target_scale - tween.start_scale) * t).clamp(0.0, 1.0);
-        self.music_volume_tween = Some(tween);
-    }
-
-    pub(super) fn heal_party_vitals(&mut self, heal_hp: bool, heal_mp: bool) {
-        for id in self.roster.clone() {
-            self.ensure_party_vitals(&id);
-            if let Some(vitals) = self.party_vitals.get_mut(&id) {
-                if heal_hp {
-                    vitals.hp = vitals.max_hp;
-                }
-                if heal_mp {
-                    vitals.mp = vitals.max_mp;
-                }
-            }
-        }
-        self.queued_sfx.push("sfx.heal".to_string());
-    }
-
     pub fn active_dialogue(&self) -> Option<&ActiveDialogue> {
         self.active_dialogue.as_ref()
     }
