@@ -2,7 +2,7 @@
   "schema_version": 1,
   "id": "sandbox",
   "name": "Pendulum Sandbox",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "kind": "sandbox",
   "authors": [
     "Pendulum Contributors"
