@@ -6,9 +6,11 @@ use pendulum_schema::{
     FlagDef, MapDef, MapKind, MapSpawn, Mode7Config, SpawnAnchor, TileZone, WindHazardConfig,
 };
 
-use crate::campaign_systems_parity::{CODE_ORG, NMI_ORG, build_wai_boot, load_sandbox_db};
+use crate::campaign_systems_model_check::{CODE_ORG, NMI_ORG, build_wai_boot, load_sandbox_db};
 use crate::cpu::CpuError;
-use crate::parity::{DEFAULT_FRAME_MAX_STEPS, ParityMismatch, ParityReport, SnesOracle};
+use crate::model_check::{
+    DEFAULT_FRAME_MAX_STEPS, ModelCheckMismatch, ModelCheckReport, SnesOracle,
+};
 use crate::synth::{Asm65816, build_hirom_4mb};
 
 // Suite C WRAM ($7E1500..$7E150E)
@@ -24,7 +26,7 @@ const OW_OUT_PHASE_ADDR: u32 = 0x7E_150A;
 const OW_OUT_PHASE_TICKS_ADDR: u32 = 0x7E_150B;
 const OW_OUT_SLIPS_ADDR: u32 = 0x7E_150D;
 
-/// Mode 7 overworld toroidal wrap and wind-hazard cycle parity case compared across 65C816 WRAM and `WorldSim`.
+/// Mode 7 overworld toroidal wrap and wind-hazard cycle 65C816 model-check case compared across synthetic WRAM and `WorldSim`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OverworldHazardCase {
     pub label: String,
@@ -35,8 +37,8 @@ pub struct OverworldHazardCase {
     pub calm_flag: bool,
 }
 
-/// Builds a clean-room 4 MiB HiROM implementing Mode 7 toroidal wrap and wind-hazard cycle parity on 65C816.
-pub fn build_overworld_hazard_parity_test_rom() -> Vec<u8> {
+/// Builds a clean-room 4 MiB synthetic HiROM implementing Mode 7 toroidal wrap and wind-hazard cycle rules on 65C816.
+pub fn build_overworld_hazard_model_test_rom() -> Vec<u8> {
     let boot_bytes = build_wai_boot();
     let mut nmi = Asm65816::new(NMI_ORG);
 
@@ -222,7 +224,7 @@ pub fn build_overworld_hazard_parity_test_rom() -> Vec<u8> {
     )
 }
 
-/// Returns 7 Mode 7 toroidal wrap and wind-hazard cycle parity cases.
+/// Returns 7 Mode 7 toroidal wrap and wind-hazard cycle 65C816 model-check cases.
 pub fn default_overworld_hazard_cases() -> Vec<OverworldHazardCase> {
     vec![
         OverworldHazardCase {
@@ -470,13 +472,13 @@ fn eval_core_overworld_hazard(
     }
 }
 
-/// Evaluates Mode 7 toroidal wrap and wind-hazard cycle rules across 65C816 WRAM and `WorldSim`.
-pub fn run_overworld_hazard_parity(
+/// Evaluates Mode 7 toroidal wrap and wind-hazard cycle rules across synthetic 65C816 WRAM and `WorldSim`.
+pub fn run_overworld_hazard_model_check(
     oracle: &mut SnesOracle,
     cases: &[OverworldHazardCase],
-) -> Result<ParityReport, CpuError> {
+) -> Result<ModelCheckReport, CpuError> {
     let base_db = load_sandbox_db();
-    let mut report = ParityReport {
+    let mut report = ModelCheckReport {
         frames_checked: 0,
         checks_passed: 0,
         mismatches: Vec::new(),
@@ -513,14 +515,14 @@ pub fn run_overworld_hazard_parity(
                 report.checks_passed += 1;
             } else {
                 if o_phase != core.2 || o_ticks != core.3 || o_slips != core.4 {
-                    report.mismatches.push(ParityMismatch::BattleOutcome {
+                    report.mismatches.push(ModelCheckMismatch::BattleOutcome {
                         case_label: format!("{}_state", case.label),
                         oracle_kind: o_phase ^ o_slips,
                         core_kind: core.2 ^ core.4,
                     });
                 }
                 if o_y != core.1 {
-                    report.mismatches.push(ParityMismatch::PlayerPosition {
+                    report.mismatches.push(ModelCheckMismatch::PlayerPosition {
                         frame: usize::from(case.ticks),
                         oracle_px: (0, o_y),
                         core_px: (0, core.1),
@@ -533,7 +535,7 @@ pub fn run_overworld_hazard_parity(
             if o_x == core.0 && o_y == core.1 {
                 report.checks_passed += 1;
             } else {
-                report.mismatches.push(ParityMismatch::PlayerPosition {
+                report.mismatches.push(ModelCheckMismatch::PlayerPosition {
                     frame: usize::from(case.ticks),
                     oracle_px: (o_x, o_y),
                     core_px: (core.0, core.1),

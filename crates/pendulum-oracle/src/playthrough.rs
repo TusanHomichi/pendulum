@@ -132,8 +132,12 @@ impl CampaignPlaythroughReport {
     }
 }
 
-/// Runs automated era-by-era headless verification across maps, overworlds, story milestones,
-/// character growth/tech trees, live battles, SPC700 music/SFX banks, and save roundtrips.
+/// Runs an automated era-by-era headless self-check of the mounted pack and `pendulum-core`
+/// simulation across maps, overworlds, story milestones, character growth/tech trees, live
+/// battles, SPC700 music/SFX banks, and save roundtrips.
+///
+/// This checks the pack and engine against themselves; use `checkpoint` and `capture` to compare
+/// against recorded real-cartridge emulator dumps.
 pub fn verify_campaign_playthrough(
     packs: &[PathBuf],
     strict: bool,
@@ -154,8 +158,8 @@ pub fn verify_campaign_playthrough(
     )
 }
 
-/// Runs automated era-by-era headless verification using an already-mounted [`ContentStack`]
-/// and decoded [`GameDatabase`], avoiding redundant pack mounts.
+/// Runs the automated era-by-era headless pack/simulation self-check using an already-mounted
+/// [`ContentStack`] and decoded [`GameDatabase`], avoiding redundant pack mounts.
 pub fn verify_campaign_playthrough_with_mounted(
     stack: &ContentStack,
     db: GameDatabase,

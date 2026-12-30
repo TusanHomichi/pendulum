@@ -1,12 +1,12 @@
 use pendulum_oracle::{
-    CheckpointTolerance, build_parity_world_sim, checkpoint_from_save_data,
+    CheckpointTolerance, build_synthetic_world_sim, checkpoint_from_save_data,
     checkpoint_from_world_sim,
 };
 use pendulum_schema::{ItemDef, ItemKind};
 
 #[test]
 fn native_zero_story_and_absent_vitals_are_distinct() {
-    let (sim, _) = build_parity_world_sim();
+    let (sim, _) = build_synthetic_world_sim();
     let mut save = sim.to_save_data();
     assert_eq!(
         checkpoint_from_world_sim("a", &sim),
@@ -23,7 +23,7 @@ fn native_zero_story_and_absent_vitals_are_distinct() {
 
 #[test]
 fn character_records_compare_base_stats_at_the_saved_level() {
-    let (sim, _) = build_parity_world_sim();
+    let (sim, _) = build_synthetic_world_sim();
     let mut db = sim.db().clone();
     db.items.insert(
         "test".into(),
@@ -58,7 +58,7 @@ fn default_comparison_is_exact() {
 
 #[test]
 fn checkpoint_experience_counts_completed_levels_and_current_progress() {
-    let (sim, _) = build_parity_world_sim();
+    let (sim, _) = build_synthetic_world_sim();
     let mut db = sim.db().clone();
     db.characters.get_mut("pc_0").unwrap().exp_to_next = vec![10, 25, 45];
     let mut save = sim.to_save_data();
@@ -83,7 +83,7 @@ fn live_checkpoint_honors_attached_progression_provider() {
         CAP_SIM_PROGRESSION, PROVIDER_PROGRESSION, PendulumModRuntime, PendulumProvider,
     };
 
-    let (mut sim, _) = build_parity_world_sim();
+    let (mut sim, _) = build_synthetic_world_sim();
     let mut save = sim.to_save_data();
     {
         let vitals = save.party_vitals.get_mut("pc_0").unwrap();
@@ -120,7 +120,7 @@ fn live_checkpoint_honors_attached_progression_provider() {
 
     // When the attached progression provider overflows `u32`, live checkpoint
     // surfaces `None` explicitly instead of falling back to the unoverridden curve.
-    let (mut overflow_sim, _) = build_parity_world_sim();
+    let (mut overflow_sim, _) = build_synthetic_world_sim();
     overflow_sim.restore_save(&save).expect("restore level 4");
     let pack_b = PackId::new("mod_b").unwrap();
     let order_b =

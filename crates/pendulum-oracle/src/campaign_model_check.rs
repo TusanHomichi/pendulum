@@ -10,18 +10,18 @@ use pendulum_schema::{
     MultipartRole,
 };
 
-use crate::campaign_systems_parity::{
-    build_ending_parity_test_rom, build_enemy_ai_parity_test_rom, default_ending_resolution_cases,
-    default_enemy_ai_parity_cases, run_ending_resolution_parity, run_enemy_ai_parity,
+use crate::campaign_systems_model_check::{
+    build_ending_model_test_rom, build_enemy_ai_model_test_rom, default_ending_resolution_cases,
+    default_enemy_ai_model_cases, run_ending_resolution_model_check, run_enemy_ai_model_check,
 };
 use crate::cpu::CpuError;
-use crate::overworld_hazard_parity::{
-    build_overworld_hazard_parity_test_rom, default_overworld_hazard_cases,
-    run_overworld_hazard_parity,
+use crate::model_check::{
+    BattleMathCase, DEFAULT_BOOT_MAX_STEPS, DEFAULT_FRAME_MAX_STEPS, ModelCheckMismatch,
+    ModelCheckReport, ModelCheckTolerance, SnesOracle, run_battle_math_model_check,
 };
-use crate::parity::{
-    BattleMathCase, DEFAULT_BOOT_MAX_STEPS, DEFAULT_FRAME_MAX_STEPS, ParityMismatch, ParityReport,
-    ParityTolerance, SnesOracle, run_battle_math_parity,
+use crate::overworld_hazard_model_check::{
+    build_overworld_hazard_model_test_rom, default_overworld_hazard_cases,
+    run_overworld_hazard_model_check,
 };
 use crate::synth::{Asm65816, battle_math_memory_map, build_battle_math_test_rom, build_hirom_4mb};
 
@@ -53,7 +53,7 @@ const BOSS_LAYOUT: BossPhaseMemoryMap = BossPhaseMemoryMap {
     out_should_transition_addr: 0x7E_120C,
 };
 
-/// Deterministic mid-battle boss phase transition parity case.
+/// Deterministic mid-battle boss phase transition 65C816 model-check case.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BossPhaseCase {
     pub label: String,
@@ -65,17 +65,17 @@ pub struct BossPhaseCase {
     pub parts_alive: u8,
 }
 
-/// Summary returned by [`run_campaign_parity_self_test`].
+/// Summary returned by [`run_campaign_model_self_test`].
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CampaignParitySummary {
-    pub extended_battle_report: ParityReport,
-    pub boss_phase_report: ParityReport,
-    pub ending_resolution_report: ParityReport,
-    pub enemy_ai_report: ParityReport,
-    pub overworld_hazard_report: ParityReport,
+pub struct CampaignModelCheckSummary {
+    pub extended_battle_report: ModelCheckReport,
+    pub boss_phase_report: ModelCheckReport,
+    pub ending_resolution_report: ModelCheckReport,
+    pub enemy_ai_report: ModelCheckReport,
+    pub overworld_hazard_report: ModelCheckReport,
 }
 
-impl CampaignParitySummary {
+impl CampaignModelCheckSummary {
     pub fn is_clean(&self) -> bool {
         self.extended_battle_report.is_clean()
             && self.boss_phase_report.is_clean()
@@ -171,8 +171,8 @@ pub fn extended_battle_math_cases() -> Vec<BattleMathCase> {
     ]
 }
 
-/// Builds a clean-room 4 MiB HiROM implementing mid-battle boss phase trigger evaluation on 65C816.
-pub fn build_boss_phase_parity_test_rom() -> Vec<u8> {
+/// Builds a clean-room 4 MiB synthetic HiROM implementing mid-battle boss phase trigger evaluation on 65C816.
+pub fn build_boss_phase_model_test_rom() -> Vec<u8> {
     let mut boot = Asm65816::new(BOSS_CODE_ORG);
     boot.op(0x18); // CLC
     boot.op(0xFB); // XCE -> native
@@ -327,7 +327,7 @@ pub fn build_boss_phase_parity_test_rom() -> Vec<u8> {
 
     let nmi_bytes = nmi.finish();
     build_hirom_4mb(
-        "PENDULUM BOSS PARITY",
+        "PENDULUM BOSS MODEL",
         &[(BOSS_CODE_ORG, &boot_bytes), (BOSS_NMI_ORG, &nmi_bytes)],
         BOSS_CODE_ORG,
         BOSS_NMI_ORG,
@@ -436,7 +436,7 @@ fn evaluate_core_boss_phase_case(
 ) -> bool {
     let mut db = base_db.clone();
     let mut boss = EnemyDef {
-        name: "Parity Boss".to_string(),
+        name: "Model Boss".to_string(),
         sprite: "monument".to_string(),
         level: 5,
         stats: CharacterStats {
@@ -458,7 +458,7 @@ fn evaluate_core_boss_phase_case(
         elemental_affinities: BTreeMap::new(),
         status_immunities: Vec::new(),
         ai_script: None,
-        multipart_group: Some("parity_grp".to_string()),
+        multipart_group: Some("model_grp".to_string()),
         multipart_role: if matches!(case.trigger, EnemyPhaseTrigger::MultipartPartsDead) {
             MultipartRole::Core
         } else {
@@ -467,7 +467,7 @@ fn evaluate_core_boss_phase_case(
         protected_while_parts_alive: false,
         phase_transitions: vec![EnemyPhaseTransition {
             trigger: case.trigger.clone(),
-            next_enemy_id: "enemy.parity_boss_next".to_string(),
+            next_enemy_id: "enemy.model_boss_next".to_string(),
             banner: "Phase Shift!".to_string(),
             spawn_enemies: Vec::new(),
             music: None,
@@ -479,13 +479,13 @@ fn evaluate_core_boss_phase_case(
         can_flee: false,
     };
     let next_boss = EnemyDef {
-        name: "Parity Boss P2".to_string(),
+        name: "Model Boss P2".to_string(),
         phase_transitions: Vec::new(),
         ..boss.clone()
     };
     let part_def = EnemyDef {
-        name: "Parity Part".to_string(),
-        multipart_group: Some("parity_grp".to_string()),
+        name: "Model Part".to_string(),
+        multipart_group: Some("model_grp".to_string()),
         multipart_role: MultipartRole::Part,
         phase_transitions: Vec::new(),
         ..boss.clone()
@@ -494,10 +494,10 @@ fn evaluate_core_boss_phase_case(
         boss.multipart_group = None;
     }
 
-    db.enemies.insert("enemy.parity_boss".to_string(), boss);
+    db.enemies.insert("enemy.model_boss".to_string(), boss);
     db.enemies
-        .insert("enemy.parity_boss_next".to_string(), next_boss);
-    db.enemies.insert("enemy.parity_part".to_string(), part_def);
+        .insert("enemy.model_boss_next".to_string(), next_boss);
+    db.enemies.insert("enemy.model_part".to_string(), part_def);
 
     let mut vitals = BTreeMap::new();
     let hero_def = &db.characters["hero.traveler"];
@@ -513,14 +513,14 @@ fn evaluate_core_boss_phase_case(
             tech_points: 0,
         },
     );
-    let mut enemies = vec!["enemy.parity_boss".to_string()];
+    let mut enemies = vec!["enemy.model_boss".to_string()];
     enemies.extend(vec![
-        "enemy.parity_part".to_string();
+        "enemy.model_part".to_string();
         usize::from(case.parts_total)
     ]);
 
     let mut battle = BattleState::start(
-        "boss_phase_parity",
+        "boss_phase_model",
         &enemies,
         BattleMode::Wait,
         &["hero.traveler".to_string()],
@@ -531,7 +531,7 @@ fn evaluate_core_boss_phase_case(
         db.maps.values().next().expect("sandbox map"),
         &db,
     )
-    .expect("start phase parity battle");
+    .expect("start phase model battle");
 
     battle.phase = BattlePhase::Active;
     for member in &mut battle.party {
@@ -554,11 +554,11 @@ fn evaluate_core_boss_phase_case(
     matches!(battle.phase, BattlePhase::PhaseTransition { .. })
 }
 
-/// Evaluates mid-battle boss phase triggers on both the 65C816 oracle and `pendulum-core`.
-pub fn run_boss_phase_parity(
+/// Evaluates mid-battle boss phase triggers on both the synthetic 65C816 model and `pendulum-core`.
+pub fn run_boss_phase_model_check(
     oracle: &mut SnesOracle,
     cases: &[BossPhaseCase],
-) -> Result<ParityReport, CpuError> {
+) -> Result<ModelCheckReport, CpuError> {
     let pack = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
         .join("packs/sandbox");
@@ -567,7 +567,7 @@ pub fn run_boss_phase_parity(
         .load_database()
         .expect("load sandbox");
 
-    let mut report = ParityReport {
+    let mut report = ModelCheckReport {
         frames_checked: 0,
         checks_passed: 0,
         mismatches: Vec::new(),
@@ -608,7 +608,7 @@ pub fn run_boss_phase_parity(
         if oracle_should == core_should {
             report.checks_passed += 1;
         } else {
-            report.mismatches.push(ParityMismatch::BattleOutcome {
+            report.mismatches.push(ModelCheckMismatch::BattleOutcome {
                 case_label: case.label.clone(),
                 oracle_kind: u8::from(oracle_should),
                 core_kind: u8::from(core_should),
@@ -620,37 +620,40 @@ pub fn run_boss_phase_parity(
     Ok(report)
 }
 
-/// Runs the expanded Milestone 4 campaign parity suites (extended combat math + boss phases).
-pub fn run_campaign_parity_self_test() -> Result<CampaignParitySummary, CpuError> {
+/// Runs the expanded synthetic 65C816 campaign model-check suites (extended combat math, boss phases,
+/// endings, enemy AI, and overworld hazards).
+pub fn run_campaign_model_self_test() -> Result<CampaignModelCheckSummary, CpuError> {
     let mut battle_oracle = SnesOracle::from_hirom_bytes(build_battle_math_test_rom());
     battle_oracle.boot(DEFAULT_BOOT_MAX_STEPS)?;
-    let extended_battle_report = run_battle_math_parity(
+    let extended_battle_report = run_battle_math_model_check(
         &mut battle_oracle,
         &extended_battle_math_cases(),
         &battle_math_memory_map(),
-        ParityTolerance::default(),
+        ModelCheckTolerance::default(),
         DEFAULT_FRAME_MAX_STEPS,
     )?;
 
-    let mut phase_oracle = SnesOracle::from_hirom_bytes(build_boss_phase_parity_test_rom());
+    let mut phase_oracle = SnesOracle::from_hirom_bytes(build_boss_phase_model_test_rom());
     phase_oracle.boot(DEFAULT_BOOT_MAX_STEPS)?;
-    let boss_phase_report = run_boss_phase_parity(&mut phase_oracle, &default_boss_phase_cases())?;
+    let boss_phase_report =
+        run_boss_phase_model_check(&mut phase_oracle, &default_boss_phase_cases())?;
 
-    let mut ending_oracle = SnesOracle::from_hirom_bytes(build_ending_parity_test_rom());
+    let mut ending_oracle = SnesOracle::from_hirom_bytes(build_ending_model_test_rom());
     ending_oracle.boot(DEFAULT_BOOT_MAX_STEPS)?;
     let ending_resolution_report =
-        run_ending_resolution_parity(&mut ending_oracle, &default_ending_resolution_cases())?;
+        run_ending_resolution_model_check(&mut ending_oracle, &default_ending_resolution_cases())?;
 
-    let mut ai_oracle = SnesOracle::from_hirom_bytes(build_enemy_ai_parity_test_rom());
+    let mut ai_oracle = SnesOracle::from_hirom_bytes(build_enemy_ai_model_test_rom());
     ai_oracle.boot(DEFAULT_BOOT_MAX_STEPS)?;
-    let enemy_ai_report = run_enemy_ai_parity(&mut ai_oracle, &default_enemy_ai_parity_cases())?;
+    let enemy_ai_report =
+        run_enemy_ai_model_check(&mut ai_oracle, &default_enemy_ai_model_cases())?;
 
-    let mut ow_oracle = SnesOracle::from_hirom_bytes(build_overworld_hazard_parity_test_rom());
+    let mut ow_oracle = SnesOracle::from_hirom_bytes(build_overworld_hazard_model_test_rom());
     ow_oracle.boot(DEFAULT_BOOT_MAX_STEPS)?;
     let overworld_hazard_report =
-        run_overworld_hazard_parity(&mut ow_oracle, &default_overworld_hazard_cases())?;
+        run_overworld_hazard_model_check(&mut ow_oracle, &default_overworld_hazard_cases())?;
 
-    Ok(CampaignParitySummary {
+    Ok(CampaignModelCheckSummary {
         extended_battle_report,
         boss_phase_report,
         ending_resolution_report,

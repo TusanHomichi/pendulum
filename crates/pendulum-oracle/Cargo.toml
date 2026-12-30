@@ -1,6 +1,6 @@
 [package]
 name = "pendulum-oracle"
-description = "Dev-only headless SNES 65C816 parity verification harness for Pendulum (never linked by client or release builds)"
+description = "Dev-only headless 65C816 model-check and cartridge recording verifier for Pendulum (never linked by client or release builds)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

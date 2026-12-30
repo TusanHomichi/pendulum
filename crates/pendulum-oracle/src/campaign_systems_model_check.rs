@@ -14,7 +14,9 @@ use pendulum_schema::{
 };
 
 use crate::cpu::CpuError;
-use crate::parity::{DEFAULT_FRAME_MAX_STEPS, ParityMismatch, ParityReport, SnesOracle};
+use crate::model_check::{
+    DEFAULT_FRAME_MAX_STEPS, ModelCheckMismatch, ModelCheckReport, SnesOracle,
+};
 use crate::synth::{Asm65816, build_hirom_4mb};
 
 pub(crate) const CODE_ORG: u16 = 0x8000;
@@ -38,7 +40,7 @@ const AI_COUNTER0_CD_ADDR: u32 = 0x7E_1409;
 const AI_TRIGGER_ADDR: u32 = 0x7E_140A;
 const AI_OUT_CODE_ADDR: u32 = 0x7E_140B;
 
-/// Branching ending resolution parity case compared across 65C816 WRAM and `WorldSim::resolve_ending`.
+/// Branching ending resolution 65C816 model-check case compared across synthetic WRAM and `WorldSim::resolve_ending`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EndingResolutionCase {
     pub label: String,
@@ -49,9 +51,9 @@ pub struct EndingResolutionCase {
     pub clear_count: u8,
 }
 
-/// Enemy AI turn/counter rule parity case compared across 65C816 WRAM and `BattleState`.
+/// Enemy AI turn/counter rule 65C816 model-check case compared across synthetic WRAM and `BattleState`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct EnemyAiParityCase {
+pub struct EnemyAiModelCase {
     pub label: String,
     pub is_counter: bool,
     pub hit_element: Element,
@@ -86,8 +88,8 @@ pub(crate) fn build_wai_boot() -> Vec<u8> {
     boot.finish()
 }
 
-/// Builds a clean-room 4 MiB HiROM evaluating branching campaign endings on 65C816.
-pub fn build_ending_parity_test_rom() -> Vec<u8> {
+/// Builds a clean-room 4 MiB synthetic HiROM evaluating branching campaign endings on 65C816.
+pub fn build_ending_model_test_rom() -> Vec<u8> {
     let boot_bytes = build_wai_boot();
     let mut nmi = Asm65816::new(NMI_ORG);
 
@@ -149,7 +151,7 @@ pub fn build_ending_parity_test_rom() -> Vec<u8> {
     )
 }
 
-/// Returns 8 branching ending resolution parity cases.
+/// Returns 8 branching ending resolution 65C816 model-check cases.
 pub fn default_ending_resolution_cases() -> Vec<EndingResolutionCase> {
     vec![
         EndingResolutionCase {
@@ -302,13 +304,13 @@ fn eval_core_ending_code(base_db: &GameDatabase, case: &EndingResolutionCase) ->
     }
 }
 
-/// Evaluates branching campaign ending resolution on both 65C816 and `WorldSim`.
-pub fn run_ending_resolution_parity(
+/// Evaluates branching campaign ending resolution on both the synthetic 65C816 model and `WorldSim`.
+pub fn run_ending_resolution_model_check(
     oracle: &mut SnesOracle,
     cases: &[EndingResolutionCase],
-) -> Result<ParityReport, CpuError> {
+) -> Result<ModelCheckReport, CpuError> {
     let base_db = load_sandbox_db();
-    let mut report = ParityReport {
+    let mut report = ModelCheckReport {
         frames_checked: 0,
         checks_passed: 0,
         mismatches: Vec::new(),
@@ -333,7 +335,7 @@ pub fn run_ending_resolution_parity(
         if oracle_code == core_code {
             report.checks_passed += 1;
         } else {
-            report.mismatches.push(ParityMismatch::BattleOutcome {
+            report.mismatches.push(ModelCheckMismatch::BattleOutcome {
                 case_label: case.label.clone(),
                 oracle_kind: oracle_code,
                 core_kind: core_code,
@@ -345,8 +347,8 @@ pub fn run_ending_resolution_parity(
     Ok(report)
 }
 
-/// Builds a clean-room 4 MiB HiROM evaluating enemy AI turn and counter rules on 65C816.
-pub fn build_enemy_ai_parity_test_rom() -> Vec<u8> {
+/// Builds a clean-room 4 MiB synthetic HiROM evaluating enemy AI turn and counter rules on 65C816.
+pub fn build_enemy_ai_model_test_rom() -> Vec<u8> {
     let boot_bytes = build_wai_boot();
     let mut nmi = Asm65816::new(NMI_ORG);
 
@@ -482,10 +484,10 @@ fn emit_mul_16_by_8(nmi: &mut Asm65816) {
     nmi.op(0x60);
 }
 
-/// Returns 8 enemy AI turn/counter parity cases.
-pub fn default_enemy_ai_parity_cases() -> Vec<EnemyAiParityCase> {
+/// Returns 8 enemy AI turn/counter 65C816 model-check cases.
+pub fn default_enemy_ai_model_cases() -> Vec<EnemyAiModelCase> {
     vec![
-        EnemyAiParityCase {
+        EnemyAiModelCase {
             label: "turn_fallback_full_hp_turn0".to_string(),
             is_counter: false,
             hit_element: Element::Physical,
@@ -495,7 +497,7 @@ pub fn default_enemy_ai_parity_cases() -> Vec<EnemyAiParityCase> {
             rule0_cooldown: 0,
             counter0_cooldown: 0,
         },
-        EnemyAiParityCase {
+        EnemyAiModelCase {
             label: "turn_modulo_every3_offset1".to_string(),
             is_counter: false,
             hit_element: Element::Physical,
@@ -505,7 +507,7 @@ pub fn default_enemy_ai_parity_cases() -> Vec<EnemyAiParityCase> {
             rule0_cooldown: 0,
             counter0_cooldown: 0,
         },
-        EnemyAiParityCase {
+        EnemyAiModelCase {
             label: "turn_hp_below_50_strict_fires".to_string(),
             is_counter: false,
             hit_element: Element::Physical,
@@ -515,7 +517,7 @@ pub fn default_enemy_ai_parity_cases() -> Vec<EnemyAiParityCase> {
             rule0_cooldown: 0,
             counter0_cooldown: 0,
         },
-        EnemyAiParityCase {
+        EnemyAiModelCase {
             label: "turn_hp_exact_50pct_boundary_skips".to_string(),
             is_counter: false,
             hit_element: Element::Physical,
@@ -525,7 +527,7 @@ pub fn default_enemy_ai_parity_cases() -> Vec<EnemyAiParityCase> {
             rule0_cooldown: 0,
             counter0_cooldown: 0,
         },
-        EnemyAiParityCase {
+        EnemyAiModelCase {
             label: "turn_rule0_cooldown_falls_to_modulo".to_string(),
             is_counter: false,
             hit_element: Element::Physical,
@@ -535,7 +537,7 @@ pub fn default_enemy_ai_parity_cases() -> Vec<EnemyAiParityCase> {
             rule0_cooldown: 1,
             counter0_cooldown: 0,
         },
-        EnemyAiParityCase {
+        EnemyAiModelCase {
             label: "counter_fire_element_fires_barrier".to_string(),
             is_counter: true,
             hit_element: Element::Fire,
@@ -545,7 +547,7 @@ pub fn default_enemy_ai_parity_cases() -> Vec<EnemyAiParityCase> {
             rule0_cooldown: 0,
             counter0_cooldown: 0,
         },
-        EnemyAiParityCase {
+        EnemyAiModelCase {
             label: "counter_fire_cooldown_falls_to_on_damaged".to_string(),
             is_counter: true,
             hit_element: Element::Fire,
@@ -555,7 +557,7 @@ pub fn default_enemy_ai_parity_cases() -> Vec<EnemyAiParityCase> {
             rule0_cooldown: 0,
             counter0_cooldown: 1,
         },
-        EnemyAiParityCase {
+        EnemyAiModelCase {
             label: "counter_physical_hit_fires_protect".to_string(),
             is_counter: true,
             hit_element: Element::Physical,
@@ -568,12 +570,12 @@ pub fn default_enemy_ai_parity_cases() -> Vec<EnemyAiParityCase> {
     ]
 }
 
-fn eval_core_enemy_ai_code(base_db: &GameDatabase, case: &EnemyAiParityCase) -> u8 {
+fn eval_core_enemy_ai_code(base_db: &GameDatabase, case: &EnemyAiModelCase) -> u8 {
     let mut db = base_db.clone();
     db.techs.insert(
-        "tech.parity_fire".to_string(),
+        "tech.model_fire".to_string(),
         TechDef {
-            name: "Parity Fire".to_string(),
+            name: "Model Fire".to_string(),
             kind: TechKind::Single,
             mp_cost: 0,
             power: 8,
@@ -594,15 +596,13 @@ fn eval_core_enemy_ai_code(base_db: &GameDatabase, case: &EnemyAiParityCase) -> 
         },
     );
     if let Some(hero) = db.characters.get_mut("hero.traveler")
-        && !hero
-            .starting_techs
-            .contains(&"tech.parity_fire".to_string())
+        && !hero.starting_techs.contains(&"tech.model_fire".to_string())
     {
-        hero.starting_techs.push("tech.parity_fire".to_string());
+        hero.starting_techs.push("tech.model_fire".to_string());
     }
 
     db.enemy_ai.insert(
-        "ai.parity".to_string(),
+        "ai.model".to_string(),
         EnemyAiDef {
             turn_rules: vec![
                 EnemyAiRule {
@@ -668,9 +668,9 @@ fn eval_core_enemy_ai_code(base_db: &GameDatabase, case: &EnemyAiParityCase) -> 
     );
 
     db.enemies.insert(
-        "enemy.parity_ai".to_string(),
+        "enemy.model_ai".to_string(),
         EnemyDef {
-            name: "Parity Automaton".to_string(),
+            name: "Model Automaton".to_string(),
             sprite: "slime".to_string(),
             level: 5,
             stats: CharacterStats {
@@ -691,7 +691,7 @@ fn eval_core_enemy_ai_code(base_db: &GameDatabase, case: &EnemyAiParityCase) -> 
             charm_item: None,
             elemental_affinities: BTreeMap::new(),
             status_immunities: Vec::new(),
-            ai_script: Some("ai.parity".to_string()),
+            ai_script: Some("ai.model".to_string()),
             multipart_group: None,
             multipart_role: MultipartRole::Standard,
             protected_while_parts_alive: false,
@@ -715,8 +715,8 @@ fn eval_core_enemy_ai_code(base_db: &GameDatabase, case: &EnemyAiParityCase) -> 
     )]);
 
     let mut battle = BattleState::start(
-        "ai_parity",
-        &["enemy.parity_ai".to_string()],
+        "ai_model",
+        &["enemy.model_ai".to_string()],
         BattleMode::Wait,
         &["hero.traveler".to_string()],
         &vitals,
@@ -726,7 +726,7 @@ fn eval_core_enemy_ai_code(base_db: &GameDatabase, case: &EnemyAiParityCase) -> 
         db.maps.values().next().expect("sandbox map"),
         &db,
     )
-    .expect("start ai parity battle");
+    .expect("start ai model battle");
 
     battle.phase = BattlePhase::Active;
     battle.enemies[0].hp = u32::from(case.hp);
@@ -743,7 +743,7 @@ fn eval_core_enemy_ai_code(base_db: &GameDatabase, case: &EnemyAiParityCase) -> 
                 .insert(0, case.counter0_cooldown);
         }
         let action = if case.hit_element == Element::Fire {
-            PendingPartyAction::Tech("tech.parity_fire".to_string())
+            PendingPartyAction::Tech("tech.model_fire".to_string())
         } else {
             PendingPartyAction::Attack
         };
@@ -790,13 +790,13 @@ fn eval_core_enemy_ai_code(base_db: &GameDatabase, case: &EnemyAiParityCase) -> 
     }
 }
 
-/// Evaluates enemy AI turn and counter rules across 65C816 WRAM and `BattleState`.
-pub fn run_enemy_ai_parity(
+/// Evaluates enemy AI turn and counter rules across synthetic 65C816 WRAM and `BattleState`.
+pub fn run_enemy_ai_model_check(
     oracle: &mut SnesOracle,
-    cases: &[EnemyAiParityCase],
-) -> Result<ParityReport, CpuError> {
+    cases: &[EnemyAiModelCase],
+) -> Result<ModelCheckReport, CpuError> {
     let base_db = load_sandbox_db();
-    let mut report = ParityReport {
+    let mut report = ModelCheckReport {
         frames_checked: 0,
         checks_passed: 0,
         mismatches: Vec::new(),
@@ -832,7 +832,7 @@ pub fn run_enemy_ai_parity(
         if oracle_code == core_code {
             report.checks_passed += 1;
         } else {
-            report.mismatches.push(ParityMismatch::BattleOutcome {
+            report.mismatches.push(ModelCheckMismatch::BattleOutcome {
                 case_label: case.label.clone(),
                 oracle_kind: oracle_code,
                 core_kind: core_code,

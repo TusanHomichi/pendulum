@@ -10,14 +10,14 @@ use pendulum_oracle::{
     CheckpointSnapshot, CheckpointTolerance, DEFAULT_BOOT_MAX_STEPS, DEFAULT_FRAME_MAX_STEPS,
     SnesOracle, checkpoint_from_save_data, checkpoint_from_world_sim, compare_checkpoints,
     parse_sram_slot_checkpoint, parse_wram_checkpoint, run_builtin_self_test,
-    run_campaign_chapters, run_campaign_chapters_with_mounted, run_campaign_parity_self_test,
+    run_campaign_chapters, run_campaign_chapters_with_mounted, run_campaign_model_self_test,
     verify_campaign_playthrough, verify_campaign_playthrough_with_mounted,
 };
 
 #[derive(Debug, Parser)]
 #[command(
     name = "pendulum-oracle",
-    about = "Dev-only headless SNES 65C816 parity verification CLI (never shipped in client builds)"
+    about = "Dev-only headless 65C816 model-check and cartridge recording verifier CLI (never shipped in client builds)"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -99,8 +99,8 @@ enum Command {
         #[arg(value_enum)]
         kind: pendulum_oracle::capture::Schema,
     },
-    /// Run clean-room SYNTHETIC 65C816 VM formula/math self-tests (not retail cartridge parity;
-    /// use verify-recording / compare-recording / compare-frames for real cartridge captures).
+    /// Run clean-room synthetic 65C816 model self-checks (compares against synthetic ROMs,
+    /// not real cartridge dumps; use verify-recording / compare-recording / compare-frames for captures).
     SelfTest,
     /// Run pad-driven chapter playthroughs with SaveData round-trip & kit-oracle RGB24 lockstep.
     RunChapters {
@@ -287,10 +287,10 @@ fn run(cli: Cli) -> Result<bool, Box<dyn std::error::Error>> {
         }
         Command::SelfTest => {
             println!(
-                "[synthetic 65C816 VM self-test — verifies Pendulum math/VM against clean-room synthetic ROMs, NOT retail cartridge parity]"
+                "[synthetic 65C816 model check — verifies Pendulum formulas/VM against clean-room synthetic ROMs, not real cartridge dumps]"
             );
             let (world, battle) = run_builtin_self_test()?;
-            let campaign = run_campaign_parity_self_test()?;
+            let campaign = run_campaign_model_self_test()?;
             println!("synthetic world VM:          {}", world.format_summary());
             println!("synthetic battle math VM:    {}", battle.format_summary());
             println!(
