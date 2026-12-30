@@ -56,8 +56,8 @@ Use `area: plain sentence` (lowercase after the colon, no trailing period, no `f
 ## Build and test
 
 Native CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs on the
-pinned toolchain in [rust-toolchain.toml](rust-toolchain.toml) (no Nix
-required): formatting, clippy with `-D warnings`, unit/integration tests,
+pinned toolchain in [rust-toolchain.toml](rust-toolchain.toml). It covers
+formatting, clippy with `-D warnings`, unit/integration tests,
 software Vulkan (Mesa Lavapipe) ignored display tests, Bevy-free
 `pendulum-core` check, strict bundled-pack validation, `cargo deny` license and
 source checks, offline `lychee` Markdown link checks, plus
@@ -70,14 +70,8 @@ cargo test --workspace --locked
 cargo deny --locked check licenses sources
 ```
 
-To run the software Vulkan display and GPU soak tests locally on Linux (with
-Mesa Lavapipe installed):
-
-```sh
-VK_DRIVER_FILES=$(find /usr/share/vulkan/icd.d /etc/vulkan/icd.d /run/opengl-driver/share/vulkan/icd.d -name 'lvp_icd*.json' 2>/dev/null | head -n 1)
-VK_DRIVER_FILES="$VK_DRIVER_FILES" VK_ICD_FILENAMES="$VK_DRIVER_FILES" \
-  cargo test --workspace --locked --tests -- --ignored --skip local_recording_matches_native_snapshots --test-threads=1
-```
+Follow [Software Vulkan](CONTRIBUTING.md#software-vulkan) for the Linux
+display and GPU soak checks using Mesa Lavapipe.
 
 <!-- house:prs v1 begin. Copied from FieldmouseWorks/burrow house/prs.md, verbatim. Change it there, not here. -->
 ## Pull requests

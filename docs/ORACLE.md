@@ -278,23 +278,13 @@ Unix. The native writer uses the [same publication rules](#repeat-a-local-run)
 for samples, manifests and seals. A stopped run can leave complete samples
 without a seal.
 
+First [select Lavapipe](../CONTRIBUTING.md#software-vulkan) in this shell.
+
 ```sh
 (
   set -eu
   umask 077
-  lvp=""
-  for dir in /usr/share/vulkan/icd.d /etc/vulkan/icd.d /run/opengl-driver/share/vulkan/icd.d; do
-    [ -d "$dir" ] || continue
-    for candidate in "$dir"/lvp_icd*.json; do
-      if [ -r "$candidate" ]; then
-        lvp="$candidate"
-        break 2
-      fi
-    done
-  done
-  test -n "$lvp"
-  export VK_DRIVER_FILES="$lvp"
-  export VK_ICD_FILENAMES="$lvp"
+  : "${VK_DRIVER_FILES:?Select Lavapipe as described in CONTRIBUTING.md}"
   XDG_RUNTIME_DIR=$(mktemp -d "$(realpath "$work")/runtime.XXXXXXXX")
   export XDG_RUNTIME_DIR
   export XDG_CACHE_HOME="$XDG_RUNTIME_DIR/cache"
