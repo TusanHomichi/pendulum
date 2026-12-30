@@ -1,0 +1,85 @@
+{
+  "conary": "note v1",
+  "change": "3mav00s03snv350dt29ts71s2c",
+  "repo": {
+    "owner": "TusanHomichi",
+    "name": "pendulum"
+  },
+  "pr": 152,
+  "url": "https://github.com/TusanHomichi/pendulum/pull/152",
+  "summary": "sim: align camera scroll, battle removal masks, sprite priority, and continuous cathedral parity",
+  "task": null,
+  "author": {
+    "kind": "agent",
+    "login": "TusanHomichi",
+    "id": 41281403,
+    "session": null
+  },
+  "landing": {
+    "revision": "85d4418e1ff8fab5188e3e165897130fb8d82362193337424654b4e6d410231b",
+    "before": "de6465240004fbb6efab577b00bedb71a68281ca",
+    "after": "281ad523a545f747dac343eb9c1c3574bdd93250",
+    "by": {
+      "kind": "merge",
+      "login": "TusanHomichi",
+      "id": 41281403
+    },
+    "at": 1798662520000
+  },
+  "evidence": [
+    {
+      "kind": "ci",
+      "check": "attest / attest",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/52832796074/job/163548389168"
+    },
+    {
+      "kind": "ci",
+      "check": "rust",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/52832796074/job/163546597834"
+    },
+    {
+      "kind": "ci",
+      "check": "links",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/52832796074/job/163546492687"
+    },
+    {
+      "kind": "ci",
+      "check": "changes",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/52832796074/job/163546492060"
+    },
+    {
+      "kind": "ci",
+      "check": "house",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/52832794513/job/163546485246"
+    },
+    {
+      "kind": "ci",
+      "check": "house/title (#152)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/52832794513"
+    },
+    {
+      "kind": "ci",
+      "check": "house/file-size (#152)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/52832794513"
+    },
+    {
+      "kind": "ci",
+      "check": "house/branch (#152)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/52832794513"
+    },
+    {
+      "kind": "ci",
+      "check": "house/mention (#152)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/52832794513"
+    }
+  ]
+}
