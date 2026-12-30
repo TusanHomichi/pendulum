@@ -1,0 +1,79 @@
+{
+  "conary": "note v1",
+  "change": "674cqcsp58nvatqysrgt483eht",
+  "repo": {
+    "owner": "TusanHomichi",
+    "name": "pendulum"
+  },
+  "pr": 144,
+  "url": "https://github.com/TusanHomichi/pendulum/pull/144",
+  "summary": "ci: retire nix metadata, harden native workflows, and update agent guide",
+  "task": null,
+  "author": {
+    "kind": "agent",
+    "login": "TusanHomichi",
+    "id": 41281403,
+    "session": null
+  },
+  "landing": {
+    "revision": "b110992fcf660b131a093076c0b5d95415bbfd7eccbee16c36698eb02b20454e",
+    "before": "b1a26eaaabc8123482578d55429bdf005989f0af",
+    "after": "5b1f9e28f2fa42cefe106e8edd246c4b9cb73f44",
+    "by": {
+      "kind": "merge",
+      "login": "TusanHomichi",
+      "id": 41281403
+    },
+    "at": 1798639850000
+  },
+  "evidence": [
+    {
+      "kind": "ci",
+      "check": "rust",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/52766193394/job/163319205347"
+    },
+    {
+      "kind": "ci",
+      "check": "changes",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/52766193394/job/163319066744"
+    },
+    {
+      "kind": "ci",
+      "check": "links",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/52766193394/job/163319066333"
+    },
+    {
+      "kind": "ci",
+      "check": "house",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/52766191617/job/163319061818"
+    },
+    {
+      "kind": "ci",
+      "check": "house/title (#144)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/52766191617"
+    },
+    {
+      "kind": "ci",
+      "check": "house/file-size (#144)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/52766191617"
+    },
+    {
+      "kind": "ci",
+      "check": "house/branch (#144)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/52766191617"
+    },
+    {
+      "kind": "ci",
+      "check": "house/mention (#144)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/52766191617"
+    }
+  ]
+}
