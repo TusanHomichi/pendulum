@@ -12,7 +12,7 @@ use crate::menu_state::{FieldMenuState, MenuTab, ShopTab, ShopUiState};
 use crate::mod_manager::ModManagerState;
 use crate::session_ui::SessionState;
 use crate::settings_store::SettingsState;
-use crate::snes_chrome;
+use crate::snes_chrome::{self, ModdableTextRole};
 use crate::ui::SettingsInputSet;
 use crate::world::SimResource;
 
@@ -75,7 +75,6 @@ fn setup_menu_and_shop_ui(mut commands: Commands) {
         Node {
             flex_direction: FlexDirection::Column,
             row_gap: Val::Px(10.0),
-            padding: UiRect::all(Val::Px(16.0)),
             ..default()
         },
         snes_chrome::INNER_BG,
@@ -83,18 +82,21 @@ fn setup_menu_and_shop_ui(mut commands: Commands) {
         |panel| {
             panel.spawn((
                 MenuHeaderText,
+                ModdableTextRole::Header,
                 Text::new(""),
                 TextFont::from_font_size(17.0),
                 TextColor(snes_chrome::HEADER_GOLD),
             ));
             panel.spawn((
                 MenuBodyText,
+                ModdableTextRole::Body,
                 Text::new(""),
                 TextFont::from_font_size(15.0),
                 TextColor(snes_chrome::BODY_WHITE),
             ));
             panel.spawn((
                 MenuFooterText,
+                ModdableTextRole::Hint,
                 Text::new(""),
                 TextFont::from_font_size(13.0),
                 TextColor(snes_chrome::HINT_SILVER),
@@ -116,7 +118,6 @@ fn setup_menu_and_shop_ui(mut commands: Commands) {
         Node {
             flex_direction: FlexDirection::Column,
             row_gap: Val::Px(10.0),
-            padding: UiRect::all(Val::Px(16.0)),
             ..default()
         },
         snes_chrome::INNER_BG,
@@ -124,18 +125,21 @@ fn setup_menu_and_shop_ui(mut commands: Commands) {
         |panel| {
             panel.spawn((
                 ShopHeaderText,
+                ModdableTextRole::Header,
                 Text::new(""),
                 TextFont::from_font_size(17.0),
                 TextColor(snes_chrome::HEADER_GOLD),
             ));
             panel.spawn((
                 ShopBodyText,
+                ModdableTextRole::Body,
                 Text::new(""),
                 TextFont::from_font_size(15.0),
                 TextColor(snes_chrome::BODY_WHITE),
             ));
             panel.spawn((
                 ShopFooterText,
+                ModdableTextRole::Hint,
                 Text::new(""),
                 TextFont::from_font_size(13.0),
                 TextColor(snes_chrome::HINT_SILVER),

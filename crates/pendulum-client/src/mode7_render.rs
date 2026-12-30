@@ -14,6 +14,7 @@ use pendulum_schema::{FontStyle, FramePacing, InputBindings, MapDef, Mode7Config
 use crate::input_map::{RebindAction, action_primary_label, cancel_hint_label, confirm_hint_label};
 use crate::ppu_render::{PpuRenderState, PpuSyncSet, rgba_to_bevy_image};
 use crate::settings_store::SettingsState;
+use crate::snes_chrome::{self, ModdableChromeInner, ModdableTextRole};
 use crate::world::{MainCamera, SimResource, WorldSyncSet};
 
 const MODE7_PLANE_Z: f32 = 5.0;
@@ -423,24 +424,26 @@ fn setup_mode7_visuals(
     commands
         .spawn((
             Mode7FlightHudPanel,
+            ModdableChromeInner::default(),
             Node {
                 position_type: PositionType::Absolute,
                 left: Val::Px(12.0),
                 bottom: Val::Px(16.0),
-                padding: UiRect::axes(Val::Px(12.0), Val::Px(8.0)),
-                border: UiRect::all(Val::Px(2.0)),
+                padding: UiRect::all(Val::Px(snes_chrome::DEFAULT_PANEL_PADDING_PX)),
+                border: UiRect::all(Val::Px(snes_chrome::DEFAULT_PANEL_FRAME_PX)),
                 ..default()
             },
-            BackgroundColor(Color::srgba(0.06, 0.10, 0.22, 0.90)),
-            BorderColor::all(Color::srgb(0.84, 0.80, 0.62)),
+            BackgroundColor(snes_chrome::INNER_BG),
+            BorderColor::all(snes_chrome::INNER_BORDER),
             Visibility::Hidden,
             GlobalZIndex(12),
         ))
         .with_child((
             Mode7FlightHudText,
+            ModdableTextRole::Body,
             Text::new(""),
             TextFont::from_font_size(14.0),
-            TextColor(Color::srgb(0.95, 0.96, 0.99)),
+            TextColor(snes_chrome::BODY_WHITE),
         ));
 }
 

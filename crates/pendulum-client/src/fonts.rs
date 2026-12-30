@@ -7,6 +7,7 @@ use pendulum_core::ContentStack;
 use pendulum_schema::FontStyle;
 
 use crate::pixel_font_ttf::build_classic_pixel_ttf;
+use crate::presentation::PresentationSyncSet;
 use crate::settings_store::SettingsState;
 use crate::world::SimResource;
 
@@ -116,8 +117,12 @@ fn build_font_candidates(theme_stem: Option<&str>, defaults: &[&str]) -> Vec<Str
 }
 
 pub fn plugin(app: &mut App) {
-    app.add_systems(Startup, setup_font_library)
-        .add_systems(Update, (sync_pack_fonts, apply_active_font_style).chain());
+    app.add_systems(Startup, setup_font_library).add_systems(
+        Update,
+        (sync_pack_fonts, apply_active_font_style)
+            .chain()
+            .after(PresentationSyncSet),
+    );
 }
 
 fn setup_font_library(mut commands: Commands, mut fonts: ResMut<Assets<Font>>) {

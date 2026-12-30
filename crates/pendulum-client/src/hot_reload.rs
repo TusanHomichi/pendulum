@@ -10,8 +10,13 @@ use crate::launcher::{LauncherInputSet, LauncherState};
 use crate::menu_state::FieldMenuState;
 use crate::mod_manager::{ModManagerState, summarize_report_failure};
 use crate::mod_manager_ui::ModManagerInputSet;
+use crate::presentation::TrustedOverlaySurface;
 use crate::settings_store::SettingsState;
 use crate::world::SimResource;
+
+/// Ordering set separating live dev hot-reload pack swaps from presentation consumers.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct HotReloadSet;
 
 /// Outcome of a validated live pack reload.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -190,9 +195,10 @@ pub fn plugin(app: &mut App) {
         Update,
         (
             handle_dev_hot_reload
+                .in_set(HotReloadSet)
                 .after(ModManagerInputSet)
                 .after(LauncherInputSet),
-            sync_dev_toast_overlay.after(handle_dev_hot_reload),
+            sync_dev_toast_overlay.after(HotReloadSet),
         ),
     );
 }
@@ -201,6 +207,7 @@ fn setup_dev_toast_ui(mut commands: Commands) {
     commands
         .spawn((
             DevToastOverlay,
+            TrustedOverlaySurface,
             Node {
                 position_type: PositionType::Absolute,
                 left: Val::Px(14.0),

@@ -10,7 +10,9 @@ use kit_bevy_host::DisplayOutputTarget;
 use kit_bevy_shell::presentation::ShaderOverrides;
 use pendulum_core::{BUILTIN_BATTLE_EFFECT_WGSL, SHADER_SLOT_BATTLE_EFFECT, SHADER_SLOT_POST_CRT};
 
-use crate::presentation::{BUILTIN_POST_CRT_WGSL, build_validated_pack_shader};
+use crate::presentation::{
+    BUILTIN_POST_CRT_WGSL, PresentationSyncSet, build_validated_pack_shader,
+};
 use pendulum_core::viewport::{
     SNES_LOGICAL_HEIGHT, SNES_LOGICAL_WIDTH, ViewportMetrics, ViewportRect,
     compute_local_bottom_blank_rows, resolve_bottom_blank_rows,
@@ -265,7 +267,8 @@ pub fn plugin(app: &mut App) {
             .after(EndingInputSet)
             .after(MenuInputSet)
             .after(SettingsInputSet)
-            .after(LauncherInputSet),
+            .after(LauncherInputSet)
+            .after(PresentationSyncSet),
     );
 }
 
