@@ -16,10 +16,11 @@ jobs:
       rust: ${{ steps.filter.outputs.rust }}
       ci: ${{ steps.filter.outputs.ci }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: github.event_name == 'pull_request'
         with:
           fetch-depth: 2
+          persist-credentials: false
       - id: filter
         run: |
           if [ "${{ github.event_name }}" != "pull_request" ]; then
@@ -43,7 +44,7 @@ jobs:
                 ;;
             esac
             case "$f" in
-              *.md|docs/*|.github/workflows/house.yml|LICENSE*)
+              *.md|docs/*|.github/workflows/house.yml|.github/ISSUE_TEMPLATE/*|.github/pull_request_template.md|LICENSE*)
                 ;;
               *)
                 rust=true
@@ -60,15 +61,19 @@ jobs:
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     env:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Verify Rust toolchain
         run: rustup show active-toolchain
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' || github.event_name == 'pull_request' }}
       - name: Install Linux audio, input, and software Vulkan libraries
         run: |
@@ -103,12 +108,30 @@ jobs:
           export VK_ICD_FILENAMES="$VK_DRIVER_FILES"
           test -n "$VK_DRIVER_FILES" && test -r "$VK_DRIVER_FILES"
           cargo test --workspace --locked --tests -- --ignored --skip local_recording_matches_native_snapshots --test-threads=1
+      - name: Verify pendulum-core stays Bevy-free
+        run: |
+          tree=$(cargo tree --locked -p pendulum-core)
+          if printf '%s\n' "$tree" | grep -qiE '(^|[[:space:]])bevy([_-]|[[:space:]]|$)'; then
+            echo "::error::pendulum-core must not depend on bevy"
+            printf '%s\n' "$tree" | grep -iE '(^|[[:space:]])bevy([_-]|[[:space:]]|$)'
+            exit 1
+          fi
+      - name: Validate bundled MIT packs
+        run: |
+          cargo build --locked -p pendulum-client --bin pendulum
+          ./target/debug/pendulum validate packs/sandbox --strict
+          ./target/debug/pendulum validate packs/template --strict
+          ./target/debug/pendulum mods validate --pack packs/sandbox
+          ./target/debug/pendulum mods validate --pack packs/template
       - name: Check licenses and sources
         run: cargo deny --locked check licenses sources
   links:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Check local Markdown links
         uses: lycheeverse/lychee-action@v2
         with:

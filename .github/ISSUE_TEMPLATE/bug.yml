@@ -1,0 +1,71 @@
+name: Bug report
+description: Report a crash, gameplay bug, visual/audio discrepancy, or modding issue.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Never attach ROM files, extracted `packs/base/` assets, or raw SNES captures to issues.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      description: Which part of Pendulum this affects.
+      options:
+        - Launcher / ROM Import
+        - Field / Overworld / Maps
+        - Battle / ATB / Techs
+        - Events / Scripts / Dialogue
+        - Menus / Shops / Saves
+        - Audio (SPC700 / Overrides)
+        - Modding / Packs / WASM / Shaders
+        - Display / Input / Platform
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what Pendulum did, and where it happened (map, party, pack stack, or command).
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      description: What you expected (or what the US SNES v1.0 cartridge does at the same point, if known).
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Release archive version (e.g. `v0.3.0`) or `git rev-parse --short HEAD` from source.
+      placeholder: "v0.3.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options:
+        - Linux
+        - Steam Deck / Handheld Linux
+        - Windows
+        - macOS
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: pack
+    attributes:
+      label: Pack stack
+      description: Which pack(s) were mounted (e.g. `packs/sandbox`, `packs/base` from verified US SNES v1.0 ROM, or custom mod IDs).
+      placeholder: "packs/sandbox"
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or reproduction steps
+      description: Paste any terminal output, `pendulum validate` / `pendulum mods validate` diagnostics, or minimal steps to reproduce (redact personal paths).
+      render: text

@@ -138,11 +138,15 @@ jobs:
           cd "stage/${BUNDLE_NAME}"
           test ! -e "pendulum-oracle"
           test ! -e "pendulum-oracle.exe"
+          test ! -e "pendulum-readback"
+          test ! -e "pendulum-readback.exe"
           test ! -e "packs/base"
           test ! -e "roms"
           "./pendulum${BIN_EXT}" --help >/dev/null
           "./pendulum${BIN_EXT}" validate packs/sandbox --strict
           "./pendulum${BIN_EXT}" validate packs/template --strict
+          "./pendulum${BIN_EXT}" mods validate --pack packs/sandbox
+          "./pendulum${BIN_EXT}" mods validate --pack packs/template
           "./pendulum-import${BIN_EXT}" --help >/dev/null
 
       - name: Package tar.gz release archive

@@ -1,5 +1,5 @@
-# The toolchain Pendulum builds, tests, and lints with, locally and in CI
-# (the flake reads it). Renovate keeps it on the latest stable.
+# The toolchain Pendulum builds, tests, and lints with, locally and in CI.
+# Renovate keeps it on the latest stable.
 [toolchain]
 channel = "1.100.1"
 components = ["rustfmt", "clippy"]
