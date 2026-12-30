@@ -60,29 +60,44 @@ cargo build --locked -p pendulum-client --bin pendulum
 ./target/debug/pendulum mods validate --pack packs/template
 ```
 
-To run the ignored software Vulkan (Mesa Lavapipe) display and GPU soak tests on Linux:
+## Software Vulkan
+
+Linux display and GPU soak tests use Mesa Lavapipe. The dynamic linker must
+be able to load `libvulkan.so.1`. If it is installed outside the system search
+path, add its directory to `LD_LIBRARY_PATH` for the test process. To select a
+specific driver, set `VK_DRIVER_FILES` to its absolute `lvp_icd*.json` path.
+Run this setup in the same shell as the tests or the readback tools.
+
+```sh
+lvp=
+for candidate in "${VK_DRIVER_FILES:-}" "${VK_ICD_FILENAMES:-}" \
+    /etc/vulkan/icd.d/lvp_icd*.json /usr/local/share/vulkan/icd.d/lvp_icd*.json \
+    /usr/share/vulkan/icd.d/lvp_icd*.json; do
+  case "$candidate" in
+    */lvp_icd*.json)
+      if [ -f "$candidate" ] && [ -r "$candidate" ]; then
+        lvp=$candidate
+        break
+      fi
+      ;;
+  esac
+done
+export VK_DRIVER_FILES="${lvp:?Set VK_DRIVER_FILES to the Mesa Lavapipe lvp_icd manifest}" \
+  VK_ICD_FILENAMES="$lvp"
+```
+
+Run the ignored display and soak tests with a temporary cache.
 
 ```sh
 (
   set -eu
-  lvp=""
-  for dir in /usr/share/vulkan/icd.d /etc/vulkan/icd.d /run/opengl-driver/share/vulkan/icd.d; do
-    [ -d "$dir" ] || continue
-    for candidate in "$dir"/lvp_icd*.json; do
-      if [ -r "$candidate" ]; then
-        lvp="$candidate"
-        break 2
-      fi
-    done
-  done
-  test -n "$lvp"
+  : "${VK_DRIVER_FILES:?Select Lavapipe first}"
   XDG_RUNTIME_DIR=$(mktemp -d)
   trap 'rm -rf "$XDG_RUNTIME_DIR"' EXIT
   export XDG_RUNTIME_DIR
   export XDG_CACHE_HOME="$XDG_RUNTIME_DIR/cache"
   unset DISPLAY WAYLAND_DISPLAY WGPU_ADAPTER_NAME WGPU_ADAPTER_NAME_SECONDARY
-  VK_DRIVER_FILES="$lvp" VK_ICD_FILENAMES="$lvp" \
-    cargo test --workspace --locked --tests -- --ignored --skip local_recording_matches_native_snapshots --test-threads=1
+  cargo test --workspace --locked --tests -- --ignored --skip local_recording_matches_native_snapshots --test-threads=1
 )
 ```
 
