@@ -1,0 +1,91 @@
+{
+  "conary": "note v1",
+  "change": "303eqb75f1cdyam3taqtd8rmpr",
+  "repo": {
+    "owner": "TusanHomichi",
+    "name": "pendulum"
+  },
+  "pr": 156,
+  "url": "https://github.com/TusanHomichi/pendulum/pull/156",
+  "summary": "ci: remove Conary gate, negative judge, and attestation workflows",
+  "task": null,
+  "author": {
+    "kind": "person",
+    "login": "TusanHomichi",
+    "id": 41281403,
+    "session": null
+  },
+  "landing": {
+    "revision": "f977128ec19f59158ae7c746d7d0f68add1d0f1a49f81ee2d656a27e31268564",
+    "before": "182d6512275cc1b665d4543e964e27e156244eb8",
+    "after": "8401702cb4a9c0243e32188d8a119aabd94306ad",
+    "by": {
+      "kind": "merge",
+      "login": "TusanHomichi",
+      "id": 41281403
+    },
+    "at": 1798767140000
+  },
+  "evidence": [
+    {
+      "kind": "ci",
+      "check": "rust",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/53069181501/job/164332494612"
+    },
+    {
+      "kind": "ci",
+      "check": "links",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/53069181501/job/164332412633"
+    },
+    {
+      "kind": "ci",
+      "check": "changes",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/53069181501/job/164332412341"
+    },
+    {
+      "kind": "ci",
+      "check": "house",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/53069181375/job/164332411928"
+    },
+    {
+      "kind": "ci",
+      "check": "house/title (#156)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/53069181375"
+    },
+    {
+      "kind": "ci",
+      "check": "house/file-size (#156)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/53069181375"
+    },
+    {
+      "kind": "ci",
+      "check": "house/branch (#156)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/53069181375"
+    },
+    {
+      "kind": "ci",
+      "check": "house/mention (#156)",
+      "result": "pass",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/53069181375"
+    },
+    {
+      "kind": "ci",
+      "check": "conary/gate",
+      "result": "fail",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/53069244171"
+    },
+    {
+      "kind": "ci",
+      "check": "conary/gate",
+      "result": "fail",
+      "source": "https://github.com/TusanHomichi/pendulum/actions/runs/53069571582"
+    }
+  ]
+}
